@@ -801,20 +801,19 @@ elements.megaLevel.options = [{value:'1'},{value:'2'},{value:'3'},{value:'4'}];
 elements.megaLevel.value = '3';
 const el = id => elements[id];
 const document = { createElement: () => ({ value: '', textContent: '' }) };
+const moveCatalog = {};
 let catalog = {
   quagsire: { fastMoves: ['MUD_SHOT'], chargedMoves: ['AQUA_TAIL', 'STONE_EDGE'] },
   altaria_mega: { fastMoves: ['DRAGON_BREATH'], chargedMoves: ['DRAGON_PULSE', 'MOONBLAST'], tags: ['mega'], extraChargedMoves: [] },
   clefable_mega: { fastMoves: ['FAIRY_WIND'], chargedMoves: ['MOONBLAST', 'METEOR_MASH'], tags: ['mega', 'supermega'], extraChargedMoves: ['MOONBLAST_PLUS'] },
 };
 """
-        m_opts = re.search(r"function option\(select,values,selected,label=v=>v\)\{.*?\n\}", script_body, re.S)
-        m_fill = re.search(r"function fillMoveFields\(sid,row,\[fast,charged1,charged2\],label\)\{.*?\n\}", script_body, re.S)
-        m_default_level = re.search(r"function defaultMegaLevel\(sid\)\{.*?\n\}", script_body, re.S)
+        move_helpers = script_body[script_body.index("function option("):script_body.index("function isShadowSpeciesId(")]
         m_moves = re.search(r"function moves\(row=\{\},sid=el\('species'\)\.value\)\{.*?\n\}", script_body, re.S)
         m_curr = re.search(r"function currentCandidate\(\)\{.*?\n\}", script_body, re.S)
-        self.assertTrue(all((m_opts, m_fill, m_default_level, m_moves, m_curr)))
+        self.assertTrue(all((m_moves, m_curr)))
 
-        test_script = js_harness + "\n".join(m.group(0) for m in (m_opts, m_fill, m_default_level, m_moves, m_curr)) + """
+        test_script = js_harness + move_helpers + "\n".join(m.group(0) for m in (m_moves, m_curr)) + """
 // 1. Non-Mega species hides Mega controls and omits mega_level / charged3.
 elements.species.value = 'quagsire';
 moves();
@@ -2248,12 +2247,10 @@ console.log(JSON.stringify(texts));
         self.assertIn('id="superMaxHypothesisWrap"', APP_HTML)
         self.assertIn('id="superMaxHypothesis"', APP_HTML)
         script_body = re.search(r"<script>\s*(.*)\s*</script>", APP_HTML, re.S).group(1)
-        m_opts = re.search(r"function option\(select,values,selected,label=v=>v\)\{.*?\n\}", script_body, re.S)
-        m_fill = re.search(r"function fillMoveFields\(sid,row,\[fast,charged1,charged2\],label\)\{.*?\n\}", script_body, re.S)
-        m_default_level = re.search(r"function defaultMegaLevel\(sid\)\{.*?\n\}", script_body, re.S)
+        move_helpers = script_body[script_body.index("function option("):script_body.index("function isShadowSpeciesId(")]
         m_moves = re.search(r"function moves\(row=\{\},sid=el\('species'\)\.value\)\{.*?\n\}", script_body, re.S)
         m_rules = re.search(r"function currentBattleRules\(\)\{.*?\n\}", script_body, re.S)
-        self.assertTrue(all((m_opts, m_fill, m_default_level, m_moves, m_rules)))
+        self.assertTrue(all((m_moves, m_rules)))
 
         js_script = """
 const assert = require('node:assert/strict');
@@ -2274,10 +2271,11 @@ elements.superMaxHypothesis.value = 'none';
 elements.battleRuleset.value = 'great_mega';
 const el = id => elements[id];
 const document = { createElement: () => ({ value: '', textContent: '' }) };
+const moveCatalog = {};
 let catalog = {
   sableye_mega: { fastMoves: ['SHADOW_CLAW'], chargedMoves: ['FOUL_PLAY', 'POWER_GEM'], tags: ['mega'] },
 };
-""" + "\n".join(m.group(0) for m in (m_opts, m_fill, m_default_level, m_moves, m_rules)) + """
+""" + move_helpers + "\n".join(m.group(0) for m in (m_moves, m_rules)) + """
 elements.species.value = 'sableye_mega';
 moves({ mega_level: 3 });
 assert.equal(elements.superMaxHypothesisWrap.hidden, true);

@@ -125,5 +125,12 @@ function makeDomStub(){
  assert.equal(defMega.mega_level,4);
  const savedObj=JSON.parse(storeMap.get('pvpoke-app-movesets-v1'));
  assert.equal(savedObj.corsola_mega[0].enabled,true);
+ cat.corsola_mega.extraChargedMoves=['PLUS'];
+ const baseMoves={species:'corsola_mega',fast:'A',charged1:'B',charged2:'D'};
+ s.saveSharedMoveset({...baseMoves,charged3:'PLUS'});
+ assert.equal(s.sharedDefaultMoveset('corsola_mega').charged3,'PLUS');
+ s.saveSharedMoveset({...baseMoves,charged3:''});
+ assert.equal(s.sharedDefaultMoveset('corsola_mega').charged3,'');
+ assert.deepEqual(JSON.parse(storeMap.get('pvpoke-app-movesets-v1')).corsola_mega.map(row=>row.charged3),['','PLUS',undefined]);
  console.log('Japanese/English species and move names, CSV validation, forms, defaults, IME tap, and shared movesets passed');
 })().catch(err=>{console.error(err);process.exit(1);});

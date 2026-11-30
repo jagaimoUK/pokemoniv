@@ -51,6 +51,18 @@ class AppInputTests(unittest.TestCase):
         self.assertEqual(r['candidate'], CANDIDATE)
         self.assertEqual(len(r['warnings']), 2)
 
+    def test_mega_third_move_survives_current_and_registered_input(self):
+        sid = 'clefable_mega'
+        candidate = dict(species=sid, fast='FAIRY_WIND', charged1='MOONBLAST', charged2='METEOR_MASH')
+        catalog = {'species': {sid: {'fastMoves': ['FAIRY_WIND'], 'chargedMoves': ['MOONBLAST', 'METEOR_MASH'],
+                                     'tags': ['mega'], 'extraChargedMoves': ['MOONBLAST_PLUS']}}}
+        for charged3 in ('MOONBLAST_PLUS', ''):
+            with self.subTest(charged3=charged3):
+                configured = dict(candidate, charged3=charged3)
+                self.assertEqual(parse_import('0,11,12', catalog, configured)['candidate'], configured)
+                named = parse_import(f'# {sid}\n0,11,12', catalog, registered_movesets={sid: [configured]})
+                self.assertEqual(named['candidate'], configured)
+
     def test_unknown_species_still_fail(self):
         with self.assertRaises(ValueError):
             parse_import('UnknownMon\n0,11,12', CATALOG)

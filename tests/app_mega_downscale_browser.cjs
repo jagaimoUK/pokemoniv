@@ -21,6 +21,7 @@ const synthCatalog = {
     baseStats: { atk: 222, def: 218, hp: 181 },
     fastMoves: ['DRAGON_BREATH'],
     chargedMoves: ['SKY_ATTACK', 'MOONBLAST', 'DAZZLING_GLEAM'],
+    extraChargedMoves: ['MOONBLAST_PLUS'],
     default_moves: { species: 'altaria_mega', fast: 'DRAGON_BREATH', charged1: 'SKY_ATTACK', charged2: 'MOONBLAST' },
     tags: ['mega']
   }
@@ -30,14 +31,14 @@ const cpms = [0.0939999967813491, 0.135137430784308, 0.166397869586944, 0.192650
 let lastRunRules = null;
 let lastRunCandidate = null;
 
-function createMockResult(rules) {
+function createMockResult(rules, candidate) {
   return {
     run_ref: 'run-mega-ds-1',
     state: 'done',
     complete: true,
     calculation_version: 'a'.repeat(64),
     meta_sha256: 'b'.repeat(64),
-    candidate: { species: 'altaria_mega', fast: 'DRAGON_BREATH', charged1: 'SKY_ATTACK', charged2: 'MOONBLAST' },
+    candidate,
     rules,
     mega_condition: {
       mega_level: 3,
@@ -76,7 +77,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === '/app-api/catalog') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ready: true, species: synthCatalog, cpms, app_presets: [], presets: [], moves: {} }));
+    const moves = { MOONBLAST: { name: 'Moonblast', name_ja: 'ムーンフォース' }, MOONBLAST_PLUS: { name: 'Moonblast+' } };
+    res.end(JSON.stringify({ ready: true, species: synthCatalog, cpms, app_presets: [], presets: [], moves }));
     return;
   }
   if (path === '/app-api/meta-presets' || path === '/app-api/meta') {
@@ -110,7 +112,7 @@ const server = http.createServer(async (req, res) => {
       lastRunRules = parsed.rules;
       lastRunCandidate = parsed.candidate;
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(createMockResult(parsed.rules)));
+      res.end(JSON.stringify(createMockResult(parsed.rules, parsed.candidate)));
     });
     return;
   }
@@ -148,13 +150,18 @@ const server = http.createServer(async (req, res) => {
     assert.strictEqual(lastRunRules.allow_cp_downscaling, true);
     assert.strictEqual(lastRunCandidate.mega_level, 3);
     assert.strictEqual(lastRunCandidate.level_override, 35.0);
+    assert.strictEqual(lastRunCandidate.charged3, 'MOONBLAST_PLUS');
+    assert.match(await page.textContent('#moveSettingsSummary'), /追加ゲージ技（3つ目）：ムーンフォース＋/);
 
     const megaText = await page.textContent('#results');
+    assert.match(megaText, /追加ゲージ技（3つ目）：ムーンフォース＋/);
     assert.ok(megaText.includes('一時ダウンスケーリング適用（参加可）'), `Expected downscaled badge, got: ${megaText}`);
     assert.ok(megaText.includes('実CP1800'), `Expected source CP1800 in notes, got: ${megaText}`);
     assert.ok(megaText.includes('対戦CP14'), `Expected downscaled battle CP around 14xx in notes, got: ${megaText}`);
 
     // 2. Switch to Standard GL (allow_cp_downscaling = false) and rerun
+    await page.click('#moveSettingsSummary');
+    await page.selectOption('#charged3', '');
     await page.selectOption('#battleRuleset', 'cp1500-lv50');
     await page.click('#run');
     await page.waitForFunction(() => document.querySelector('#results').textContent.includes('CP上限超過'));
@@ -162,8 +169,10 @@ const server = http.createServer(async (req, res) => {
     assert.strictEqual(lastRunRules.cup_id, 'all');
     assert.strictEqual(lastRunRules.allow_cp_downscaling, false);
     assert.strictEqual(lastRunCandidate.level_override, 35.0);
+    assert.strictEqual(lastRunCandidate.charged3, undefined);
 
     const strictText = await page.textContent('#results');
+    assert.match(strictText, /追加ゲージ技（3つ目）：なし/);
     assert.ok(strictText.includes('CP上限超過（無補正不可）'), `Expected strict ineligible badge, got: ${strictText}`);
     assert.ok(strictText.includes('無補正ルールでは参加不可（実CP1800）'), `Expected strict ineligible note, got: ${strictText}`);
 
