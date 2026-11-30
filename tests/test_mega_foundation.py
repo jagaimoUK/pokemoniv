@@ -377,12 +377,10 @@ class MegaFoundationMainTests(unittest.TestCase):
             self.assertIn(control_id, APP_HTML)
 
         script_body = re.search(r'<script>\s*(.*)\s*</script>', APP_HTML, re.S).group(1)
-        m_opts = re.search(r"function option\(select,values,selected,label=v=>v\)\{.*?\n\}", script_body, re.S)
-        m_fill = re.search(r"function fillMoveFields\(sid,row,\[fast,charged1,charged2\],label\)\{.*?\n\}", script_body, re.S)
-        m_default_level = re.search(r"function defaultMegaLevel\(sid\)\{.*?\n\}", script_body, re.S)
+        move_helpers = script_body[script_body.index("function option("):script_body.index("function isShadowSpeciesId(")]
         m_moves = re.search(r"function moves\(row=\{\},sid=el\('species'\)\.value\)\{.*?\n\}", script_body, re.S)
         m_curr = re.search(r"function currentCandidate\(\)\{.*?\n\}", script_body, re.S)
-        self.assertTrue(all((m_opts, m_fill, m_default_level, m_moves, m_curr)))
+        self.assertTrue(all((m_moves, m_curr)))
 
         js = """
 const assert = require('node:assert/strict');
@@ -401,11 +399,12 @@ elements.megaLevel.options = [{value:'1'},{value:'2'},{value:'3'},{value:'4'}];
 elements.megaLevel.value = '3';
 const el = id => elements[id];
 const document = { createElement: () => ({ value: '', textContent: '' }) };
+const moveCatalog = {};
 let catalog = {
   quagsire: { fastMoves: ['MUD_SHOT'], chargedMoves: ['AQUA_TAIL', 'STONE_EDGE'] },
   clefable_mega: { fastMoves: ['FAIRY_WIND'], chargedMoves: ['MOONBLAST', 'METEOR_MASH'], tags: ['mega', 'supermega'], extraChargedMoves: ['MOONBLAST_PLUS'] },
 };
-""" + "\n".join(m.group(0) for m in (m_opts, m_fill, m_default_level, m_moves, m_curr)) + """
+""" + move_helpers + "\n".join(m.group(0) for m in (m_moves, m_curr)) + """
 elements.species.value = 'quagsire';
 moves();
 assert.equal(elements.megaMoveSettings.hidden, true);

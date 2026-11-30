@@ -104,7 +104,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <select id="evaluation" hidden aria-hidden="true"><option value="app">アプリで自動推薦</option></select>
 <label for="battleRuleset">大会ルール（メガCP調整）</label><select id="battleRuleset"><option value="cp1500-lv50">通常スーパーリーグ（CP1500厳守・調整なし）</option><option value="great_mega">メガスーパーリーグ（対戦時CP一時ダウンスケーリング有効）</option></select><p id="battleRulesetNote" class="note">メガシンカ個体がCP1500を超える場合、メガスーパーリーグでは対戦時のみCP1500以下に一時調整（ダウンスケーリング）して計算・参加できます。</p>
 <label for="focus">重要な相手（英語名・1行1つ、省略可）</label><textarea id="focus" style="min-height:80px" placeholder="Corviknight&#10;Feraligatr"></textarea><p class="note">名前が一致する技構成をすべて重視します。省略時は独自の役割を全対面から探します。</p>
-<details  id="moveSettings"><summary>技の設定</summary>
+<details  id="moveSettings"><summary id="moveSettingsSummary">技の設定</summary>
 <label class="checkline" for="autoMoves"><input id="autoMoves" type="checkbox"> 有力な技構成も自動で比較</label>
 <label for="moveStrategy">自動比較の範囲</label><select id="moveStrategy"><option value="smart">推奨：有力で役割の違う構成に絞る（自動選択は最大6構成）</option><option value="all">全組み合わせを比較（時間がかかります）</option></select>
 <p class="note">推奨では威力・エネルギー効率から有力候補を選び、タイプ・発動の速さ・能力変化の違いを優先します。登録した構成と入力で指定した構成は省きません。選外の構成の勝敗は未計算です。</p>
@@ -231,10 +231,11 @@ function setSpeciesSelectionMode(id,detailed){
 function queuePreviewText(jobs){
  return jobs.map((job,i)=>{
   const sid=job.candidate.species,registered=enabledMovesets(sid),auto=el('autoMoves').checked;
-  const profiles=auto?[job.candidate,...registered]:(registered.length?registered:[job.candidate]);
-  const labels=[...new Set(profiles.map(moveLabel))];
+  const planned=job.moveset_group===undefined?[]:(batchState?.jobs||[]).filter(row=>row.moveset_group===job.moveset_group).map(row=>row.candidate);
+  const profiles=planned.length?planned:auto?[job.candidate,...registered]:(registered.length?registered:[job.candidate]);
+  const labels=[...new Set(profiles.map(planned.length?moveLabel:configuredMoveLabel))];
   const heading=(i+1)+'. '+job.name+'：'+job.candidate_count+'個体 ｜ '+selectionModeLabel(sid);
-  const source=auto?'指定技（自動比較の候補を追加）':registered.length?'登録技':'入力の技';
+  const source=planned.length?'計算に使う技':auto?'指定技（自動比較の候補を追加）':registered.length?'登録技':'入力の技';
   return [heading,'   '+source+'：'+labels.join(' ｜ '),...(job.warnings||[])].join('\n');
  }).join('\n\n');
 }
@@ -376,6 +377,34 @@ function fillMoveFields(sid,row,[fast,charged1,charged2],label){
  }
 }
 function isMegaSpeciesId(sid){const p=catalog[sid]||{};return /_(mega|primal)(?:_[xy])?$/.test(sid)||(p.tags||[]).includes('mega');}
+const extraChargedLabel='追加ゲージ技（3つ目）';
+function extraChargedName(id){
+ const move=moveCatalog[id];
+ if(id.endsWith('_PLUS')){
+  const ja=move?.name_ja||moveCatalog[id.slice(0,-5)]?.name_ja;
+  if(ja)return /[+＋]$/.test(ja)?ja:ja+'＋';
+ }
+ return move?.name_ja||move?.name||id;
+}
+function extraChargedMoves({species,charged1,charged2}){
+ const extra=catalog[species]?.extraChargedMoves;
+ return isMegaSpeciesId(species)&&Array.isArray(extra)?extra.filter(id=>id!==charged1&&id!==charged2):[];
+}
+function defaultExtraChargedMove(candidate){
+ const extra=extraChargedMoves(candidate),preferred=catalog[candidate.species]?.default_moves?.charged3;
+ return extra.includes(preferred)?preferred:extra.length===1?extra[0]:'';
+}
+function fillExtraChargedMove(select,candidate){
+ const extra=extraChargedMoves(candidate),selected=candidate.charged3??defaultExtraChargedMove(candidate);
+ option(select,['',...extra],extra.includes(selected)?selected:'',id=>id?extraChargedName(id):'なし');
+}
+function updateExtraChargedMoveSummary(){
+ const summary=el('moveSettingsSummary'),select=el('charged3');
+ if(!summary)return;
+ const move=select?.value;
+ summary.textContent=el('charged3Wrap')?.hidden||importedJobs?'技の設定':
+  '技の設定｜'+extraChargedLabel+'：'+(move?extraChargedName(move):'なし');
+}
 function defaultMegaLevel(sid){
  const entry=catalog[sid]||{};
  return entry.default_mega_level??((entry.tags||[]).includes('supermega')?4:3);
@@ -541,7 +570,7 @@ function moves(row={},sid=el('species').value){
  const shared=!hasExplicit?((typeof enabledMovesets==='function'?enabledMovesets(sid)[0]:null)||p.default_moves||null):null;
  const effectiveRow=shared?{...shared,...row}:(row||{});
  fillMoveFields(sid,effectiveRow,['fast','charged1','charged2'].map(el));
- const isMega=/_(mega|primal)(?:_[xy])?$/.test(sid)||(p.tags||[]).includes('mega');
+ const isMega=isMegaSpeciesId(sid);
  const megaBox=el('megaMoveSettings'),megaSel=el('megaLevel'),c3Wrap=el('charged3Wrap'),c3Sel=el('charged3');
  const smWrap=el('superMaxHypothesisWrap'),smSel=el('superMaxHypothesis');
  if(megaBox&&megaSel){
@@ -553,10 +582,9 @@ function moves(row={},sid=el('species').value){
   if(!isMega||megaSel?.value!=='4')smSel.value='none';
  }
  if(c3Wrap&&c3Sel){
-  const extra=isMega&&Array.isArray(p.extraChargedMoves)?p.extraChargedMoves:[];
-  c3Wrap.hidden=!extra.length;
-  option(c3Sel,['',...extra],extra.includes(effectiveRow.charged3)?effectiveRow.charged3:'',v=>v||'なし');
-  if(!extra.length)c3Sel.value='';
+  c3Wrap.hidden=!(isMega&&p.extraChargedMoves?.length);
+  fillExtraChargedMove(c3Sel,{species:sid,charged1:el('charged1').value,charged2:el('charged2').value,charged3:effectiveRow.charged3});
+  updateExtraChargedMoveSummary();
  }
  if(typeof renderReachableEvolutionLinks==='function')renderReachableEvolutionLinks(sid);
 }
@@ -566,7 +594,7 @@ function currentCandidate(){
  const out={species:el('species').value.trim(),fast:el('fast').value,charged1:el('charged1').value,charged2:el('charged2').value};
  const megaBox=el('megaMoveSettings'),megaSel=el('megaLevel'),c3Wrap=el('charged3Wrap'),c3Sel=el('charged3');
  if(megaBox&&!megaBox.hidden&&megaSel?.value)out.mega_level=Number(megaSel.value);
- if(c3Wrap&&!c3Wrap.hidden&&c3Sel?.value)out.charged3=c3Sel.value;
+ if(c3Wrap&&!c3Wrap.hidden&&c3Sel)out.charged3=c3Sel.value;
  const lvl=(typeof currentLevelOverride!=='undefined'&&currentLevelOverride!=null)?currentLevelOverride:((typeof importedSingle!=='undefined'&&importedSingle?.candidate?.species===out.species)?importedSingle?.candidate?.level_override:null);
  if(typeof lvl==='number'&&Number.isFinite(lvl))out.level_override=lvl;
  return out;
@@ -1130,7 +1158,7 @@ function render(result,append=false){
  else if(result.matchup_cache?.hits>0&&result.matchup_cache.bypassed===0&&!result.moveset_comparison)
   node('p','対面を '+result.matchup_cache.hits+' 件再利用、'+result.matchup_cache.computed+' 件を計算しました。',panel,'note');
  if(result.meta_preset)node('p','対戦メタ：'+result.meta_preset.name+' / SHA256 '+result.meta_sha256.slice(0,12)+'…',panel,'note');
- node('p',[result.candidate.fast,result.candidate.charged1,result.candidate.charged2].join(' / '),panel,'note');const selection=result.selection;
+ node('p',moveLabel(result.candidate),panel,'note');const selection=result.selection;
  if(!selection){node('h2','GPT評価用の比較情報',panel);node('p','今回の比較情報をコピーしてGPTに評価を依頼できます。',panel);const b=node('button','比較情報をコピー',panel);b.onclick=()=>copy('以下のPvPoke実測比較を、個体値厳選の基準で評価してください。おすすめ個体と英語検索式を示してください。\n'+JSON.stringify(result),b);return;}
  if(result.moveset_comparison)renderMovesetComparison(result,panel);
  node('h2','おすすめ個体',panel);
@@ -1666,7 +1694,15 @@ el('bulkStatusUndo').onclick=()=>{
 };
 
 function cacheBatch(){try{sessionStorage.setItem('pvpoke-app-batch',JSON.stringify(batchState));}catch{message('再開情報を保存できませんでした。計算が終わるまで画面を開いておいてください。',true);}}
-function setImportedJobs(jobs){importedSingle=jobs?.length===1?jobs[0]:null;importedJobs=jobs&&jobs.length>1?jobs:null;el('queuePanel').hidden=!importedJobs;for(const id of ['preset','allSpecies','species','ivs'])el(id).disabled=!!importedJobs;el('inputMoves').hidden=!!importedJobs;refreshQueuePreview();}
+function setImportedJobs(jobs){
+ importedSingle=jobs?.length===1?jobs[0]:null;importedJobs=jobs&&jobs.length>1?jobs:null;
+ el('queuePanel').hidden=!importedJobs;
+ for(const id of ['preset','allSpecies','species','ivs'])el(id).disabled=!!importedJobs;
+ el('inputMoves').hidden=!!importedJobs;
+ const sid=el('species').value;
+ if(el('charged3Wrap'))el('charged3Wrap').hidden=!!importedJobs||!(isMegaSpeciesId(sid)&&catalog[sid]?.extraChargedMoves?.length);
+ updateExtraChargedMoveSummary();refreshQueuePreview();
+}
 async function stopActiveRun(){
  if(!runRef)return;
  if(!stopPromise){
@@ -1720,8 +1756,9 @@ async function finish(result){
 const MOVESET_STORAGE='pvpoke-app-movesets-v1';
 let savedMovesets=readSavedMovesets();
 function readSavedMovesets(){try{const data=JSON.parse(localStorage.getItem(MOVESET_STORAGE)||'{}');return data&&typeof data==='object'&&!Array.isArray(data)?data:{};}catch{return {};}}
-function movesetKey(c){return [c.species,c.fast,...[c.charged1,c.charged2].sort()].join('|');}
-function validMoveset(c){const p=catalog[c?.species];return !!p&&p.fastMoves.includes(c.fast)&&c.charged1!==c.charged2&&[c.charged1,c.charged2].every(x=>p.chargedMoves.includes(x));}
+function baseMovesetKey(c){return [c.species,c.fast,...[c.charged1,c.charged2].sort()].join('|');}
+function movesetKey(c){return baseMovesetKey(c)+'|'+(c.charged3??defaultExtraChargedMove(c));}
+function validMoveset(c){const p=catalog[c?.species];return !!p&&p.fastMoves.includes(c.fast)&&c.charged1!==c.charged2&&[c.charged1,c.charged2].every(x=>p.chargedMoves.includes(x))&&(!c.charged3||extraChargedMoves(c).includes(c.charged3));}
 function registeredMovesets(sid){return Array.isArray(savedMovesets[sid])?savedMovesets[sid].filter(c=>c&&c.species===sid):[];}
 function enabledMovesets(sid){return registeredMovesets(sid).filter(c=>c.enabled!==false);}
 // Browser-owned enabled movesets must reach the server-side IV importer.
@@ -1740,7 +1777,10 @@ function registerMoveset(candidate,status){
  if(!validMoveset(candidate)){status.textContent='通常技と、異なるゲージ技2個を選んでください。';return false;}
  const sid=candidate.species,rows=registeredMovesets(sid),index=rows.findIndex(c=>movesetKey(c)===movesetKey(candidate));
  if(index<0)rows.push({...candidate,enabled:true});
- else rows[index]={...rows[index],enabled:true};
+ else{
+  rows[index]={...rows[index],enabled:true};
+  if(candidate.charged3!==undefined)rows[index].charged3=candidate.charged3;
+ }
  return saveSpeciesMovesets(sid,rows,status);
 }
 function renderSpeciesMovesets(sid,panel,notice=''){
@@ -1751,7 +1791,7 @@ function renderSpeciesMovesets(sid,panel,notice=''){
  for(const candidate of rows){
   const row=node('div','',panel,'species-moveset-row'),label=node('label','',row,'checkline');
   const check=document.createElement('input');check.type='checkbox';check.checked=candidate.enabled!==false;check.disabled=active;label.append(check);
-  node('span',moveLabel(candidate),label);
+  node('span',configuredMoveLabel(candidate),label);
   check.onchange=()=>{
    if(active){check.checked=candidate.enabled!==false;return;}
    const current=registeredMovesets(sid),enabled=check.checked;
@@ -1760,7 +1800,7 @@ function renderSpeciesMovesets(sid,panel,notice=''){
    else check.checked=current.find(c=>movesetKey(c)===movesetKey(candidate))?.enabled!==false;
   };
   const remove=node('button','削除',row,'secondary');remove.type='button';remove.disabled=active;
-  remove.setAttribute?.('aria-label',moveLabel(candidate)+'を削除');
+  remove.setAttribute?.('aria-label',configuredMoveLabel(candidate)+'を削除');
   remove.onclick=()=>{
    if(!active&&saveSpeciesMovesets(sid,registeredMovesets(sid).filter(c=>movesetKey(c)!==movesetKey(candidate)),status)){
     renderSpeciesMovesets(sid,panel,'技構成を削除しました。').focus?.();
@@ -1778,12 +1818,22 @@ function renderSpeciesMovesets(sid,panel,notice=''){
    select.id='species-move-'+sid+'-'+index;label.htmlFor=select.id;return select;
   });
   fillMoveFields(sid,catalog[sid].default_moves||{},selects,id=>moveCatalog[id]?.name||id);
+  let extraSelect;
+  if(isMegaSpeciesId(sid)&&catalog[sid].extraChargedMoves?.length){
+   const field=node('div','',fields),label=node('label',extraChargedLabel,field);
+   extraSelect=node('select','',field);extraSelect.id='species-move-'+sid+'-3';label.htmlFor=extraSelect.id;
+   const fillExtra=charged3=>fillExtraChargedMove(extraSelect,{species:sid,charged1:selects[1].value,charged2:selects[2].value,charged3});
+   fillExtra();
+   selects[1].onchange=selects[2].onchange=()=>fillExtra(extraSelect.value);
+  }
   const actions=node('div','',form,'form-buttons');
   const save=node('button','登録',actions),cancel=node('button','キャンセル',actions,'secondary');
   save.type=cancel.type='button';
   save.onclick=()=>{
    const [fast,charged1,charged2]=selects.map(select=>select.value);
-   if(!active&&registerMoveset({species:sid,fast,charged1,charged2},status)){
+   const candidate={species:sid,fast,charged1,charged2};
+   if(extraSelect)candidate.charged3=extraSelect.value;
+   if(!active&&registerMoveset(candidate,status)){
     renderSpeciesMovesets(sid,panel,'技構成を登録しました。次の計算から適用します。').focus?.();
    }
   };
@@ -1799,7 +1849,7 @@ if(el('saveDefaultMoveset'))el('saveDefaultMoveset').onclick=()=>{
  if(!validMoveset(cand)){if(note)note.textContent='通常技と、異なるゲージ技2個を選んでください。';return;}
  const sid=cand.species,entry={species:sid,fast:cand.fast,charged1:cand.charged1,charged2:cand.charged2,enabled:true};
  if(cand.mega_level!=null)entry.mega_level=cand.mega_level;
- if(cand.charged3)entry.charged3=cand.charged3;
+ if(cand.charged3!==undefined)entry.charged3=cand.charged3;
  const rest=registeredMovesets(sid).filter(c=>movesetKey(c)!==movesetKey(entry));
  if(saveSpeciesMovesets(sid,[entry,...rest],note)){
   if(note)note.textContent=(catalog[sid]?.name_ja||catalog[sid]?.name||sid)+'の技構成をデフォルト登録し、パーティ機能と共有しました。';
@@ -1848,10 +1898,14 @@ function planMovesets(jobs,mode='smart'){
   if(mode==='all')picked=pool;
   else if(mode==='manual')picked=registered.length?registered:explicit;
   else{const shortlist=shortlistMovesets(sid,pool);picked=shortlist.profiles;incomplete=shortlist.incomplete;const standard=catalog[sid]?.default_moves;if(standard&&validMoveset({species:sid,...standard}))picked=[{species:sid,...standard},...picked].slice(0,6);}
-  const required=mode==='manual'?[]:[...explicit,...registered],unique=new Map();
+  const configurations=mode==='manual'?picked:[...explicit,...registered,...picked.map(c=>{
+   const extra=c.charged3??job.candidate.charged3;
+   return extra===''||extraChargedMoves(c).includes(extra)?{...c,charged3:extra}:c;
+  })];
+  const unique=new Map();
   const isMega=isMegaSpeciesId(sid);
   const savedLevels=new Map(registered.filter(c=>c.mega_level!=null).map(c=>[movesetKey(c),c.mega_level]));
-  for(const c of [...required,...picked]){
+  for(const c of configurations){
    const candidate={species:sid,fast:c.fast,charged1:c.charged1,charged2:c.charged2};
    const lvl=c.level_override??job.candidate?.level_override;
    if(typeof lvl==='number'&&Number.isFinite(lvl))candidate.level_override=lvl;
@@ -1859,17 +1913,26 @@ function planMovesets(jobs,mode='smart'){
     const level=c.mega_level??savedLevels.get(movesetKey(c))??job.candidate.mega_level;
     candidate.mega_level=level==null?defaultMegaLevel(sid):Number(level);
    }
-   const c3=c.charged3||job.candidate?.charged3;
-   if(c3)candidate.charged3=c3;
-   if(!unique.has(movesetKey(candidate)))unique.set(movesetKey(candidate),candidate);
+   const extra=c.charged3??defaultExtraChargedMove(candidate);
+   if(extra)candidate.charged3=extra;
+   const key=movesetKey({...candidate,charged3:extra});
+   if(!unique.has(key))unique.set(key,candidate);
   }
   if(!unique.size)throw Error(job.name+'の技一覧が不足しています。技の設定で直接指定してください。');
-  const planning={mode,total:pool.length,selected:unique.size,omitted:Math.max(0,pool.length-unique.size),incomplete};
+  const selectedPairs=new Set([...unique.values()].map(baseMovesetKey)).size;
+  const omitted=Math.max(0,pool.length-selectedPairs);
+  const planning={mode,total:unique.size+omitted,selected:unique.size,omitted,incomplete};
   for(const candidate of unique.values())planned.push({...job,candidate,moveset_group:group,moveset_plan:planning});
  }
  return planned;
 }
-function moveLabel(c){return [c.fast,c.charged1,c.charged2].map(id=>moveCatalog[id]?.name||id).join(' / ');}
+function moveLabel(c){
+ const label=id=>moveCatalog[id]?.name||id;
+ const moves=[c.fast,c.charged1,c.charged2].map(label);
+ if(c.charged3||extraChargedMoves(c).length)moves.push(extraChargedLabel+'：'+(c.charged3?extraChargedName(c.charged3):'なし'));
+ return moves.join(' / ');
+}
+function configuredMoveLabel(c){return moveLabel({...c,charged3:c.charged3??defaultExtraChargedMove(c)});}
 const moveAliasCache=new Map();
 function moveAliases(c){
  const p=catalog[c.species]||{},ids=[...new Set([...(p.fastMoves||[]),...(p.chargedMoves||[]),c.fast,c.charged1,c.charged2])].sort();
@@ -2275,6 +2338,11 @@ async function connect(auto=false){credential=auto?'':el('credential').value.tri
 el('connect').onclick=()=>connect(false);
 el('preset').onchange=()=>{bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;setPreset();};el('species').onchange=()=>{inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;resolveTypedSpecies();el('allSpecies').value=el('species').value;el('preset').value='';moves();};
 el('allSpecies').onchange=()=>{inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;el('species').value=el('allSpecies').value;el('preset').value='';moves();};
+el('charged3').onchange=updateExtraChargedMoveSummary;
+el('charged1').onchange=el('charged2').onchange=()=>{
+ fillExtraChargedMove(el('charged3'),currentCandidate());
+ updateExtraChargedMoveSummary();
+};
 if(el('megaLevel'))el('megaLevel').onchange=()=>{const smWrap=el('superMaxHypothesisWrap'),smSel=el('superMaxHypothesis');const show=el('megaLevel').value==='4'&&!el('megaMoveSettings')?.hidden;if(smWrap)smWrap.hidden=!show;if(!show&&smSel)smSel.value='none';};
 el('singleForm').onclick=()=>{if(!active&&!batchState){inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;setImportedJobs(null);message('単一種のフォームに切り替えました。貼り付けた元の入力は上の欄に残っています。');}};
 async function importInput(){
