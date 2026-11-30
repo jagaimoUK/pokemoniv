@@ -139,12 +139,9 @@ const server = http.createServer(async (req, res) => {
 
     // Import an owned Altaria at CP 1800 (exceeds 1500 cap)
     await page.fill('#importText', '個体値厳選\n\n# チルタリス\n0,14,15');
-    await page.click('#importInput');
-    await page.waitForFunction(() => document.querySelector('#species').value === 'altaria_mega');
-
-    // 1. Select Mega GL (allow_cp_downscaling = true)
+    // Set Mega GL before the import starts calculation.
     await page.selectOption('#battleRuleset', 'great_mega');
-    await page.click('#run');
+    await page.click('#importInput');
     await page.waitForSelector('#results .recommendation');
 
     assert.strictEqual(lastRunRules.cup_id, 'great_mega');

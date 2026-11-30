@@ -16,6 +16,7 @@ import os
 import hmac
 import time
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlparse
 try:
     import jwt
@@ -29,6 +30,8 @@ from http.server import BaseHTTPRequestHandler
 from pvpoke_http_security import BoundedHTTPServer, RateBudget, safe_equal
 import pvpoke_bridge_core as backend
 from pvpoke_iv_workflow import IVWorkflow
+from pvpoke_app_batch import DurableSelectionBatch
+from pvpoke_archive import archive_dir
 from pvpoke_app_ui import HTML as APP_HTML
 from pvpoke_party_ui import HTML as PARTY_HTML
 from pvpoke_missing_comparison import APP_PATH as MISSING_APP_PATH, API_PATH as MISSING_API_PATH
@@ -51,6 +54,17 @@ import pvpoke_browser_migration as browser_migration
 APP_ACCESS = AppAccess()
 
 IV_RUNNER = IVWorkflow(backend)
+BATCH_PATHS = {
+    '/app-api/batch-start', '/app-api/batch-status', '/app-api/batch-latest',
+    '/app-api/batch-cancel', '/app-api/batch-resume', '/app-api/batch-edit',
+}
+
+@lru_cache(maxsize=1)
+def durable_batch_runner():
+    home = Path.home()
+    downloads = home / 'storage' / 'downloads'
+    work = (downloads if downloads.exists() else home) / 'pvpoke_automation_web'
+    return DurableSelectionBatch(IV_RUNNER, archive_dir(work) / 'selection_batches.sqlite3')
 RATE_BUDGET = RateBudget()
 BACKUP_SLOTS = threading.BoundedSemaphore(1)
 APP_REQUEST_SLOTS = threading.BoundedSemaphore(4)
@@ -718,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                              '/app-api/selection-diff',
                              '/app-api/battles/simulate', MISSING_APP_PATH, SANDBOX_APP_PATH,
-                             WEB_SYNC_PATH, READER_SYNC_PATH):
+                             WEB_SYNC_PATH, READER_SYNC_PATH) and self.path not in BATCH_PATHS:
             return self.respond(404, {'error': 'Not found'})
         origin = self.headers.get('Origin')
         if origin and origin not in (APP_ORIGIN, f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}', *EXTRA_ORIGINS):
@@ -831,14 +845,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, backend.apply_meta_opponents(
                     args.get('csv'), args.get('expected_previous_sha256'),
                     args.get('expected_sha256')))
-            if self.path == '/app-api/catalog':
+            if self.path in BATCH_PATHS:
+                batch = durable_batch_runner()
+                bid = args.get('batch_id')
+                if self.path == '/app-api/batch-start':
+                    result = batch.start(args)
+                elif self.path == '/app-api/batch-latest':
+                    result = batch.latest()
+                elif self.path == '/app-api/batch-status':
+                    result = batch.status(bid, include_plan=args.get('include_plan', False),
+                                          result_index=args.get('result_index'))
+                elif self.path == '/app-api/batch-cancel':
+                    result = batch.cancel(bid)
+                elif self.path == '/app-api/batch-resume':
+                    result = batch.resume(bid)
+                else:
+                    undo = args.get('undo', False)
+                    if type(undo) is not bool:
+                        raise ValueError('元に戻す指定が不正です')
+                    result = batch.edit_queue(bid, args.get('species_ids'), undo=undo)
+            elif self.path == '/app-api/catalog':
                 result = backend._request('/api/catalog')
                 result.pop('saved', None)
+                result['server_selection_batches'] = True
             elif self.path == '/app-api/import':
                 cat = backend._request('/api/catalog')
                 if not cat.get('ready'):
                     raise ValueError('ゲームデータを読み込み中です。少し待ってください')
-                result = parse_import(args.get('text'), cat, args.get('current'), args.get('registered_movesets'))
+                result = parse_import(
+                    args.get('text'), cat, args.get('current'), args.get('registered_movesets'),
+                    all_species_mode=args.get('all_species_mode', False),
+                )
             elif self.path == '/app-api/cancel':
                 result = IV_RUNNER.cancel(args.get('run_ref'))
             elif self.path == '/app-api/run':
@@ -1083,7 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == WEB_SYNC_PATH and not (strong_auth or cookie_ok):
             return self.unauthorized()
         compute_route = (self.path in ('/app-api/run', '/app-api/selection-diff', '/app-api/party/start',
-                                        '/app-api/party/compare-swap', '/app-api/party/mega-importance') or
+                                        '/app-api/party/compare-swap', '/app-api/party/mega-importance',
+                                        '/app-api/batch-start', '/app-api/batch-resume') or
                          (self.path == '/app-api/battles/simulate' and
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()))
@@ -1182,6 +1220,7 @@ class Handler(BaseHTTPRequestHandler):
                                'error':{'code':-32700,'message':'Invalid JSON-RPC request'}})
 
 if __name__ == '__main__':
+    durable_batch_runner().recover()
     print(f'Local MCP test server: http://{HOST}:{PORT}/mcp', flush=True)
     print('Authenticated prototype server. HTTPS must be terminated by hosting platform.', flush=True)
     BoundedHTTPServer((HOST, PORT), Handler, max_workers=48).serve_forever()

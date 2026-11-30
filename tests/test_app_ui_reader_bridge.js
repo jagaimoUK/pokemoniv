@@ -21,7 +21,7 @@ const ctx={configureReaderAutomation(){},URLSearchParams,Uint8Array,TextDecoder,
 };
 vm.createContext(ctx);
 vm.runInContext(receiver[0].replace(/\nconst access=$/,''),ctx);
-const raw='個体値厳選\n\n# ヌオー\n0,11,12 CP717 | ウパー';
+const raw='# ヌオー\n0,11,12 CP717 | ウパー';
 const encoded=Buffer.from(raw,'utf8').toString('base64url');
 hash='#ivdata='+encoded;
 assert(vm.runInContext('receiveReaderInput()',ctx));
