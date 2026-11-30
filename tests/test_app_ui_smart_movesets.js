@@ -53,6 +53,18 @@ const different=ctx.planMovesets([base,{...base,ivs:'2,13,14'}],'manual');assert
 // Unsupported metadata never silently restores exhaustive calculations.
 vm.runInContext('moveCatalog={};savedMovesets={}',ctx);const missing=ctx.planMovesets([base],'smart');assert.equal(missing.length,1);assert(missing[0].moveset_plan.incomplete);
 vm.runInContext("savedMovesets={test:[{species:'test',fast:'REMOVED',charged1:'MAIN',charged2:'ICE'}]}",ctx);assert.throws(()=>ctx.planMovesets([base],'smart'),/登録構成/);
+vm.runInContext("catalog.test_mega={...catalog.test,tags:['mega'],extraChargedMoves:['PLUS']};savedMovesets={};moveCatalog={PLUS:{name:'Extra',name_ja:'追加技'}}",ctx);
+const mega={...base,candidate:{...base.candidate,species:'test_mega'}};
+const withoutThird={...mega.candidate,charged3:''};
+assert.equal(ctx.planMovesets([mega],'manual')[0].candidate.charged3,'PLUS');
+assert.equal(ctx.planMovesets([{...mega,candidate:withoutThird}],'manual')[0].candidate.charged3,undefined);
+assert(ctx.planMovesets([{...mega,candidate:withoutThird}],'all').every(j=>!j.candidate.charged3));
+assert.equal(ctx.registerMoveset(mega.candidate,status),true);
+assert.equal(ctx.registerMoveset(withoutThird,status),true);
+const megaProfiles=ctx.planMovesets([mega],'manual');
+assert.deepEqual(Array.from(megaProfiles,j=>j.candidate.charged3),['PLUS',undefined]);
+assert.match(ctx.moveLabel(megaProfiles[0].candidate),/追加ゲージ技（3つ目）：追加技/);
+assert.match(ctx.moveLabel(megaProfiles[1].candidate),/追加ゲージ技（3つ目）：なし/);
 assert(html.indexOf('id="results"')<html.indexOf('id="metaManager"'));assert.equal((html.match(/id="results"/g)||[]).length,1);
 assert(html.includes('value="smart"')&&html.includes('value="all"'));
 console.log(`Smart planning: ${all.length} → ${smart.length} fixture profiles; coverage/effects, explicit override, persistent species settings and source isolation: OK`);

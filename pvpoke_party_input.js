@@ -30,7 +30,7 @@ function resolvePartyName(value,cat=catalog){
 }
 const PARTY_MOVESET_STORAGE='pvpoke-app-movesets-v1';
 function readSharedMovesets(){try{if(typeof localStorage==='undefined')return {};const data=JSON.parse(localStorage.getItem(PARTY_MOVESET_STORAGE)||'{}');return data&&typeof data==='object'&&!Array.isArray(data)?data:{};}catch(_){return {};}}
-function sharedMovesetKey(c){return [c?.species||'',c?.fast||'',...[c?.charged1||'',c?.charged2||''].sort()].join('|');}
+function sharedMovesetKey(c){return JSON.stringify([c.species||'',c.fast||'',...[c.charged1||'',c.charged2||''].sort(),c.charged3??null]);}
 function sharedDefaultMoveset(sid,p=catalog[sid]){
  if(!sid||!p)return null;
  const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[],chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
@@ -43,7 +43,7 @@ function sharedDefaultMoveset(sid,p=catalog[sid]){
   const out={fast:row.fast,charged1:row.charged1,charged2:row.charged2};
   if(isPartyMegaSpecies(sid,p)){
    if(Number.isInteger(Number(row.mega_level))&&Number(row.mega_level)>=1&&Number(row.mega_level)<=4)out.mega_level=Number(row.mega_level);
-   if(row.charged3&&partyExtraChargedMoves(p).includes(row.charged3)&&row.charged3!==out.charged1&&row.charged3!==out.charged2)out.charged3=row.charged3;
+   if(row.charged3===''||(row.charged3&&partyExtraChargedMoves(p).includes(row.charged3)&&row.charged3!==out.charged1&&row.charged3!==out.charged2))out.charged3=row.charged3;
   }
   return out;
  }
@@ -61,7 +61,8 @@ function saveSharedMoveset(candidate,cat=catalog){
   if(candidate.mega_level!=null&&Number.isInteger(Number(candidate.mega_level))&&Number(candidate.mega_level)>=1&&Number(candidate.mega_level)<=4){
    entry.mega_level=Number(candidate.mega_level);
   }
-  if(candidate.charged3&&partyExtraChargedMoves(p).includes(candidate.charged3)&&candidate.charged3!==entry.charged1&&candidate.charged3!==entry.charged2){
+  const extras=partyExtraChargedMoves(p);
+  if(extras.length&&(candidate.charged3===''||(extras.includes(candidate.charged3)&&candidate.charged3!==entry.charged1&&candidate.charged3!==entry.charged2))){
    entry.charged3=candidate.charged3;
   }
  }
@@ -146,7 +147,7 @@ function createMon(data={}){
  input.onchange=()=>{if(picking||clampPicked())return;try{choose(resolvePartyName(input.value));}catch(err){input.setCustomValidity(err.message);hint.textContent=err.message;}};
  for(const [k,title] of [['atk','攻撃IV（任意）'],['def','防御IV（任意）'],['hp','HP IV（任意）'],['level_override','指定レベル（任意）']]){const l=node('label',title),x=node('input');x.type='number';x.dataset.field=k;x.value=data[k]??'';x.min=k==='level_override'?1:0;x.max=k==='level_override'?50:15;x.step=k==='level_override'?'.5':'1';l.append(x);body.append(l);}
  const shareBtn=node('button','この技を厳選設定と共有','share-moveset-btn');shareBtn.type='button';shareBtn.style.gridColumn='1/-1';
- shareBtn.onclick=()=>{try{const row=readPartyCard(box);if(!row.species)throw Error('先にポケモンを選択してください');saveSharedMoveset(row);hint.textContent=partyDisplay(row.species)+'の技構成を厳選アプリと共有保存しました。';}catch(err){hint.textContent=err.message;}};
+ shareBtn.onclick=()=>{try{const row=readPartyCard(box);if(!row.species)throw Error('先にポケモンを選択してください');if(!c3Wrap.hidden)row.charged3=c3Select.value;saveSharedMoveset(row);hint.textContent=partyDisplay(row.species)+'の技構成を厳選アプリと共有保存しました。';}catch(err){hint.textContent=err.message;}};
  body.append(hint,shareBtn);const l=node('label'),locked=node('input');locked.type='checkbox';locked.dataset.field='locked';locked.checked=!!data.locked;l.append(locked,document.createTextNode(' 自動構築では固定'));body.append(l);if(data.species)choose(data.species,true);return box;
 }
 function parseCsv(source){return source.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map((line,i)=>{const a=line.split(',').map(s=>s.trim());if(![1,4,7].includes(a.length))throw Error((i+1)+'行目は名前だけ、または従来の4・7列CSVで指定してください');const id=resolvePartyName(a[0]),p=catalog[id];const moves=a.length===1?partyDefaultMoves(p,id).moves:{

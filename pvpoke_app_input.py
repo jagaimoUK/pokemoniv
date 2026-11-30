@@ -245,7 +245,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             values = tuple(row.get(k) for k in FIELDS[1:])
             if not all(isinstance(value, str) for value in values) or not valid(sid, values):
                 raise ValueError(f'{species[sid].get("name_ja") or sid}: 登録技構成が現在のPvPokeデータと一致しません。設定で確認してください')
-            selected.append(values)
+            selected.append(row)
         return selected
 
     normal_scores, mega_scores = load_gl_import_rankings() if rankings is None else rankings
@@ -324,7 +324,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 warnings.append(entry_notice)
             if part['species'] is None:
                 warnings.append('ポケモン名の指定がないため現在フォームの種類を使います')
-            moves, source = part['moves'], '入力で指定'
+            moves, source, charged3 = part['moves'], '入力で指定', None
             if moves is None:
                 # An explicit form choice takes precedence only for unnamed input.
                 # Named species use their saved enabled movesets before a catalog default.
@@ -333,11 +333,13 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 registered = [] if use_current else selected_registered(sid)
                 if use_current:
                     moves = tuple(current[k].upper() for k in FIELDS[1:])
+                    charged3 = current.get('charged3')
                     source = '現在フォームの技構成'
                 elif registered:
                     # The browser planner expands ALL enabled configurations.
                     # The parser only needs one valid initial candidate.
-                    moves = registered[0]
+                    moves = tuple(registered[0][k] for k in FIELDS[1:])
+                    charged3 = registered[0].get('charged3')
                     source = 'ポケモンごとの厳選設定'
                 elif p.get('default_moves'):
                     moves = tuple(p['default_moves'][k] for k in FIELDS[1:])
@@ -355,12 +357,20 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     moves = next(iter(choices))
                     if source == '入力で指定':
                         source = '登録済みの唯一の技構成'
-                warnings.append('技省略: ' + source + ' → ' + ','.join(moves))
+                if charged3 is not None:
+                    if not isinstance(charged3, str) or (charged3 and (
+                            'mega' not in (p.get('tags') or ()) or charged3 in moves[1:]
+                            or charged3 not in (p.get('extraChargedMoves') or []))):
+                        raise ValueError(f'{p.get("name_ja") or sid}: 追加ゲージ技を確認してください')
+                warnings.append('技省略: ' + source + ' → ' + ','.join((*moves, charged3) if charged3 else moves))
             if not valid(sid, moves):
                 raise ValueError(f'{p.get("name_ja") or sid}: 技構成が現在のPvPokeデータと一致しません')
-            key = (sid, *moves)
+            key = (sid, *moves, charged3)
             if key not in jobs:
-                jobs[key] = {'candidate': dict(zip(FIELDS, key)), 'name': p.get('name_ja') or p.get('name') or sid,
+                candidate = dict(zip(FIELDS, key))
+                if charged3 is not None:
+                    candidate['charged3'] = charged3
+                jobs[key] = {'candidate': candidate, 'name': p.get('name_ja') or p.get('name') or sid,
                              '_ivs': [], 'warnings': [], 'source_sections': [], 'moves_source': source, 'source_records': []}
             job = jobs[key]
             if reader_target and is_mega_form(sid):
