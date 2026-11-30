@@ -202,6 +202,7 @@ class DurableSelectionBatch:
                 result["result"] = json.loads(zlib.decompress(item["content"])) if item else None
             if include_plan:
                 result["plan"] = plan
+                result["request_id"] = row["request_id"]
             if include_results:
                 results = list(db.execute(
                     "SELECT idx,content FROM batch_results WHERE batch_id=? ORDER BY idx", (bid,)))

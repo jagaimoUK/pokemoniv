@@ -1,4 +1,4 @@
-const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const fs=require('fs'),vm=require('vm'),assert=require('assert'),{webcrypto:crypto}=require('node:crypto');
 const script=fs.readFileSync('pvpoke_app_ui.py','utf8').split('<script>')[1].split('</script>')[0];
 const els={},calls=[],listeners={};function element(){return {value:'',hidden:false,children:[],append(x){this.children.push(x)},replaceChildren(){this.children=[]},scrollIntoView(){this.scrolled=true},focus(){this.focused=true}};}
 const el=id=>els[id]??=element();el('workspace').hidden=true;
@@ -6,7 +6,7 @@ let authorized=false,importFail=false,imports=0,starts=0;
 let plan;
 const raw='# ヌオー\n0,11,12 CP717 | ウパー';
 const job={candidate:{species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'},ivs:'0,11,12',candidate_count:1,name:'ヌオー',warnings:[],source_records:[{ivs:'0/11/12',cp:717,species:'wooper',search_string:'Wooper&0attack&3defense&3hp&cp717'}],source_sections:[1]};
-const context={URLSearchParams,Uint8Array,TextDecoder,atob,location:{hash:'#ivdata='+Buffer.from(raw).toString('base64url'),pathname:'/app',search:''},history:{replaceState(){context.location.hash=''}},window:{addEventListener:(name,fn)=>listeners[name]=fn},document:{getElementById:el,createElement:element},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},localStorage:{getItem:()=>null,setItem(){}},fetch:async(path,opts)=>{
+const context={URLSearchParams,Uint8Array,TextDecoder,TextEncoder,crypto,atob,location:{hash:'#ivdata='+Buffer.from(raw).toString('base64url'),pathname:'/app',search:''},history:{replaceState(){context.location.hash=''}},window:{addEventListener:(name,fn)=>listeners[name]=fn},document:{getElementById:el,createElement:element},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},localStorage:{getItem:()=>null,setItem(){}},fetch:async(path,opts)=>{
  calls.push(path);const data=JSON.parse(opts.body);
  if(!authorized)return {status:401};
  if(path.endsWith('/catalog'))return {ok:true,json:async()=>({ready:true,server_selection_batches:true,species:{quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']}},app_presets:[job.candidate]})};
@@ -54,5 +54,10 @@ vm.runInContext("savedMovesets={quagsire:[{...job.candidate,enabled:true},{...jo
  importFail=false;
  await Promise.all([el('importInput').onclick(),el('importInput').onclick()]);
  assert.equal(starts,3,'Two manual import clicks cannot create two server batches');
+ const first=await vm.runInContext("readerAutomation={nonce:'a'.repeat(64),digest:'c'.repeat(64)};readerAutomationRequestId()",context);
+ const same=await vm.runInContext("readerAutomationRequestId()",context);
+ const newSession=await vm.runInContext("readerAutomation.nonce='b'.repeat(64);readerAutomationRequestId()",context);
+ assert.equal(first,same,'A resend of the same request can resume the existing work');
+ assert.notEqual(first,newSession,'A new scan with identical IVs may calculate with new settings');
  console.log('Authenticated reader and manual imports start one server batch with frozen settings: OK');
 })();
