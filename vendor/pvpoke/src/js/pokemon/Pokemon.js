@@ -2080,6 +2080,30 @@ function Pokemon(id, i, b, d){
 		return battle;
 	}
 
+	this.copyForBattleProjection = function(target){
+		const copy = new Pokemon(self.speciesId, self.index, target);
+		const moves = new Map();
+		const copyMove = move => {
+			if(!move) return move;
+			if(!moves.has(move)) moves.set(move, {...move});
+			return moves.get(move);
+		};
+		for(const key of ["hp", "energy", "shields", "megaLevel", "priority", "turnsToKO", "shadowType",
+			"shadowAtkMult", "shadowDefMult", "baitShields", "farmEnergy", "optimizeMoveTiming"]){
+			copy[key] = self[key];
+		}
+		// The live turn already decremented cooldowns before deciding actions.
+		copy.cooldown = self.cooldown + 500;
+		copy.stats = {...self.stats};
+		copy.statBuffs = [...self.statBuffs];
+		copy.fastMove = copyMove(self.fastMove);
+		copy.chargedMoves = self.chargedMoves.map(copyMove);
+		copy.activeChargedMoves = self.activeChargedMoves.map(copyMove);
+		copy.fastestChargedMove = copyMove(self.fastestChargedMove);
+		copy.bestChargedMove = copyMove(self.bestChargedMove);
+		return copy;
+	}
+
 	// Buff or debuff stats given an array of buffs
 
 	this.applyStatBuffs = function(buffs){
