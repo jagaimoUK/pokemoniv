@@ -2272,8 +2272,14 @@ if(el('megaLevel'))el('megaLevel').onchange=()=>{const smWrap=el('superMaxHypoth
 el('singleForm').onclick=()=>{if(!active&&!batchState){inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;setImportedJobs(null);message('単一種のフォームに切り替えました。貼り付けた元の入力は上の欄に残っています。');}};
 async function importInput(){
  if(active||batchState)return false;
+ if(metaWorking||metaDraft){
+  message('メタ編集を保存するか閉じてから取り込んでください。',true);
+  return false;
+ }
  setBusy(true);
  try{
+  if(!chosenMeta())await refreshMetaStatus(true);
+  if(!chosenMeta())throw Error('メタプリセットを選択してください。');
   const parsed=await api('import',{text:el('importText').value,current:currentCandidate(),registered_movesets:importRegisteredMovesets(),all_species_mode:el('importAllSpecies')?.checked===true});
   const jobs=parsed.jobs||[parsed];
   if(!jobs.length)throw Error('取り込む個体値がありません');
