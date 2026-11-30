@@ -48,17 +48,66 @@ class IvTextContractTests(unittest.TestCase):
         with FIXTURE.open(encoding='utf-8', newline='') as stream:
             for case in csv.DictReader(stream, delimiter='\t'):
                 ivs = case['ivs'].replace('|', '\n')
-                for heading in (case['canonical_heading'], case['stored_targets'].replace('|', ' ')):
-                    with self.subTest(case=case['case'], heading=heading):
-                        text = '個体値厳選\n\n# ' + heading + '\n' + ivs
-                        # In CI use the real JVM serializer's exported bytes.
-                        export_dir = os.environ.get('IV_READER_EXPORT_DIR')
-                        if export_dir and heading == case['canonical_heading']:
-                            text = (Path(export_dir) / (case['case'] + '.txt')).read_text(encoding='utf-8')
+                heading = case['canonical_heading']
+                modern = '# ' + heading + '\n' + ivs
+                export_dir = os.environ.get('IV_READER_EXPORT_DIR')
+                if export_dir:
+                    modern = (Path(export_dir) / (case['case'] + '.txt')).read_text(encoding='utf-8')
+                self.assertTrue(modern.startswith('# ' + heading + '\n'))
+                legacy = '個体値厳選\n\n# ' + case['stored_targets'].replace('|', ' ') + '\n' + ivs
+                for text in (modern, legacy):
+                    with self.subTest(case=case['case'], text=text):
                         result = parse_import(text, self.catalog)
                         self.assertEqual([j['candidate']['species'] for j in result['jobs']],
                                          case['species_ids'].split('|'))
+                        self.assertEqual(result['batch_mode'], 'simple' if text == legacy else None)
                         self.assertTrue(all(j['ivs'] == ivs for j in result['jobs']))
+
+    def test_reader_source_expands_to_reachable_mega_and_keeps_observation(self):
+        ids = ['cleffa', 'clefairy', 'clefable', 'clefable_mega', 'clefable_shadow']
+        species = {}
+        for sid, parent in zip(ids, (None, 'cleffa', 'clefairy', None, None)):
+            species[sid] = {'name': sid, 'family': {'parent': parent},
+                            'fastMoves': ['CHARM'], 'chargedMoves': ['METEOR_MASH', 'MOONBLAST']}
+        catalog = {'species': species}
+        rankings = ({'cleffa': 21, 'clefairy': 40, 'clefable': 67},
+                    {'cleffa': 32, 'clefairy': 70, 'clefable': 69})
+        observed = '# cleffa\n0,14,15 CP350 | cleffa'
+        ranked = parse_import(observed, catalog, rankings=rankings)
+        self.assertEqual([j['candidate']['species'] for j in ranked['jobs']], ['clefairy', 'clefable_mega'])
+        mega = ranked['jobs'][1]
+        self.assertTrue(mega['reader_mega'])
+        self.assertEqual((mega['source_records'][0]['species'], mega['source_records'][0]['cp']), ('cleffa', 350))
+        self.assertIsNone(ranked['batch_mode'])
+        all_species = parse_import('個体値厳選\n' + observed, catalog, rankings=rankings, all_species_mode=True)
+        self.assertEqual([j['candidate']['species'] for j in all_species['jobs']], ids[:-1])
+        shadow = parse_import('# clefable_shadow\n0,14,15 CP350 | clefable_shadow', catalog, rankings=rankings)
+        self.assertEqual([j['candidate']['species'] for j in shadow['jobs']], ['clefable_shadow'])
+        with self.assertRaisesRegex(ValueError, '指定メガ形態へ進化できません'):
+            parse_import('# clefable_mega\n0,14,15 CP350 | clefable_shadow', catalog, rankings=rankings)
+
+    def test_pinned_rankings_keep_mega_clefable_even_without_mega_score(self):
+        from pvpoke_app_input import load_gl_import_rankings
+        normal, mega = load_gl_import_rankings()
+        self.assertGreaterEqual(normal['clefable'], 70)
+        self.assertGreaterEqual(mega['clefable'], 70)
+        self.assertNotIn('clefable_mega', mega)
+
+    def test_mega_level_catalog_defaults_use_upstream_tags_and_official_override(self):
+        tags = {
+            'clefable': [],
+            'clefable_mega': ['mega', 'supermega'],
+            'manectric_mega': ['mega'],
+            'altaria_mega': ['mega'],
+        }
+        raw = {sid: {'tags': values} for sid, values in tags.items()}
+        payload = {sid: {'tags': values.copy()} for sid, values in tags.items()}
+        enrich_catalog(payload, raw)
+        self.assertNotIn('default_mega_level', payload['clefable'])
+        self.assertEqual(payload['clefable_mega']['default_mega_level'], 4)
+        self.assertEqual(payload['manectric_mega']['default_mega_level'], 4)
+        self.assertEqual(payload['altaria_mega']['default_mega_level'], 3)
+        self.assertEqual(payload['manectric_mega']['tags'], ['mega'])
 
     def test_oinkologne_reader_source_cp_and_gender_are_preserved(self):
         parsed = parse_import(

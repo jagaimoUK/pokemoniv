@@ -6,6 +6,11 @@ from pathlib import Path
 from pvpoke_app_defaults import NAMES_JA, GL_MOVES, SOURCES
 from pvpoke_app_labels import assign_nickname_codes, japanese_form_suffix
 from pvpoke_app_sizes import pumpkin_aliases, pumpkin_display_name
+from pvpoke_mega import base_species_id, is_mega_form
+
+# Officially unlocked on October 13, but absent from the pinned PvPoke tag data.
+# https://pokemongo.com/news/fall-marathon-buddy-trek-2026
+SUPER_MAX_CATALOG_OVERRIDES = frozenset({"manectric_mega"})
 
 
 
@@ -38,6 +43,9 @@ def enrich_catalog(payload: dict, species: dict) -> None:
         by_dex[p.get('dex')].append(sid)
     for sid, entry in payload.items():
         raw = species[sid]
+        tags = raw.get('tags') or ()
+        if is_mega_form(sid) or 'mega' in tags:
+            entry['default_mega_level'] = 4 if 'supermega' in tags or sid in SUPER_MAX_CATALOG_OVERRIDES else 3
         ja = NAMES_JA.get(raw.get('dex'))
         aliases = []
         if ja:
@@ -114,7 +122,6 @@ def enrich_catalog(payload: dict, species: dict) -> None:
             moves = GL_MOVES.get(sid)
             move_source = 'PvPoke GL overall / ' + SOURCES['retrieved']
             if not moves and ('mega' in sid or 'primal' in sid):
-                from pvpoke_mega import base_species_id
                 base_moves = updated.get(base_species_id(sid))
                 if legal_moves(base_moves, entry):
                     moves = base_moves

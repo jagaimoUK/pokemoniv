@@ -57,6 +57,8 @@ class AppGatewayTests(unittest.TestCase):
     def test_app_data_requires_current_mcp_authentication(self):
         for path in ['/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result',
                      '/app-api/meta-status', '/app-api/meta-preview', '/app-api/meta-apply',
+                     '/app-api/batch-start', '/app-api/batch-status', '/app-api/batch-latest',
+                     '/app-api/batch-resume', '/app-api/batch-cancel', '/app-api/batch-edit',
                      '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export']:
             status, _ = self.request(path, {}, token=False)
             self.assertEqual(status, 401)

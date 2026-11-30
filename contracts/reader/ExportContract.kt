@@ -10,7 +10,7 @@ fun main(args: Array<String>) {
         val targets = fields[1].split('|')
         val ivs = fields[4].split('|')
         val text = IvSelectionText.prompt(listOf(IvSelectionText.Group(targets, ivs)))
-        val expected = "個体値厳選\n\n# ${fields[2]}\n${ivs.joinToString("\n")}"
+        val expected = "# ${fields[2]}\n${ivs.joinToString("\n")}"
         check(text == expected) { "${fields[0]}: unexpected reader output: $text" }
         check(targets.joinToString(" ") {
             IvSelectionText.targetName(IvSelectionText.targetName(it))
@@ -22,6 +22,6 @@ fun main(args: Array<String>) {
     check(IvSelectionText.prompt(listOf(
         IvSelectionText.Group(listOf("キバニア"), listOf("1,2,3")),
         IvSelectionText.Group(listOf("サメハダー (シャドウ)"), listOf("4,5,6")))) ==
-        "個体値厳選\n\n# キバニア\n1,2,3\n\n# シャドウサメハダー\n4,5,6")
+        "# キバニア\n1,2,3\n\n# シャドウサメハダー\n4,5,6")
     println("Reader serializer: all shared contract cases passed")
 }

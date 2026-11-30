@@ -9,12 +9,17 @@ from pvpoke_input_limits import MAX_CANDIDATES, MAX_IMPORT_CHARS, MAX_APP_REQUES
 
 import csv
 import io
+import json
+from pathlib import Path
+from functools import lru_cache
 import re
 import unicodedata
 
 from pvpoke_app_sizes import FAMILIES
 from pvpoke_form_rules import battle_entry_species, battle_entry_notice
 from pvpoke_app_selection import search_string
+from pvpoke_mega import (base_species_id, can_mega_evolve, discover_reachable_forms,
+                         evaluate_gl_mega_score_70_or, is_mega_form, is_shadow_form)
 
 FIELDS = ('species', 'fast', 'charged1', 'charged2')
 TRIPLE = re.compile(r'^\d{1,2}\s*[,/]\s*\d{1,2}\s*[,/]\s*\d{1,2}$')
@@ -46,10 +51,26 @@ def app_presets(species: dict, legacy: list[dict], meta_text: str) -> list[dict]
     return rows
 
 
+@lru_cache(maxsize=1)
+def load_gl_import_rankings() -> tuple[dict, dict]:
+    path = Path(__file__).resolve().parent / 'data' / 'pvpoke_gl_overall_79782032.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        normal, mega = data['normal_gl'], data['mega_gl']
+        if isinstance(normal, dict) and isinstance(mega, dict):
+            return normal, mega
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}, {}
+
+
 def parse_import(text: str, catalog: dict, current: dict | None = None,
-                 registered_movesets: dict | None = None) -> dict:
+                 registered_movesets: dict | None = None, *, all_species_mode: bool = False,
+                 rankings: tuple[dict, dict] | None = None) -> dict:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_IMPORT_CHARS:
         raise ValueError('ポケモン名と個体値、またはCSVを貼り付けてください')
+    if type(all_species_mode) is not bool:
+        raise ValueError('全種モードの指定が不正です')
     species = catalog.get('species', {})
     presets = catalog.get('app_presets') or catalog.get('presets', [])
     current = current or {}
@@ -62,7 +83,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         return re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', word).strip().casefold())
     aliases = {}
     for sid, entry in species.items():
-        for name in [sid, entry.get('name'), *entry.get('aliases', [])]:
+        for name in [sid, entry.get('name'), entry.get('name_ja'), *entry.get('aliases', [])]:
             if name:
                 aliases.setdefault(normalized(name), set()).add(sid)
     for entry in catalog.get('presets', []):
@@ -227,14 +248,73 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             selected.append(values)
         return selected
 
+    normal_scores, mega_scores = load_gl_import_rankings() if rankings is None else rankings
+    reachable, verdicts = {}, {}
+    mega_by_base = {}
+    for sid in species:
+        if is_mega_form(sid) and not is_shadow_form(sid):
+            mega_by_base.setdefault(base_species_id(sid), []).append(sid)
     jobs, notices = {}, []
+    filtered = set()
+
+    def target_parts(part):
+        sids = part['species'] or [current.get('species')]
+        records = part['records']
+        if not records:
+            yield from ((sid, part['ivs'], [], False) for sid in sids)
+            return
+        observed_ivs = {tuple(map(int, row['ivs'].split('/'))) for row in records}
+        bare_ivs = [iv for iv in part['ivs'] if iv not in observed_ivs]
+        assigned = {sid: [] for sid in sids}
+        if part['moves'] is None:
+            for row in records:
+                owned = row['species']
+                if owned not in reachable:
+                    forms = discover_reachable_forms(owned, species, ())
+                    normal_forms = [owned, *forms['evolutions']]
+                    mega_forms = (sid for base in normal_forms for sid in mega_by_base.get(base, ())
+                                  if not is_shadow_form(owned))
+                    reachable[owned] = tuple(dict.fromkeys([*normal_forms, *mega_forms]))
+                for sid in reachable[owned]:
+                    assigned.setdefault(sid, []).append(row)
+        for sid in sids:
+            for row in records:
+                owned = row['species']
+                if is_mega_form(sid) and (is_shadow_form(owned) or (
+                        owned != sid and not can_mega_evolve(owned, sid, species))):
+                    raise ValueError('読み取った元のポケモンから指定メガ形態へ進化できません')
+                if part['moves'] is not None or (sid is not None and
+                        is_shadow_form(sid) == is_shadow_form(owned)):
+                    # An explicit legacy heading assigns its rows to each named
+                    # target. Only newly inferred targets require family links.
+                    assigned[sid].append(row)
+        for sid, rows in assigned.items():
+            rows = list({(r['species'], r['cp'], r['ivs']): r for r in rows}.values())
+            ivs = [tuple(map(int, row['ivs'].split('/'))) for row in rows]
+            if sid in sids:
+                ivs = [*bare_ivs, *ivs]
+            if not ivs:
+                continue
+            if rows and part['moves'] is None and not all_species_mode:
+                if sid not in verdicts:
+                    # Regular GL has no Mega entry. Use the corresponding normal
+                    # form's score in that league and the exact form in Mega GL.
+                    verdicts[sid] = evaluate_gl_mega_score_70_or(
+                        normal_gl_overall=normal_scores.get(base_species_id(sid)),
+                        mega_gl_overall=mega_scores.get(sid))
+                if not verdicts[sid]['keep']:
+                    filtered.add(sid)
+                    if not bare_ivs or sid not in sids:
+                        continue
+                    ivs, rows = bare_ivs, []
+            yield sid, ivs, rows, bool(rows and part['moves'] is None)
+
     for index, part in enumerate(sections):
         if not part['ivs']:
             if part['moves'] is not None:
                 raise ValueError('技を指定した区間に個体値がありません。対象の見出しと同じ区間に置いてください')
             continue
-        sids = part['species'] or [current.get('species')]
-        for observed_sid in sids:
+        for observed_sid, target_ivs, target_records, reader_target in target_parts(part):
             sid = battle_entry_species(observed_sid, species)
             if sid not in species:
                 raise ValueError('個体値に対応するポケモンを指定してください')
@@ -264,10 +344,17 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     source = p.get('default_moves_source', 'PvPoke GL推奨技')
                 else:
                     choices = {tuple(v[k] for k in FIELDS[1:]) for v in presets if v['species'] == sid}
+                    if len(choices) != 1 and reader_target:
+                        fast = p.get('fastMoves', [])
+                        charged = list(dict.fromkeys(p.get('chargedMoves', [])))
+                        if fast and len(charged) >= 2:
+                            choices = {(fast[0], *charged[:2])}
+                            source = 'GameMaster暫定技（ランキング推奨未取得）'
                     if len(choices) != 1:
                         raise ValueError(f'{p.get("name_ja") or p.get("name") or sid}: 検証済みの推奨技がありません。この種類だけ技構成を指定してください')
                     moves = next(iter(choices))
-                    source = '登録済みの唯一の技構成'
+                    if source == '入力で指定':
+                        source = '登録済みの唯一の技構成'
                 warnings.append('技省略: ' + source + ' → ' + ','.join(moves))
             if not valid(sid, moves):
                 raise ValueError(f'{p.get("name_ja") or sid}: 技構成が現在のPvPokeデータと一致しません')
@@ -276,12 +363,19 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 jobs[key] = {'candidate': dict(zip(FIELDS, key)), 'name': p.get('name_ja') or p.get('name') or sid,
                              '_ivs': [], 'warnings': [], 'source_sections': [], 'moves_source': source, 'source_records': []}
             job = jobs[key]
-            job['_ivs'].extend(part['ivs'])
-            job['source_records'].extend(part['records'])
+            if reader_target and is_mega_form(sid):
+                job['reader_mega'] = True
+            job['_ivs'].extend(target_ivs)
+            job['source_records'].extend(target_records)
             job['source_sections'].append(index)
             if part['levels']:
                 warnings.append('貼り付け元のレベルは使わず計算時にCP1500以下へ調整します')
             job['warnings'] = list(dict.fromkeys([*job['warnings'], *warnings]))
+    if filtered:
+        notices.append('ランキング70点未満の評価対象: ' + '、'.join(
+            species[sid].get('name_ja') or species[sid].get('name') or sid for sid in sorted(filtered)))
+    if not jobs and filtered:
+        raise ValueError('ランキング判定で計算対象がありません。全種モードで再取り込みできます')
     if not jobs:
         raise ValueError('個体値がありません。攻撃,防御,HPの順に貼り付けてください')
     for job in jobs.values():
