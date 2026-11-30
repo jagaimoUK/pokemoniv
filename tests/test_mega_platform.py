@@ -809,11 +809,12 @@ let catalog = {
 """
         m_opts = re.search(r"function option\(select,values,selected,label=v=>v\)\{.*?\n\}", script_body, re.S)
         m_fill = re.search(r"function fillMoveFields\(sid,row,\[fast,charged1,charged2\],label\)\{.*?\n\}", script_body, re.S)
+        m_default_level = re.search(r"function defaultMegaLevel\(sid\)\{.*?\n\}", script_body, re.S)
         m_moves = re.search(r"function moves\(row=\{\},sid=el\('species'\)\.value\)\{.*?\n\}", script_body, re.S)
         m_curr = re.search(r"function currentCandidate\(\)\{.*?\n\}", script_body, re.S)
-        self.assertTrue(all((m_opts, m_fill, m_moves, m_curr)))
+        self.assertTrue(all((m_opts, m_fill, m_default_level, m_moves, m_curr)))
 
-        test_script = js_harness + "\n".join(m.group(0) for m in (m_opts, m_fill, m_moves, m_curr)) + """
+        test_script = js_harness + "\n".join(m.group(0) for m in (m_opts, m_fill, m_default_level, m_moves, m_curr)) + """
 // 1. Non-Mega species hides Mega controls and omits mega_level / charged3.
 elements.species.value = 'quagsire';
 moves();
@@ -2249,9 +2250,10 @@ console.log(JSON.stringify(texts));
         script_body = re.search(r"<script>\s*(.*)\s*</script>", APP_HTML, re.S).group(1)
         m_opts = re.search(r"function option\(select,values,selected,label=v=>v\)\{.*?\n\}", script_body, re.S)
         m_fill = re.search(r"function fillMoveFields\(sid,row,\[fast,charged1,charged2\],label\)\{.*?\n\}", script_body, re.S)
+        m_default_level = re.search(r"function defaultMegaLevel\(sid\)\{.*?\n\}", script_body, re.S)
         m_moves = re.search(r"function moves\(row=\{\},sid=el\('species'\)\.value\)\{.*?\n\}", script_body, re.S)
         m_rules = re.search(r"function currentBattleRules\(\)\{.*?\n\}", script_body, re.S)
-        self.assertTrue(all((m_opts, m_fill, m_moves, m_rules)))
+        self.assertTrue(all((m_opts, m_fill, m_default_level, m_moves, m_rules)))
 
         js_script = """
 const assert = require('node:assert/strict');
@@ -2275,7 +2277,7 @@ const document = { createElement: () => ({ value: '', textContent: '' }) };
 let catalog = {
   sableye_mega: { fastMoves: ['SHADOW_CLAW'], chargedMoves: ['FOUL_PLAY', 'POWER_GEM'], tags: ['mega'] },
 };
-""" + "\n".join(m.group(0) for m in (m_opts, m_fill, m_moves, m_rules)) + """
+""" + "\n".join(m.group(0) for m in (m_opts, m_fill, m_default_level, m_moves, m_rules)) + """
 elements.species.value = 'sableye_mega';
 moves({ mega_level: 3 });
 assert.equal(elements.superMaxHypothesisWrap.hidden, true);

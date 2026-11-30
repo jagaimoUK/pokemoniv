@@ -111,7 +111,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <label for="moveThreshold">残す平均Ratingの下限（500付近の目安）</label><input id="moveThreshold" type="number" min="0" max="1000" value="450" step="1">
 <p class="note">全構成が下限未満でも最高平均の構成は表示します。自動比較OFFでは、右上の「設定」で計算対象にした構成をすべて使います。計算対象の登録がない場合は、今回の入力で指定した技を使います。個体ごとのコピー名には採用技の略号を付けます。</p>
 <div class="row" id="inputMoves"><div><label for="fast">通常技</label><select id="fast"></select></div><div><label for="charged1">ゲージ技1</label><select id="charged1"></select></div><div><label for="charged2">ゲージ技2</label><select id="charged2"></select></div></div>
-<div class="row" id="megaMoveSettings" hidden><div><label for="megaLevel">メガレベル（1〜4）</label><select id="megaLevel"><option value="1">Lv1（基本）</option><option value="2">Lv2（高）</option><option value="3" selected>Lv3（MAX・既定）</option><option value="4">Lv4（スーパーMAX・PL+2仮説保留）</option></select></div><div id="charged3Wrap" hidden><label for="charged3">追加ゲージ技（3つ目）</label><select id="charged3"></select></div><div id="superMaxHypothesisWrap" hidden><label for="superMaxHypothesis">スーパーMAX PL+2試算（未確定参考）</label><select id="superMaxHypothesis"><option value="none" selected>仮説補正なし（上限PL50・既定）</option><option value="hypothesis_1_pl52">参考：仮説1（通常+2＝PL52上限）</option><option value="hypothesis_2_pl53">参考：仮説2（相棒+1＋+2＝PL53上限）</option></select></div></div>
+<div class="row" id="megaMoveSettings" hidden><div><label for="megaLevel">メガレベル（1〜4）</label><select id="megaLevel"><option value="1">Lv1（基本）</option><option value="2">Lv2（高）</option><option value="3" selected>Lv3（MAX）</option><option value="4">Lv4（スーパーMAX・PL+2仮説保留）</option></select></div><div id="charged3Wrap" hidden><label for="charged3">追加ゲージ技（3つ目）</label><select id="charged3"></select></div><div id="superMaxHypothesisWrap" hidden><label for="superMaxHypothesis">スーパーMAX PL+2試算（未確定参考）</label><select id="superMaxHypothesis"><option value="none" selected>仮説補正なし（上限PL50・既定）</option><option value="hypothesis_1_pl52">参考：仮説1（通常+2＝PL52上限）</option><option value="hypothesis_2_pl53">参考：仮説2（相棒+1＋+2＝PL53上限）</option></select></div></div>
 <div class="actions"><button id="saveDefaultMoveset" type="button" class="secondary">この技をデフォルト登録（パーティと共有）</button></div><p id="saveDefaultMovesetNote" class="note" aria-live="polite"></p>
 <p id="movePlanSummary" class="note" aria-live="polite"></p>
 </details>
@@ -376,6 +376,10 @@ function fillMoveFields(sid,row,[fast,charged1,charged2],label){
  }
 }
 function isMegaSpeciesId(sid){const p=catalog[sid]||{};return /_(mega|primal)(?:_[xy])?$/.test(sid)||(p.tags||[]).includes('mega');}
+function defaultMegaLevel(sid){
+ const entry=catalog[sid]||{};
+ return entry.default_mega_level??((entry.tags||[]).includes('supermega')?4:3);
+}
 function isShadowSpeciesId(sid){return /_shadow$/.test(String(sid||''));}
 function parseIvsText(text){
  const parts=String(text||'').split(/[,\s/]+/).map(x=>x.trim()).filter(Boolean);
@@ -502,9 +506,8 @@ function transferToMissingAnalysis(targetSid,ownedSid=null,preferredMoves=null){
  if(!catalog[targetSid]||!moveset){message('不足分析へ送る種族と技を正しく指定してください。',true);return false;}
  const transfer={schema:'missing-reference-transfer-v1',species_id:targetSid,moves:moveset};
  if(ownedSid&&ownedSid!==targetSid)transfer.owned_species_id=ownedSid;
- const targetInfo=catalog[targetSid]||{};
  if(isMegaSpeciesId(targetSid)){
-  transfer.mega_level=(targetSid===current.species&&current.mega_level)?current.mega_level:((targetInfo.tags||[]).includes('supermega')?4:3);
+  transfer.mega_level=(targetSid===current.species&&current.mega_level)?current.mega_level:defaultMegaLevel(targetSid);
   if(targetSid===current.species&&current.charged3)transfer.charged3=current.charged3;
  }
  const ivs=readSingleTransferIvs();
@@ -543,7 +546,7 @@ function moves(row={},sid=el('species').value){
  const smWrap=el('superMaxHypothesisWrap'),smSel=el('superMaxHypothesis');
  if(megaBox&&megaSel){
   megaBox.hidden=!isMega;
-  if(isMega)megaSel.value=String(effectiveRow.mega_level??((p.tags||[]).includes('supermega')?4:3));
+  if(isMega)megaSel.value=String(effectiveRow.mega_level??defaultMegaLevel(sid));
  }
  if(smWrap&&smSel){
   smWrap.hidden=!(isMega&&megaSel?.value==='4');
@@ -1846,12 +1849,16 @@ function planMovesets(jobs,mode='smart'){
   else if(mode==='manual')picked=registered.length?registered:explicit;
   else{const shortlist=shortlistMovesets(sid,pool);picked=shortlist.profiles;incomplete=shortlist.incomplete;const standard=catalog[sid]?.default_moves;if(standard&&validMoveset({species:sid,...standard}))picked=[{species:sid,...standard},...picked].slice(0,6);}
   const required=mode==='manual'?[]:[...explicit,...registered],unique=new Map();
+  const isMega=isMegaSpeciesId(sid);
+  const savedLevels=new Map(registered.filter(c=>c.mega_level!=null).map(c=>[movesetKey(c),c.mega_level]));
   for(const c of [...required,...picked]){
    const candidate={species:sid,fast:c.fast,charged1:c.charged1,charged2:c.charged2};
    const lvl=c.level_override??job.candidate?.level_override;
    if(typeof lvl==='number'&&Number.isFinite(lvl))candidate.level_override=lvl;
-   const ml=c.mega_level??job.candidate?.mega_level;
-   if(ml!=null&&Number.isFinite(Number(ml)))candidate.mega_level=Number(ml);
+   if(isMega){
+    const level=c.mega_level??savedLevels.get(movesetKey(c))??job.candidate.mega_level;
+    candidate.mega_level=level==null?defaultMegaLevel(sid):Number(level);
+   }
    const c3=c.charged3||job.candidate?.charged3;
    if(c3)candidate.charged3=c3;
    if(!unique.has(movesetKey(candidate)))unique.set(movesetKey(candidate),candidate);
@@ -2420,10 +2427,9 @@ async function startSelection(){
   const frozen=freezeSelectionModes(inputJobs);
   const candidates=compareSaved?await includeSavedCandidates(frozen):frozen;
   const jobs=planMovesets(candidates,mode).map(job=>{
-   const sid=job.candidate.species;
    if(!job.reader_mega)return job;
    const override=rules.cup_id==='all'?{...rules,cup_id:'great_mega',allow_cp_downscaling:true}:rules;
-   return {...job,candidate:{...job.candidate,mega_level:job.candidate.mega_level??3},rules:override};
+   return {...job,rules:override};
   });
   const compare_moves=el('evaluation').value==='app'&&(auto_moves||jobs.some((j,i,a)=>a.filter(x=>x.moveset_group===j.moveset_group).length>1));
   const plans=[...new Map(jobs.map(j=>[j.moveset_group,j.moveset_plan])).values()];

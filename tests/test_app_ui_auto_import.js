@@ -3,18 +3,23 @@ const script=fs.readFileSync('pvpoke_app_ui.py','utf8').split('<script>')[1].spl
 const els={},calls=[],listeners={};function element(){return {value:'',hidden:false,children:[],append(x){this.children.push(x)},replaceChildren(){this.children=[]},scrollIntoView(){this.scrolled=true},focus(){this.focused=true}};}
 const el=id=>els[id]??=element();el('workspace').hidden=true;
 let authorized=false,importFail=false,imports=0,starts=0;
-let plan;
+let plan,megaJobs=[];
 const raw='# ヌオー\n0,11,12 CP717 | ウパー';
 const job={candidate:{species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'},ivs:'0,11,12',candidate_count:1,name:'ヌオー',warnings:[],source_records:[{ivs:'0/11/12',cp:717,species:'wooper',search_string:'Wooper&0attack&3defense&3hp&cp717'}],source_sections:[1]};
+const megaCatalog={
+ clefable_mega:{name:'Mega Clefable',tags:['mega','supermega'],fastMoves:['FAIRY_WIND'],chargedMoves:['MOONBLAST','METEOR_MASH']},
+ altaria_mega:{name:'Mega Altaria',tags:['mega'],fastMoves:['DRAGON_BREATH'],chargedMoves:['SKY_ATTACK','MOONBLAST']},
+ manectric_mega:{name:'Mega Manectric',tags:['mega'],default_mega_level:4,fastMoves:['SNARL'],chargedMoves:['WILD_CHARGE','OVERHEAT']}
+};
 const context={URLSearchParams,Uint8Array,TextDecoder,TextEncoder,crypto,atob,location:{hash:'#ivdata='+Buffer.from(raw).toString('base64url'),pathname:'/app',search:''},history:{replaceState(){context.location.hash=''}},window:{addEventListener:(name,fn)=>listeners[name]=fn},document:{getElementById:el,createElement:element},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},localStorage:{getItem:()=>null,setItem(){}},fetch:async(path,opts)=>{
  calls.push(path);const data=JSON.parse(opts.body);
  if(!authorized)return {status:401};
- if(path.endsWith('/catalog'))return {ok:true,json:async()=>({ready:true,server_selection_batches:true,species:{quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']}},app_presets:[job.candidate]})};
+ if(path.endsWith('/catalog'))return {ok:true,json:async()=>({ready:true,server_selection_batches:true,species:{quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']},...megaCatalog},app_presets:[job.candidate]})};
  if(path.endsWith('/meta-presets'))return {ok:true,json:async()=>({items:[{id:'legacy',name:'標準',rows:10,default:true,sha256:'a'.repeat(64)}],default_id:'legacy'})};
  if(path.endsWith('/import')){imports++;assert.equal(data.text,el('importText').value);
   assert.equal(data.registered_movesets.quagsire.length,1,'Only enabled browser configurations are sent');
   assert.equal(data.registered_movesets.quagsire[0].charged2,'STONE_EDGE');
-  if(importFail)return {status:400,ok:false,json:async()=>({error:'取り込み失敗'})};return {ok:true,json:async()=>({jobs:[job]})};}
+  if(importFail)return {status:400,ok:false,json:async()=>({error:'取り込み失敗'})};return {ok:true,json:async()=>({jobs:[job,...megaJobs]})};}
  if(path.endsWith('/batch-latest'))return {ok:true,json:async()=>({batch_id:null,state:null})};
  if(path.endsWith('/batch-start')){
   starts++;
@@ -54,6 +59,21 @@ vm.runInContext("savedMovesets={quagsire:[{...job.candidate,enabled:true},{...jo
  importFail=false;
  await Promise.all([el('importInput').onclick(),el('importInput').onclick()]);
  assert.equal(starts,3,'Two manual import clicks cannot create two server batches');
+ megaJobs=Object.entries(megaCatalog).map(([species,p])=>({
+  ...job,name:p.name,reader_mega:true,
+  candidate:{species,fast:p.fastMoves[0],charged1:p.chargedMoves[0],charged2:p.chargedMoves[1]}
+ }));
+ await el('importInput').onclick();
+ assert.equal(starts,4);
+ assert.deepEqual(plan.jobs.map(j=>j.candidate.mega_level),[undefined,4,3,4]);
+ assert.equal(plan.jobs[1].rules.cup_id,'great_mega');
+ const clefable=megaJobs[0].candidate;
+ context.clefable=clefable;
+ vm.runInContext("savedMovesets.clefable_mega=[{...clefable,mega_level:2,enabled:true}]",context);
+ el('autoMoves').checked=true;el('moveThreshold').value='0';el('moveStrategy').value='smart';
+ await el('importInput').onclick();
+ assert.equal(starts,5);
+ assert.equal(plan.jobs.find(j=>j.candidate.species==='clefable_mega').candidate.mega_level,2);
  const first=await vm.runInContext("readerAutomation={nonce:'a'.repeat(64),digest:'c'.repeat(64)};readerAutomationRequestId()",context);
  const same=await vm.runInContext("readerAutomationRequestId()",context);
  const newSession=await vm.runInContext("readerAutomation.nonce='b'.repeat(64);readerAutomationRequestId()",context);

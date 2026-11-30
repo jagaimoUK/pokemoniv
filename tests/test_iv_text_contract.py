@@ -93,6 +93,22 @@ class IvTextContractTests(unittest.TestCase):
         self.assertGreaterEqual(mega['clefable'], 70)
         self.assertNotIn('clefable_mega', mega)
 
+    def test_mega_level_catalog_defaults_use_upstream_tags_and_official_override(self):
+        tags = {
+            'clefable': [],
+            'clefable_mega': ['mega', 'supermega'],
+            'manectric_mega': ['mega'],
+            'altaria_mega': ['mega'],
+        }
+        raw = {sid: {'tags': values} for sid, values in tags.items()}
+        payload = {sid: {'tags': values.copy()} for sid, values in tags.items()}
+        enrich_catalog(payload, raw)
+        self.assertNotIn('default_mega_level', payload['clefable'])
+        self.assertEqual(payload['clefable_mega']['default_mega_level'], 4)
+        self.assertEqual(payload['manectric_mega']['default_mega_level'], 4)
+        self.assertEqual(payload['altaria_mega']['default_mega_level'], 3)
+        self.assertEqual(payload['manectric_mega']['tags'], ['mega'])
+
     def test_oinkologne_reader_source_cp_and_gender_are_preserved(self):
         parsed = parse_import(
             '# パフュートン(メス)\n0,11,12 CP451 | パフュートン(メス)\n'
