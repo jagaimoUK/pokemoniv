@@ -1,0 +1,354 @@
+"""Phase 3 tests for Mimikyu Disguise IV boundary comparison, observable shield decisions, and cleanup guards."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from pvpoke_app_batch import DurableSelectionBatch
+from pvpoke_app_selection import recommendations_from_zip
+from pvpoke_battle_service import BattleService
+from pvpoke_battle_store import BattleStore
+from pvpoke_direct_backend import DirectMatrixClient
+from pvpoke_iv_search import IVSearch
+from pvpoke_iv_workflow import build_pool_diff
+from pvpoke_observed_observation import Context, ObservationV2
+from pvpoke_observed_search import ObservedSearch
+from pvpoke_reader_cleanup import reader_cleanup_payload
+from pvpoke_sandbox import SandboxService
+from pvpoke_score_search import search_low_scores
+from pvpoke_tactic_search import TacticSearch
+from test_battle_service import FIXTURES, battle_spec
+import test_observed_native_runner as obs_fixtures
+from test_selection_diff_pool import SHIELDS, _build_zip
+
+
+def _mimikyu_gamemaster(target_dir: Path) -> Path:
+    source = json.loads((FIXTURES / 'strategy_gamemaster.json').read_text(encoding='utf-8'))
+    source['moves'].extend([
+        {'moveId': 'SHADOW_SNEAK', 'name': 'Shadow Sneak', 'type': 'ghost',
+         'power': 50, 'energy': 45, 'energyGain': 0, 'cooldown': 500, 'turns': 1},
+        {'moveId': 'PLAY_ROUGH', 'name': 'Play Rough', 'type': 'fairy',
+         'power': 90, 'energy': 60, 'energyGain': 0, 'cooldown': 500, 'turns': 1},
+    ])
+    disguised = {
+        'dex': 778, 'speciesName': 'Mimikyu', 'speciesId': 'mimikyu', 'originalFormId': 'mimikyu',
+        'baseStats': {'atk': 177, 'def': 199, 'hp': 146}, 'types': ['ghost', 'fairy'],
+        'fastMoves': ['SHADOW_CLAW', 'HEX'], 'chargedMoves': ['SHADOW_SNEAK', 'PLAY_ROUGH'],
+        'nativeStatBuffs': [0, 0], 'released': True,
+        'formChange': {'type': 'set', 'trigger': 'charged_move_damage', 'effect': 'protect',
+                       'moveId': 'ANY', 'alternativeFormId': 'mimikyu_busted', 'resetOnSwitch': False},
+    }
+    source['pokemon'].extend([disguised, {
+        **disguised, 'speciesName': 'Mimikyu (Busted)', 'speciesId': 'mimikyu_busted',
+        'nativeStatBuffs': [0, -1], 'released': False,
+        'formChange': {'type': 'set', 'trigger': 'none', 'resetOnSwitch': False},
+    }])
+    gm_path = target_dir / 'mimikyu_gamemaster.json'
+    gm_path.write_text(json.dumps(source), encoding='utf-8')
+    return gm_path
+
+
+def _mimikyu_combatant(*, disguise='intact', hp='full', energy=0, shields=1, ivs=None, level=25):
+    return {
+        'species_id': 'mimikyu',
+        'ivs': ivs or {'attack': 4, 'defense': 14, 'hp': 15},
+        'level': level,
+        'moves': {'fast': 'SHADOW_CLAW', 'charged': ['SHADOW_SNEAK', 'PLAY_ROUGH']},
+        'initial': {'hp': hp, 'energy': energy, 'shields': shields, 'stages': [0, 0], 'disguise': disguise},
+    }
+
+
+def _indices(bits: str) -> set[int]:
+    raw = bytes.fromhex(bits)
+    return {i for i in range(4096) if raw[i // 8] & (1 << (i % 8))}
+
+
+class MimikyuPhase3Tests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.gm = _mimikyu_gamemaster(self.root)
+        self.store = BattleStore(self.root / 'battle_analysis.sqlite3')
+        self.client = DirectMatrixClient(gamemaster=self.gm, log_dir=self.root)
+        self.addCleanup(self.client.close)
+        self.service = BattleService(self.client, store=self.store)
+        self.sandbox = SandboxService(self.service)
+        self.iv_search = IVSearch(self.service)
+
+    def test_iv_boundaries_compare_before_and_after_disguise_activation(self):
+        base = battle_spec(left=0, right=1, shields=(1, 0))
+        self_mimikyu = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=1), base['combatants'][1]],
+        }
+        report = self.iv_search.compare_disguise_boundaries(self_mimikyu, budget=6)
+        self.assertEqual(report['target_side'], 'self')
+        self.assertEqual(report['disguise_model'], 'provisional-v1')
+        self.assertFalse(report['cleanup_eligible'])
+        self.assertEqual(report['eligible_iv_count'], 4096)
+        self.assertTrue(report['hp_unchanged'])
+        self.assertTrue(report['cmp_unchanged'])
+        self.assertGreater(report['shifted_iv_count'], 0)
+        self.assertIn('bulkpoint', report['changed_metrics'])
+        self.assertIn('incoming_charged_1', report['changed_metrics'])
+        self.assertIn('incoming_charged_2', report['changed_metrics'])
+        self.assertEqual(report['boundary_diff']['hp']['gained_count'], 0)
+        self.assertEqual(report['boundary_diff']['hp']['lost_count'], 0)
+        self.assertEqual(report['boundary_diff']['cmp']['gained_count'], 0)
+        self.assertEqual(report['boundary_diff']['cmp']['lost_count'], 0)
+        self.assertTrue(report['battle_outcomes_verified'])
+        self.assertEqual(report['native_battles_run'], 6)
+        self.assertEqual(len(report['battle_comparisons']), 3)
+        for pair in report['battle_comparisons']:
+            self.assertEqual(pair['intact']['disguise_model'], 'provisional-v1')
+            self.assertEqual(pair['busted']['disguise_model'], 'provisional-v1')
+            # Intact starts with Disguise, busted starts already spent (-1 Def), so busted takes worse damage/rating.
+            self.assertLessEqual(pair['rating_delta'], 0)
+
+        # Also compare opponent-side Mimikyu IV boundaries across intact vs busted.
+        opp_mimikyu = {
+            **base,
+            'combatants': [base['combatants'][0], _mimikyu_combatant(disguise='intact', shields=0)],
+        }
+        opp_report = self.iv_search.compare_disguise_boundaries(opp_mimikyu, iv_floors=(14, 14, 14), budget=2)
+        self.assertEqual(opp_report['target_side'], 'opponent')
+        self.assertFalse(opp_report['cleanup_eligible'])
+        self.assertTrue(opp_report['hp_unchanged'])
+        self.assertTrue(opp_report['cmp_unchanged'])
+        self.assertIn('incoming_charged_1', opp_report['changed_metrics'])
+        self.assertIn('incoming_charged_2', opp_report['changed_metrics'])
+
+        opp_intact = self.iv_search.opponent_boundaries(opp_mimikyu, iv_floors=(14, 14, 14))
+        opp_busted = self.iv_search.opponent_boundaries({
+            **base,
+            'combatants': [base['combatants'][0], _mimikyu_combatant(disguise='busted', shields=0)],
+        }, iv_floors=(14, 14, 14))
+        self.assertEqual(opp_intact['disguise_model'], 'provisional-v1')
+        self.assertFalse(opp_intact['cleanup_eligible'])
+        self.assertNotEqual(opp_intact['boundary_ivs']['incoming_charged_1'],
+                            opp_busted['boundary_ivs']['incoming_charged_1'])
+
+        # Full IVSearch across both intact and busted conditions stays non-cleanup-eligible even when complete.
+        busted_mimikyu = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='busted', shields=1), base['combatants'][1]],
+        }
+        sid = self.iv_search.start([self_mimikyu, busted_mimikyu], iv_floors=(0, 0, 0))
+        done = self.iv_search.step(sid, budget=4)
+        self.assertEqual(done['state'], 'partial')
+        self.assertEqual(done['disguise_model'], 'provisional-v1')
+        self.assertFalse(done['cleanup_eligible'])
+        self.assertEqual(len(done['coverage']['conditions']), 2)
+        self.assertNotEqual(
+            done['coverage']['conditions'][0]['boundaries']['bulkpoint'],
+            done['coverage']['conditions'][1]['boundaries']['bulkpoint'],
+        )
+        self.assertNotEqual(
+            done['coverage']['conditions'][0]['boundaries']['incoming_charged_1'],
+            done['coverage']['conditions'][1]['boundaries']['incoming_charged_1'],
+        )
+        sid_small = self.iv_search.start([self_mimikyu, busted_mimikyu], iv_floors=(15, 15, 14))
+        done_small = self.iv_search.step(sid_small, budget=4)
+        self.assertEqual(done_small['state'], 'complete')
+        self.assertEqual(done_small['disguise_model'], 'provisional-v1')
+        self.assertFalse(done_small['cleanup_eligible'])
+
+    def test_observable_shield_decision_invariance_and_disguise_event_timing_in_v2(self):
+        # Compare two hidden opponent worlds (different hidden move slot & IVs/level, same public species/disguise).
+        base = battle_spec(shields=(1, 0))
+        opp_a = {**base['combatants'][1], 'initial': {**base['combatants'][1]['initial'], 'energy': 100}}
+        opp_b = {
+            **opp_a,
+            'ivs': {'attack': 15, 'defense': 0, 'hp': 0},
+            'level': 28.5,
+            'moves': {'fast': opp_a['moves']['fast'], 'charged': list(reversed(opp_a['moves']['charged']))},
+        }
+        world_a = {
+            'schema': 'battle-spec-v1', 'mode': 'sandbox', 'rules': base['rules'],
+            'combatants': [_mimikyu_combatant(disguise='intact', hp=70, energy=45, shields=1), opp_a],
+        }
+        world_b = {**world_a, 'combatants': [world_a['combatants'][0], opp_b]}
+
+        # 1) Direct native runner V2: prompt before reveal must match byte-for-byte across hidden worlds.
+        _, payload_a = self.sandbox.prepare(world_a)
+        _, payload_b = self.sandbox.prepare(world_b)
+        for p in (payload_a, payload_b):
+            p.pop('actions', None)
+            p.pop('shield_decisions', None)
+        context = Context(
+            'a' * 64, (45, 60), 45, (1, 0), 8, opp_a['species_id'], ('intact', None)
+        )
+
+        def run_v2(payload, table, *, attack_rule='charge_if_ready'):
+            req = {
+                **payload,
+                'gamemaster_path': str(self.gm),
+                'policy': {
+                    'own_charged_moves': [
+                        {'move_id': 'SHADOW_SNEAK', 'energy_cost': 45},
+                        {'move_id': 'PLAY_ROUGH', 'energy_cost': 60},
+                    ],
+                    'energy_reserve': 0,
+                    'shield_rule': 'never',
+                },
+                'opponent_attack_rule': attack_rule,
+                'opponent_shield_rule': 'never',
+                'observed_v2': {
+                    'context_hash': context.key,
+                    'table': table,
+                    'horizon': 6,
+                    'branch': {'fast_delay': 0, 'miss_first_fast': False, 'reverse_fast_batch': False},
+                    'seed': 0,
+                },
+            }
+            return obs_fixtures.NativeObservedMultiTurnTests.native(self, req)
+
+        # Wait at opening so opponent announces a charge on turn 1.
+        open_a = run_v2(payload_a, {})
+        open_b = run_v2(payload_b, {})
+        self.assertEqual(open_a['status'], 'frontier')
+        self.assertEqual(open_a, open_b)
+
+        table = {open_a['key']: 'wait_one_window'}
+        prompt_a = run_v2(payload_a, table)
+        prompt_b = run_v2(payload_b, table)
+        self.assertEqual(prompt_a['status'], 'frontier')
+        self.assertEqual(prompt_a, prompt_b)
+        self.assertEqual(prompt_a['events'][-1]['kind'], 'charge_announced')
+        self.assertNotIn('disguise_busted', [ev['kind'] for ev in prompt_a['events']])
+
+        # Decline shield -> Disguise activates AFTER charge_revealed, revealing disguise_busted only post-resolution.
+        decline_table = {**table, prompt_a['key']: 'shield_no'}
+        after_decline_a = run_v2(payload_a, decline_table)
+        after_decline_b = run_v2(payload_b, decline_table)
+        for res in (after_decline_a, after_decline_b):
+            kinds = [ev['kind'] for ev in res['events']]
+            self.assertIn('charge_revealed', kinds)
+            self.assertIn('disguise_busted', kinds)
+            self.assertLess(kinds.index('charge_revealed'), kinds.index('disguise_busted'))
+            # Next decision (frontier or complete) observes the busted Disguise; observation validates cleanly.
+            if res['status'] == 'frontier':
+                view = ObservationV2.read(context, res['events'])
+                self.assertEqual(view.key, res['key'])
+        # Because the two hidden moves differed, their post-reveal observation keys differ.
+        self.assertNotEqual(after_decline_a['key'], after_decline_b['key'])
+
+        # Use real shield -> Disguise stays intact and no disguise_busted event is emitted.
+        shield_table = {**table, prompt_a['key']: 'shield_yes'}
+        after_shield = run_v2(payload_a, shield_table)
+        self.assertNotIn('disguise_busted', [ev['kind'] for ev in after_shield['events']])
+
+        # 2) ObservedSearch end-to-end across both hidden worlds with Disguise intact.
+        observed = ObservedSearch(self.sandbox)
+        controllers = [{'attack': 'charge_if_ready', 'shield': 'never'}]
+        branches = [{'fast_delay': 0, 'miss_first_fast': False, 'reverse_fast_batch': False}]
+        roles = [{'id': 'survive', 'priority': 1, 'outcomes': ['self_ko_win', 'timeout'], 'minimum': {'hp': 1}}]
+        started = observed.start([world_a, world_b], controllers, branches, horizon=4, roles=roles)
+        self.assertEqual(started['disguise_model'], 'provisional-v1')
+        self.assertFalse(started['cleanup_eligible'])
+        stepped = observed.step(started['search_id'], 0, 8)
+        self.assertEqual(stepped['disguise_model'], 'provisional-v1')
+        self.assertFalse(stepped['cleanup_eligible'])
+        self.assertGreater(stepped['work'], 0)
+
+        # 3) ObservationV2 rejects premature or duplicate disguise_busted events.
+        premature = [
+            {'seq': 1, 'observed_time_range': [1, 1], 'kind': 'window'},
+            {'seq': 2, 'observed_time_range': [1, 1], 'kind': 'intent', 'action': 'wait_one_window'},
+            {'seq': 3, 'observed_time_range': [1, 1], 'kind': 'charge_announced'},
+            {'seq': 4, 'observed_time_range': [1, 1], 'kind': 'intent', 'action': 'shield_no'},
+            {'seq': 5, 'observed_time_range': [1, 1], 'kind': 'disguise_busted', 'side': 0, 'move_id': 'AQUA_TAIL'},
+            {'seq': 6, 'observed_time_range': [2, 2], 'kind': 'window'},
+        ]
+        with self.assertRaises(ValueError):
+            ObservationV2.read(context, premature)
+
+        # 4) TacticSearch supports Mimikyu and stays non-cleanup-eligible.
+        tactics = TacticSearch(self.service)
+        tactic_id = tactics.start(world_a)
+        tactic_res = tactics.step(tactic_id, budget=4)
+        self.assertEqual(tactic_res['disguise_model'], 'provisional-v1')
+        self.assertFalse(tactic_res['cleanup_eligible'])
+        self.assertGreaterEqual(tactic_res['coverage']['complete_scripts'], 1)
+
+    def test_provisional_and_unexplored_results_are_excluded_from_cleanup_candidates(self):
+        # 1) Low-score search & reader cleanup exclude dynamic formChange species (e.g. Mimikyu) even if scored <70.
+        from unittest.mock import patch
+        gm_catalog = {row['speciesId']: row for row in json.loads(self.gm.read_text(encoding='utf-8'))['pokemon']}
+        gm_catalog['unown'] = {'dex': 201, 'name': 'Unown'}
+        gm_catalog['mimikyu']['name'] = 'Mimikyu'
+        gm_catalog['mimikyu_busted']['name'] = 'Mimikyu'
+        synthetic_rows = [
+            {'name': 'アンノーン', 'dex': 201, **{r: 30 for r in ('overall', 'leads', 'closers', 'switches', 'chargers', 'attackers', 'consistency')}},
+            {'name': 'ミミッキュ', 'dex': 778, **{r: 50 for r in ('overall', 'leads', 'closers', 'switches', 'chargers', 'attackers', 'consistency')}},
+        ]
+        with patch('pvpoke_score_search.load_snapshot', return_value=('synthetic', synthetic_rows)):
+            low = search_low_scores({'threshold': 70, 'exclude_favorites': False}, species_catalog=gm_catalog)
+            self.assertFalse(any('Mimikyu' in q['query'] for q in low['queries']))
+            self.assertTrue(any('ミミッキュ' in row['name'] and '仮仕様' in row['reason'] for row in low['manual_review']))
+            cleanup = reader_cleanup_payload(gm_catalog)
+            self.assertFalse(any('Mimikyu' in item['search'] for item in cleanup['items']))
+
+        # 2) App selection & pool_diff block cleanup on provisional specs and unexplored/stale/excluded conditions.
+        ratings = {
+            (0, 15, 15): {s: [560, 560] for s in SHIELDS},
+            (15, 0, 0): {s: [410, 410] for s in SHIELDS},
+        }
+        cand = {'species': 'mimikyu', 'fast': 'SHADOW_CLAW', 'charged1': 'SHADOW_SNEAK', 'charged2': 'PLAY_ROUGH'}
+        with _build_zip(cand, ratings) as archive:
+            sel = recommendations_from_zip(archive, cand, 'Mimikyu', 'simple')
+        self.assertEqual(sel['disguise_model'], 'provisional-v1')
+        self.assertFalse(sel['cleanup_eligible'])
+
+        diff_mimikyu = build_pool_diff(sel, {
+            'target_species_id': 'mimikyu', 'incoming_ivs': ['15/0/0'], 'saved_pool_ivs': ['0/15/15'],
+            'needs_reevaluation': False, 'rules': {},
+        })
+        self.assertFalse(diff_mimikyu['cleanup_eligible'])
+        self.assertIn('provisional_disguise_model', diff_mimikyu['cleanup_blocked_reasons'])
+
+        normal_sel = {'complete': True, 'recommendations': [], 'covered_candidates': [],
+                      'dominated_by': {'15/0/0': ['0/15/15']}, 'review_candidates': [],
+                      'additional_candidates': [], 'excluded': 0}
+        for label, extra_sel, extra_ctx, expected_reason in [
+            ('super_max', normal_sel, {'rules': {'super_max_mode': 'hypothesis_1_pl52'}}, 'provisional_super_max_hypothesis'),
+            ('stale', normal_sel, {'needs_reevaluation': True}, 'stale_reevaluation_needed'),
+            ('excluded', {**normal_sel, 'excluded': 3}, {}, 'excluded_opponents'),
+            ('incomplete', {**normal_sel, 'complete': False}, {}, 'incomplete_selection'),
+            ('minior', {**normal_sel, 'minior_experimental': {'version': 'v1'}}, {'target_species_id': 'minior_meteor'}, 'provisional_minior_oracle'),
+        ]:
+            with self.subTest(case=label):
+                diff = build_pool_diff(extra_sel, {
+                    'target_species_id': extra_ctx.get('target_species_id', 'quagsire'),
+                    'incoming_ivs': ['15/0/0'], 'saved_pool_ivs': ['0/15/15'],
+                    'needs_reevaluation': extra_ctx.get('needs_reevaluation', False),
+                    'rules': extra_ctx.get('rules', {}),
+                })
+                self.assertFalse(diff['cleanup_eligible'])
+                self.assertIn(expected_reason, diff['cleanup_blocked_reasons'])
+
+        clean_diff = build_pool_diff(normal_sel, {
+            'target_species_id': 'quagsire', 'incoming_ivs': ['15/0/0'], 'saved_pool_ivs': ['0/15/15'],
+            'needs_reevaluation': False, 'rules': {},
+        })
+        self.assertTrue(clean_diff['cleanup_eligible'])
+        self.assertEqual(clean_diff['cleanup_blocked_reasons'], [])
+
+        # 3) DurableSelectionBatch marks discard_safe=False when provisional Mimikyu or Super MAX hypothesis is queued.
+        batch = DurableSelectionBatch(lambda *a, **kw: {}, self.root / 'batches.sqlite3')
+        status = batch.start({
+            'request_id': 'req_mimikyu_provisional_01',
+            'meta_sha256': 'a' * 64,
+            'jobs': [{
+                'candidate': {'species': 'mimikyu', 'fast': 'SHADOW_CLAW', 'charged1': 'SHADOW_SNEAK', 'charged2': 'PLAY_ROUGH'},
+                'ivs': '4,14,15',
+            }],
+        })
+        self.assertFalse(status['discard_safe'])
+        batch.cancel(status['batch_id'])
+        worker = batch._workers.get(status['batch_id'])
+        if worker is not None:
+            worker.join(timeout=2)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -6,6 +6,29 @@ function decideShield(o, p) {
   if (o.self.shields <= 0) return false;
   if (p.kind === 'manual') return p.decisions[o.incoming_number - 1] === true;
   if (p.kind !== 'conserve') throw Error('Unsupported observable shield policy');
+  if (o.self.disguise === 'intact') {
+    const mode = p.disguise_mode || 'consume_first';
+    const effectiveWorst = Math.max(0, ...o.possible_charged.map(
+      m => m.disguise_damage_upper ?? m.damage_upper));
+    if (effectiveWorst >= o.self.hp * p.danger_ratio) return true;
+    const reserve = p.reserve ?? 0;
+    if (mode === 'preserve_1' || mode === 'preserve_2') {
+      const limit = mode === 'preserve_2' ? 2 : 1;
+      if (o.incoming_number - 1 < limit && o.self.shields > reserve) return true;
+    } else if (mode === 'dynamic') {
+      const bleed = o.observed_fast?.bleed_delta_upper || 0;
+      const turns = o.observed_fast?.turns || 1;
+      const horizon = Number.isFinite(p.bleed_turns_horizon) ? p.bleed_turns_horizon : 12;
+      const extraFastDamage = bleed * Math.floor(horizon / Math.max(1, turns));
+      const rawWorst = Math.max(0, ...o.possible_charged.map(m => m.damage_upper));
+      const backlinePenalty = (o.backline_shield_value || 0) * o.self.hp * 0.5;
+      if (o.self.shields > reserve &&
+          extraFastDamage + rawWorst * 0.25 - backlinePenalty >= o.self.hp * (p.bleed_ratio ?? 0.35)) {
+        return true;
+      }
+    }
+    return false;
+  }
   const worst = Math.max(0, ...o.possible_charged.map(m => m.damage_upper));
   if (worst >= o.self.hp * p.danger_ratio) return true;
   return o.incoming_number > 1 && o.self.shields > p.reserve && worst >= o.self.hp * .5;
@@ -51,6 +74,7 @@ function createRunner(ctx) {
     const events=[],decisions=[];
     function observation(defenderIndex) {
       const own=ps[defenderIndex],enemy=ps[1-defenderIndex],h=histories[1-defenderIndex];
+      const ownDisguise=own.getDisguiseState(),oppDisguise=enemy.getDisguiseState();
       const publicData=gm.getPokemonById(enemy.activeFormId)||gm.getPokemonById(enemy.speciesId);
       const ids=req.public_moves !== false ? [rows[1-defenderIndex].charged1,rows[1-defenderIndex].charged2,rows[1-defenderIndex].charged3].filter(Boolean) :
         [...new Set([...(gm.getPokemonById(enemy.speciesId).chargedMoves||[]),...h.charged.map(m=>m.move_id)])];
@@ -63,15 +87,42 @@ function createRunner(ctx) {
       const publicAttacker={activeFormId:'',getEffectiveStat:()=>attackUpper*mult*(enemy.shadowType==='shadow'?1.2:1),hasTag:()=>false};
       const possible=ids.map(id=>gm.getMoveById(id)).filter(m=>m && m.energy<=h.energy_range[1]).map(m=>{
         m.stab=publicData.types.includes(m.type)?1.2000000476837158:1;
-        return {move_id:m.moveId,energy_cost:m.energy,damage_upper:DC.damage(publicAttacker,own,m)};
+        const rawUpper=DC.damage(publicAttacker,own,m);
+        const instant=m.hasTag('instant');
+        return {
+          move_id:m.moveId,energy_cost:m.energy,damage_upper:rawUpper,
+          ...(ownDisguise==='intact'?{disguise_damage_upper:instant?rawUpper:1,...(instant?{instant:true}:{})}:{})
+        };
       });
-      return freeze({self:{hp:own.hp,max_hp:own.stats.hp,energy_points:own.energy,shields:own.shields},
+      let observedFast={move_id:h.fast_move,count:h.fast_count};
+      if(h.fast_move){
+        const fastMove=gm.getMoveById(h.fast_move);
+        fastMove.stab=publicData.types.includes(fastMove.type)?1.2000000476837158:1;
+        const fastUpper=DC.damage(publicAttacker,own,fastMove);
+        let bustedFastUpper=fastUpper;
+        if(ownDisguise==='intact'){
+          const divisor=gm.data?.settings?.buffDivisor||4;
+          const stageMult=stage=>stage>=0?(divisor+stage)/divisor:divisor/(divisor-stage);
+          const nextStage=Math.max(-4,own.statBuffs[1]-1);
+          const nextDefense=own.stats.def*stageMult(nextStage)*(own.shadowType==='shadow'?own.shadowDefMult:1);
+          const bustedDefender={activeFormId:'mimikyu_busted',typeEffectiveness:own.typeEffectiveness,
+            getEffectiveStat:stat=>stat===1?nextDefense:own.getEffectiveStat(stat),hasTag:tag=>own.hasTag(tag)};
+          bustedFastUpper=DC.damage(publicAttacker,bustedDefender,fastMove);
+        }
+        observedFast={...observedFast,turns:fastMove.turns,damage_upper:fastUpper,
+          ...(ownDisguise==='intact'?{busted_damage_upper:bustedFastUpper,bleed_delta_upper:Math.max(0,bustedFastUpper-fastUpper)}:{})};
+      }
+      return freeze({
+        self:{hp:own.hp,max_hp:own.stats.hp,energy_points:own.energy,shields:own.shields,
+          ...(ownDisguise===undefined?{}:{disguise:ownDisguise,observed_buffs:[...own.statBuffs]})},
         opponent:{species:enemy.speciesId,form:enemy.activeFormId,shields:enemy.shields,
-          observed_buffs:[...enemy.statBuffs]},
-        observed_fast:{move_id:h.fast_move,count:h.fast_count},
+          observed_buffs:[...enemy.statBuffs],...(oppDisguise===undefined?{}:{disguise:oppDisguise})},
+        observed_fast:observedFast,
         revealed_charged:h.charged.map(x=>({...x})),estimated_energy_range:[...h.energy_range],
         possible_charged:possible,incoming_number:h.charged.length+1,
-        public_moves:req.public_moves!==false,switch_context:req.switch_context||'isolated'});
+        ...(req.backline_shield_value!==undefined?{backline_shield_value:Number(req.backline_shield_value)}:{}),
+        public_moves:req.public_moves!==false,switch_context:req.switch_context||'isolated'
+      });
     }
     b.actionPolicy=(battle,p,op)=>attacks[p.index]==='fast_only' ?
       new TimelineAction('fast',p.index,battle.getTurns(),0,{priority:p.priority}):ActionLogic.decideAction(battle,p,op);

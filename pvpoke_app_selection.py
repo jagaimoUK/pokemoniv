@@ -288,7 +288,13 @@ def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: st
     modes = ("default",) if batch_mode == "simple" else MODES
     selection = recommend({mode: load_selection_matrix(archive, mode) for mode in modes},
                           candidate, english_name, focus_opponents, policy)
-    if not str(candidate.get('species', '')).lower().startswith('minior'):
+    species_lower = str(candidate.get('species', '')).lower()
+    if species_lower in ('mimikyu', 'mimikyu_busted'):
+        selection['disguise_model'] = 'provisional-v1'
+        selection['cleanup_eligible'] = False
+        selection['disguise_notice'] = 'ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。この結果だけで整理候補にしないでください。'
+        return selection
+    if not species_lower.startswith('minior'):
         return selection
     # The oracle scores are only an optimistic experimental comparison of
     # three fixed tactical policies. Never hide that from someone deciding

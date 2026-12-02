@@ -292,8 +292,17 @@ def search_low_scores(params=None, species_catalog=None, mega_scores=None):
     evolution_protected = []
     high_cp_exceptions = []
     cp_dependent_excluded = []
+    provisional_formchange_dexes = set()
+    if isinstance(species_catalog, dict):
+        for sdata in species_catalog.values():
+            if isinstance(sdata, dict) and type(sdata.get("dex")) is int and sdata.get("formChange"):
+                provisional_formchange_dexes.add(sdata["dex"])
     directly_searchable_by_dex = {}
     for entry in selected:
+        if entry["dex"] in provisional_formchange_dexes:
+            manual.append({"name": entry["name"], "overall": entry["overall"],
+                           "reason": "フォルム変化（ばけのかわ等）が仮仕様・未確定のため自動整理から除外"})
+            continue
         if entry["dex"] not in descendants_map:
             evolution_protected.append({
                 "name": entry["name"], "reason": "進化系統データを確認できません",
@@ -384,9 +393,10 @@ def search_low_scores(params=None, species_catalog=None, mega_scores=None):
             # are accepted; shadows are excluded explicitly in GO.
             if any(
                 (not isinstance(key, str)
+                 or bool(vdata.get("formChange"))
                  or (key != key.split("_shadow")[0] and not key.endswith("_shadow"))
                  or re.search(r"(alolan|galarian|hisuian|paldean|mega|primal|origin|altered|female|male|costume|_)", key.casefold().removesuffix("_shadow")))
-                for key, _ in variants
+                for key, vdata in variants
             ):
                 unranked_uncertain_form_or_name += 1
                 continue

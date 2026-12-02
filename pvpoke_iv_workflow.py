@@ -612,6 +612,22 @@ def build_pool_diff(app_selection: dict, diff_context: dict) -> dict:
             retained_saved.append(s_iv)
 
     target_species = diff_context.get("target_species_id") or ""
+    rules = diff_context.get("rules") or {}
+    cleanup_blocked_reasons = []
+    if target_species in ("mimikyu", "mimikyu_busted") or app_selection.get("disguise_model"):
+        cleanup_blocked_reasons.append("provisional_disguise_model")
+    if target_species.startswith("minior") or app_selection.get("minior_experimental"):
+        cleanup_blocked_reasons.append("provisional_minior_oracle")
+    if rules.get("super_max_mode") in ("hypothesis_1_pl52", "hypothesis_2_pl53"):
+        cleanup_blocked_reasons.append("provisional_super_max_hypothesis")
+    if diff_context.get("needs_reevaluation"):
+        cleanup_blocked_reasons.append("stale_reevaluation_needed")
+    excluded_val = app_selection.get("excluded")
+    if (isinstance(excluded_val, list) and excluded_val) or (isinstance(excluded_val, (int, float)) and excluded_val > 0):
+        cleanup_blocked_reasons.append("excluded_opponents")
+    if app_selection.get("complete") is not True:
+        cleanup_blocked_reasons.append("incomplete_selection")
+
     snapshot_update_recommended = bool(
         unique_win_incoming
         or recommended_incoming
@@ -642,6 +658,8 @@ def build_pool_diff(app_selection: dict, diff_context: dict) -> dict:
         "newly_dominated_saved_ivs": newly_dominated_saved,
         "retained_saved_ivs": retained_saved,
         "snapshot_update_recommended": snapshot_update_recommended,
+        "cleanup_eligible": not cleanup_blocked_reasons,
+        "cleanup_blocked_reasons": cleanup_blocked_reasons,
     }
 
 

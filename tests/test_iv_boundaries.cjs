@@ -9,7 +9,7 @@ const {test} = require("node:test");
 
 const root = path.resolve(__dirname, "..");
 process.env.PVP_PVPOKE_SOURCE = path.join(root, "vendor/pvpoke");
-const {profileBoundaries} = require("../pvpoke_iv_boundaries.js");
+const {profileBoundaries, compareDisguiseBoundaries} = require("../pvpoke_iv_boundaries.js");
 const {strategyRunner} = require("../pvpoke_node_matrix.js");
 const [quagsire, clodsire, azumarill] = require("./fixtures/strategy_rows.json");
 const gamemaster_path = path.join(__dirname, "fixtures/strategy_gamemaster.json");
@@ -196,3 +196,85 @@ test("ActionLogic.decideRandomAction handles CHARGED_MOVE_2 for 3rd charged move
   }
 });
 
+test("compareDisguiseBoundaries compares Mimikyu intact vs busted IV boundaries and rejects invalid disguise inputs", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pvpoke-mimikyu-bounds-"));
+  try {
+    const filename = path.join(temp, "gamemaster.json");
+    const gameMaster = JSON.parse(fs.readFileSync(gamemaster_path, "utf8"));
+    gameMaster.moves.push(
+      {moveId: "SHADOW_SNEAK", name: "Shadow Sneak", type: "ghost", power: 50, energy: 45, energyGain: 0, cooldown: 500, turns: 1},
+      {moveId: "PLAY_ROUGH", name: "Play Rough", type: "fairy", power: 90, energy: 60, energyGain: 0, cooldown: 500, turns: 1}
+    );
+    const mimikyuBase = {
+      dex: 778, speciesName: "Mimikyu", speciesId: "mimikyu", originalFormId: "mimikyu",
+      baseStats: {atk: 177, def: 199, hp: 146}, types: ["ghost", "fairy"],
+      fastMoves: ["SHADOW_CLAW"], chargedMoves: ["SHADOW_SNEAK", "PLAY_ROUGH"],
+      nativeStatBuffs: [0, 0], released: true,
+      formChange: {type: "set", trigger: "charged_move_damage", effect: "protect",
+        moveId: "ANY", alternativeFormId: "mimikyu_busted", resetOnSwitch: false}
+    };
+    gameMaster.pokemon.push(mimikyuBase, {
+      ...mimikyuBase, speciesName: "Mimikyu (Busted)", speciesId: "mimikyu_busted",
+      nativeStatBuffs: [0, -1], released: false,
+      formChange: {type: "set", trigger: "none", resetOnSwitch: false}
+    });
+    fs.writeFileSync(filename, JSON.stringify(gameMaster));
+
+    const mimikyuHighDef = {
+      species: "mimikyu", fast: "SHADOW_CLAW", charged1: "SHADOW_SNEAK", charged2: "PLAY_ROUGH",
+      atk: 4, def: 14, hp: 15, level: 25, cp: 1495
+    };
+    const mimikyuLowDef = {
+      species: "mimikyu", fast: "SHADOW_CLAW", charged1: "SHADOW_SNEAK", charged2: "PLAY_ROUGH",
+      atk: 15, def: 0, hp: 15, level: 24, cp: 1471
+    };
+    const comparisons = compareDisguiseBoundaries({
+      gamemaster_path: filename,
+      candidates: [mimikyuHighDef, mimikyuLowDef],
+      opponent: quagsire,
+      buffs: [[0, 0], [0, 0]],
+    });
+    assert.equal(comparisons.length, 2);
+    for (const [idx, row] of comparisons.entries()) {
+      assert.equal(row.hp_unchanged, true);
+      assert.equal(row.cmp_unchanged, true);
+      // Outgoing damage from Mimikyu (indices 2, 4, 5) does not depend on Mimikyu's defense stage.
+      assert.equal(row.intact[2], row.busted[2]);
+      assert.equal(row.intact[4], row.busted[4]);
+      assert.equal(row.intact[5], row.busted[5]);
+      // Incoming fast & charged damage to Mimikyu (indices 3, 6, 7) strictly increases when busted (-1 Def).
+      assert.ok(row.busted[3] >= row.intact[3]);
+      assert.ok(row.busted[6] > row.intact[6]);
+      assert.ok(row.busted[7] > row.intact[7]);
+      assert.ok(row.changed_indices.includes(6) && row.changed_indices.includes(7));
+
+      // Verify exact parity with strategyRunner for busted incoming Aqua Tail damage.
+      const runner = strategyRunner({ActionLogic: {decideAction(battle, pokemon) {
+        const turn = battle.getTurns();
+        return new TimelineAction(turn === 1 && pokemon.index === 1 ? "charged" : "fast",
+          pokemon.index, turn, 0, {priority: pokemon.priority});
+      }}});
+      const candRow = [mimikyuHighDef, mimikyuLowDef][idx];
+      const bustedSim = runner.run({
+        gamemaster_path: filename, self: candRow, opponent: quagsire, shields: [0, 0],
+        boundary_after_turns: 1, initial: [{disguise: "busted"}, {energy_points: 100}]
+      });
+      const hit = bustedSim.events.find(e => e.kind === "charged" && e.actor === 1);
+      assert.equal(hit.damage, row.busted[6]);
+    }
+
+    assert.throws(() => profileBoundaries({
+      gamemaster_path: filename,
+      candidates: [{...mimikyuHighDef, species: "mimikyu_busted"}],
+      conditions: [{opponent: quagsire, buffs: [[0, 0], [0, 0]]}]
+    }), /Unsupported dynamic form/);
+
+    assert.throws(() => profileBoundaries({
+      gamemaster_path: filename,
+      candidates: [clodsire],
+      conditions: [{opponent: quagsire, buffs: [[0, 0], [0, 0]], disguise: ["busted", null]}]
+    }), /Disguise state is only valid for Mimikyu/);
+  } finally {
+    fs.rmSync(temp, {recursive: true, force: true});
+  }
+});

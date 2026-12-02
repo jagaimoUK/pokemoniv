@@ -1165,6 +1165,7 @@ function render(result,append=false){
  node('p','検索式ではXXLの実際の身長を比較できないため、通常の検索式からXXLを除外します。XXLは手動で比較し、最大の個体を残してください。サイズがフォルムそのものを表す場合は例外です。',panel,'note');
  if(selection.input_notices)selection.input_notices.forEach(n=>node('p',n,panel,'note'));
  if(selection.minior_experimental)node('p','メテノの戦術比較（試験版）：流星で即撃ち／コアまで温存／状況判断を同じ条件で比較。表示Ratingは各対面で最良の戦術を選んだ上限値です。実機のCP・レベル調整が未検証のため、この結果だけで個体を博士に送らないでください。',panel,'note');
+ if(result.disguise_model||selection.disguise_model||['mimikyu','mimikyu_busted'].includes(String(result.candidate?.species||'').toLowerCase()))node('p','ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。発動時の1 HP減少や防御補正は実機未確定のため、この結果だけで整理候補（博士送り）にしないでください。',panel,'note');
  if(result.rules?.super_max_mode==='hypothesis_1_pl52')node('p','※未確定参考計算（仮説1：スーパーMAX PL+2＝上限PL52で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.rules?.super_max_mode==='hypothesis_2_pl53')node('p','※未確定参考計算（仮説2：相棒ブースト＋PL+2＝上限PL53で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.mega_condition?.super_max_pl_hypothesis_status==='unconfirmed_deferred')node('p','スーパー MAX PL+2 仮説保留（公式仕様・実機検証が未確定のため、仮説値では計算していません）',panel,'note');
@@ -2539,6 +2540,29 @@ function configureReaderAutomation(params){
  readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
 }
 function discardSearchKey(query){return query.split('&').filter(t=>!['favorite','!favorite'].includes(t.trim().toLowerCase())).join('&');}
+function isProvisionalOrUnexploredResult(r){
+ const s=r?.selection;
+ if(!s||s.complete!==true)return true;
+ if(r.disguise_model||s.disguise_model)return true;
+ const species=String(r.candidate?.species||s.candidate?.species||'').toLowerCase();
+ if(species==='mimikyu'||species==='mimikyu_busted'||species.startsWith('minior'))return true;
+ if(s.minior_experimental)return true;
+ const superMaxMode=r.rules?.super_max_mode||s.rules?.super_max_mode;
+ if(superMaxMode==='hypothesis_1_pl52'||superMaxMode==='hypothesis_2_pl53')return true;
+ if(r.mega_condition?.super_max_cp_applied===true||r.comparison_mode==='unconfirmed_reference_only')return true;
+ if(r.provisional===true||s.provisional===true||Boolean(r.provisional_model||s.provisional_model))return true;
+ if(r.unexplored===true||s.unexplored===true||s.coverage_incomplete===true)return true;
+ if(r.cleanup_eligible===false||s.cleanup_eligible===false)return true;
+ if(r.saved_selection?.needs_reevaluation===true||r.freshness?.needs_reevaluation===true||
+    s.needs_reevaluation===true||r.pool_diff?.needs_reevaluation===true||r.pool_diff?.cleanup_eligible===false)return true;
+ if(r.iv_search&&r.iv_search.state!=='complete')return true;
+ if(r.observed_search&&(r.observed_search.status!=='complete'||
+    !['policy_found','no_policy_in_declared_class'].includes(r.observed_search.stop_reason)||
+    r.observed_search.policy_scope_truncated===true))return true;
+ if(r.tactic_search&&r.tactic_search.state!=='complete')return true;
+ if(Array.isArray(s.excluded)?s.excluded.length>0:(typeof s.excluded==='number'&&s.excluded>0))return true;
+ return false;
+}
 function readerDiscardQueries(results,keep=[]){
  // A search sent as a keep candidate must never also be sent for cleanup.
  const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
@@ -2552,8 +2576,9 @@ function readerDiscardQueries(results,keep=[]){
   if(!sources.has(q))sources.set(q,[]);sources.get(q).push({r,iv:source.ivs});
  }
  return [...sources].filter(([q,entries])=>entries.length&&entries.every(({r,iv})=>{
+  if(isProvisionalOrUnexploredResult(r))return false;
   const s=r.selection;
-  if(s?.complete!==true||!s.dominated_by?.[iv]?.length)return false;
+  if(!s.dominated_by?.[iv]?.length)return false;
   const keep=(s.recommendations||[]).flatMap(x=>[x,...(x.equivalent_candidates||[])]);
   return ![...keep,...(s.review_candidates||[]),...(s.additional_candidates||[])].some(x=>x.ivs===iv);
  })).map(([q])=>q);

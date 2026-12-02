@@ -249,7 +249,7 @@ def prepare(sandbox, worlds, controllers, branches, horizon, roles=None):
     context = None
     self_identity = None
     for world in worlds:
-        normalized, payload = sandbox.prepare(world, allow_disguise=False)
+        normalized, payload = sandbox.prepare(world)
         if payload.pop("actions") or payload.pop("shield_decisions"):
             raise ValueError("Observed search cannot include a scripted action")
         own, opponent = normalized["combatants"]
@@ -259,7 +259,8 @@ def prepare(sandbox, worlds, controllers, branches, horizon, roles=None):
         candidate = Context(digest(payload["self"]), tuple(int(m["energy"]) for m in moves),
                             own["initial"]["energy"], tuple(payload["shields"]),
                             int(move_data[own["moves"]["fast"]]["energyGain"]),
-                            opponent["species_id"])
+                            opponent["species_id"],
+                            tuple(side["initial"].get("disguise") for side in (own, opponent)))
         identity = digest([own, normalized["rules"]])
         if context is None:
             context, self_identity = candidate, identity
@@ -408,7 +409,8 @@ class ObservedSearch:
             return {"stale": True}
         data = plan["context"]
         context = Context(**{**data, "costs": tuple(data["costs"]),
-                             "initial_shields": tuple(data["initial_shields"])})
+                             "initial_shields": tuple(data["initial_shields"]),
+                             "initial_disguise": tuple(data.get("initial_disguise") or (None, None))})
         search = Search(context, plan["manifest"], normalize_roles(plan["roles"]) if "roles" in plan else None)
         state = initial_state()
         move_data = None
@@ -443,7 +445,7 @@ class ObservedSearch:
         if loaded is None:
             return None
         if loaded.get("stale"):
-            return {"search_id": search_id, "status": "stale", "role": None, **FLAGS}
+            return {"search_id": search_id, "status": "stale", "role": None, "cleanup_eligible": False, **FLAGS}
         state = loaded["state"]
         evaluations = state["evaluations"]
         role = True if any(e["role"] is True for e in evaluations) else (
@@ -469,13 +471,15 @@ class ObservedSearch:
                                      for n, i in enumerate(ordered[:8]) for j in ordered[:8][n+1:]],
                      "policy_numbers": [i + 1 for i in ordered[:8]]}
             evaluations = [evaluations[i] for i in ordered]
+        disguise_meta = ({"disguise_model": "provisional-v1"}
+                         if loaded["search"].context.initial_disguise != (None, None) else {})
         return {**extra, "search_id": search_id, "schema": SCHEMA, "work": state["work"],
                 "scenario_count": len(loaded["search"].scenarios), "paused": loaded["paused"],
                 "stop_reason": state["stop_reason"], "role": role, "expected_value": None,
                 "evaluations": evaluations[:8], "evaluation_count": len(evaluations),
                 "policy_scope_truncated": state["pruned"], "peak_rss_kib": state["peak_rss_kib"],
                 "status": "stopped" if state["stop_reason"] or loaded["paused"] else "pending",
-                **FLAGS}
+                "cleanup_eligible": False, **disguise_meta, **FLAGS}
 
     def _load_snapshot(self, search_id):
         if not self.store.path.exists():
