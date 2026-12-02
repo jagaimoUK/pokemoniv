@@ -277,9 +277,28 @@ def choose_three_with_disguise(own_6: list[str], enemy_6: list[str], matrix: dic
     }
 
 
+def plus_one_shield_transition_status(disguise_model: str = DISGUISE_MODEL, *,
+                                        m04_m05_m07_verified: bool = False,
+                                        retire_approx: bool = False) -> dict:
+    """Gate the retirement of the transitional +1-shield approximation (§5.5, Phase 5)."""
+    retired = bool(m04_m05_m07_verified or retire_approx or disguise_model != 'provisional-v1')
+    return {
+        'disguise_model': disguise_model,
+        'm04_m05_m07_verified': bool(m04_m05_m07_verified),
+        'plus_one_shield_as_primary_rank': False,
+        'plus_one_shield_retired': retired,
+        'keep_comparison_only': not retired,
+        'policy': ('実機検証（M-04/M-05/M-07）完了または廃止指定により、＋1シールド近似評価は完全廃止されました。'
+                   if retired else
+                   '仮仕様（provisional-v1）の移行期間中のため比較参考値のみ保持し、推薦順位の主要根拠には使用しません。'),
+    }
+
+
 def evaluate_future_meta_with_mimikyu(roster: list[str], meta_rows: list[dict],
-                                      matrix: dict, scenario: dict) -> dict:
-    """Evaluate a roster under PR #126-compatible future meta weights without +1 shield ranking bias (§5.5, Phase 4)."""
+                                      matrix: dict, scenario: dict, *,
+                                      m04_m05_m07_verified: bool = False,
+                                      retire_plus_one_approx: bool = False) -> dict:
+    """Evaluate a roster under PR #126-compatible future meta weights without +1 shield ranking bias (§5.5, Phase 4/5)."""
     spec_weights = scenario.get('weights') or {}
     row_weights = {}
     groups = {}
@@ -300,10 +319,15 @@ def evaluate_future_meta_with_mimikyu(roster: list[str], meta_rows: list[dict],
     direct_1_1 = team_summary(roster, opponents, matrix, row_weights, shields=(1, 1))
     direct_2_2 = team_summary(roster, opponents, matrix, row_weights, shields=(2, 2))
 
-    # Optional transitional +1-shield comparison only (never used for primary ranking, §5.5).
+    transition = plus_one_shield_transition_status(
+        DISGUISE_MODEL,
+        m04_m05_m07_verified=m04_m05_m07_verified,
+        retire_approx=retire_plus_one_approx,
+    )
+    # Optional transitional +1-shield comparison only (retired once live specs verified, §5.5).
     mim_ids = [row['id'] for row in meta_rows if str(row.get('species', '')).lower() in ('mimikyu', 'mimikyu_busted') and row['id'] in row_weights]
     plus_one_comparison = None
-    if mim_ids:
+    if mim_ids and transition['keep_comparison_only']:
         con_matrix = dict(matrix)
         for own in roster:
             for tid in mim_ids:
@@ -319,6 +343,8 @@ def evaluate_future_meta_with_mimikyu(roster: list[str], meta_rows: list[dict],
         'disguise_model': DISGUISE_MODEL,
         'cleanup_eligible': False,
         'plus_one_shield_as_primary_rank': False,
+        'plus_one_shield_retired': transition['plus_one_shield_retired'],
+        'plus_one_shield_transition': transition,
         'direct_summary_2_2': direct_2_2,
         'direct_summary_1_1': direct_1_1,
         'comparison_only_plus_one_shield': plus_one_comparison,

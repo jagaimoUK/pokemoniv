@@ -1301,6 +1301,81 @@ function renderRecommendation(row,panel,result){
    if(row.tradeoff){const e=row.tradeoff;node('p','苦手になる対面：'+opponentLabel(e.opponent).name+'・'+conditionLabel(e)+' は '+outcome(e)+'（Rating '+e.rating+' / '+e.best_iv+' は '+e.best_rating+'）。',details,'note');}
   }
   renderMegaSuperMaxComparison(row,card,result);
+  renderMimikyuDetails(row,card,result);
+}
+function buildMimikyuSandboxSpec(row,result){
+ const cand=row.chosen_moves||result?.candidate||{};
+ const iv=parseIvsText(row?.ivs)||{attack:0,defense:15,hp:15};
+ const rules=result?.rules||currentBattleRules();
+ const firstOpp=(row?.evidence?.[0]||row?.comparison_differences?.[0]||null);
+ const oppSid=(firstOpp&&opponentLabel(firstOpp.opponent)?.sid)||'clodsire';
+ const oppMoves=catalog[oppSid]?.fastMoves?.length?{fast:catalog[oppSid].fastMoves[0],charged:(catalog[oppSid].chargedMoves||[]).slice(0,2)}:{fast:'POISON_STING',charged:['SLUDGE_BOMB','EARTHQUAKE']};
+ const isMim=sid=>['mimikyu','mimikyu_busted'].includes(String(sid||'').toLowerCase());
+ return {
+  schema:'battle-spec-v1',
+  mode:'sandbox',
+  rules:{league:rules.league||'great',cp_cap:Number(rules.cp_cap)||1500,max_level:Number(rules.max_level)||50,cup_id:rules.cup_id||'all'},
+  combatants:[
+   {
+    species_id:cand.species==='mimikyu_busted'?'mimikyu':(cand.species||'mimikyu'),
+    ivs:iv,
+    level:row?.level??null,
+    moves:{fast:cand.fast||'SHADOW_CLAW',charged:[cand.charged1||'SHADOW_SNEAK',cand.charged2||'PLAY_ROUGH']},
+    initial:{hp:'full',energy:0,shields:1,stages:[0,0],...(isMim(cand.species)?{disguise:cand.species==='mimikyu_busted'?'busted':'intact'}:{})}
+   },
+   {
+    species_id:oppSid,
+    ivs:{attack:4,defense:14,hp:10},
+    level:null,
+    moves:oppMoves,
+    initial:{hp:'full',energy:0,shields:1,stages:[0,0],...(isMim(oppSid)?{disguise:'intact'}:{})}
+   }
+  ],
+  actions:[],
+  shield_decisions:[]
+ };
+}
+function renderMimikyuDetails(row,parent,result){
+ const sid=String(row?.chosen_moves?.species||result?.candidate?.species||'').toLowerCase();
+ const hasDisguise=sid==='mimikyu'||sid==='mimikyu_busted'||Boolean(row.tactical_aptitudes||row.disguise_comparison||row.tactical_eval||result?.disguise_model||result?.selection?.disguise_model);
+ if(!hasDisguise)return;
+ const wrap=node('details','',parent,'mimikyu-details');
+ node('summary','ばけのかわ・戦術詳細（仮仕様／未探索状態・Sandbox検証）',wrap);
+ const model=result?.disguise_model||result?.selection?.disguise_model||'provisional-v1';
+ const stale=Boolean(result?.saved_selection?.needs_reevaluation||result?.freshness?.needs_reevaluation||result?.pool_diff?.needs_reevaluation);
+ const unexplored=Boolean(result?.selection?.unexplored||result?.iv_search?.state==='partial'||result?.tactic_search?.state==='partial'||result?.observed_search?.status==='stopped');
+ node('p','状態：'+model+(stale?' ／ ⚠ 再評価が必要（旧版）':'')+(unexplored?' ／ 一部未探索（自動整理対象外）':' ／ 自動整理候補から保護'),wrap,'note');
+ if(row.tactical_aptitudes?.label_names_ja?.length){
+  node('p','重要個体の適性分類：'+row.tactical_aptitudes.label_names_ja.join('・'),wrap,'note');
+  const reasons=Object.values(row.tactical_aptitudes.reasons||{});
+  if(reasons.length)node('p','適性理由：'+reasons.join(' ／ '),wrap,'note');
+ }
+ if(row.disguise_comparison){
+  const dc=row.disguise_comparison;
+  node('p','発動前後比較：未発動='+dc.intact_rating+' / 発動済='+dc.busted_rating+(dc.boundary_notes?'（'+dc.boundary_notes+'）':''),wrap,'note');
+ }else{
+  node('p','発動前後の評価：初期シールド別（1-1/0-0/2-2）および防御-1後の被弾境界を比較します。',wrap,'note');
+ }
+ if(row.tactical_eval?.by_tactic){
+  const list=node('ul','',wrap,'matchup-summary');
+  for(const [tid,t] of Object.entries(row.tactical_eval.by_tactic)){
+   node('li',(t.label||tid)+'：Rating '+t.rating+'（残シールド '+((t.terminal?.[0]?.shields)??'-')+'）',list);
+  }
+ }
+ if(row.party_role){
+  node('p','パーティ内役割：'+row.party_role,wrap,'note');
+ }
+ if(row.ownership_substitution){
+  node('p','保有個体代替性：'+row.ownership_substitution,wrap,'note');
+ }
+ const actions=node('div','',wrap,'actions');
+ const sbBtn=node('button','この条件をビジュアルSandboxで検証',actions,'secondary');
+ sbBtn.type='button';
+ sbBtn.onclick=()=>{
+  const spec=buildMimikyuSandboxSpec(row,result);
+  if(typeof sessionStorage!=='undefined')sessionStorage.setItem('pokemoniv:sandbox-input-v1',JSON.stringify(spec));
+  if(typeof location!=='undefined')location.assign('/sandbox');
+ };
 }
 function renderMegaSuperMaxComparison(row,parent,result){
  const sid=result?.candidate?.species;
