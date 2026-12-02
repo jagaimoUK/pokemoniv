@@ -46,6 +46,7 @@ var RankerMaster = (function () {
 				var totalBattles = 0;
 
 				battle = new Battle();
+				battle.standardChargeLookahead = context === "matrix";
 
 				if(isNaN(cp)){
 					var levelCap = parseInt(cp.split("-")[1]);
