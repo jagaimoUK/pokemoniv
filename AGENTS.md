@@ -76,6 +76,7 @@ HEAD: <SHA>
 - 読み取り固有規則：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/docs/repository-rules.md
 - 進行中の開発指示書一覧（両アプリ共通）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/active-development-specs.md
 - Androidの正本確認・署名・APK公開・バージョン管理・破壊的自動操作の保護は固有規則に従う。署名APKはユーザーが要求したときのみ、承認済みmainの手動ワークフローで作成。署名・既存データを保護し、個体検索・名前入力・タグ自動化では docs/automation-check-policy.md を必読とする。
+- APK取得案内は署名ビルド成功後、対象バージョンのGitHub Releaseと実在する `PokemonIVReader-signed.apk` を確認し、該当タグのリリースページURLを必ず提示する（直接ダウンロードURLも提示可）。Actionsのビルド実行URLをAPK取得リンクの代わりにしない。未公開なら取得不可と明示し、実行URLは進捗確認用と区別する。古いAPKや未確認のURLを新しい成果物として案内しない。
 - メガ厳選・重要個体保存・差分計算・メガCP/PL・パーティ・Android連携では厳選側 docs/mega-iv-selection-cross-app-design.md の第2・3・5・8章を実際に読み、最新PR・コードと照合する。main未反映時の参照先は厳選固有規則を確認。本機能群のPRマージ・本番デプロイは別途明示承認必須。Android固有照合設定をWebへ適用しない。
 - Termuxから本番VMへの接続・配備は厳選固有規則と最新mainの deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md を必読とする。1ステップ1行、現在のシェル/プロンプトで分岐し、シェル切替と後続コマンドを混在させない。
 - 複数工程/セッション/リポジトリにまたがる開発指示書はGitHubのdocs等に保管し、進行中一覧に正本URL・関連ブランチ・対象範囲を記載。main反映前は作業ブランチURLとmain予定URLを記載し、本番・マージの承認条件を守る。完了時はユーザー確認後に一覧のリンクだけ外し、指示書は履歴として残す。
