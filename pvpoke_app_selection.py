@@ -315,7 +315,10 @@ def _attach_sandbox_matchups(selection, candidate, matrices, report):
         return
     levels = manifest.get('candidate_battle_levels') or {}
     # Matrix CSVs do not record an explicit starting Disguise override.
-    if not levels or candidate.get('charged3') or candidate['species'] == 'mimikyu_busted':
+    def eligible(species):
+        return species and species != 'mimikyu_busted' and not species.startswith('minior')
+
+    if not levels or candidate.get('charged3') or not eligible(candidate['species']):
         return
     opponents = {mode: [r for r in report if r.get('mode') == mode] for mode in matrices}
     shield_pairs = dict(zip(SHIELDS, ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))))
@@ -339,7 +342,7 @@ def _attach_sandbox_matchups(selection, candidate, matrices, report):
             if len(opponents[mode]) != len(matrices[mode].opponents) or (mode, pos) in seen:
                 continue
             opponent = opponents[mode][pos]
-            if opponent.get('species') == 'mimikyu_busted':
+            if not eligible(opponent.get('species')):
                 continue
             if candidate['species'] not in DISGUISE_SPECIES and opponent.get('species') not in DISGUISE_SPECIES:
                 continue
