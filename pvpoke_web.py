@@ -1114,10 +1114,21 @@ class Handler(BaseHTTPRequestHandler):
                             try:
                                 saved = result_cache.ResultCache.configured(WORK)
                                 if saved is not None:
+                                    with meta_file.open(encoding='utf-8-sig', newline='') as fp:
+                                        has_disguise_meta = any(
+                                            row and str(row[0]).strip().lower() in ('mimikyu', 'mimikyu_busted')
+                                            for row in csv.reader(fp)
+                                        )
+                                    disguise_model = (
+                                        engine.DISGUISE_MODEL
+                                        if (str(cand_dict.get('species', '')).lower() in ('mimikyu', 'mimikyu_busted')
+                                            or has_disguise_meta)
+                                        else ''
+                                    )
                                     cache_context = result_cache.context(
                                         cand_dict, iv_list, batch_mode,
                                         content_hash(meta_file), version, effective_cp_cap, effective_max_level,
-                                        rules=resolved_rules)
+                                        rules=resolved_rules, disguise_model=disguise_model)
                                     cached = None if force else saved.restore(
                                         cache_context, archives.archive_dir(WORK) / 'latest.zip')
                                     if cached is not None:

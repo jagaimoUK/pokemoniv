@@ -885,6 +885,8 @@ def run(refresh=False, shield_set='all', rules=None):
                    'node_memory': node_memory},
         'description': 'CP <= 1500; maximal legal 0.5 step; score interpretation delegated to ChatGPT.'
     }
+    if batch_disguise_model:
+        manifest['disguise_model'] = batch_disguise_model
     (run_dir/'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
     archive = run_dir / 'pvpoke_results.zip'
     if minior_evidence_file is not None:

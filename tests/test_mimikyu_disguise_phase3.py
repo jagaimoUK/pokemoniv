@@ -564,6 +564,60 @@ class MimikyuPhase3Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evaluate_mimikyu_tactics(self.service, self_mim, open_teamsheet='yes')
 
+    def test_tactical_evaluation_observation_invariance_when_unrevealed_moves_hidden(self):
+        from pvpoke_mimikyu_tactics import evaluate_mimikyu_tactics
+
+        base = battle_spec(left=0, right=1, shields=(1, 1))
+        opp_with_eq = dict(base['combatants'][1])
+        opp_with_sludge = {
+            **opp_with_eq,
+            'moves': {'fast': opp_with_eq['moves']['fast'], 'charged': [opp_with_eq['moves']['charged'][0], 'SLUDGE_BOMB']},
+        }
+        spec_eq = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=1), opp_with_eq],
+        }
+        spec_sludge = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=1), opp_with_sludge],
+        }
+
+        # Pre-revelation observation from self perspective must ignore secret charged moves unless public_moves=True.
+        _, payload_eq = self.service._prepare(spec_eq)
+        _, payload_sludge = self.service._prepare(spec_sludge)
+        for public_flag, expect_equal in ((False, True), (True, False)):
+            res_eq = self.client.strategy('detail', {
+                'self': {**payload_eq['self']},
+                'opponent': {**payload_eq['opponent']},
+                'shields': [1, 1],
+                'initial': [{'disguise': 'intact', 'energy_points': 80}, {'energy_points': 80}],
+                'shield_policies': [{'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'dynamic'}, {'kind': 'standard'}],
+                'public_moves': public_flag,
+            })
+            res_sludge = self.client.strategy('detail', {
+                'self': {**payload_sludge['self']},
+                'opponent': {**payload_sludge['opponent']},
+                'shields': [1, 1],
+                'initial': [{'disguise': 'intact', 'energy_points': 80}, {'energy_points': 80}],
+                'shield_policies': [{'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'dynamic'}, {'kind': 'standard'}],
+                'public_moves': public_flag,
+            })
+            obs_eq = res_eq['decisions'][0]['observation']
+            obs_sludge = res_sludge['decisions'][0]['observation']
+            self.assertEqual(obs_eq['public_moves'], public_flag)
+            if expect_equal:
+                self.assertEqual(obs_eq['possible_charged'], obs_sludge['possible_charged'])
+            else:
+                self.assertNotEqual(obs_eq['possible_charged'], obs_sludge['possible_charged'])
+
+        # rules.open_team_sheets=True explicitly enables public_moves in evaluate_mimikyu_tactics.
+        ots_spec = {**spec_eq, 'rules': {**spec_eq['rules'], 'open_team_sheets': True}}
+        ev_ots = evaluate_mimikyu_tactics(self.service, ots_spec)
+        self.assertEqual(ev_ots['information_regime'], 'open_teamsheet')
+        self.assertTrue(ev_ots['public_moves_used'])
+        self.assertTrue(ev_ots['by_tactic']['dynamic']['live_observable'])
+        self.assertEqual(ev_ots['complete_info_theoretical_wins'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

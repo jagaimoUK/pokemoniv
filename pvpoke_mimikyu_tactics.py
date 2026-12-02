@@ -46,6 +46,8 @@ def _public_moves_allowed(spec: dict, *, open_teamsheet: bool | None = None) -> 
             raise ValueError('open_teamsheet must be a boolean')
         return open_teamsheet
     rules = spec.get('rules') or {}
+    if 'open_team_sheets' in rules:
+        return rules.get('open_team_sheets') is True
     cup_id = str(rules.get('cup_id') or 'all').strip().lower()
     return cup_id in OPEN_TEAMSHEET_CUPS
 

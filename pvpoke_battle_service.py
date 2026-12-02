@@ -357,7 +357,7 @@ class BattleService:
         if request['schema'] != SPEC_SCHEMA:
             raise UnsupportedBattle('Unknown battle spec version')
         rules = _object(request['rules'], 'rules', ('league', 'cp_cap'),
-                        ('max_level', 'cup_id', 'allow_cp_downscaling', 'super_max_mode'))
+                        ('max_level', 'cup_id', 'allow_cp_downscaling', 'super_max_mode', 'open_team_sheets'))
         league = _identifier(rules['league'], 'league')
         cap = _integer(rules['cp_cap'], 'CP cap', 10, 10000)
         has_super_max = 'super_max_mode' in rules and rules['super_max_mode'] is not None
@@ -373,6 +373,10 @@ class BattleService:
         cup = _identifier(rules.get('cup_id', 'all'), 'cup ID')
         has_downscale_flag = 'allow_cp_downscaling' in rules
         allow_downscaling = _boolean(rules['allow_cp_downscaling'], 'allow_cp_downscaling') if has_downscale_flag else None
+        open_team_sheets = (
+            _boolean(rules['open_team_sheets'], 'open_team_sheets')
+            if 'open_team_sheets' in rules else None
+        )
 
         supported_cups_great = {'all', *MEGA_DOWNSCALING_CUPS, *UNSCALED_CUPS} - {'ultra_mega'}
         supported_cups_ultra = {'ultra_mega', 'mega_edition', *UNSCALED_CUPS}
@@ -429,6 +433,8 @@ class BattleService:
             normalized_rules['allow_cp_downscaling'] = allow_downscaling
         if has_super_max:
             normalized_rules['super_max_mode'] = super_max_mode
+        if open_team_sheets is True:
+            normalized_rules['open_team_sheets'] = True
         spec = {
             'schema': SPEC_SCHEMA, 'mode': mode, 'calculation_version': self.calculation_version,
             'rules': normalized_rules,

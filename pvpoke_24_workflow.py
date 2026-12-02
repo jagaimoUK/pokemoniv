@@ -216,6 +216,8 @@ def record_cache_stats(engine_manifest_path: Path, batch_manifest_path: Path):
         raise ValueError('Engine metadata is not an object')
     batch_manifest['engine'] = engine_stats
     batch_manifest['calculation_version'] = engine_manifest.get('calculation_version')
+    if engine_manifest.get('disguise_model'):
+        batch_manifest['disguise_model'] = engine_manifest['disguise_model']
     temp = batch_manifest_path.with_suffix('.tmp')
     try:
         temp.write_text(json.dumps(batch_manifest, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -284,6 +286,10 @@ def main():
     }
     if resolved_rules is not None:
         manifest_payload['rules'] = resolved_rules
+    if species_id in ('mimikyu', 'mimikyu_busted') or any(
+        str(row.get('species', '')).lower() in ('mimikyu', 'mimikyu_busted') for row in meta
+    ):
+        manifest_payload['disguise_model'] = engine.DISGUISE_MODEL
     (target / 'manifest.json').write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding='utf-8')
     print(f'自分{len(own_prepared)}体 / 有効なメタ技構成{len(meta)}行 / 対戦相手のモード合計{len(rows)}行')
     print('モード別:', counts, '無効・除外:', len(errors))

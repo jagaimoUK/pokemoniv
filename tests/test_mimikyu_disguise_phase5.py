@@ -104,6 +104,12 @@ class MimikyuPhase5Tests(unittest.TestCase):
                     ns_spy = stack.enter_context(patch.object(batch_mod.matchup_cache, 'cache_namespace', wraps=batch_mod.matchup_cache.cache_namespace))
                     batch_mod.run(shield_set='equal')
                     self.assertEqual(ns_spy.call_args.kwargs['disguise_model'], expected_disguise)
+                    run_manifest_path, = (home / f'results_{label}').glob('run_*/manifest.json')
+                    run_manifest = json.loads(run_manifest_path.read_text(encoding='utf-8'))
+                    if expected_disguise:
+                        self.assertEqual(run_manifest.get('disguise_model'), expected_disguise)
+                    else:
+                        self.assertNotIn('disguise_model', run_manifest)
 
         # T-14 / T-15: _active_selection_context carries disguise_model without marking non-Mimikyu stale.
         ctx = web._active_selection_context()
@@ -251,6 +257,72 @@ class MimikyuPhase5Tests(unittest.TestCase):
         self.assertTrue(retired_eval['plus_one_shield_retired'])
         self.assertIsNone(retired_eval['comparison_only_plus_one_shield'])
         self.assertFalse(retired_eval['plus_one_shield_as_primary_rank'])
+
+    def test_result_cache_workflow_manifest_and_fixed_81_non_mimikyu_invariance(self):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        import pvpoke_batch_v2 as batch_mod
+        import pvpoke_24_workflow as wf
+        import pvpoke_result_cache as rc
+        from pvpoke_direct_backend import DirectMatrixClient
+        from test_battle_service import FIXTURES, GOLDEN, ROWS
+        from test_iv_workflow import CANDIDATE
+        from test_result_cache import make_archive
+
+        # T-11 / T-15: ResultCache key and _validate separate Disguise without changing non-Mimikyu keys.
+        cand = dict(CANDIDATE)
+        ivs = [[0, 11, 12], [2, 15, 13]]
+        ctx_default = rc.context(cand, ivs, 'simple', 'm' * 64, 'c' * 64, 1500, 50)
+        ctx_empty = rc.context(cand, ivs, 'simple', 'm' * 64, 'c' * 64, 1500, 50, disguise_model='')
+        ctx_mim = rc.context(
+            {**cand, 'species': 'mimikyu'}, [[4, 14, 15]], 'simple', 'm' * 64, 'c' * 64, 1500, 50,
+            disguise_model='provisional-v1',
+        )
+        self.assertEqual(ctx_default, ctx_empty)
+        self.assertNotIn('disguise_model', ctx_default['request'])
+        self.assertEqual(ctx_mim['request']['disguise_model'], 'provisional-v1')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            zpath = home / 'cached.zip'
+            make_archive(zpath, ctx_default)
+            rc._validate(zpath, ctx_default['request'])
+            with self.assertRaises(ValueError):
+                rc._validate(zpath, {**ctx_default['request'], 'disguise_model': 'provisional-v1'})
+
+            # batch manifest writes disguise_model only when Disguise species participate, and record_cache_stats keeps it.
+            eng_m = home / 'engine_manifest.json'
+            bat_m = home / 'batch_manifest.json'
+            eng_m.write_text(json.dumps({
+                'matchup_cache': {'enabled': True},
+                'engine': {'selected': 'direct'},
+                'calculation_version': 'c' * 64,
+                'disguise_model': 'provisional-v1',
+            }), encoding='utf-8')
+            bat_m.write_text(json.dumps({'batch_mode': 'simple'}), encoding='utf-8')
+            wf.record_cache_stats(eng_m, bat_m)
+            self.assertEqual(json.loads(bat_m.read_text(encoding='utf-8'))['disguise_model'], 'provisional-v1')
+
+        # T-15: After Disguise wiring, non-Mimikyu Matrix baseline (first 3x3x9=81 and full 6x6x9=324) remains identical.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            master = work / 'gamemaster.json'
+            master.write_text((FIXTURES / 'strategy_gamemaster.json').read_text(encoding='utf-8'), encoding='utf-8')
+            client = DirectMatrixClient(gamemaster=master, log_dir=work)
+            try:
+                seen_81 = 0
+                seen_324 = 0
+                for a in range(3):
+                    for b in range(3):
+                        table = client.simulate(ROWS, ROWS, (a, b))
+                        actual = [[float(row[1 + j]) for j in range(len(ROWS))] for row in table[1:]]
+                        self.assertEqual(actual, GOLDEN[3 * a + b], f'pair {(a, b)} mismatch')
+                        seen_81 += sum(len(r[:3]) for r in actual[:3])
+                        seen_324 += sum(len(r) for r in actual)
+                self.assertEqual(seen_81, 81)
+                self.assertEqual(seen_324, 324)
+            finally:
+                client.close()
 
 
 if __name__ == '__main__':
