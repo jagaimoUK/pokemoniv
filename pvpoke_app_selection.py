@@ -25,16 +25,18 @@ DISGUISE_SPECIES = frozenset(("mimikyu", "mimikyu_busted"))
 DISGUISE_OPPONENT_LABEL = re.compile(r"^(?:mimikyu(?:_busted)?|ミミッキュ)(?=$|[\s(（])", re.IGNORECASE)
 
 
-def _has_disguise_opponent(archive: ZipFile, matrices: dict[str, SelectionMatrix]) -> bool:
+def _opponent_report(archive: ZipFile) -> list[dict]:
     try:
-        report = archive.read("opponent_modes_report.csv")
+        report = archive.read("opponent_modes_report.csv").decode("utf-8-sig")
     except KeyError:
-        report = None
-    if report is not None:
-        rows = csv.DictReader(io.StringIO(report.decode("utf-8-sig")))
-        if any(row.get("mode") in matrices and (row.get("species") or "").strip().lower() in DISGUISE_SPECIES
-               for row in rows):
-            return True
+        return []
+    return list(csv.DictReader(io.StringIO(report)))
+
+
+def _has_disguise_opponent(report: list[dict], matrices: dict[str, SelectionMatrix]) -> bool:
+    if any(row.get("mode") in matrices and (row.get("species") or "").strip().lower() in DISGUISE_SPECIES
+           for row in report):
+        return True
     # Older archives can lack the species report. Read the full column list,
     # including opponents absent from the winning evidence shown in the UI.
     return any(DISGUISE_OPPONENT_LABEL.match(label.lstrip())
@@ -122,7 +124,7 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
                     kind = "winning_margin"
                 elif len(reps) == 1 and rating >= 500:
                     kind = "available_matchup"
-            event = {"mode": mode, "shield": shield, "opponent": opponent,
+            event = {"mode": mode, "shield": shield, "opponent": opponent, "opponent_index": pos,
                      "rating": rating, "next_best": second, "focus": focused,
                      "disadvantage": shield in SHIELDS[3:]}
             if kind:
@@ -222,11 +224,11 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
             order[other["ivs"]]))
         peer_iv = peer["ivs"]
         differences = []
-        for index, (mode, shield, _, opponent) in enumerate(cells):
+        for index, (mode, shield, pos, opponent) in enumerate(cells):
             if outcomes[iv][index] <= outcomes[peer_iv][index]:
                 continue
             differences.append({
-                "mode": mode, "shield": shield, "opponent": opponent,
+                "mode": mode, "shield": shield, "opponent": opponent, "opponent_index": pos,
                 "rating": vectors[iv][index], "peer_rating": vectors[peer_iv][index],
                 "focus": any(term in opponent.casefold() for term in focus_terms),
                 "disadvantage": shield in SHIELDS[3:]})
@@ -304,6 +306,60 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
     return result
 
 
+def _attach_sandbox_matchups(selection, candidate, matrices, report):
+    manifest = matrices['default'].manifest
+    rules = manifest.get('rules') or {}
+    if (manifest.get('cp_cap'), manifest.get('max_level')) != (1500, 50):
+        return
+    if rules.get('league') not in (None, 'great') or rules.get('cup_id') not in (None, 'all'):
+        return
+    levels = manifest.get('candidate_battle_levels') or {}
+    # Matrix CSVs do not record an explicit starting Disguise override.
+    if not levels or candidate.get('charged3') or candidate['species'] == 'mimikyu_busted':
+        return
+    opponents = {mode: [r for r in report if r.get('mode') == mode] for mode in matrices}
+    shield_pairs = dict(zip(SHIELDS, ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))))
+
+    def combatant(build, ivs, level, shields):
+        species = build['species']
+        initial = {'hp': 'full', 'energy': 0, 'stages': [0, 0], 'shields': shields}
+        if species == 'mimikyu':
+            initial['disguise'] = 'intact'
+        return {'species_id': species, 'ivs': dict(zip(('attack', 'defense', 'hp'), ivs)),
+                'level': level, 'moves': {'fast': build['fast'], 'charged': [build['charged1'], build['charged2']]},
+                'initial': initial}
+
+    for row in selection['recommendations']:
+        if row['ivs'] not in levels:
+            continue
+        matchups = []
+        seen = set()
+        for evidence in (*row.get('comparison_differences', ()), *row['evidence']):
+            mode, pos = evidence['mode'], evidence['opponent_index']
+            if len(opponents[mode]) != len(matrices[mode].opponents) or (mode, pos) in seen:
+                continue
+            opponent = opponents[mode][pos]
+            if opponent.get('species') == 'mimikyu_busted':
+                continue
+            if candidate['species'] not in DISGUISE_SPECIES and opponent.get('species') not in DISGUISE_SPECIES:
+                continue
+            if not all(opponent.get(key) for key in ('species', 'fast', 'charged1', 'charged2', 'atk', 'def', 'hp', 'level')):
+                continue
+            own_shields, opp_shields = shield_pairs[evidence['shield']]
+            spec = {'schema': 'battle-spec-v1', 'mode': 'sandbox',
+                    'rules': {'league': 'great', 'cp_cap': 1500, 'max_level': 50, 'cup_id': 'all'},
+                    'combatants': [combatant(candidate, map(int, row['ivs'].split('/')), levels[row['ivs']], own_shields),
+                                   combatant(opponent, (int(opponent[k]) for k in ('atk', 'def', 'hp')),
+                                             float(opponent['level']), opp_shields)],
+                    'actions': [], 'shield_decisions': []}
+            matchups.append({'opponent': evidence['opponent'], 'mode': mode, 'shield': evidence['shield'], 'spec': spec})
+            seen.add((mode, pos))
+            if len(matchups) == 3:
+                break
+        if matchups:
+            row['sandbox_matchups'] = matchups
+
+
 def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: str,
                              batch_mode: str, focus_opponents=None, policy=None) -> dict:
     if batch_mode not in ("simple", "detailed"):
@@ -311,11 +367,14 @@ def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: st
     modes = ("default",) if batch_mode == "simple" else MODES
     matrices = {mode: load_selection_matrix(archive, mode) for mode in modes}
     selection = recommend(matrices, candidate, english_name, focus_opponents, policy)
-    has_disguise_opponent = _has_disguise_opponent(archive, matrices)
+    opponent_report = _opponent_report(archive)
+    has_disguise_opponent = _has_disguise_opponent(opponent_report, matrices)
     selection["provisional_disguise_opponent"] = has_disguise_opponent
     if has_disguise_opponent:
         selection["cleanup_eligible"] = False
     species_lower = str(candidate.get('species', '')).lower()
+    if has_disguise_opponent or species_lower in DISGUISE_SPECIES:
+        _attach_sandbox_matchups(selection, candidate, matrices, opponent_report)
     if species_lower in DISGUISE_SPECIES:
         from pvpoke_mimikyu_tactics import classify_tactical_aptitudes
         selection['disguise_model'] = 'provisional-v1'

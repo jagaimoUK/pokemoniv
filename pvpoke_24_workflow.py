@@ -277,6 +277,9 @@ def main():
         'source_lines': len(meta) + len(source_errors), 'valid_source_rows': len(meta),
         'mode_counts': counts, 'excluded': len(errors),
         'candidates': len(own_rows), 'shield_cases': list(SHIELDS),
+        'candidate_battle_levels': {
+            '/'.join(str(row[key]) for key in IV_FIELDS): row['level'] for row in own_prepared
+        },
         'note': 'Each base matrix uses the selected opponent modes. Source IVs are never automatically chosen. S/A grades require GPT analysis.'
     }
     if resolved_rules is not None:

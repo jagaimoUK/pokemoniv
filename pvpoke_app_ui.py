@@ -10,6 +10,7 @@ HTML = r'''<!doctype html>
 .quick-nav a:focus-visible{outline:3px solid #90ddbc;outline-offset:3px}
 @media(max-width:560px){.quick-nav{right:6px;top:58vh;bottom:auto}.quick-nav a{min-height:48px;min-width:48px;padding:9px 5px;font-size:11px}}
 main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin:4px 0 8px}h2{font-size:20px;margin:0 0 12px}p{line-height:1.65;color:#afc0d6}.eyebrow{color:#90ddbc;font-size:12px;letter-spacing:.15em}.card{background:#1a2637;border:1px solid #33465d;border-radius:16px;padding:20px;margin-top:18px}label{display:block;font-size:14px;margin:14px 0 6px}input,select,textarea,button{font:inherit;border-radius:9px}input,select,textarea{width:100%;padding:12px;border:1px solid #49627d;background:#101c2b;color:#ecf3ff}input[type=checkbox]{width:auto;margin:0 8px 0 0;accent-color:#90ddbc}.checkline{display:flex;align-items:center;gap:3px;cursor:pointer}textarea{min-height:142px;line-height:1.7}button{min-height:48px;padding:12px 18px;border:1px solid #76b1dc;background:#266b9b;color:white;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.secondary{background:transparent;border-color:#597086}.note{font-size:13px}.status{background:#21374a;border-radius:10px;padding:14px;white-space:pre-wrap;line-height:1.7}.error{background:#5a303a}.badge{color:#96e8c4;font-size:13px}.recommendation{border-top:1px solid #3c5068;padding-top:18px;margin-top:18px}.search{display:block;background:#0d1726;padding:12px;border-radius:8px;overflow-wrap:anywhere;font-size:14px;color:#b1e5ff}summary{cursor:pointer;color:#a4cdff}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font-size:12px}[hidden]{display:none!important}@media(max-width:560px){.row{grid-template-columns:1fr}.card{padding:16px}main{padding-top:22px}.actions button{flex:1}}
+.mimikyu-details,.mimikyu-details button{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .low-score-list{display:grid;gap:12px;margin-top:14px}.low-score-item{padding:12px;border-radius:16px;background:#202f3d;border:1px solid #41594f}.low-score-item code{white-space:pre-wrap;overflow-wrap:anywhere;color:#d1ebd8;display:block;margin:8px 0}.low-score-item button{border-radius:999px;background:#536e61;border-color:#749783}.low-score-tools{display:grid;grid-template-columns:2fr 1fr;gap:10px}@media(max-width:560px){.low-score-tools{grid-template-columns:1fr}}
 
 .meta-presets{margin-bottom:18px}.meta-current{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px;padding:0 0 10px}.meta-caption{font-size:12px;color:#afc0d6}.meta-current-name{font-size:16px;font-weight:650;line-height:1.5;margin:0;color:#ecf3ff;overflow-wrap:anywhere}.meta-count{font-size:12px;color:#afc0d6;white-space:nowrap}.meta-badges{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}.meta-tag{display:inline-flex;align-items:center;font-size:11px;font-weight:600;line-height:1.5;padding:2px 7px;border-radius:999px;background:#263d3a;color:#b9e6cf;white-space:nowrap}.meta-star{color:#e8cc85;background:#3c372b}
@@ -50,7 +51,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 .calc-dock-actions{display:flex;gap:6px;flex:none}
 .calc-dock-actions button{min-height:32px;padding:4px 10px;font-size:12px;border-radius:10px}
 @media(max-width:760px){.calc-dock{left:8px;right:8px;width:auto;bottom:10px}main{padding-bottom:130px}}
-</style></head><body><nav class="quick-nav" aria-label="ページ内の移動"><a href="/app/party" aria-label="パーティ作成">6/3<br>構築</a><!--MISSING_ANALYSIS_NAV--><a href="#pageTop" aria-label="ページ上部に戻る">↑<br>上へ</a></nav><main id="pageTop">
+</style></head><body data-sandbox="0"><nav class="quick-nav" aria-label="ページ内の移動"><a href="/app/party" aria-label="パーティ作成">6/3<br>構築</a><!--MISSING_ANALYSIS_NAV--><a href="#pageTop" aria-label="ページ上部に戻る">↑<br>上へ</a></nav><main id="pageTop">
 <header><div class="eyebrow">PVP IV SELECTION</div><div class="page-heading"><h1>役割から選ぶ、個体値厳選</h1><button id="selectionSettingsOpen" class="secondary settings-button" type="button" aria-controls="selectionSettings" aria-expanded="false" hidden>⚙ 設定</button></div><p>対戦計算からおすすめ・理由・検索式まで。アプリの自動推薦と、これまでのGPT評価を使い分けられます。</p></header>
 <section class="card" id="login"><h2>アプリに接続</h2><p class="note">初回だけ接続キー、または有効なアクセストークンを入力してください。APIキー自体は端末へ保存しません。</p><label for="credential">接続キー</label><input id="credential" type="password" autocomplete="off"><label class="checkline" for="remember"><input id="remember" type="checkbox" checked>このブラウザのログインを30日間維持する</label><p class="note">共有端末ではチェックを外してください。短期アクセストークンは元の期限まで有効です。ログアウトでこのブラウザのセッションを失効できます。</p><div class="actions"><button id="connect">接続する</button></div></section>
 <p class="note"><a href="/app/migration" style="color:#a4cdff">ブラウザ保存データのバックアップ・復元</a></p>
@@ -1304,41 +1305,9 @@ function renderRecommendation(row,panel,result){
   renderMegaSuperMaxComparison(row,card,result);
   renderMimikyuDetails(row,card,result);
 }
-function buildMimikyuSandboxSpec(row,result){
- const cand=row.chosen_moves||result?.candidate||{};
- const iv=parseIvsText(row?.ivs)||{attack:0,defense:15,hp:15};
- const rules=result?.rules||currentBattleRules();
- const firstOpp=(row?.evidence?.[0]||row?.comparison_differences?.[0]||null);
- const oppSid=(firstOpp&&opponentLabel(firstOpp.opponent)?.sid)||'clodsire';
- const oppMoves=catalog[oppSid]?.fastMoves?.length?{fast:catalog[oppSid].fastMoves[0],charged:(catalog[oppSid].chargedMoves||[]).slice(0,2)}:{fast:'POISON_STING',charged:['SLUDGE_BOMB','EARTHQUAKE']};
- const isMim=sid=>['mimikyu','mimikyu_busted'].includes(String(sid||'').toLowerCase());
- return {
-  schema:'battle-spec-v1',
-  mode:'sandbox',
-  rules:{league:rules.league||'great',cp_cap:Number(rules.cp_cap)||1500,max_level:Number(rules.max_level)||50,cup_id:rules.cup_id||'all'},
-  combatants:[
-   {
-    species_id:cand.species==='mimikyu_busted'?'mimikyu':(cand.species||'mimikyu'),
-    ivs:iv,
-    level:row?.level??null,
-    moves:{fast:cand.fast||'SHADOW_CLAW',charged:[cand.charged1||'SHADOW_SNEAK',cand.charged2||'PLAY_ROUGH']},
-    initial:{hp:'full',energy:0,shields:1,stages:[0,0],...(isMim(cand.species)?{disguise:cand.species==='mimikyu_busted'?'busted':'intact'}:{})}
-   },
-   {
-    species_id:oppSid,
-    ivs:{attack:4,defense:14,hp:10},
-    level:null,
-    moves:oppMoves,
-    initial:{hp:'full',energy:0,shields:1,stages:[0,0],...(isMim(oppSid)?{disguise:'intact'}:{})}
-   }
-  ],
-  actions:[],
-  shield_decisions:[]
- };
-}
 function renderMimikyuDetails(row,parent,result){
  const sid=String(row?.chosen_moves?.species||result?.candidate?.species||'').toLowerCase();
- const hasDisguise=sid==='mimikyu'||sid==='mimikyu_busted'||Boolean(row.tactical_aptitudes||row.disguise_comparison||row.tactical_eval||result?.disguise_model||result?.selection?.disguise_model);
+ const hasDisguise=sid==='mimikyu'||sid==='mimikyu_busted'||Boolean(row.sandbox_matchups?.length||row.tactical_aptitudes||row.disguise_comparison||row.tactical_eval||result?.disguise_model||result?.selection?.disguise_model);
  if(!hasDisguise)return;
  const wrap=node('details','',parent,'mimikyu-details');
  node('summary','ばけのかわ・戦術詳細（仮仕様／未探索状態・Sandbox検証）',wrap);
@@ -1369,14 +1338,25 @@ function renderMimikyuDetails(row,parent,result){
  if(row.ownership_substitution){
   node('p','保有個体代替性：'+row.ownership_substitution,wrap,'note');
  }
- const actions=node('div','',wrap,'actions');
- const sbBtn=node('button','この条件をビジュアルSandboxで検証',actions,'secondary');
- sbBtn.type='button';
- sbBtn.onclick=()=>{
-  const spec=buildMimikyuSandboxSpec(row,result);
-  if(typeof sessionStorage!=='undefined')sessionStorage.setItem('pokemoniv:sandbox-input-v1',JSON.stringify(spec));
-  if(typeof location!=='undefined')location.assign('/sandbox');
- };
+ if(document.body.dataset.sandbox!=='1')return;
+ const matchups=(row.sandbox_matchups||[]).filter(({spec})=>{
+  const {attack,defense,hp}=spec.combatants[0].ivs;
+  return [attack,defense,hp].join('/')===row.ivs;
+ });
+ if(!matchups.length){
+  node('p','Sandboxに引き継げる対戦条件がこの結果に保存されていません。',wrap,'note');
+  return;
+ }
+ const actions=node('div','',wrap,'actions sandbox-matchups');
+ for(const matchup of matchups){
+  const label=opponentLabel(matchup.opponent).name+'（'+conditionLabel(matchup)+'）';
+  const button=node('button','Sandboxで検証：'+label,actions,'secondary');
+  button.type='button';
+  button.onclick=()=>{
+   sessionStorage.setItem('pokemoniv:sandbox-input-v1',JSON.stringify(matchup.spec));
+   location.assign('/app/sandbox');
+  };
+ }
 }
 function renderMegaSuperMaxComparison(row,parent,result){
  const sid=result?.candidate?.species;

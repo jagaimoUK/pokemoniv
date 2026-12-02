@@ -1,11 +1,13 @@
 """Phase 5 tests for Disguise cache invalidation, freshness/history protection, collapsible UI/Sandbox handoff, Android contract, and +1-shield retirement."""
 import json
 from pathlib import Path
-import re
-import subprocess
+import io
 import tempfile
 import unittest
+from zipfile import ZipFile
 
+from pvpoke_app_selection import recommendations_from_zip
+from pvpoke_selection_matrix import SHIELDS
 from pvpoke_battle_store import BattleStore
 from pvpoke_matchup_cache import cache_namespace
 from pvpoke_mega import evaluate_selection_freshness
@@ -100,86 +102,39 @@ class MimikyuPhase5Tests(unittest.TestCase):
             self.assertTrue(non_mim['fresh'])
             self.assertNotIn('disguise_spec', non_mim['checked_axes'])
 
-    def test_app_ui_collapsible_mimikyu_details_and_sandbox_handoff(self):
-        html = Path('pvpoke_app_ui.py').read_text(encoding='utf-8')
-        # Verify responsive mobile rule & collapsible Mimikyu detail functions exist.
-        self.assertIn('@media(max-width:760px)', html)
-        self.assertIn('function buildMimikyuSandboxSpec(', html)
-        self.assertIn('function renderMimikyuDetails(', html)
-        self.assertIn("sessionStorage.setItem('pokemoniv:sandbox-input-v1'", html)
-
-        # Extract buildMimikyuSandboxSpec and renderMimikyuDetails and run them in Node with a lightweight DOM mock.
-        m_spec = re.search(r'function buildMimikyuSandboxSpec\(row,result\)\{[\s\S]*?\n\}', html)
-        m_render = re.search(r'function renderMimikyuDetails\(row,parent,result\)\{[\s\S]*?\n\}', html)
-        self.assertIsNotNone(m_spec)
-        self.assertIsNotNone(m_render)
-        js_harness = f"""
-const assert = require('node:assert/strict');
-const catalog = {{
-  clodsire: {{fastMoves: ['POISON_STING'], chargedMoves: ['SLUDGE_BOMB', 'EARTHQUAKE']}}
-}};
-const opponentLabel = () => ({{sid: 'clodsire', name: 'ドオー'}});
-const parseIvsText = s => {{
-  const [a, d, h] = String(s || '').split('/').map(Number);
-  return Number.isInteger(a) ? {{attack: a, defense: d, hp: h}} : null;
-}};
-const currentBattleRules = () => ({{league: 'great', cp_cap: 1500, max_level: 50, cup_id: 'all'}});
-const stored = {{}};
-const navigated = [];
-globalThis.sessionStorage = {{ setItem: (k, v) => {{ stored[k] = v; }} }};
-globalThis.location = {{ assign: url => {{ navigated.push(url); }} }};
-function node(tag, text, parent, cls) {{
-  const el = {{
-    tagName: tag.toUpperCase(), textContent: text || '', className: cls || '',
-    children: [], open: false, type: '', onclick: null,
-    append(c) {{ this.children.push(c); }}
-  }};
-  if (parent) parent.append(el);
-  return el;
-}}
-{m_spec.group(0)}
-{m_render.group(0)}
-
-const card = node('article', '', null, 'recommendation');
-const row = {{
-  ivs: '4/14/15',
-  level: 25,
-  tactical_aptitudes: {{
-    label_names_ja: ['ばけのかわ温存型', '条件付き戦術型'],
-    reasons: {{disguise_preserve: '通常シールドによるばけのかわ温存で評価向上'}}
-  }},
-  disguise_comparison: {{ intact_rating: 540, busted_rating: 444, boundary_notes: '防御-1で被弾境界変化' }},
-  tactical_eval: {{ by_tactic: {{ preserve_1: {{ label: 'シールド1枚温存', rating: 540, terminal: [{{ shields: 0 }}] }} }} }},
-  party_role: '引き先 / 対面特化',
-  ownership_substitution: '保有個体 4/14/15 と一致',
-  evidence: [{{ opponent: 'Clodsire' }}]
-}};
-const result = {{
-  candidate: {{ species: 'mimikyu', fast: 'SHADOW_CLAW', charged1: 'SHADOW_SNEAK', charged2: 'PLAY_ROUGH' }},
-  disguise_model: 'provisional-v1',
-  saved_selection: {{ needs_reevaluation: true }},
-  selection: {{ unexplored: true }}
-}};
-renderMimikyuDetails(row, card, result);
-const details = card.children.find(c => c.tagName === 'DETAILS');
-assert.ok(details, 'collapsible details element rendered');
-assert.equal(details.open, false, 'details starts collapsed for mobile UX (T-18)');
-const summary = details.children.find(c => c.tagName === 'SUMMARY');
-assert.ok(summary.textContent.includes('ばけのかわ・戦術詳細'));
-const actions = details.children.find(c => c.className === 'actions');
-const btn = actions.children[0];
-assert.equal(btn.tagName, 'BUTTON');
-btn.onclick();
-const savedSpec = JSON.parse(stored['pokemoniv:sandbox-input-v1']);
-assert.equal(savedSpec.schema, 'battle-spec-v1');
-assert.equal(savedSpec.mode, 'sandbox');
-assert.equal(savedSpec.combatants[0].species_id, 'mimikyu');
-assert.equal(savedSpec.combatants[0].initial.disguise, 'intact');
-assert.equal(navigated[0], '/sandbox');
-console.log('PHASE5_UI_OK');
-"""
-        proc = subprocess.run(['node', '-e', js_harness], capture_output=True, text=True, check=True)
-        self.assertIn('PHASE5_UI_OK', proc.stdout)
+    def test_sandbox_handoff_uses_exact_matrix_column_and_shield_condition(self):
+        candidate = dict(species='quagsire', fast='MUD_SHOT', charged1='AQUA_TAIL', charged2='STONE_EDGE')
+        for has_levels, species_id in ((True, 'mimikyu'), (False, 'mimikyu'), (True, 'mimikyu_busted')):
+            with self.subTest(has_levels=has_levels, species_id=species_id), ZipFile(io.BytesIO(), 'w') as archive:
+                manifest = dict(cp_cap=1500, max_level=50)
+                if has_levels:
+                    manifest['candidate_battle_levels'] = {'4/15/10': 28.5}
+                archive.writestr('manifest.json', json.dumps(manifest))
+                archive.writestr('opponent_modes_report.csv',
+                    'mode,species,fast,charged1,charged2,atk,def,hp,level\n'
+                    f'default,{species_id},ASTONISH,PLAY_ROUGH,SHADOW_SNEAK,0,15,14,25\n'
+                    f'default,{species_id},SHADOW_CLAW,SHADOW_SNEAK,PLAY_ROUGH,3,12,11,25.5\n')
+                for shield in SHIELDS:
+                    rating = 580 if shield == 'i0y2' else 400
+                    archive.writestr(f'default_{shield}.csv',
+                        'candidate,Mimikyu,Mimikyu,rating_gt500,rating_lt500,rating_eq500,mean_rating\n'
+                        f'Quagsire 4/15/10,400,{rating},0,0,0,400\n')
+                result = recommendations_from_zip(archive, candidate, 'Quagsire', 'simple')
+                row = result['recommendations'][0]
+                if not has_levels or species_id == 'mimikyu_busted':
+                    self.assertNotIn('sandbox_matchups', row)
+                    continue
+                matchup, = row['sandbox_matchups']
+                self.assertEqual(matchup['shield'], 'i0y2')
+                own, other = matchup['spec']['combatants']
+                self.assertEqual(own['ivs'], {'attack': 4, 'defense': 15, 'hp': 10})
+                self.assertEqual(own['level'], 28.5)
+                self.assertEqual(own['initial']['shields'], 0)
+                self.assertEqual(other, {
+                    'species_id': 'mimikyu', 'ivs': {'attack': 3, 'defense': 12, 'hp': 11}, 'level': 25.5,
+                    'moves': {'fast': 'SHADOW_CLAW', 'charged': ['SHADOW_SNEAK', 'PLAY_ROUGH']},
+                    'initial': {'hp': 'full', 'energy': 0, 'stages': [0, 0], 'shields': 2, 'disguise': 'intact'},
+                })
 
     def test_plus_one_shield_retirement_gate(self):
         # Transitional provisional-v1 keeps comparison-only +1-shield value (never primary rank).

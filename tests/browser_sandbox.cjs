@@ -9,11 +9,15 @@ const rows = require('./fixtures/strategy_rows.json');
 process.env.PVP_PVPOKE_SOURCE = path.resolve(__dirname, '../vendor/pvpoke');
 const {runSandbox} = require('../pvpoke_sandbox_runner.js');
 const gamemasterPath = path.join(__dirname, 'fixtures/strategy_gamemaster.json');
-const html = fs.readFileSync('pvpoke_sandbox_ui.py', 'utf8').split("HTML = r'''")[1].split("'''")[0];
+const pageHtml = file => fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n').split("HTML = r'''")[1].split("'''")[0];
+const html = pageHtml('pvpoke_sandbox_ui.py');
 const searchHtml = html.replace('data-tactic-search="0"','data-tactic-search="1"')
   .replace('data-observed-search="0"', 'data-observed-search="1"');
-const digest = tag => crypto.createHash('sha256').update(html.split('<' + tag + '>')[1].split('</' + tag + '>')[0]).digest('base64');
-const csp = "default-src 'none'; connect-src 'self'; script-src 'sha256-" + digest('script') + "'; style-src 'sha256-" + digest('style') + "'";
+const pageCsp = body => {
+  const digest = tag => crypto.createHash('sha256').update(body.split('<' + tag + '>')[1].split('</' + tag + '>')[0]).digest('base64');
+  return "default-src 'none'; connect-src 'self'; script-src 'sha256-" + digest('script') + "'; style-src 'sha256-" + digest('style') + "'";
+};
+const csp = pageCsp(html);
 const origin = 'http://127.0.0.1:9877';
 const importKey = 'pokemoniv:sandbox-input-v1';
 const sideRows = [rows[0], rows[2]];
@@ -36,6 +40,62 @@ const initialSpec = {
     initial: {hp: i ? 150 : 155, energy: i ? 100 : 0, shields: i ? 0 : 1, stages: [1, -1]},
   })),
 };
+
+async function checkRecommendationHandoff(browser, width) {
+  const page = await browser.newPage({viewport: {width, height: 844}, isMobile: true, hasTouch: true});
+  const appHtml = pageHtml('pvpoke_app_ui.py')
+    .replace('data-sandbox="0"', 'data-sandbox="1"');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const quagsire = structuredClone(initialSpec.combatants[0]);
+  quagsire.initial = {hp: 'full', energy: 0, shields: 0, stages: [0, 0]};
+  const mimikyu = {
+    species_id: 'mimikyu', ivs: {attack: 3, defense: 12, hp: 11}, level: 25.5,
+    moves: {fast: 'SHADOW_CLAW', charged: ['SHADOW_SNEAK', 'PLAY_ROUGH']},
+    initial: {hp: 'full', energy: 0, shields: 2, stages: [0, 0], disguise: width === 320 ? 'intact' : 'busted'},
+  };
+  const spec = {schema: 'battle-spec-v1', mode: 'sandbox', rules: initialSpec.rules,
+    combatants: [quagsire, mimikyu], actions: [], shield_decisions: []};
+  const available = {...species, mimikyu: {name: 'Mimikyu', name_ja: 'ミミッキュ',
+    fastMoves: [mimikyu.moves.fast], chargedMoves: mimikyu.moves.charged}};
+  try {
+    await page.route(origin + '/**', async route => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/app' || pathname === '/app/sandbox') {
+        const body = pathname === '/app' ? appHtml : html;
+        return route.fulfill({contentType: 'text/html', body, headers: {'Content-Security-Policy': pageCsp(body)}});
+      }
+      if (pathname === '/app-api/catalog') return route.fulfill({json: {ready: true, species: available, moves}});
+      return route.fulfill({status: 404, body: ''});
+    });
+    await page.goto(origin + '/app');
+    await page.evaluate(({spec, available}) => {
+      catalog = available;
+      prepareLabels();
+      const panel = node('section', '', document.querySelector('main'), 'card');
+      const matchup = {opponent: 'Mimikyu', mode: 'rank1', shield: 'i0y2', rating: 580};
+      renderRecommendation({rank: 1, ivs: '0/15/15', grade: 'A候補', role: '重要対面対応型',
+        equivalent_candidates: [], evidence: [matchup], evidence_count: 1,
+        sandbox_matchups: [{...matchup, spec}]}, panel,
+        {candidate: {species: 'quagsire'}, selection: {provisional_disguise_opponent: true}});
+    }, {spec, available});
+    const details = page.locator('.mimikyu-details');
+    assert.equal(await details.evaluate(el => el.open), false);
+    await details.locator('summary').click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const button = details.getByRole('button', {name: /Sandboxで検証.*シールド0.*相手2/});
+    const [response] = await Promise.all([page.waitForResponse(r => r.url() === origin + '/app/sandbox'), button.click()]);
+    assert.equal(response.status(), 200);
+    await page.getByText('厳選結果から両者の個体・技・開始状態を読み込みました。').waitFor();
+    const imported = await page.evaluate(() => buildSpec('sandbox'));
+    assert.deepEqual(imported, spec);
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key), importKey), null);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
 
 function fixtureResult(spec) {
   const native = runSandbox({
@@ -323,7 +383,10 @@ async function checkWidth(browser, width) {
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROME_BIN || undefined});
   try {
-    for (const width of [320, 390]) await checkWidth(browser, width);
+    for (const width of [320, 390]) {
+      await checkRecommendationHandoff(browser, width);
+      await checkWidth(browser, width);
+    }
     console.log('Mobile Sandbox import, trace, edits, comparison, and tactic revisions passed');
   } finally {
     await browser.close();

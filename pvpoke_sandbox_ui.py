@@ -1042,9 +1042,9 @@ function importSpec(){
  if(!raw)return false;
  sessionStorage.removeItem(importKey);
  const spec=JSON.parse(raw);
- if(spec.mode!=='standard')throw Error('不足分析の通常対戦を読み込めませんでした。');
+ if(!['standard','sandbox'].includes(spec.mode))throw Error('対戦条件を読み込めませんでした。');
  commitDraft(fromSpec(spec));
- return true;
+ return spec.mode;
 }
 function importSavedTactic(){
  let raw;
@@ -1093,9 +1093,10 @@ async function connect(manual){
   try{await loadTactic(loadedRef.tactic_id,loadedRef.revision);}
   catch{loadRefError=true;}
  }
- if(importError)announce('不足分析から対戦条件を読み込めませんでした。入力欄から条件を指定できます。','warning');
+ if(importError)announce('対戦条件を読み込めませんでした。入力欄から条件を指定できます。','warning');
  else if(loadRefError)announce('不足分析で選択した保存済み戦術を読み込めませんでした。入力欄から条件を指定できます。','warning');
- else if(!loadedRef)announce(imported?'不足分析から両者の個体・技・開始状態を読み込みました。':'両者の個体・技・開始状態を入力してください。');
+ else if(!loadedRef)announce(imported==='sandbox'?'厳選結果から両者の個体・技・開始状態を読み込みました。':
+  imported?'不足分析から両者の個体・技・開始状態を読み込みました。':'両者の個体・技・開始状態を入力してください。');
 }
 $('login-form').addEventListener('submit',event=>{event.preventDefault();perform(()=>connect(true));});
 $('setup').addEventListener('submit',event=>event.preventDefault());

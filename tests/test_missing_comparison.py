@@ -54,6 +54,8 @@ class MissingGatewayTests(server.ServerFixture):
                 self.assertEqual(status, 200, path)
                 self.assertNotIn(server.gateway.API_KEY.encode(), body, path)
                 self.assertNotIn(server.web.TOKEN.encode(), body, path)
+                if path == '/app':
+                    self.assertIn(b'<body data-sandbox="1">', body)
             for path in (APP_PATH, '/app-api/sandbox'):
                 self.assertEqual(request(self.server, path, {'action': 'list'},
                                          headers={'Content-Type': 'application/json'})[0],

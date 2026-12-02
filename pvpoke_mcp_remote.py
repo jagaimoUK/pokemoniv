@@ -682,6 +682,8 @@ class Handler(BaseHTTPRequestHandler):
             if sandbox_enabled():
                 tools += '<a href="/app/sandbox">Sandbox</a>'
             page = APP_HTML.replace('<!--MISSING_ANALYSIS_NAV-->', tools)
+            if sandbox_enabled():
+                page = page.replace('data-sandbox="0"', 'data-sandbox="1"', 1)
         data = page.encode('utf-8')
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
