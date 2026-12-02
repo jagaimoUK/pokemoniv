@@ -323,6 +323,9 @@ class StrategyAnalysis:
                 p['summary'] = team_summary(p['roster'], [t['id'] for t in targets], matrix, weights)
             complete = rank_refined(plans, [t['id'] for t in targets], matrix, weights,
                                     include_chase=include_chase)
+            has_mimikyu = any(
+                rows[x]['species'] in ('mimikyu', 'mimikyu_busted') for x in own
+            ) or any(t['species'] in ('mimikyu', 'mimikyu_busted') for t in selected)
             return {'version': REFINEMENT_VERSION, 'status': 'calculated' if complete else 'unknown',
                 'ranking_changed': any(p['rank'] != p['static_rank'] for p in plans),
                 'finalists': plans, 'targets': [p['id'] for p in selected],
@@ -330,6 +333,7 @@ class StrategyAnalysis:
                 'baseline': summaries[tuple(baseline)],
                 'cells': [{'member': p, 'opponent': q, **value} for (p, q), value in cells.items()],
                 'cache': self.stats, 'elapsed_seconds': round(time.monotonic() - started, 3),
+                **({'disguise_model': 'provisional-v1', 'cleanup_eligible': False} if has_mimikyu else {}),
                 'budget': {'max_finalists': MAX_FINALISTS, 'max_targets': MAX_TARGETS,
                            'max_detail_cells': 288, 'max_branch_requests': 12},
                 'criteria': {'pressure': '通常技限定・2-2で相手最大HPの50%以上を削る',

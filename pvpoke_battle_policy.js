@@ -183,35 +183,59 @@ function createRunner(ctx) {
       turns_to_breakthrough:outcome==='self_ko_win'?b.getTurns()-1:null};
     return result;
   }
+  function benchedSnapshot(p) {
+    if (p.disguise === undefined) return p;
+    // Outgoing Mimikyu keeps Disguise state (intact vs busted + native -1 Def) and clears normal buffs.
+    return {
+      ...p,
+      buffs: p.disguise === 'busted' ? [0, -1] : [0, 0],
+    };
+  }
   function switchPrefix(req) {
-    if([req.lead,req.safe,req.opponent_lead].some(r=>gm.getPokemonById(r.species).formChange))
+    if ([req.lead, req.safe, req.opponent_lead].some(r => r.species !== 'mimikyu' && gm.getPokemonById(r.species).formChange))
       return {status:'unknown',reason:'Form-changing switch state is not supported'};
     const base={shields:req.shields||[2,2],bait:req.bait||[true,true],public_moves:true};
-    const opening=run({...base,self:req.lead,opponent:req.opponent_lead,boundary_after_turns:req.lead_turns});
+    const opening=run({...base,self:req.lead,opponent:req.opponent_lead,
+      ...(req.initial_lead ? {initial:[req.initial_lead, req.initial_opponent || {}]} : {}),
+      boundary_after_turns:req.lead_turns});
     if(!opening.boundary_reached||opening.terminal.some(p=>p.hp<=0))return {status:'unknown',reason:'No living neutral boundary for the lead switch',opening};
     const shared=opening.terminal.map(p=>p.shields);
+    const safeInitial = req.initial_safe ? {cooldown_ms:1000, ...req.initial_safe} : {cooldown_ms:1000};
     const delay=run({...base,shields:shared,self:req.safe,opponent:req.opponent_lead,
-      initial:[{cooldown_ms:1000},toInitial(opening.terminal[1])],boundary_after_turns:req.chase_delay_turns});
+      initial:[safeInitial,toInitial(opening.terminal[1])],boundary_after_turns:req.chase_delay_turns});
     if(!delay.boundary_reached||delay.terminal.some(p=>p.hp<=0))return {status:'unknown',reason:'No living neutral boundary for the counter-switch',opening,delay};
     return {status:'calculated',opening,delay};
   }
-  function toInitial(p){return {hp_points:p.hp,energy_points:p.energy_points,buffs:p.buffs,cooldown_ms:p.cooldown_ms,move_buff_meters:p.move_buff_meters};}
+  function toInitial(p){
+    return {
+      hp_points:p.hp,energy_points:p.energy_points,buffs:p.buffs,cooldown_ms:p.cooldown_ms,
+      move_buff_meters:p.move_buff_meters,
+      ...(p.disguise !== undefined ? {disguise:p.disguise} : {})
+    };
+  }
   function branch(req) {
-    if(gm.getPokemonById(req.chaser.species).formChange)return {status:'unknown',reason:'Form-changing counter-switch state is not supported'};
+    if(req.chaser.species !== 'mimikyu' && gm.getPokemonById(req.chaser.species).formChange)return {status:'unknown',reason:'Form-changing counter-switch state is not supported'};
     const prefix=req.prefix||switchPrefix(req);
     if(prefix.status!=='calculated')return prefix;
     const {opening,delay}=prefix,shared=delay.terminal.map(p=>p.shields);
     const chase=run({shields:shared,bait:req.bait||[true,true],public_moves:true,self:req.safe,opponent:req.chaser,
       initial:[toInitial(delay.terminal[0]),{cooldown_ms:1000}]});
-    return {status:'calculated',model:'bounded-lead-switch-counter-v1',opening,delay,chase,
+    const usesDisguise = [req.lead, req.safe, req.opponent_lead, req.chaser].some(r => r.species === 'mimikyu');
+    return {status:'calculated',model:'bounded-lead-switch-counter-v1',
+      ...(usesDisguise ? {disguise_model:'provisional-v1'} : {}),
+      opening,delay,chase,
       realized:{lead_turns:opening.turns,chase_delay_turns:delay.turns,
         switch_cooldown_ms:1000,safe_energy_points:delay.terminal[0].energy_points,
-        safe_hp:delay.terminal[0].hp,shared_shields_at_chase:shared},
+        safe_hp:delay.terminal[0].hp,shared_shields_at_chase:shared,
+        ...(delay.terminal[0].disguise !== undefined ? {safe_disguise:delay.terminal[0].disguise} : {}),
+        ...(chase.terminal[0].disguise !== undefined ? {chase_terminal_disguise:chase.terminal[0].disguise} : {})},
       team_shields_remaining:chase.terminal.map(p=>p.shields),
-      benched:{self_lead:opening.terminal[0],opponent_lead:delay.terminal[1]},
+      benched:{self_lead:benchedSnapshot(opening.terminal[0]),opponent_lead:benchedSnapshot(delay.terminal[1])},
       remaining_two_outlook:{status:'unknown',reason:'Resource state only; subsequent switches, farm and 3v3 are not simulated'},
       limitations:['Switches at first neutral boundary at or after requested turn only',
-        'Benched lead states are snapshots; switch-out buff/form resets and re-entry are not simulated',
+        ...(usesDisguise
+          ? ['Benched Mimikyu retains busted/intact state and native defense penalty while normal buffs reset']
+          : ['Benched lead states are snapshots; switch-out buff/form resets and re-entry are not simulated']),
         'No further switches, switch clocks, battle timer or complete 3v3 win probability']};
   }
   return {run,branch,switchPrefix};

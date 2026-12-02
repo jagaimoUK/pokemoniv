@@ -114,6 +114,13 @@ try{
    assert.ok(r1.decisions[0].observation.observed_fast.busted_damage_upper>=r1.decisions[0].observation.observed_fast.damage_upper);
   }
  }
+ const swBranch=runner.branch({
+  lead:rows[0],safe:mimikyuRow,opponent_lead:rows[1],chaser:altQuagsire,
+  shields:[2,2],bait:[true,true],lead_turns:2,chase_delay_turns:2,
+ });
+ assert.equal(swBranch.status,'calculated');
+ assert.equal(swBranch.disguise_model,'provisional-v1');
+ assert.equal(swBranch.realized.safe_disguise,'intact');
 }finally{
  fs.rmSync(tmpDir,{recursive:true,force:true});
 }
