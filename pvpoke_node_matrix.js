@@ -308,5 +308,5 @@ async function main() {
     }
   }
 }
-module.exports = {loadMaster,strategyRunner};
+module.exports = {loadMaster,strategyRunner,createPokemon};
 if (require.main === module) main().catch(e=>{console.error(e);process.exit(2)});

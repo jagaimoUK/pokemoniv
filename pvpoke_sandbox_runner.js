@@ -36,8 +36,9 @@ function preparePokemon(row, actor, battle, gameMaster) {
 
   const data = gameMaster.getPokemonById(row.species);
   if (!data) throw Error("Unknown Sandbox species");
-  if (data.formChange || (data.originalFormId && data.originalFormId !== row.species) ||
-      /^(aegislash|cramorant|minior)(?:_|$)/.test(row.species)) {
+  if (row.species !== "mimikyu" && (data.formChange ||
+      (data.originalFormId && data.originalFormId !== row.species) ||
+      /^(aegislash|cramorant|minior)(?:_|$)/.test(row.species))) {
     throw new UnsupportedDynamicForm();
   }
 
@@ -77,6 +78,7 @@ function setInitial(pokemon, initial, shields, maxBuffStages) {
   pokemon.setStartHp(hp);
   pokemon.setStartEnergy(energy);
   pokemon.setStartBuffs([...buffs]);
+  if (initial.disguise !== undefined) pokemon.setStartDisguise(initial.disguise);
   pokemon.setShields(shields);
 }
 
@@ -135,9 +137,11 @@ function compileActions(actions, shieldDecisions, pokemon) {
 }
 
 function state(pokemon) {
+  const disguise = pokemon.getDisguiseState();
   return {
     hp: pokemon.hp, max_hp: pokemon.stats.hp, energy_points: pokemon.energy,
-    shields: pokemon.shields, buffs: [...pokemon.statBuffs]
+    shields: pokemon.shields, buffs: [...pokemon.statBuffs],
+    ...(disguise === undefined ? {} : {disguise})
   };
 }
 

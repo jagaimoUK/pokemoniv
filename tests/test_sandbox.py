@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import json
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,7 @@ from pvpoke_battle_service import BattleService
 from pvpoke_battle_store import BattleStore
 from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_sandbox import SandboxService
+from pvpoke_sandbox_workspace import app_operation
 from test_battle_service import FIXTURES, battle_spec
 from tools import cloud_migration_backup as backup
 
@@ -39,6 +41,64 @@ class SandboxTests(unittest.TestCase):
         self.addCleanup(client.close)
         self.standard = BattleService(client, store=self.store)
         self.sandbox = SandboxService(self.standard)
+
+    def test_disguise_round_trip_from_standard_plays_and_cache(self):
+        source = json.loads((FIXTURES / 'strategy_gamemaster.json').read_text(encoding='utf-8'))
+        disguised = {
+            'dex': 778, 'speciesName': 'Mimikyu', 'speciesId': 'mimikyu', 'originalFormId': 'mimikyu',
+            'baseStats': {'atk': 177, 'def': 199, 'hp': 146}, 'types': ['ghost', 'fairy'],
+            'fastMoves': ['SHADOW_CLAW', 'HEX'], 'chargedMoves': ['SHADOW_SNEAK', 'PLAY_ROUGH', 'THUNDER'],
+            'nativeStatBuffs': [0, 0], 'released': True,
+            'formChange': {'type': 'set', 'trigger': 'charged_move_damage', 'effect': 'protect',
+                           'moveId': 'ANY', 'alternativeFormId': 'mimikyu_busted', 'resetOnSwitch': False},
+        }
+        source['pokemon'].extend([disguised, {
+            **disguised, 'speciesName': 'Mimikyu (Busted)', 'speciesId': 'mimikyu_busted',
+            'nativeStatBuffs': [0, -1], 'released': False,
+            'formChange': {'type': 'set', 'trigger': 'none', 'resetOnSwitch': False},
+        }])
+        fixture = self.root / 'disguise_gamemaster.json'
+        fixture.write_text(json.dumps(source), encoding='utf-8')
+        client = DirectMatrixClient(gamemaster=fixture, log_dir=self.root)
+        self.addCleanup(client.close)
+        standard = BattleService(client, store=self.store)
+        sandbox = SandboxService(standard)
+        request = battle_spec(shields=(0, 0))
+        request['mode'] = 'sandbox'
+        request['combatants'][0]['initial']['energy'] = 65
+        request['combatants'][1] = {
+            'species_id': 'mimikyu', 'ivs': {'attack': 4, 'defense': 14, 'hp': 15}, 'level': 25,
+            'moves': {'fast': 'SHADOW_CLAW', 'charged': ['SHADOW_SNEAK', 'PLAY_ROUGH']},
+            'initial': {'hp': 38, 'energy': 0, 'shields': 0, 'stages': [0, 1]},
+        }
+        keys = []
+        for disguise in ('intact', 'busted'):
+            with self.subTest(disguise=disguise):
+                request['combatants'][1]['initial']['disguise'] = disguise
+                standard_result = app_operation(standard, {'action': 'standard', 'spec': request})
+                self.assertEqual(standard_result['status'], 'complete', standard_result.get('error'))
+                charges = [move for move in standard_result['executed_moves'] if move['kind'] == 'charged']
+                self.assertTrue(charges)
+                scripted = {**request, 'actions': [
+                    {**{key: move[key] for key in ('turn', 'actor', 'kind', 'move_id')}, 'id': str(move['index'])}
+                    for move in charges], 'shield_decisions': [
+                    {'action_id': str(move['index']), 'defender': 1 - move['actor'], 'use_shield': move['shielded']}
+                    for move in charges]}
+                result = sandbox.simulate(scripted)
+                self.assertEqual(result['status'], 'complete', result.get('error'))
+                self.assertEqual(result['initial'][1]['disguise'], disguise)
+                self.assertEqual(result['initial'][1]['buffs'], [0, int(disguise == 'intact')])
+                summary = result['summary']
+                for key in ('outcome', 'rating', 'terminal', 'turns', 'damage', 'shields_used', 'disguise_model'):
+                    self.assertEqual(summary[key], standard_result[key])
+                self.assertEqual(summary['disguise_model'], 'provisional-v1')
+                keys.append(summary['battle_key'])
+                with patch('pvpoke_sandbox.subprocess.run') as child:
+                    self.assertEqual(sandbox.simulate(scripted), result)
+                    child.assert_not_called()
+        self.assertNotEqual(*keys)
+        request['combatants'][0]['initial']['disguise'] = 'busted'
+        self.assertEqual(sandbox.simulate(request)['status'], 'invalid')
 
     def test_manual_shields_and_engine_turn_lock(self):
         result = self.sandbox.simulate(scripted_spec())

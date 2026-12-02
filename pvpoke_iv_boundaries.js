@@ -24,8 +24,10 @@ function preparePokemon(row, index, battle, gameMaster) {
   const data = gameMaster.getPokemonById(row.species);
   if (!data || row.species.includes("_xl")) throw Error(`Unknown species: ${row.species}`);
   // The battle runner may change these forms before resolving damage or CMP.
-  if (data.formChange || (data.originalFormId && data.originalFormId !== row.species) ||
-      /^(aegislash|cramorant|minior)(?:_|$)/.test(row.species)) {
+  const isMimikyu = row.species === "mimikyu" && data.formChange &&
+    gameMaster.getPokemonById("mimikyu_busted")?.formChange;
+  if (!isMimikyu && (data.formChange || (data.originalFormId && data.originalFormId !== row.species) ||
+      /^(aegislash|cramorant|minior)(?:_|$)/.test(row.species))) {
     throw Error(`Unsupported dynamic form: ${row.species}`);
   }
   if (row.level < (data.levelFloor ?? 1) || row.level > (data.levelCap ?? MAX_LEVEL)) {
@@ -84,9 +86,26 @@ function preparePokemon(row, index, battle, gameMaster) {
   return pokemon;
 }
 
-function setInitialBuffs(pokemon, buffs) {
+function normalizeDisguiseTuple(value) {
+  if (value === undefined) return [null, null];
+  if (!Array.isArray(value) || value.length !== 2 ||
+      !value.every(state => state === null || state === undefined || state === "intact" || state === "busted")) {
+    throw Error("Invalid initial Disguise condition");
+  }
+  return value.map(state => state ?? null);
+}
+
+function setInitialCondition(pokemon, buffs, disguise = null) {
+  if (disguise !== null) {
+    if (pokemon.originalFormId !== "mimikyu") {
+      throw Error(`Disguise state is only valid for Mimikyu: ${pokemon.speciesId}`);
+    }
+    pokemon.setStartDisguise(disguise);
+  } else if (pokemon.originalFormId === "mimikyu") {
+    pokemon.setStartDisguise("intact");
+  }
   pokemon.setStartBuffs(buffs);
-  pokemon.applyStatBuffs(pokemon.nativeStatBuffs);
+  pokemon.reset(false);
 }
 
 function profileMatchup(candidate, opponent) {
@@ -139,18 +158,49 @@ function profileBoundaries(request) {
         Number.isInteger(stage) && Math.abs(stage) <= Math.min(maxBuffStages, 4)))) {
       throw Error("Invalid initial stat stages");
     }
+    const disguise = normalizeDisguiseTuple(condition?.disguise);
     const opponent = preparePokemon(condition.opponent, 1, battle, gameMaster);
-    setInitialBuffs(opponent, buffs[1]);
-    return {opponent, candidateBuffs: buffs[0]};
+    setInitialCondition(opponent, buffs[1], disguise[1]);
+    return {opponent, candidateBuffs: buffs[0], candidateDisguise: disguise[0]};
   });
 
   return request.candidates.map(row => {
     const candidate = preparePokemon(row, 0, battle, gameMaster);
-    return conditions.map(({opponent, candidateBuffs}) => {
-      setInitialBuffs(candidate, candidateBuffs);
+    return conditions.map(({opponent, candidateBuffs, candidateDisguise}) => {
+      setInitialCondition(candidate, candidateBuffs, candidateDisguise);
       return profileMatchup(candidate, opponent);
     });
   });
+}
+
+function compareDisguiseBoundaries(request) {
+  if (!request || !Array.isArray(request.candidates) || !request.candidates.length ||
+      !request.opponent || typeof request.opponent !== "object") {
+    throw Error("Invalid Disguise boundary comparison request");
+  }
+  const buffs = request.buffs || [[0, 0], [0, 0]];
+  const side = request.target_side || (request.candidates[0]?.species === "mimikyu" ? "candidate" : "opponent");
+  if (side !== "candidate" && side !== "opponent") {
+    throw Error("Invalid Disguise comparison target_side");
+  }
+  const fixedDisguise = request.other_disguise ?? null;
+  const intactTuple = side === "candidate" ? ["intact", fixedDisguise] : [fixedDisguise, "intact"];
+  const bustedTuple = side === "candidate" ? ["busted", fixedDisguise] : [fixedDisguise, "busted"];
+  const rows = profileBoundaries({
+    gamemaster_path: request.gamemaster_path,
+    candidates: request.candidates,
+    conditions: [
+      {opponent: request.opponent, buffs, disguise: intactTuple},
+      {opponent: request.opponent, buffs, disguise: bustedTuple},
+    ],
+  });
+  return rows.map(([intact, busted]) => ({
+    intact,
+    busted,
+    changed_indices: intact.flatMap((value, index) => value !== busted[index] ? [index] : []),
+    hp_unchanged: intact[0] === busted[0],
+    cmp_unchanged: intact[1] === busted[1],
+  }));
 }
 
 async function main() {
@@ -165,7 +215,7 @@ async function main() {
   process.stdout.write(JSON.stringify(profileBoundaries(request)) + "\n");
 }
 
-module.exports = {profileBoundaries};
+module.exports = {profileBoundaries, compareDisguiseBoundaries};
 if (require.main === module) {
   main().catch(error => {
     console.error(error.message);

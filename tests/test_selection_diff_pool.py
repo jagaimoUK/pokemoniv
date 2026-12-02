@@ -4,6 +4,8 @@ import http.client
 import io
 import json
 import os
+from pathlib import Path
+import subprocess
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -12,14 +14,16 @@ from zipfile import ZipFile
 
 os.environ.setdefault("PVP_API_KEY", "test-" + "x" * 32)
 import pvpoke_mcp_remote as gateway
-from pvpoke_iv_workflow import IVWorkflow
+from pvpoke_app_selection import recommendations_from_zip
+from pvpoke_iv_workflow import IVWorkflow, build_pool_diff
 from pvpoke_mega import resolve_battle_rules
 
 SHIELDS = ("s0", "s1", "s2", "i0y1", "i0y2", "i1y2")
 HASH = "b" * 64
 
 
-def _build_zip(candidate: dict, ratings_by_iv: dict[tuple[int, int, int], dict[str, list[int]]]):
+def _build_zip(candidate: dict, ratings_by_iv: dict[tuple[int, int, int], dict[str, list[int]]], *,
+               first_opponent="Azumarill B+IB/PR 0/15/15", first_species=None):
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
         archive.writestr("manifest.json", json.dumps({
@@ -29,6 +33,9 @@ def _build_zip(candidate: dict, ratings_by_iv: dict[tuple[int, int, int], dict[s
             "gamemaster_timestamp": "test",
             "matchup_cache": {"enabled": True, "hits": 6, "misses": 6},
         }))
+        if first_species:
+            archive.writestr("opponent_modes_report.csv",
+                             f"mode,species\ndefault,{first_species}\ndefault,altaria\n")
         summary = io.StringIO()
         writer = csv.DictWriter(summary, fieldnames=[
             "species", "fast", "charged1", "charged2",
@@ -53,7 +60,7 @@ def _build_zip(candidate: dict, ratings_by_iv: dict[tuple[int, int, int], dict[s
             rows = csv.writer(table)
             rows.writerow([
                 "candidate",
-                "Azumarill B+IB/PR 0/15/15",
+                first_opponent,
                 "Altaria DB+SA/MB 0/14/15",
                 "rating_gt500", "rating_lt500", "rating_eq500", "mean_rating",
             ])
@@ -70,6 +77,52 @@ def _build_zip(candidate: dict, ratings_by_iv: dict[tuple[int, int, int], dict[s
         archive.writestr("ranking_summary.csv", summary.getvalue())
     output.seek(0)
     return ZipFile(output, "r")
+
+
+class ProvisionalOpponentCleanupTests(unittest.TestCase):
+    def test_only_a_provisional_matchup_separates_two_quagsire(self):
+        candidate = {"species": "quagsire", "fast": "WATER_GUN",
+                     "charged1": "AQUA_TAIL", "charged2": "EARTHQUAKE"}
+        ratings = {(4, 15, 10): {shield: [550, 510] for shield in SHIELDS},
+                   (4, 15, 11): {shield: [450, 510] for shield in SHIELDS}}
+        diff_context = {"target_species_id": "quagsire", "incoming_ivs": ["4/15/11"],
+                        "saved_pool_ivs": ["4/15/10"]}
+        cases = (
+            ("ばれたすがた SC+SS/PR 4/14/15", "mimikyu_busted", True),
+            ("Mimikyu (Busted) SC+SS/PR 4/14/15", None, True),
+            ("Azumarill B+IB/PR 0/15/15", "azumarill", False),
+        )
+        root = Path(__file__).resolve().parents[1]
+        for label, species, provisional in cases:
+            with self.subTest(opponent=label):
+                with _build_zip(candidate, ratings, first_opponent=label, first_species=species) as archive:
+                    selection = recommendations_from_zip(archive, candidate, "Quagsire", "simple")
+                self.assertEqual(selection["dominated_by"]["4/15/11"], ["4/15/10"])
+                self.assertIs(selection["provisional_disguise_opponent"], provisional)
+                diff = build_pool_diff(selection, diff_context)
+                self.assertEqual(diff["cleanup_eligible"], not provisional)
+                self.assertEqual(diff["cleanup_blocked_reasons"],
+                                 ["provisional_disguise_model"] if provisional else [])
+                result = {"candidate": candidate, "selection": selection, "pool_diff": diff,
+                          "source_records": [{"ivs": "4/15/11", "search_string": "quagsire&cp1400"}]}
+                command = [
+                    "node", "-e",
+                    """const fs = require('node:fs'), vm = require('node:vm');
+const html = fs.readFileSync('pvpoke_app_ui.py', 'utf8');
+const ctx = {sessionStorage: {getItem: () => null}, statusSearch: x => x, xxlProtectedSearch: x => x};
+vm.runInNewContext(html.slice(html.indexOf('let readerAutomation=null;'),
+  html.indexOf('// Reader-to-browser handoff is kept')), ctx);
+const result = JSON.parse(fs.readFileSync(0, 'utf8'));
+const {pool_diff, ...direct} = result;
+const legacy = {...direct, selection: {...direct.selection}};
+delete legacy.selection.provisional_disguise_opponent;
+delete legacy.selection.cleanup_eligible;
+console.log(JSON.stringify([result, direct, legacy].map(row => ctx.readerDiscardQueries([row]))));""",
+                ]
+                actual = subprocess.run(command, cwd=root, input=json.dumps(result, ensure_ascii=True),
+                                        encoding="utf-8", capture_output=True, check=True, timeout=10)
+                expected = [] if provisional else ["quagsire&cp1400"]
+                self.assertEqual(json.loads(actual.stdout), [expected, expected, []])
 
 
 class _FakePoolBackend:

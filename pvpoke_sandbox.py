@@ -9,7 +9,7 @@ from time import perf_counter, time
 
 from pvpoke_battle_service import (
     MAX_REQUEST_BYTES, RESULT_SCHEMA, SPEC_SCHEMA, UnsupportedBattle, _battle_metrics, _boolean,
-    _canonical_json, _identifier, _integer, _items, _json_hash, _move, _object, _reject_constant,
+    _canonical_json, _disguise_metadata, _identifier, _integer, _items, _json_hash, _move, _object, _reject_constant,
     _terminal_state, _unique_object, _validate_script,
 )
 from pvpoke_battle_store import BattleStoreError
@@ -35,6 +35,18 @@ def _states(value):
     if normalized != value:
         raise ValueError('Unexpected sandbox state')
     return normalized
+
+
+def _validate_initial_states(initial, spec, species):
+    for state, combatant in zip(initial, spec['combatants']):
+        requested = combatant['initial']
+        stages = requested['stages']
+        if requested.get('disguise') == 'busted':
+            native = species['mimikyu_busted']['nativeStatBuffs']
+            stages = [max(-4, min(4, stage + modifier)) for stage, modifier in zip(stages, native)]
+        if (state['hp'], state['energy_points'], state['shields'], state['buffs'], state.get('disguise')) != (
+                requested['hp'], requested['energy'], requested['shields'], stages, requested.get('disguise')):
+            raise ValueError('Initial Sandbox state differs from specification')
 
 
 def _reason(value):
@@ -132,7 +144,7 @@ def _trace(events, actions, actual, turns):
     return events
 
 
-def _validate_cached_sandbox(value, key, spec, versions):
+def _validate_cached_sandbox(value, key, spec, versions, species):
     """Revalidate persisted results as untrusted structured evidence.
 
     A matching checksum detects accidental byte corruption, not internally
@@ -145,7 +157,7 @@ def _validate_cached_sandbox(value, key, spec, versions):
                       ('schema', 'status', 'battle_key', 'spec', 'versions', 'outcome',
                        'rating', 'terminal', 'shields_used', 'damage',
                        'executed_moves', 'action_results', 'turns',
-                       'simulation_elapsed_ms', 'compute_wall_ms'))
+                       'simulation_elapsed_ms', 'compute_wall_ms'), ('disguise_model',))
     if (value['schema'] != SCHEMA or value['status'] != 'complete'
             or summary['schema'] != RESULT_SCHEMA or summary['status'] != 'complete'
             or summary['battle_key'] != key or key != _json_hash(spec)
@@ -156,10 +168,9 @@ def _validate_cached_sandbox(value, key, spec, versions):
         raise ValueError('Stored Sandbox metadata is inconsistent')
     initial = _states(value['initial'])
     terminal = _states(summary['terminal'])
-    for actual, requested in zip(initial, (side['initial'] for side in spec['combatants'])):
-        if (actual['hp'], actual['energy_points'], actual['shields'], actual['buffs']) != (
-                requested['hp'], requested['energy'], requested['shields'], requested['stages']):
-            raise ValueError('Stored Sandbox initial conditions differ')
+    _validate_initial_states(initial, spec, species)
+    if {field: summary[field] for field in ('disguise_model',) if field in summary} != _disguise_metadata(spec, terminal):
+        raise ValueError('Stored Sandbox Disguise model differs')
     hp = [side['hp'] for side in terminal]
     outcome = ('simultaneous_ko' if hp == [0, 0] else 'self_win' if hp[1] == 0 else
                'opponent_win' if hp[0] == 0 else 'timeout')
@@ -264,7 +275,7 @@ class SandboxService:
         if self.versions['engine'] != _json_hash([self.standard.versions['engine'], self._adapter_version()]):
             raise DirectMatrixError('Sandbox inputs changed during calculation')
 
-    def prepare(self, request):
+    def prepare(self, request, *, allow_disguise=True):
         if type(request) in (str, bytes):
             if len(request) > MAX_REQUEST_BYTES or (
                     type(request) is str and len(request.encode('utf-8')) > MAX_REQUEST_BYTES):
@@ -287,7 +298,8 @@ class SandboxService:
         for combatant in base['combatants']:
             species = combatant['species_id']
             data = self.standard.species[species]
-            if (data.get('formChange') or data.get('originalFormId') not in (None, '', species)
+            if not (allow_disguise and species == 'mimikyu') and (data.get('formChange')
+                    or data.get('originalFormId') not in (None, '', species)
                     or re.match(r'^(aegislash|cramorant|minior)(?:_|$)', species)):
                 raise UnsupportedBattle('Dynamic forms are outside the Sandbox contract')
         for action in actions:
@@ -314,10 +326,7 @@ class SandboxService:
         status = 'partial' if outcome == 'timeout' else 'complete'
         initial = _states(result['initial'])
         terminal = _states(result['terminal'])
-        if any((state['hp'], state['energy_points'], state['shields']) !=
-               (initial_spec['hp'], initial_spec['energy'], initial_spec['shields'])
-               for state, initial_spec in zip(initial, (side['initial'] for side in spec['combatants']))):
-            raise ValueError('Initial Sandbox state differs from specification')
+        _validate_initial_states(initial, spec, self.standard.species)
         hp = [state['hp'] for state in terminal]
         expected = ('simultaneous_ko' if hp == [0, 0] else 'self_win' if hp[1] == 0 else
                     'opponent_win' if hp[0] == 0 else 'timeout')
@@ -345,6 +354,7 @@ class SandboxService:
         summary.update(schema=RESULT_SCHEMA, status=status, spec=spec, battle_key=key,
                        versions=dict(self.versions), outcome=outcome,
                        compute_wall_ms=wall_ms, action_results=list(actual.values()))
+        summary.update(_disguise_metadata(spec, terminal))
         return {'schema': SCHEMA, 'status': status, 'summary': summary, 'trace': trace,
                 'initial': initial, 'shield_results': shields, 'information_model': 'fixed_script',
                 'effects_model': 'pvpoke_native_deterministic'}
@@ -362,7 +372,7 @@ class SandboxService:
                                parse_constant=_reject_constant)
             if _canonical_json(value) != body or _json_hash(value) != digest:
                 raise ValueError('Stored Sandbox checksum or encoding mismatch')
-            _validate_cached_sandbox(value, key, spec, self.versions)
+            _validate_cached_sandbox(value, key, spec, self.versions, self.standard.species)
         except (ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
             raise BattleStoreError('Stored Sandbox result is invalid') from exc
         return value

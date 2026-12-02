@@ -6,9 +6,12 @@ Unresolved non-dominated candidates remain visible for human/GPT review.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import csv
+import io
 import math
 import json
 import hashlib
+import re
 from zipfile import ZipFile
 
 from pvpoke_selection_matrix import MODES, SHIELDS, SelectionMatrix, load_selection_matrix
@@ -16,6 +19,28 @@ from pvpoke_go_search import search_string
 from pvpoke_app_sizes import pumpkin_form
 from pvpoke_candidate_comparison import rating_dominators, rival_summaries
 from pvpoke_classic_curator import curate_for_box
+
+
+DISGUISE_SPECIES = frozenset(("mimikyu", "mimikyu_busted"))
+DISGUISE_OPPONENT_LABEL = re.compile(r"^(?:mimikyu(?:_busted)?|ミミッキュ)(?=$|[\s(（])", re.IGNORECASE)
+
+
+def _opponent_report(archive: ZipFile) -> list[dict]:
+    try:
+        report = archive.read("opponent_modes_report.csv").decode("utf-8-sig")
+    except KeyError:
+        return []
+    return list(csv.DictReader(io.StringIO(report)))
+
+
+def _has_disguise_opponent(report: list[dict], matrices: dict[str, SelectionMatrix]) -> bool:
+    if any(row.get("mode") in matrices and (row.get("species") or "").strip().lower() in DISGUISE_SPECIES
+           for row in report):
+        return True
+    # Older archives can lack the species report. Read the full column list,
+    # including opponents absent from the winning evidence shown in the UI.
+    return any(DISGUISE_OPPONENT_LABEL.match(label.lstrip())
+               for matrix in matrices.values() for label in matrix.opponents)
 
 
 @dataclass(frozen=True)
@@ -99,7 +124,7 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
                     kind = "winning_margin"
                 elif len(reps) == 1 and rating >= 500:
                     kind = "available_matchup"
-            event = {"mode": mode, "shield": shield, "opponent": opponent,
+            event = {"mode": mode, "shield": shield, "opponent": opponent, "opponent_index": pos,
                      "rating": rating, "next_best": second, "focus": focused,
                      "disadvantage": shield in SHIELDS[3:]}
             if kind:
@@ -199,11 +224,11 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
             order[other["ivs"]]))
         peer_iv = peer["ivs"]
         differences = []
-        for index, (mode, shield, _, opponent) in enumerate(cells):
+        for index, (mode, shield, pos, opponent) in enumerate(cells):
             if outcomes[iv][index] <= outcomes[peer_iv][index]:
                 continue
             differences.append({
-                "mode": mode, "shield": shield, "opponent": opponent,
+                "mode": mode, "shield": shield, "opponent": opponent, "opponent_index": pos,
                 "rating": vectors[iv][index], "peer_rating": vectors[peer_iv][index],
                 "focus": any(term in opponent.casefold() for term in focus_terms),
                 "disadvantage": shield in SHIELDS[3:]})
@@ -281,14 +306,203 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
     return result
 
 
+def _attach_sandbox_matchups(selection, candidate, matrices, report):
+    manifest = matrices['default'].manifest
+    rules = manifest.get('rules') or {}
+    if (manifest.get('cp_cap'), manifest.get('max_level')) != (1500, 50):
+        return
+    if rules.get('league') not in (None, 'great') or rules.get('cup_id') not in (None, 'all'):
+        return
+    levels = manifest.get('candidate_battle_levels') or {}
+    # Matrix CSVs do not record an explicit starting Disguise override.
+    def eligible(species):
+        return species and species != 'mimikyu_busted' and not species.startswith('minior')
+
+    if not levels or candidate.get('charged3') or not eligible(candidate['species']):
+        return
+    opponents = {mode: [r for r in report if r.get('mode') == mode] for mode in matrices}
+    shield_pairs = dict(zip(SHIELDS, ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))))
+
+    def combatant(build, ivs, level, shields):
+        species = build['species']
+        initial = {'hp': 'full', 'energy': 0, 'stages': [0, 0], 'shields': shields}
+        if species == 'mimikyu':
+            initial['disguise'] = 'intact'
+        return {'species_id': species, 'ivs': dict(zip(('attack', 'defense', 'hp'), ivs)),
+                'level': level, 'moves': {'fast': build['fast'], 'charged': [build['charged1'], build['charged2']]},
+                'initial': initial}
+
+    for row in selection['recommendations']:
+        if row['ivs'] not in levels:
+            continue
+        matchups = []
+        seen = set()
+        for evidence in (*row.get('comparison_differences', ()), *row['evidence']):
+            mode, pos = evidence['mode'], evidence['opponent_index']
+            if len(opponents[mode]) != len(matrices[mode].opponents) or (mode, pos) in seen:
+                continue
+            opponent = opponents[mode][pos]
+            if not eligible(opponent.get('species')):
+                continue
+            if candidate['species'] not in DISGUISE_SPECIES and opponent.get('species') not in DISGUISE_SPECIES:
+                continue
+            if not all(opponent.get(key) for key in ('species', 'fast', 'charged1', 'charged2', 'atk', 'def', 'hp', 'level')):
+                continue
+            own_shields, opp_shields = shield_pairs[evidence['shield']]
+            spec = {'schema': 'battle-spec-v1', 'mode': 'sandbox',
+                    'rules': {'league': 'great', 'cp_cap': 1500, 'max_level': 50, 'cup_id': 'all'},
+                    'combatants': [combatant(candidate, map(int, row['ivs'].split('/')), levels[row['ivs']], own_shields),
+                                   combatant(opponent, (int(opponent[k]) for k in ('atk', 'def', 'hp')),
+                                             float(opponent['level']), opp_shields)],
+                    'actions': [], 'shield_decisions': []}
+            matchups.append({'opponent': evidence['opponent'], 'mode': mode, 'shield': evidence['shield'], 'spec': spec})
+            seen.add((mode, pos))
+            if len(matchups) == 3:
+                break
+        if matchups:
+            row['sandbox_matchups'] = matchups
+
+
+def _default_disguise_boundary_evaluator(iv_search):
+    def _evaluate(matchup, own_ivs_str, side):
+        std_spec = {**matchup['spec'], 'mode': 'standard'}
+        comp = iv_search.compare_disguise_boundaries(std_spec, side=side, budget=2)
+        intact_rating = busted_rating = None
+        for entry in comp.get('battle_comparisons', ()):
+            iv_obj = entry.get('ivs') or {}
+            key = f"{iv_obj.get('attack')}/{iv_obj.get('defense')}/{iv_obj.get('hp')}"
+            if key == own_ivs_str:
+                intact_rating = entry['intact']['rating']
+                busted_rating = entry['busted']['rating']
+                break
+        if intact_rating is None or busted_rating is None:
+            target_idx = 0 if side == 'self' else 1
+            ratings = {}
+            for state_name in ('intact', 'busted'):
+                combatants = [dict(c) for c in std_spec['combatants']]
+                combatants[target_idx] = {
+                    **combatants[target_idx],
+                    'initial': {**combatants[target_idx]['initial'], 'disguise': state_name},
+                }
+                res = iv_search.service.simulate({**std_spec, 'combatants': combatants})
+                if res.get('status') not in ('complete', 'partial'):
+                    raise ValueError(f'Disguise boundary simulation failed for {state_name}')
+                ratings[state_name] = res['rating']
+            intact_rating, busted_rating = ratings['intact'], ratings['busted']
+        return comp, intact_rating, busted_rating
+
+    return _evaluate
+
+
+def _attach_disguise_boundaries(selection, candidate, *, iv_search=None, disguise_boundary_evaluator=None):
+    species_lower = str(candidate.get('species', '')).lower()
+    evaluator = disguise_boundary_evaluator or (
+        _default_disguise_boundary_evaluator(iv_search) if iv_search is not None else None
+    )
+    if evaluator is None:
+        selection['disguise_boundaries_verified'] = False
+        for rec in selection.get('recommendations', ()):
+            if rec.get('sandbox_matchups'):
+                rec['disguise_boundaries'] = {'status': 'unavailable', 'verified': False, 'comparisons': []}
+        return
+
+    verified_any = False
+    for rec in selection.get('recommendations', ()):
+        matchup = next(
+            (m for m in (rec.get('sandbox_matchups') or ())
+             if any(c.get('species_id') == 'mimikyu' for c in m['spec']['combatants'])),
+            None,
+        )
+        if matchup is None:
+            continue
+        side = 'self' if species_lower in DISGUISE_SPECIES else 'opponent'
+        comp, intact_rating, busted_rating = evaluator(matchup, rec['ivs'], side)
+        changed = list(comp.get('changed_metrics') or ())
+        shifted_count = int(comp.get('shifted_iv_count', 0))
+        boundary_notes = (
+            f"境界変化: {', '.join(changed)}（変動IV {shifted_count}件）"
+            if changed else f"境界変化なし（変動IV {shifted_count}件）"
+        )
+        rec['disguise_boundaries'] = {
+            'status': 'complete',
+            'verified': True,
+            'disguise_model': comp.get('disguise_model', 'provisional-v1'),
+            'opponent': matchup['opponent'],
+            'mode': matchup['mode'],
+            'shield': matchup['shield'],
+            'target_side': comp.get('target_side', side),
+            'changed_metrics': changed,
+            'shifted_iv_count': shifted_count,
+            'eligible_iv_count': int(comp.get('eligible_iv_count', 0)),
+            'intact_boundary_counts': dict((comp.get('intact') or {}).get('boundary_counts') or {}),
+            'busted_boundary_counts': dict((comp.get('busted') or {}).get('boundary_counts') or {}),
+            'boundary_diff': {
+                metric: {'gained_count': diff['gained_count'], 'lost_count': diff['lost_count']}
+                for metric, diff in (comp.get('boundary_diff') or {}).items()
+            },
+            'hp_unchanged': comp.get('hp_unchanged'),
+            'cmp_unchanged': comp.get('cmp_unchanged'),
+        }
+        rec['disguise_comparison'] = {
+            'opponent': matchup['opponent'],
+            'shield': matchup['shield'],
+            'intact_rating': intact_rating,
+            'busted_rating': busted_rating,
+            'rating_delta': busted_rating - intact_rating,
+            'changed_metrics': changed,
+            'shifted_iv_count': shifted_count,
+            'boundary_notes': boundary_notes,
+        }
+        verified_any = True
+    selection['disguise_boundaries_verified'] = verified_any
+
+
 def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: str,
-                             batch_mode: str, focus_opponents=None, policy=None) -> dict:
+                             batch_mode: str, focus_opponents=None, policy=None,
+                             *, iv_search=None, disguise_boundary_evaluator=None) -> dict:
     if batch_mode not in ("simple", "detailed"):
         raise ValueError("batch_mode must be simple or detailed")
     modes = ("default",) if batch_mode == "simple" else MODES
-    selection = recommend({mode: load_selection_matrix(archive, mode) for mode in modes},
-                          candidate, english_name, focus_opponents, policy)
-    if not str(candidate.get('species', '')).lower().startswith('minior'):
+    matrices = {mode: load_selection_matrix(archive, mode) for mode in modes}
+    selection = recommend(matrices, candidate, english_name, focus_opponents, policy)
+    opponent_report = _opponent_report(archive)
+    has_disguise_opponent = _has_disguise_opponent(opponent_report, matrices)
+    selection["provisional_disguise_opponent"] = has_disguise_opponent
+    if has_disguise_opponent:
+        selection["cleanup_eligible"] = False
+    species_lower = str(candidate.get('species', '')).lower()
+    if has_disguise_opponent or species_lower in DISGUISE_SPECIES:
+        _attach_sandbox_matchups(selection, candidate, matrices, opponent_report)
+        _attach_disguise_boundaries(
+            selection, candidate,
+            iv_search=iv_search,
+            disguise_boundary_evaluator=disguise_boundary_evaluator,
+        )
+    if species_lower in DISGUISE_SPECIES:
+        from pvpoke_mimikyu_tactics import classify_tactical_aptitudes
+        selection['disguise_model'] = 'provisional-v1'
+        selection['cleanup_eligible'] = False
+        selection['plus_one_shield_as_primary_rank'] = False
+        selection['disguise_notice'] = 'ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。この結果だけで整理候補にしないでください。'
+        for rec in selection.get('recommendations', ()):
+            evidence = rec.get('evidence') or ()
+            focus_wins = sum(1 for e in evidence if e.get('focus') and e.get('rating', 0) > 500)
+            win_count = sum(1 for e in evidence if e.get('rating', 0) > 500)
+            std_rating = max((e['rating'] for e in evidence), default=500)
+            synthetic_eval = {
+                'ivs': rec.get('ivs'),
+                'by_tactic': {
+                    'standard': {'win': win_count > 0, 'rating': std_rating},
+                },
+                'specialist_win_count': win_count,
+                'focus_win': focus_wins > 0,
+            }
+            apt = classify_tactical_aptitudes(synthetic_eval)
+            apt['shield_order_verified'] = False
+            apt['shield_order_note'] = '標準マトリクス勝敗のみのため、シールド消費順（温存／早期消費）は未検証です。'
+            rec['tactical_aptitudes'] = apt
+        return selection
+    if not species_lower.startswith('minior'):
         return selection
     # The oracle scores are only an optimistic experimental comparison of
     # three fixed tactical policies. Never hide that from someone deciding

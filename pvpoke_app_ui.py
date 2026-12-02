@@ -10,6 +10,7 @@ HTML = r'''<!doctype html>
 .quick-nav a:focus-visible{outline:3px solid #90ddbc;outline-offset:3px}
 @media(max-width:560px){.quick-nav{right:6px;top:58vh;bottom:auto}.quick-nav a{min-height:48px;min-width:48px;padding:9px 5px;font-size:11px}}
 main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin:4px 0 8px}h2{font-size:20px;margin:0 0 12px}p{line-height:1.65;color:#afc0d6}.eyebrow{color:#90ddbc;font-size:12px;letter-spacing:.15em}.card{background:#1a2637;border:1px solid #33465d;border-radius:16px;padding:20px;margin-top:18px}label{display:block;font-size:14px;margin:14px 0 6px}input,select,textarea,button{font:inherit;border-radius:9px}input,select,textarea{width:100%;padding:12px;border:1px solid #49627d;background:#101c2b;color:#ecf3ff}input[type=checkbox]{width:auto;margin:0 8px 0 0;accent-color:#90ddbc}.checkline{display:flex;align-items:center;gap:3px;cursor:pointer}textarea{min-height:142px;line-height:1.7}button{min-height:48px;padding:12px 18px;border:1px solid #76b1dc;background:#266b9b;color:white;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.secondary{background:transparent;border-color:#597086}.note{font-size:13px}.status{background:#21374a;border-radius:10px;padding:14px;white-space:pre-wrap;line-height:1.7}.error{background:#5a303a}.badge{color:#96e8c4;font-size:13px}.recommendation{border-top:1px solid #3c5068;padding-top:18px;margin-top:18px}.search{display:block;background:#0d1726;padding:12px;border-radius:8px;overflow-wrap:anywhere;font-size:14px;color:#b1e5ff}summary{cursor:pointer;color:#a4cdff}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font-size:12px}[hidden]{display:none!important}@media(max-width:560px){.row{grid-template-columns:1fr}.card{padding:16px}main{padding-top:22px}.actions button{flex:1}}
+.mimikyu-details,.mimikyu-details button{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .low-score-list{display:grid;gap:12px;margin-top:14px}.low-score-item{padding:12px;border-radius:16px;background:#202f3d;border:1px solid #41594f}.low-score-item code{white-space:pre-wrap;overflow-wrap:anywhere;color:#d1ebd8;display:block;margin:8px 0}.low-score-item button{border-radius:999px;background:#536e61;border-color:#749783}.low-score-tools{display:grid;grid-template-columns:2fr 1fr;gap:10px}@media(max-width:560px){.low-score-tools{grid-template-columns:1fr}}
 
 .meta-presets{margin-bottom:18px}.meta-current{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px;padding:0 0 10px}.meta-caption{font-size:12px;color:#afc0d6}.meta-current-name{font-size:16px;font-weight:650;line-height:1.5;margin:0;color:#ecf3ff;overflow-wrap:anywhere}.meta-count{font-size:12px;color:#afc0d6;white-space:nowrap}.meta-badges{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}.meta-tag{display:inline-flex;align-items:center;font-size:11px;font-weight:600;line-height:1.5;padding:2px 7px;border-radius:999px;background:#263d3a;color:#b9e6cf;white-space:nowrap}.meta-star{color:#e8cc85;background:#3c372b}
@@ -50,7 +51,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 .calc-dock-actions{display:flex;gap:6px;flex:none}
 .calc-dock-actions button{min-height:32px;padding:4px 10px;font-size:12px;border-radius:10px}
 @media(max-width:760px){.calc-dock{left:8px;right:8px;width:auto;bottom:10px}main{padding-bottom:130px}}
-</style></head><body><nav class="quick-nav" aria-label="ページ内の移動"><a href="/app/party" aria-label="パーティ作成">6/3<br>構築</a><!--MISSING_ANALYSIS_NAV--><a href="#pageTop" aria-label="ページ上部に戻る">↑<br>上へ</a></nav><main id="pageTop">
+</style></head><body data-sandbox="0"><nav class="quick-nav" aria-label="ページ内の移動"><a href="/app/party" aria-label="パーティ作成">6/3<br>構築</a><!--MISSING_ANALYSIS_NAV--><a href="#pageTop" aria-label="ページ上部に戻る">↑<br>上へ</a></nav><main id="pageTop">
 <header><div class="eyebrow">PVP IV SELECTION</div><div class="page-heading"><h1>役割から選ぶ、個体値厳選</h1><button id="selectionSettingsOpen" class="secondary settings-button" type="button" aria-controls="selectionSettings" aria-expanded="false" hidden>⚙ 設定</button></div><p>対戦計算からおすすめ・理由・検索式まで。アプリの自動推薦と、これまでのGPT評価を使い分けられます。</p></header>
 <section class="card" id="login"><h2>アプリに接続</h2><p class="note">初回だけ接続キー、または有効なアクセストークンを入力してください。APIキー自体は端末へ保存しません。</p><label for="credential">接続キー</label><input id="credential" type="password" autocomplete="off"><label class="checkline" for="remember"><input id="remember" type="checkbox" checked>このブラウザのログインを30日間維持する</label><p class="note">共有端末ではチェックを外してください。短期アクセストークンは元の期限まで有効です。ログアウトでこのブラウザのセッションを失効できます。</p><div class="actions"><button id="connect">接続する</button></div></section>
 <p class="note"><a href="/app/migration" style="color:#a4cdff">ブラウザ保存データのバックアップ・復元</a></p>
@@ -1128,6 +1129,8 @@ function renderSaveSelection(result,parent){
     policy_version:result.selection.policy?.version||'',candidates};
    if(activeSelectionContext?.ranking_source_date)savePayload.ranking_source_date=activeSelectionContext.ranking_source_date;
    if(activeSelectionContext?.rules_digest)savePayload.rules_digest=activeSelectionContext.rules_digest;
+   const disguiseModel=result.disguise_model||result.selection?.disguise_model||((['mimikyu','mimikyu_busted'].includes(String(species).toLowerCase())||result.selection?.provisional_disguise_opponent===true)?activeSelectionContext?.disguise_model:null);
+   if(disguiseModel)savePayload.disguise_model=disguiseModel;
    const data=await api('missing-analysis',savePayload);
    message('重要個体の結果を保存しました（保存版 '+data.revision+'）。');
   }catch(e){message(e.message,true);}
@@ -1165,6 +1168,8 @@ function render(result,append=false){
  node('p','検索式ではXXLの実際の身長を比較できないため、通常の検索式からXXLを除外します。XXLは手動で比較し、最大の個体を残してください。サイズがフォルムそのものを表す場合は例外です。',panel,'note');
  if(selection.input_notices)selection.input_notices.forEach(n=>node('p',n,panel,'note'));
  if(selection.minior_experimental)node('p','メテノの戦術比較（試験版）：流星で即撃ち／コアまで温存／状況判断を同じ条件で比較。表示Ratingは各対面で最良の戦術を選んだ上限値です。実機のCP・レベル調整が未検証のため、この結果だけで個体を博士に送らないでください。',panel,'note');
+ if(result.disguise_model||selection.disguise_model||['mimikyu','mimikyu_busted'].includes(String(result.candidate?.species||'').toLowerCase()))node('p','ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。発動時の1 HP減少や防御補正は実機未確定のため、この結果だけで整理候補（博士送り）にしないでください。',panel,'note');
+ else if(selection.provisional_disguise_opponent)node('p','仮仕様のミミッキュとの対面を含むため、この結果は自動整理の対象外です。',panel,'note');
  if(result.rules?.super_max_mode==='hypothesis_1_pl52')node('p','※未確定参考計算（仮説1：スーパーMAX PL+2＝上限PL52で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.rules?.super_max_mode==='hypothesis_2_pl53')node('p','※未確定参考計算（仮説2：相棒ブースト＋PL+2＝上限PL53で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.mega_condition?.super_max_pl_hypothesis_status==='unconfirmed_deferred')node('p','スーパー MAX PL+2 仮説保留（公式仕様・実機検証が未確定のため、仮説値では計算していません）',panel,'note');
@@ -1300,6 +1305,60 @@ function renderRecommendation(row,panel,result){
    if(row.tradeoff){const e=row.tradeoff;node('p','苦手になる対面：'+opponentLabel(e.opponent).name+'・'+conditionLabel(e)+' は '+outcome(e)+'（Rating '+e.rating+' / '+e.best_iv+' は '+e.best_rating+'）。',details,'note');}
   }
   renderMegaSuperMaxComparison(row,card,result);
+  renderMimikyuDetails(row,card,result);
+}
+function renderMimikyuDetails(row,parent,result){
+ const sid=String(row?.chosen_moves?.species||result?.candidate?.species||'').toLowerCase();
+ const hasDisguise=sid==='mimikyu'||sid==='mimikyu_busted'||Boolean(row.sandbox_matchups?.length||row.tactical_aptitudes||row.disguise_comparison||row.tactical_eval||result?.disguise_model||result?.selection?.disguise_model);
+ if(!hasDisguise)return;
+ const wrap=node('details','',parent,'mimikyu-details');
+ node('summary','ばけのかわ・戦術詳細（仮仕様／未探索状態・Sandbox検証）',wrap);
+ const model=result?.disguise_model||result?.selection?.disguise_model||'provisional-v1';
+ const stale=Boolean(result?.saved_selection?.needs_reevaluation||result?.freshness?.needs_reevaluation||result?.pool_diff?.needs_reevaluation);
+ const unexplored=Boolean(result?.selection?.unexplored||result?.iv_search?.state==='partial'||result?.tactic_search?.state==='partial'||result?.observed_search?.status==='stopped');
+ node('p','状態：'+model+(stale?' ／ ⚠ 再評価が必要（旧版）':'')+(unexplored?' ／ 一部未探索（自動整理対象外）':' ／ 自動整理候補から保護'),wrap,'note');
+ if(row.tactical_aptitudes?.label_names_ja?.length){
+  node('p','重要個体の適性分類：'+row.tactical_aptitudes.label_names_ja.join('・'),wrap,'note');
+  const reasons=Object.values(row.tactical_aptitudes.reasons||{});
+  if(reasons.length)node('p','適性理由：'+reasons.join(' ／ '),wrap,'note');
+ }
+ if(row.disguise_comparison){
+  const dc=row.disguise_comparison;
+  node('p','発動前後比較：未発動='+dc.intact_rating+' / 発動済='+dc.busted_rating+(dc.boundary_notes?'（'+dc.boundary_notes+'）':''),wrap,'note');
+ }else{
+  node('p','発動前後の評価：初期シールド別（1-1/0-0/2-2）および防御-1後の被弾境界を比較します。',wrap,'note');
+ }
+ if(row.tactical_eval?.by_tactic){
+  const list=node('ul','',wrap,'matchup-summary');
+  for(const [tid,t] of Object.entries(row.tactical_eval.by_tactic)){
+   node('li',(t.label||tid)+'：Rating '+t.rating+'（残シールド '+((t.terminal?.[0]?.shields)??'-')+'）',list);
+  }
+ }
+ if(row.party_role){
+  node('p','パーティ内役割：'+row.party_role,wrap,'note');
+ }
+ if(row.ownership_substitution){
+  node('p','保有個体代替性：'+row.ownership_substitution,wrap,'note');
+ }
+ if(document.body.dataset.sandbox!=='1')return;
+ const matchups=(row.sandbox_matchups||[]).filter(({spec})=>{
+  const {attack,defense,hp}=spec.combatants[0].ivs;
+  return [attack,defense,hp].join('/')===row.ivs;
+ });
+ if(!matchups.length){
+  node('p','Sandboxに引き継げる対戦条件がこの結果に保存されていません。',wrap,'note');
+  return;
+ }
+ const actions=node('div','',wrap,'actions sandbox-matchups');
+ for(const matchup of matchups){
+  const label=opponentLabel(matchup.opponent).name+'（'+conditionLabel(matchup)+'）';
+  const button=node('button','Sandboxで検証：'+label,actions,'secondary');
+  button.type='button';
+  button.onclick=()=>{
+   sessionStorage.setItem('pokemoniv:sandbox-input-v1',JSON.stringify(matchup.spec));
+   location.assign('/app/sandbox');
+  };
+ }
 }
 function renderMegaSuperMaxComparison(row,parent,result){
  const sid=result?.candidate?.species;
@@ -2539,6 +2598,32 @@ function configureReaderAutomation(params){
  readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
 }
 function discardSearchKey(query){return query.split('&').filter(t=>!['favorite','!favorite'].includes(t.trim().toLowerCase())).join('&');}
+function isProvisionalOrUnexploredResult(r){
+ const s=r?.selection;
+ if(!s||s.complete!==true)return true;
+ if(r.disguise_model||s.disguise_model)return true;
+ // Saved app results predating the opponent flag cannot establish cleanup eligibility.
+ if(s.provisional_disguise_opponent===true||
+    (s.format==='app-recommendations-v1'&&s.provisional_disguise_opponent!==false))return true;
+ const species=String(r.candidate?.species||s.candidate?.species||'').toLowerCase();
+ if(species==='mimikyu'||species==='mimikyu_busted'||species.startsWith('minior'))return true;
+ if(s.minior_experimental)return true;
+ const superMaxMode=r.rules?.super_max_mode||s.rules?.super_max_mode;
+ if(superMaxMode==='hypothesis_1_pl52'||superMaxMode==='hypothesis_2_pl53')return true;
+ if(r.mega_condition?.super_max_cp_applied===true||r.comparison_mode==='unconfirmed_reference_only')return true;
+ if(r.provisional===true||s.provisional===true||Boolean(r.provisional_model||s.provisional_model))return true;
+ if(r.unexplored===true||s.unexplored===true||s.coverage_incomplete===true)return true;
+ if(r.cleanup_eligible===false||s.cleanup_eligible===false)return true;
+ if(r.saved_selection?.needs_reevaluation===true||r.freshness?.needs_reevaluation===true||
+    s.needs_reevaluation===true||r.pool_diff?.needs_reevaluation===true||r.pool_diff?.cleanup_eligible===false)return true;
+ if(r.iv_search&&r.iv_search.state!=='complete')return true;
+ if(r.observed_search&&(r.observed_search.status!=='complete'||
+    !['policy_found','no_policy_in_declared_class'].includes(r.observed_search.stop_reason)||
+    r.observed_search.policy_scope_truncated===true))return true;
+ if(r.tactic_search&&r.tactic_search.state!=='complete')return true;
+ if(Array.isArray(s.excluded)?s.excluded.length>0:(typeof s.excluded==='number'&&s.excluded>0))return true;
+ return false;
+}
 function readerDiscardQueries(results,keep=[]){
  // A search sent as a keep candidate must never also be sent for cleanup.
  const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
@@ -2552,8 +2637,9 @@ function readerDiscardQueries(results,keep=[]){
   if(!sources.has(q))sources.set(q,[]);sources.get(q).push({r,iv:source.ivs});
  }
  return [...sources].filter(([q,entries])=>entries.length&&entries.every(({r,iv})=>{
+  if(isProvisionalOrUnexploredResult(r))return false;
   const s=r.selection;
-  if(s?.complete!==true||!s.dominated_by?.[iv]?.length)return false;
+  if(!s.dominated_by?.[iv]?.length)return false;
   const keep=(s.recommendations||[]).flatMap(x=>[x,...(x.equivalent_candidates||[])]);
   return ![...keep,...(s.review_candidates||[]),...(s.additional_candidates||[])].some(x=>x.ivs===iv);
  })).map(([q])=>q);

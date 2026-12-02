@@ -188,6 +188,15 @@ class DurableSelectionBatch:
             if not row:
                 raise ValueError("保存された計算が見つかりません")
             plan = json.loads(row["payload"])
+            provisional_modes = ("hypothesis_1_pl52", "hypothesis_2_pl53")
+            plan_provisional = (
+                (plan.get("rules") or {}).get("super_max_mode") in provisional_modes
+                or any(
+                    str(job.get("candidate", {}).get("species", "")).lower().startswith(("mimikyu", "minior"))
+                    or (job.get("rules") or {}).get("super_max_mode") in provisional_modes
+                    for job in plan.get("jobs", ())
+                )
+            )
             result = {"batch_id": bid, "state": row["state"], "index": row["idx"],
                       "total": len(plan["jobs"]), "error": row["error"],
                       "cancel_requested": bool(row["cancel_requested"]),
@@ -195,7 +204,7 @@ class DurableSelectionBatch:
                       "elapsed_seconds": max(0, (time.time() if row["state"] == "running" else row["updated"])
                                              - row["created"]),
                       "started": bool(row["started"]), "can_undo": bool(row["undo_jobs"]),
-                      "discard_safe": not plan.get("queue_edited", False)}
+                      "discard_safe": not plan.get("queue_edited", False) and not plan_provisional}
             if result_index is not None:
                 item = db.execute("SELECT content FROM batch_results WHERE batch_id=? AND idx=?",
                                   (bid, result_index)).fetchone()

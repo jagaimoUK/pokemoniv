@@ -27,3 +27,23 @@ assert.equal(c.readerDiscardQueries([result(),keptFavorite]).length,0,'favorite 
 console.log('Favorite-filter canonical collision protection: PASS');
 
 assert.equal(c.readerDiscardQueries([result()],[{search:result().source_records[0].search_string+'&favorite'}]).length,0);
+
+// Provisional specs and unexplored/incomplete conditions must never enter discard candidates.
+assert.equal(c.readerDiscardQueries([result({disguise_model:'provisional-v1'})]).length,0);
+assert.equal(c.readerDiscardQueries([result({candidate:{species:'mimikyu'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({candidate:{species:'mimikyu_busted'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({candidate:{species:'minior_meteor'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,minior_experimental:{version:'v1'}}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({rules:{super_max_mode:'hypothesis_1_pl52'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({rules:{super_max_mode:'hypothesis_2_pl53'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({saved_selection:{needs_reevaluation:true}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({freshness:{needs_reevaluation:true}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({pool_diff:{cleanup_eligible:false}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({iv_search:{state:'partial'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({observed_search:{status:'stopped',stop_reason:'incomplete'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({observed_search:{status:'stopped',stop_reason:'policy_found',policy_scope_truncated:true}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({tactic_search:{state:'partial'}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,excluded:2}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,provisional:true}})]).length,0);
+assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,unexplored:true}})]).length,0);
+console.log('Provisional/unexplored cleanup exclusion guards: PASS');

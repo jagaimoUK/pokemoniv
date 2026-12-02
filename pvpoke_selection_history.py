@@ -67,7 +67,7 @@ def _save(store, payload, species_ids):
     _object(payload, 'selection save',
             ('action', 'species_id', 'request_id', 'meta_sha256', 'calculation_version',
              'policy_version', 'candidates'),
-            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id'))
+            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id', 'disguise_model'))
     species = _species(payload['species_id'])
     if species not in species_ids:
         raise ValueError('Unknown selection form')
@@ -92,6 +92,8 @@ def _save(store, payload, species_ids):
         if species_ids and owned_sid not in species_ids:
             raise ValueError('Unknown owned selection form')
         raw_body['owned_species_id'] = owned_sid
+    if payload.get('disguise_model') is not None:
+        raw_body['disguise_model'] = _text(payload['disguise_model'], 64)
     body = _canonical_json(raw_body)
     inventory = Ownership(store)
     with store._writer(critical=True) as db:

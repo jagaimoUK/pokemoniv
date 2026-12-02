@@ -357,6 +357,8 @@ class TacticSearch:
         exhausted = len(cells) == count
         state = ('blocked' if blocked else 'complete' if exhausted and completed == count
                  else 'partial' if cells else 'unknown')
+        has_disguise = any('disguise' in side.get('initial', {})
+                           for side in plan['seed']['combatants'])
         return {'search_id': search_id, 'state': state, 'version': plan['version'],
                 'coverage': {'planned_scripts': count, 'attempted_scripts': len(cells),
                              'complete_scripts': completed, 'fully_executed_scripts': valid,
@@ -364,7 +366,8 @@ class TacticSearch:
                 'attempts_this_step': attempts, 'cache_hits_this_step': cache_hits,
                 'incomplete_reason': blocked or (None if exhausted and completed == count else 'unverified_scripts'),
                 'results': cells, 'information_model': 'fixed_script_counterfactual',
-                'live_reproducibility': 'not_verified'}
+                'live_reproducibility': 'not_verified', 'cleanup_eligible': False,
+                **({'disguise_model': 'provisional-v1'} if has_disguise else {})}
 
     def step(self, search_id, *, budget=0):
         if type(budget) is not int or not 0 <= budget <= MAX_STEP:

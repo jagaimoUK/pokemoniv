@@ -1352,6 +1352,20 @@ def evaluate_selection_freshness(
     if rec.get('impact_provable') is False or cur.get('impact_provable') is False:
         reasons.append('impact_not_provable')
 
+    # 5. Mimikyu Disguise specification version
+    rec_disguise = rec.get('disguise_model')
+    cur_disguise = cur.get('disguise_model')
+    is_mimikyu = (
+        str(rec.get('species_id') or '').lower() in ('mimikyu', 'mimikyu_busted')
+        or str(cur.get('species_id') or '').lower() in ('mimikyu', 'mimikyu_busted')
+    )
+    if is_mimikyu or rec_disguise is not None:
+        checked_axes.append('disguise_spec')
+        if not rec_disguise or not cur_disguise:
+            reasons.append('disguise_spec_unverified')
+        elif rec_disguise != cur_disguise:
+            reasons.append('disguise_spec_changed')
+
     needs_reeval = bool(reasons)
     return {
         'fresh': not needs_reeval,

@@ -209,6 +209,7 @@ const buildHeading=i=>[sideName(i),Object.values(draft.combatants[i].ivs).every(
  '個体値 '+Object.values(draft.combatants[i].ivs).join('/'):''].filter(Boolean).join(' · ');
 const describe=item=>item.kind==='wait'?'待機':kindNames[item.kind]+' · '+moveName(item.move_id);
 const reasonText=reason=>reasons[reason]||reason||'理由なし';
+const disguiseNames={intact:'未発動',busted:'発動済み'};
 const compareAction=(a,b)=>a.turn-b.turn||a.actor-b.actor;
 const scriptKey=()=>JSON.stringify([draft.rules,draft.combatants,draft.actions,draft.shield_decisions]);
 const standardKey=()=>JSON.stringify([draft.rules,draft.combatants]);
@@ -319,7 +320,8 @@ function fromSpec(spec,tacticId=newId(),historicalRevision=null){
   combatants:spec.combatants.map(side=>({
    species:nameWithId(side.species_id),ivs:Object.fromEntries(Object.entries(side.ivs).map(([key,value])=>[key,String(value)])),
    level:String(side.level),moves:clone(side.moves),initial:{hp:side.initial.hp==='full'?'':String(side.initial.hp),
-    energy:String(side.initial.energy),shields:String(side.initial.shields),stages:side.initial.stages.map(String)}
+    energy:String(side.initial.energy),shields:String(side.initial.shields),stages:side.initial.stages.map(String),
+    disguise:side.initial.disguise}
   })),
   actions:spec.mode==='sandbox'?clone(spec.actions||[]):[],shield_decisions:spec.mode==='sandbox'?clone(spec.shield_decisions||[]):[]
  };
@@ -349,9 +351,14 @@ function makeBuildEditor(parent,i,alternative=null){
  options(shields,[[0,'0枚'],[1,'1枚'],[2,'2枚']],initial.initial.shields);
  const stages=['攻撃ランク','防御ランク'].map((label,n)=>input(stateFields,label,
   {type:'number',required:true,min:-4,max:4,step:1,value:initial.initial.stages[n]}));
+ const disguiseLabel=node('label','ばけのかわ（仮仕様）',stateFields);
+ const disguise=node('select',null,disguiseLabel);
+ options(disguise,Object.entries(disguiseNames),initial.initial.disguise??'intact');
+ node('small','開始時の攻撃・防御ランクには通常の能力変化を入力します。',disguiseLabel);
  let priorId;
  function renderMoves(preferred,defaults){
   const id=speciesId(species.value);
+  disguiseLabel.hidden=id!=='mimikyu';
   species.setCustomValidity(species.value&&!id?'一覧からフォルムまで選択してください。':'');
   if(!preferred&&(!id||id===priorId))return;
   const pokemon=catalog[id]||{};
@@ -376,7 +383,8 @@ function makeBuildEditor(parent,i,alternative=null){
  function read(){
   return {species:species.value,ivs:Object.fromEntries(Object.entries(ivs).map(([key,field])=>[key,field.value])),
    level:level.value,moves:{fast:fast.value,charged:charged.map(field=>field.value)},
-   initial:{hp:hp.value,energy:energy.value,shields:shields.value,stages:stages.map(field=>field.value)}};
+   initial:{hp:hp.value,energy:energy.value,shields:shields.value,stages:stages.map(field=>field.value),
+    ...(disguiseLabel.hidden?{}:{disguise:disguise.value})}};
  }
  function summarize(){
   heading.textContent=alternative?'追加候補 · '+(species.value||'未指定')+' · ゲージ '+energy.value:buildHeading(i);
@@ -405,10 +413,12 @@ function renderSetup(preserveOpen=true){
  if(preserveOpen)setupEditors.forEach((editor,i)=>{editor.details.open=open[i]??editor.details.open;});
 }
 function battleSide(side){
+ const id=speciesId(side.species);
  return {
-  species_id:speciesId(side.species),ivs:Object.fromEntries(Object.entries(side.ivs).map(([key,value])=>[key,Number(value)])),
+  species_id:id,ivs:Object.fromEntries(Object.entries(side.ivs).map(([key,value])=>[key,Number(value)])),
   level:Number(side.level),moves:clone(side.moves),initial:{hp:side.initial.hp===''?'full':Number(side.initial.hp),
-   energy:Number(side.initial.energy),shields:Number(side.initial.shields),stages:side.initial.stages.map(Number)}
+   energy:Number(side.initial.energy),shields:Number(side.initial.shields),stages:side.initial.stages.map(Number),
+   ...(id==='mimikyu'?{disguise:side.initial.disguise??'intact'}:{})}
  };
 }
 function buildSpec(mode){
@@ -561,7 +571,8 @@ async function simulateStandard(spec){
 function statLine(state){
  const stage=n=>n>0?'+'+n:String(n);
  return ['HP '+state.hp+'/'+state.max_hp,'ゲージ '+state.energy_points+'／シールド '+state.shields+'枚',
-  '攻撃 '+stage(state.buffs[0])+'／防御 '+stage(state.buffs[1])];
+  '攻撃 '+stage(state.buffs[0])+'／防御 '+stage(state.buffs[1]),
+  ...(state.disguise?['ばけのかわ '+disguiseNames[state.disguise]]:[])];
 }
 function stateCards(parent,states,title){
  parent.replaceChildren();
@@ -583,7 +594,8 @@ function eventState(parent,event){
   for(const [label,from,to] of [
    ['HP',before.hp,after.hp],['ゲージ',before.energy_points,after.energy_points],
    ['シールド',before.shields,after.shields],['攻撃ランク',before.buffs[0],after.buffs[0]],
-   ['防御ランク',before.buffs[1],after.buffs[1]]
+   ['防御ランク',before.buffs[1],after.buffs[1]],
+   ['ばけのかわ',disguiseNames[before.disguise],disguiseNames[after.disguise]]
   ]){
    if(from===to)continue;
    const row=node('tr',null,body);
@@ -717,6 +729,9 @@ function renderComparison(){
  const normal=currentStandard();
  if(!script&&!normal){node('p','計算すると結果を表示します。',parent,'muted');return;}
  const sandbox=script?.summary;
+ if(sandbox?.disguise_model||normal?.disguise_model){
+  node('p','ばけのかわは仮仕様で計算しています。発動時の1 HP減少などは実機で確認していません。',parent,'muted');
+ }
  const table=node('table',null,parent);
  const head=node('tr',null,node('thead',null,table));
  for(const text of ['結果','サンドボックス','通常対戦'])node('th',text,head).scope='col';
@@ -1027,9 +1042,9 @@ function importSpec(){
  if(!raw)return false;
  sessionStorage.removeItem(importKey);
  const spec=JSON.parse(raw);
- if(spec.mode!=='standard')throw Error('不足分析の通常対戦を読み込めませんでした。');
+ if(!['standard','sandbox'].includes(spec.mode))throw Error('対戦条件を読み込めませんでした。');
  commitDraft(fromSpec(spec));
- return true;
+ return spec.mode;
 }
 function importSavedTactic(){
  let raw;
@@ -1078,9 +1093,10 @@ async function connect(manual){
   try{await loadTactic(loadedRef.tactic_id,loadedRef.revision);}
   catch{loadRefError=true;}
  }
- if(importError)announce('不足分析から対戦条件を読み込めませんでした。入力欄から条件を指定できます。','warning');
+ if(importError)announce('対戦条件を読み込めませんでした。入力欄から条件を指定できます。','warning');
  else if(loadRefError)announce('不足分析で選択した保存済み戦術を読み込めませんでした。入力欄から条件を指定できます。','warning');
- else if(!loadedRef)announce(imported?'不足分析から両者の個体・技・開始状態を読み込みました。':'両者の個体・技・開始状態を入力してください。');
+ else if(!loadedRef)announce(imported==='sandbox'?'厳選結果から両者の個体・技・開始状態を読み込みました。':
+  imported?'不足分析から両者の個体・技・開始状態を読み込みました。':'両者の個体・技・開始状態を入力してください。');
 }
 $('login-form').addEventListener('submit',event=>{event.preventDefault();perform(()=>connect(true));});
 $('setup').addEventListener('submit',event=>event.preventDefault());

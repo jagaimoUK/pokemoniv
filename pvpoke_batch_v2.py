@@ -21,7 +21,7 @@ import urllib.request
 import zipfile
 import pvpoke_archive
 import pvpoke_matchup_cache as matchup_cache
-from pvpoke_calculation_version import calculation_version, force_recalculate
+from pvpoke_calculation_version import DISGUISE_MODEL, calculation_version, force_recalculate
 import pvpoke_direct_backend as direct_backend
 from pvpoke_data_snapshot import install_snapshot
 from pvpoke_mega import is_mega_form, resolve_battle_rules
@@ -596,6 +596,11 @@ def run(refresh=False, shield_set='all', rules=None):
         else prepare(refresh=refresh)
     )
     minior_batch = any(str(row['species']).lower().startswith('minior') for row in candidates)
+    has_disguise_species = any(
+        str(row.get('species', '')).lower() in ('mimikyu', 'mimikyu_busted')
+        for row in (*candidates, *opponents)
+    )
+    batch_disguise_model = DISGUISE_MODEL if has_disguise_species else ''
     pairs = SCENARIOS[shield_set]
     OUT.mkdir(parents=True, exist_ok=True)
     # Either engine starts lazily: cached jobs launch neither Node nor Chromium.
@@ -614,14 +619,17 @@ def run(refresh=False, shield_set='all', rules=None):
     # A fresh cache ID whenever game data, inputs, or scenario choices change.
     gamemaster_hash = hashlib.sha256((DATA/'gamemaster.json').read_bytes()).hexdigest()
     pokemonjs_hash = hashlib.sha256((DATA/'Pokemon.js').read_bytes()).hexdigest()
-    fingerprint = hashlib.sha256(json.dumps({
+    fingerprint_payload = {
         'candidates': candidates, 'opponents': opponents,
         'cp_cap': effective_cp_cap, 'max_level': effective_max_level,
         'rules': resolved_rules,
         'gamemaster_hash': gamemaster_hash, 'pokemonjs_hash': pokemonjs_hash,
         'engine_version': engine_version, 'pairs': pairs, 'candidate_chunk': CAND_CHUNK,
         'opponent_chunk': OPP_CHUNK, 'version': 'minior-hp-3policies-v1' if minior_batch else 5
-    }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    }
+    if batch_disguise_model:
+        fingerprint_payload['disguise_model'] = batch_disguise_model
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
     parts_dir = OUT / ('parts_' + fingerprint)
     parts_dir.mkdir(parents=True, exist_ok=True)
     run_dir = OUT / ('run_' + fingerprint)
@@ -644,7 +652,8 @@ def run(refresh=False, shield_set='all', rules=None):
                 gamemaster_hash=gamemaster_hash, pokemonjs_hash=pokemonjs_hash,
                 cp_cap=effective_cp_cap, max_level=effective_max_level, engine_hash=engine_version,
                 epoch=os.environ.get('PVP_CACHE_EPOCH', ''),
-                downscaling_mode=downscale_mode, super_max_mode=super_max_mode, cup_id=cup_id)
+                downscaling_mode=downscale_mode, super_max_mode=super_max_mode, cup_id=cup_id,
+                disguise_model=batch_disguise_model)
             cache_dir = pvpoke_archive.archive_dir(DATA.parent)
             cache = matchup_cache.MatchupCache(cache_dir / 'matchups.sqlite3', ns)
             print(f'Matchup cache enabled: {cache.path}', flush=True)
@@ -876,6 +885,8 @@ def run(refresh=False, shield_set='all', rules=None):
                    'node_memory': node_memory},
         'description': 'CP <= 1500; maximal legal 0.5 step; score interpretation delegated to ChatGPT.'
     }
+    if batch_disguise_model:
+        manifest['disguise_model'] = batch_disguise_model
     (run_dir/'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
     archive = run_dir / 'pvpoke_results.zip'
     if minior_evidence_file is not None:
