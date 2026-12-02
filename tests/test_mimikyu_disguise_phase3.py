@@ -348,6 +348,105 @@ class MimikyuPhase3Tests(unittest.TestCase):
         worker = batch._workers.get(status['batch_id'])
         if worker is not None:
             worker.join(timeout=2)
+        self.assertFalse(sel['plus_one_shield_as_primary_rank'])
+        for rec in sel['recommendations']:
+            apt = rec['tactical_aptitudes']
+            self.assertTrue(apt['for_explanation_only'])
+            self.assertFalse(apt['split_storage_by_label'])
+            self.assertFalse(apt['ranked_by_mean_only'])
+            self.assertGreaterEqual(len(apt['labels']), 1)
+
+    def test_tactical_evaluation_aptitude_labels_and_staged_counter_search(self):
+        from pvpoke_mimikyu_tactics import classify_tactical_aptitudes
+
+        base = battle_spec(left=0, right=1, shields=(2, 2))
+        self_mim = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=2), base['combatants'][1]],
+        }
+        eval_2 = self.iv_search.evaluate_disguise_tactics(self_mim, backline_shield_value=0.8)
+        self.assertEqual(eval_2['target_side'], 'self')
+        self.assertEqual(eval_2['disguise_model'], 'provisional-v1')
+        self.assertFalse(eval_2['cleanup_eligible'])
+        self.assertFalse(eval_2['plus_one_shield_used'])
+        self.assertFalse(eval_2['plus_one_shield_as_primary_rank'])
+        self.assertTrue(eval_2['public_observation_only'])
+        self.assertFalse(eval_2['naive_average_is_live_winrate'])
+        self.assertFalse(eval_2['mathematically_guaranteed_worst'])
+        self.assertIn('preserve_1', eval_2['by_tactic'])
+        self.assertIn('preserve_2', eval_2['by_tactic'])
+        self.assertIn('conserve_backline', eval_2['by_tactic'])
+        self.assertIn('dynamic', eval_2['by_tactic'])
+        self.assertIn('consume_first', eval_2['by_tactic'])
+        self.assertEqual(eval_2['excluded_illegal_tactics'], [])
+
+        # Zero shields -> preserve_1, preserve_2, and conserve_backline are illegal & excluded.
+        no_shield_mim = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=0), base['combatants'][1]],
+        }
+        eval_0 = self.iv_search.evaluate_disguise_tactics(no_shield_mim)
+        self.assertNotIn('preserve_1', eval_0['by_tactic'])
+        self.assertNotIn('preserve_2', eval_0['by_tactic'])
+        self.assertNotIn('conserve_backline', eval_0['by_tactic'])
+        excluded_ids = {item['id'] for item in eval_0['excluded_illegal_tactics']}
+        self.assertEqual(excluded_ids, {'preserve_1', 'preserve_2', 'conserve_backline'})
+
+        # Opponent Mimikyu is evaluated with the same legal tactic comparison.
+        opp_mim = {
+            **base,
+            'combatants': [base['combatants'][0], _mimikyu_combatant(disguise='intact', shields=1)],
+        }
+        opp_eval = self.iv_search.evaluate_disguise_tactics(opp_mim, target_side='opponent')
+        self.assertEqual(opp_eval['target_side'], 'opponent')
+        self.assertIn('preserve_1', opp_eval['by_tactic'])
+        self.assertNotIn('preserve_2', opp_eval['by_tactic'])
+
+        # Aptitude classification supports multiple non-exclusive explanatory labels.
+        apt = classify_tactical_aptitudes({
+            'ivs': '4/14/15',
+            'by_tactic': {
+                'standard': {'win': False, 'rating': 470, 'shields_used': [2, 2]},
+                'consume_first': {'win': True, 'rating': 515, 'shields_used': [0, 2]},
+                'preserve_1': {'win': True, 'rating': 550, 'shields_used': [1, 2]},
+            },
+            'focus_win': True,
+            'opponent_action_dependent_wins': [{'condition': 'opponent_no_bait', 'rating': 540}],
+        }, owned_ivs=('4/14/15',))
+        self.assertTrue(apt['for_explanation_only'])
+        self.assertFalse(apt['split_storage_by_label'])
+        self.assertFalse(apt['ranked_by_mean_only'])
+        self.assertTrue(apt['matches_owned_iv'])
+        for expected_label in ('disguise_preserve', 'early_consume', 'matchup_specialist', 'conditional_tactic'):
+            self.assertIn(expected_label, apt['labels'])
+
+        # Staged counter search is bounded, records unexplored scope, and resumes cleanly.
+        mim_lead = {
+            **battle_spec(left=0, right=1, shields=(1, 1)),
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=1), base['combatants'][1]],
+        }
+        meta_targets = [
+            {'combatant': {**base['combatants'][0], 'initial': {**base['combatants'][0]['initial'], 'shields': 1}}},
+            {'combatant': {**base['combatants'][1], 'initial': {**base['combatants'][1]['initial'], 'shields': 1}},
+             'irreplaceable_role': True},
+        ]
+        step1 = self.iv_search.staged_counter_search(mim_lead, meta_targets, budget=1, resume_after=0)
+        self.assertFalse(step1['exhaustive'])
+        self.assertTrue(step1['resumable'])
+        self.assertFalse(step1['cleanup_eligible'])
+        self.assertFalse(step1['overall_importance_denied_by_mimikyu_loss'])
+        self.assertEqual(step1['explored_target_count'], 1)
+        self.assertEqual(step1['unexplored_target_count'], 1)
+        self.assertEqual(step1['next_cursor'], 1)
+
+        self.assertIn('low_cost_disguise_breaker', step1['candidates'][0]['counter_tags'])
+        step2 = self.iv_search.staged_counter_search(
+            mim_lead, meta_targets, budget=1, resume_after=step1['next_cursor'],
+        )
+        self.assertFalse(step2['resumable'])
+        self.assertEqual(step2['explored_target_count'], 1)
+        self.assertEqual(step2['unexplored_target_count'], 0)
+        self.assertIn('irreplaceable_role', step2['candidates'][0]['counter_tags'])
 
 
 if __name__ == '__main__':

@@ -290,9 +290,28 @@ def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: st
                           candidate, english_name, focus_opponents, policy)
     species_lower = str(candidate.get('species', '')).lower()
     if species_lower in ('mimikyu', 'mimikyu_busted'):
+        from pvpoke_mimikyu_tactics import classify_tactical_aptitudes
         selection['disguise_model'] = 'provisional-v1'
         selection['cleanup_eligible'] = False
+        selection['plus_one_shield_as_primary_rank'] = False
         selection['disguise_notice'] = 'ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。この結果だけで整理候補にしないでください。'
+        for rec in selection.get('recommendations', ()):
+            evidence = rec.get('evidence') or ()
+            disadvantage_wins = sum(1 for e in evidence if e.get('disadvantage'))
+            focus_wins = sum(1 for e in evidence if e.get('focus'))
+            win_shields = {e.get('shield') for e in evidence if e.get('rating', 0) > 500}
+            synthetic_eval = {
+                'ivs': rec.get('ivs'),
+                'by_tactic': {
+                    'standard': {'win': rec.get('evidence_count', 0) > 0, 'rating': evidence[0]['rating'] if evidence else 500},
+                    **({'preserve_1': {'win': True, 'rating': max(e['rating'] for e in evidence)}} if '2-2' in win_shields or '1-1' in win_shields else {}),
+                    **({'consume_first': {'win': True, 'rating': max(e['rating'] for e in evidence), 'shields_used': [0, 0]}} if '0-0' in win_shields or '0-1' in win_shields or '0-2' in win_shields else {}),
+                },
+                'specialist_win_count': len(evidence),
+                'focus_win': focus_wins > 0,
+                'opponent_action_dependent_wins': disadvantage_wins > 0,
+            }
+            rec['tactical_aptitudes'] = classify_tactical_aptitudes(synthetic_eval)
         return selection
     if not species_lower.startswith('minior'):
         return selection

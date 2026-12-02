@@ -489,6 +489,21 @@ class IVSearch:
             'battle_outcomes_verified': bool(battle_comparisons),
         }
 
+    def evaluate_disguise_tactics(self, request, *, target_side='auto', backline_shield_value=0.0):
+        """Evaluate legal Disguise shield tactics without leaking hidden opponent state."""
+        from pvpoke_mimikyu_tactics import evaluate_mimikyu_tactics
+        return evaluate_mimikyu_tactics(
+            self.service, request, target_side=target_side, backline_shield_value=backline_shield_value,
+        )
+
+    def staged_counter_search(self, mimikyu_spec, meta_targets, *, owned_counter_ivs=None, budget=8, resume_after=0):
+        """Run bounded, resumable counter-Pokemon exploration across meta candidates."""
+        from pvpoke_mimikyu_tactics import staged_counter_search
+        return staged_counter_search(
+            self, mimikyu_spec, meta_targets, owned_counter_ivs=owned_counter_ivs,
+            budget=budget, resume_after=resume_after,
+        )
+
     def _load(self, search_id):
         if type(search_id) is not str or not re.fullmatch(r'[a-f0-9]{64}', search_id):
             raise ValueError('Invalid IV search ID')
