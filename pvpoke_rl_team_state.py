@@ -32,9 +32,13 @@ class ThreeVThreeSnapshot:
             if type(team) is not list or len(team) != 3:
                 raise ValueError("Exactly three selected Pokemon required")
             for member in team:
+                required_keys = {"species", "hp", "max_hp",
+                                 "energy_points", "buffs", "cooldown_ms"}
+                allowed_keys = required_keys | {"disguise"}
                 if (type(member) is not dict or
-                        set(member) != {"species", "hp", "max_hp",
-                                        "energy_points", "buffs", "cooldown_ms"} or
+                        not required_keys <= set(member) or
+                        not set(member) <= allowed_keys or
+                        ("disguise" in member and member["disguise"] not in ("intact", "busted")) or
                         type(member["species"]) is not str or
                         not member["species"] or
                         not integer(member["max_hp"], 1, 10000) or
@@ -63,17 +67,27 @@ class ThreeVThreeSnapshot:
         if any(not integer(i, 0, 2) for i in revealed):
             raise ValueError("Invalid revealed opponent slot")
         revealed.add(opponent["active_slot"])
+        active_member = opponent["team"][opponent["active_slot"]]
+        opp_out = {
+            "active_species": active_member["species"],
+            "shields": opponent["shields"],
+            # Sort species rather than private slot indexes/order.
+            "known_species": sorted({
+                opponent["team"][i]["species"] for i in revealed
+            }),
+        }
+        if "disguise" in active_member:
+            opp_out["active_disguise"] = active_member["disguise"]
+        revealed_disguise = {
+            opponent["team"][i]["species"]: opponent["team"][i]["disguise"]
+            for i in revealed if "disguise" in opponent["team"][i]
+        }
+        if revealed_disguise:
+            opp_out["revealed_disguise"] = revealed_disguise
         return {
             "schema": "rl-public-3v3-state-v1",
             "turn": self._data["turn"],
             "own": deepcopy(self._data["sides"][own_side]),
-            "opponent": {
-                "active_species": opponent["team"][opponent["active_slot"]]["species"],
-                "shields": opponent["shields"],
-                # Sort species rather than private slot indexes/order.
-                "known_species": sorted({
-                    opponent["team"][i]["species"] for i in revealed
-                }),
-            },
+            "opponent": opp_out,
             "verified_native_transition": False,
         }

@@ -79,7 +79,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   const sides = [handoff.own_team, handoff.opponent_team].map((rows, index) => ({
     team: rows.map((row, slot) => {
       const poke = createPokemon(row, index, battle, {prepareSpecialForms: false, strictPreparation: true});
-      if (poke.formChange || poke.hasTag("mega") || /^minior(?:$|[_-])/i.test(poke.speciesId)) {
+      const isMimikyu = poke.originalFormId === "mimikyu";
+      if ((!isMimikyu && poke.formChange) || poke.hasTag("mega") || /^minior(?:$|[_-])/i.test(poke.speciesId)) {
         unsupportedForms.add(poke);
         // Avoid running a form reset before it becomes an active matchup.
         poke.formChange = null;
@@ -93,18 +94,25 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
           buffs.some(stage => !integer(stage, -4, 4))) {
         throw Error("Invalid initial Pokemon state");
       }
+      if (state.disguise !== undefined) {
+        if (!isMimikyu) throw Error("Disguise initial state requires Mimikyu");
+        poke.setStartDisguise(state.disguise);
+      } else if (isMimikyu) {
+        poke.setStartDisguise("intact");
+      }
       poke.setStartHp(hp);
       poke.setStartEnergy(energy);
       poke.setStartBuffs(buffs.slice());
       poke.setShields(shields[index]);
       poke.priority = 0;
-      poke.reset();
+      poke.reset(false);
       return poke;
     }),
     rows, activeSlot: 0, switchTimer: 0, shields: shields[index],
     revealed: new Set([0]), seenMoves: Array.from({length: 3}, () => new Set()),
   }));
   const pokemon = battle.getPokemon();
+  const hasMimikyu = sides.some(side => side.team.some(poke => poke.originalFormId === "mimikyu"));
   const players = sides.map(side => ({
     getTeam: () => side.team,
     getSwitchTimer: () => side.switchTimer,
@@ -114,10 +122,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     reset: () => {}, // Each team is already initialized once for this session.
   }));
   battle.setPlayers(players);
-  sides.forEach((side, index) => battle.setNewPokemon(side.team[0], index, false));
+  sides.forEach((side, index) => battle.setNewPokemon(side.team[0], index, false, false));
 
   const random = makeSeededRandom(seed);
-  const events = [], decisions = [], randomness = [];
+  const events = [], decisions = [], randomness = [], disguiseEvents = [];
   let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
   let shieldPrompt = null, selected = null, result = null;
   function draw(kind) {
@@ -197,8 +205,26 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     const switched = action.type === "switch" && action.valid && !action.processed;
     const forced = switched && actor.hp === 0;
     if (switched) requireSupported(sides[actor.index].team[action.value]);
+    const defDisguiseBefore = defender?.getDisguiseState?.();
+    const chargedMoveId = action.type === "charged" ? actor.chargedMoves[action.value]?.moveId : null;
     nativeProcess(action, actor, defender);
     if (shieldPrompt?.action === action) shieldPrompt = null;
+    if (action.type === "charged" && defDisguiseBefore === "intact" &&
+        defender?.getDisguiseState?.() === "busted") {
+      disguiseEvents.push({
+        turn: battle.getTurns(),
+        actor: actor.index,
+        target: defender.index,
+        move_id: chargedMoveId,
+        before_form: "mimikyu",
+        after_form: defender.activeFormId,
+      });
+      emit("disguise_busted", defender.index, {
+        by_move: chargedMoveId,
+        form: defender.activeFormId,
+        disguise: "busted",
+      });
+    }
     if (!switched) return;
     const index = actor.index;
     const side = sides[index];
@@ -212,7 +238,9 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     for (let i = queue.length - 1; i >= 0; i--) {
       if (queue[i].actor === index) queue.splice(i, 1);
     }
+    const incomingDisguise = incoming.getDisguiseState?.();
     emit("switch", index, {species: incoming.speciesId,
+      ...(incomingDisguise !== undefined ? {disguise: incomingDisguise} : {}),
       previous_species: actor.speciesId, forced});
     // A returning Pokemon's move metadata must refer to its current target.
     pokemon.forEach(poke => poke.resetMoves());
@@ -237,8 +265,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   }
 
   function member(poke) {
+    const disguise = poke.getDisguiseState?.();
     return {species: poke.speciesId, hp: poke.hp, max_hp: poke.stats.hp,
-      energy_points: poke.energy, buffs: poke.statBuffs.slice(), cooldown_ms: poke.cooldown};
+      energy_points: poke.energy, buffs: poke.statBuffs.slice(), cooldown_ms: poke.cooldown,
+      ...(disguise !== undefined ? {disguise} : {})};
   }
   function sideState(index) {
     const side = sides[index];
@@ -290,13 +320,17 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     const enemy = sides[1 - index];
     const observed = Array.from(enemy.revealed).map(slot => {
       const poke = enemy.team[slot];
+      const disguise = poke.getDisguiseState?.();
       return {species: poke.speciesId, fainted: poke.hp === 0,
         hp_bucket_5pct: Math.round(poke.hp / poke.stats.hp * 20),
-        seen_moves: Array.from(enemy.seenMoves[slot])};
+        seen_moves: Array.from(enemy.seenMoves[slot]),
+        ...(disguise !== undefined ? {disguise} : {})};
     });
+    const activeEnemyDisguise = pokemon[1 - index].getDisguiseState?.();
     return {schema: VERSION, phase: phase(), ruleset_id: handoff.ruleset_id,
       turn: battle.getTurns(), elapsed_ms: elapsed, own,
       opponent: {active_species: pokemon[1 - index].speciesId,
+        ...(activeEnemyDisguise !== undefined ? {active_disguise: activeEnemyDisguise} : {}),
         shields: enemy.shields, revealed: observed},
       legal_actions: legalActions(index),
       recent_events: events.slice(-RECENT_EVENTS).map(event =>
@@ -307,7 +341,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       terminated: Boolean(result?.terminated), truncated: Boolean(result?.truncated),
       info: {schema: VERSION, outcome: result?.outcome ?? null,
         turns: battle.getTurns() - 1, elapsed_ms: elapsed,
-        training_eligible: Boolean(result?.terminated), live_reproducibility: "not_verified"}};
+        training_eligible: Boolean(result?.terminated), live_reproducibility: "not_verified",
+        ...(hasMimikyu ? {disguise_model: "provisional-v1"} : {})}};
   }
   function finish(outcome, reward = null) {
     result = {outcome, reward, terminated: reward !== null, truncated: reward === null};
@@ -376,6 +411,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       game_data_sha256: dataHash, seed, horizon,
       handoff, initial_conditions: initial, starting_shields: shields, initial: initialState,
       decisions, randomness, events, state: snapshot(), result,
+      ...(hasMimikyu ? {disguise_model: "provisional-v1", disguise_events: disguiseEvents} : {}),
       ...(entryStudy === null ? {} : {studied_entry: studiedEntry})});
   }
   return Object.freeze({observe, step, response, privateReplay});

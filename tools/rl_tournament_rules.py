@@ -75,7 +75,8 @@ def evaluate_simulator_analyzability(species_id, pokemon_by_id):
             "reason": "missing_from_gamemaster",
         }
     tags = entry.get("tags") or ()
-    if entry.get("formChange") or "mega" in tags or _MINIOR_RE.match(species_id):
+    is_mimikyu = (entry.get("originalFormId") or species_id) == "mimikyu" or species_id in ("mimikyu", "mimikyu_busted")
+    if (entry.get("formChange") and not is_mimikyu) or "mega" in tags or _MINIOR_RE.match(species_id):
         return {
             "species": species_id,
             "simulator_analyzable": False,

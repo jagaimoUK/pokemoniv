@@ -17,6 +17,7 @@ _FIELDS = {
     "charge_revealed": ("move_id",), "opponent_fast": ("move_id",),
     "own_fast_resolved": (), "own_charge_resolved": ("slot",),
     "own_shield_used": (), "opponent_shield_used": (),
+    "disguise_busted": ("side", "move_id"),
 }
 
 
@@ -40,6 +41,7 @@ class Context:
     initial_shields: tuple[int, int]
     fast_gain: int = 8
     public_opponent: str = "unknown"
+    initial_disguise: tuple[str | None, str | None] = (None, None)
 
     def __post_init__(self):
         if (not isinstance(self.build_id, str) or not re.fullmatch(r"[a-f0-9]{64}", self.build_id)
@@ -50,13 +52,18 @@ class Context:
                 or not all(integer(x, 0, 2) for x in self.initial_shields)
                 or not integer(self.fast_gain, 0, 100)
                 or not isinstance(self.public_opponent, str)
-                or not re.fullmatch(r"[a-z0-9_]{1,80}", self.public_opponent)):
+                or not re.fullmatch(r"[a-z0-9_]{1,80}", self.public_opponent)
+                or type(self.initial_disguise) is not tuple or len(self.initial_disguise) != 2
+                or any(x not in (None, "intact", "busted") for x in self.initial_disguise)):
             raise ValueError("Invalid public context")
 
     @property
     def key(self):
-        return digest([MODEL, self.build_id, self.costs, self.initial_energy,
-                       self.initial_shields, self.fast_gain, self.public_opponent])
+        parts = [MODEL, self.build_id, self.costs, self.initial_energy,
+                 self.initial_shields, self.fast_gain, self.public_opponent]
+        if self.initial_disguise != (None, None):
+            parts.append(self.initial_disguise)
+        return digest(parts)
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,7 @@ class ObservationV2:
             raise ValueError("Invalid observation length")
         energy = context.initial_energy
         shields = list(context.initial_shields)
+        disguise = list(context.initial_disguise)
         phase = pending = None
         last_low = last_high = public = decisions = 0
         for i, event in enumerate(events, 1):
@@ -103,13 +111,18 @@ class ObservationV2:
                 phase = None
             else:
                 public += 1
-                if kind in ("charge_revealed", "opponent_fast"):
+                if kind in ("charge_revealed", "opponent_fast", "disguise_busted"):
                     if not isinstance(event["move_id"], str) or not re.fullmatch(r"[A-Z0-9_]{1,80}", event["move_id"]):
                         raise ValueError("Invalid revealed move")
                 if kind == "charge_revealed":
                     if pending is None:
                         raise ValueError("Charge reveal before shield decision")
                     pending = None
+                elif kind == "disguise_busted":
+                    side = event["side"]
+                    if pending is not None or not integer(side, 0, 1) or disguise[side] != "intact":
+                        raise ValueError("Invalid Disguise activation order or state")
+                    disguise[side] = "busted"
                 elif kind == "own_fast_resolved":
                     energy = min(100, energy + context.fast_gain)
                 elif kind == "own_charge_resolved":

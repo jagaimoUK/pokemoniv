@@ -81,7 +81,7 @@ function Battle(){
 		interface = InterfaceMaster.getInterface();
 	}
 
-	this.setNewPokemon = function(poke, index, initialize){
+	this.setNewPokemon = function(poke, index, initialize, isSwitch = false){
 		initialize = typeof initialize !== 'undefined' ? initialize : true;
 
 		poke.setBattle(self);
@@ -91,7 +91,7 @@ function Battle(){
 		}
 		
 		if(mode == "simulate"){
-			poke.reset();
+			poke.reset(isSwitch && poke.originalFormId == "mimikyu");
 		} else if (mode == "emulate" && turns > 1){
 			poke.reset(true);
 			console.log(poke.statBuffs);
@@ -1005,8 +1005,10 @@ function Battle(){
 						player.startSwitchTimer();
 
 						// Reset the outgoing Pokemon's buffs and debuffs
-						poke.statBuffs = [0,0];
-						poke.startStatBuffs = [0,0];
+						poke.setStartBuffs([0,0]);
+						if(poke.originalFormId == "mimikyu"){
+							poke.applyStatBuffs(poke.nativeStatBuffs);
+						}
 						poke.setStartHp(poke.hp);
 						poke.setStartEnergy(poke.energy);
 
@@ -1019,7 +1021,7 @@ function Battle(){
 						self.getOpponent(poke.index).cooldown = 500;
 					}
 
-					self.setNewPokemon(newPokemon, poke.index, false);
+					self.setNewPokemon(newPokemon, poke.index, false, true);
 
 					if(mode == "emulate"){
 						// Submit an animation to be played
@@ -1059,6 +1061,7 @@ function Battle(){
 
 		var displayTime = time;
 		var shieldBuffModifier = 0;
+		var defenderFormChange = null;
 
 		self.logDecision(attacker, " uses " + move.name);
 
@@ -1295,8 +1298,13 @@ function Battle(){
 				}
 			}
 
-			// Special event for Mimikyu, copying shield functionality
-			if(defender.formChange && defender.formChange.trigger == "charged_move_damage" && defender.formChange.effect == "protect" && ! defenderUsedShield && ! move.hasTag("instant")){''
+			if(defender.formChange?.trigger == "charged_move_damage" &&
+				defender.activeFormId != defender.formChange.alternativeFormId && ! defenderUsedShield && ! move.hasTag("instant")){
+				defenderFormChange = defender.formChange;
+			}
+
+			// Provisional Disguise damage. No Protect Shield is consumed.
+			if(defenderFormChange?.effect == "protect"){
 				let damageBlocked = damage-1;
 				let shieldTimelineDescriptions = [damageBlocked, "Form Change", "-1 Defense"];
 
@@ -1308,7 +1316,7 @@ function Battle(){
 				if(mode == "emulate"){
 					turnMessages.push({ index: defender.index, str: "Blocked!"});
 					
-					if(defender.formChange.alternativeFormId == "mimikyu_busted"){
+					if(defenderFormChange.alternativeFormId == "mimikyu_busted"){
 						turnMessages.push({ index: defender.index, str: "Mimikyu's disguise was busted!"});
 					}
 				}
@@ -1646,12 +1654,9 @@ function Battle(){
 		}
 
 		// Apply post-attack form changes to defender
-		if(defender.formChange && defender.formChange.trigger == "charged_move_damage" && defender.activeFormId != defender.formChange.alternativeFormId
-			&& move.category == "charged" && ! defenderUsedShield && ! move.hasTag("instant")){
-
-			self.logDecision(defender, " has changed forms into " + defender.formChange.alternativeFormId);
-
-			defender.changeForm(defender.formChange.alternativeFormId);
+		if(defenderFormChange){
+			self.logDecision(defender, " has changed forms into " + defenderFormChange.alternativeFormId);
+			defender.changeForm(defenderFormChange.alternativeFormId);
 
 			if(mode == "emulate"){
 				self.pushAnimation(defender.index, "formchange", defender.activeFormId);

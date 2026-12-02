@@ -55,7 +55,8 @@ function createStatefulSession(prepared, options = {}) {
   if (!battle || battle.getTurns() !== 1) throw Error("Native battle was not initialized");
   const pokemon = battle.getPokemon();
   if (pokemon.length !== 2 || pokemon.some(p => !p ||
-      p.formChange || [p.fastMove, ...p.chargedMoves].some(m => m.formChange ||
+      (p.formChange && p.originalFormId !== "mimikyu") ||
+      [p.fastMove, ...p.chargedMoves].some(m => m.formChange ||
       (m.buffs && m.buffApplyChance !== 1)))) {
     throw Error("Unsupported stochastic or form-changing 1v1 battle");
   }
@@ -76,10 +77,12 @@ function createStatefulSession(prepared, options = {}) {
     throw Error("Invalid private test audit callback");
   }
   function fullNativeState(p) {
+    const disguise = p.getDisguiseState?.();
     return {
       species: p.speciesId, form: p.activeFormId, hp: p.hp,
       max_hp: p.stats.hp, energy_points: p.energy, shields: p.shields,
       buffs: [...p.statBuffs], cooldown_ms: p.cooldown,
+      ...(disguise === undefined ? {} : {disguise}),
       move_buff_meters: Object.fromEntries(
         [p.fastMove, ...p.chargedMoves]
           .filter(m => m.buffApplyMeter !== undefined)
@@ -113,12 +116,16 @@ function createStatefulSession(prepared, options = {}) {
     }
     const hpBucket = Math.max(0, Math.min(20,
       Math.round((opponent.hp / opponent.stats.hp) * 20)));
+    const ownDisguise = own.getDisguiseState?.();
+    const oppDisguise = opponent.getDisguiseState?.();
     return {
       turn: battle.getTurns(),
       own: {species: own.speciesId, hp: own.hp, max_hp: own.stats.hp,
-        energy: own.energy, shields: own.shields, cooldown_ms: own.cooldown},
+        energy: own.energy, shields: own.shields, cooldown_ms: own.cooldown,
+        ...(ownDisguise === undefined ? {} : {disguise: ownDisguise})},
       opponent: {species: opponent.speciesId, hp_bucket_5pct: hpBucket,
-        shields: opponent.shields},
+        shields: opponent.shields,
+        ...(oppDisguise === undefined ? {} : {disguise: oppDisguise})},
       legal_actions: legal,
       observed_moves: history.map(e => ({...e})),
       capabilities: {switching: false, manual_shield: false, selection_6v3: false},

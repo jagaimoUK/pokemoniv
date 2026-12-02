@@ -115,10 +115,11 @@ function renderBattle(view){
   $('clock').textContent='ターン '+view.turn+' · 経過 '+(view.elapsed_ms/1000)+'秒';
   $('own-heading').textContent='自分 · シールド '+own.shields;
   $('enemy-heading').textContent='CPU · シールド '+opponent.shields;
+  const disguiseText=d=>d==='intact'?' · ばけのかわ未発動':d==='busted'?' · ばけのかわ発動済':'';
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?'場：':'')+name(row.species)+
-    ' · HP '+row.hp+'/'+row.max_hp+(i===own.active_slot?' · ゲージ '+row.energy_points:'')));
+    ' · HP '+row.hp+'/'+row.max_hp+(i===own.active_slot?' · ゲージ '+row.energy_points:'')+disguiseText(row.disguise)));
   list('enemy-team',opponent.revealed.map(row=>(row.species===opponent.active_species?'場：':'')+
-    name(row.species)+' · '+(row.fainted?'ひんし':'HP 約'+row.hp_bucket_5pct*5+'%')));
+    name(row.species)+' · '+(row.fainted?'ひんし':'HP 約'+row.hp_bucket_5pct*5+'%')+disguiseText(row.disguise)));
   const latest=[...view.recent_events].reverse().find(event=>event.move_id);
   $('last-move').textContent=latest?'直前の技：'+name(latest.species)+'の'+move(latest.move_id):'';
   const labels={wait:'待機', fast:move(active.fast_move), shield_yes:'シールドを使う', shield_no:'シールドを使わない'};

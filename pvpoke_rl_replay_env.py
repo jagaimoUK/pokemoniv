@@ -52,12 +52,17 @@ class ReplayStepEnv:
             costs = tuple(m["energy_cost"] for m in request["policy"]["own_charged_moves"])
             initial_energy = request["initial"][0].get("energy_points", 0)
             shields = tuple(request["shields"])
+            initial_disguise = tuple(
+                request["initial"][i].get("disguise") if i < len(request["initial"]) else None
+                for i in range(2)
+            )
         except (KeyError, IndexError, TypeError, AttributeError) as error:
             raise ValueError("Incomplete native request") from error
         if (context.build_id != digest(own) or
                 context.public_opponent != opponent.get("species") or
                 context.costs != costs or context.initial_energy != initial_energy or
-                context.initial_shields != shields):
+                context.initial_shields != shields or
+                context.initial_disguise != initial_disguise):
             raise ValueError("Public Context does not match the prepared native request")
         self._request = deepcopy(request)
         self._context = context

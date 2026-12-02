@@ -77,7 +77,7 @@ def public_state(observation):
             raise LearningError("Invalid own team observation")
         own_view = []
         for member in team:
-            own_view.append([
+            entry = [
                 _required(member, "species"),
                 _fraction(_required(member, "hp"), _required(member, "max_hp")),
                 _required(member, "energy_points") // 10,
@@ -86,15 +86,25 @@ def public_state(observation):
                 _required(member, "fast_move"),
                 [[_required(move, "move_id"), _required(move, "energy_cost")]
                  for move in _required(member, "charged_moves")],
-            ])
+            ]
+            if "disguise" in member:
+                if member["disguise"] not in ("intact", "busted"):
+                    raise LearningError("Invalid public Disguise state")
+                entry.append(member["disguise"])
+            own_view.append(entry)
         revealed = _required(enemy, "revealed")
         if type(revealed) is not list or len(revealed) > 3:
             raise LearningError("Invalid revealed opponent team")
-        enemy_view = sorted([
-            [_required(member, "species"), _required(member, "hp_bucket_5pct"),
-             _required(member, "fainted"), sorted(_required(member, "seen_moves"))]
-            for member in revealed
-        ], key=lambda row: (row[0], row[1], str(row[3])))
+        enemy_view = []
+        for member in revealed:
+            row = [_required(member, "species"), _required(member, "hp_bucket_5pct"),
+                   _required(member, "fainted"), sorted(_required(member, "seen_moves"))]
+            if "disguise" in member:
+                if member["disguise"] not in ("intact", "busted"):
+                    raise LearningError("Invalid revealed Disguise state")
+                row.append(member["disguise"])
+            enemy_view.append(row)
+        enemy_view.sort(key=lambda row: (row[0], row[1], str(row[3])))
         data = [
             "tactic", _required(observation, "ruleset_id"), phase,
             _required(own, "active_slot"), _required(own, "shields"),
@@ -102,6 +112,10 @@ def public_state(observation):
             _required(enemy, "active_species"), _required(enemy, "shields"),
             enemy_view,
         ]
+        if "active_disguise" in enemy:
+            if enemy["active_disguise"] not in ("intact", "busted"):
+                raise LearningError("Invalid active Disguise state")
+            data.append(enemy["active_disguise"])
         kind = "tactics"
     else:
         raise LearningError("Unsupported public observation schema")

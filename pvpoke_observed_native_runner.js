@@ -403,6 +403,7 @@ function runObservedV2(input) {
   let clock = 0, decisionCount = 0, visibleCount = 0, opponentFastCount = 0;
   let opponentBanked = 0, ownCharges = 0;
   let fastGain, status, active, initialState;
+  const disguiseEvents = [];
 
   function stop(result) {
     status = result;
@@ -447,7 +448,7 @@ function runObservedV2(input) {
       if (started) return;
       started = true;
       const [own, enemy] = battle.getPokemon();
-      if ([own, enemy].some(p => p.formChange ||
+      if ([own, enemy].some(p => (p.formChange && p.originalFormId !== "mimikyu") ||
           [p.fastMove, ...p.chargedMoves].some(m => m.formChange ||
             (m.buffs && m.buffApplyChance !== 1)))) {
         stop({status: "unknown", reason: "unsupported_uncertainty"});
@@ -511,6 +512,8 @@ function runObservedV2(input) {
         return request.opponent_shield_rule === "always" ||
           (request.opponent_shield_rule === "first" && ownCharges === 1);
       };
+      const disguiseBefore = defender.getDisguiseState();
+      const formBefore = defender.activeFormId;
       const energyBefore = attacker.energy;
       const oldResolved = battle.onMoveResolved;
       battle.onMoveResolved = (actor, target, resolved, damage, shielded) => {
@@ -548,7 +551,15 @@ function runObservedV2(input) {
         }
       };
       try {
-        return originalUse(attacker, defender, move, ...rest);
+        const result = originalUse(attacker, defender, move, ...rest);
+        if (disguiseBefore === "intact" && defender.getDisguiseState() === "busted") {
+          publish("disguise_busted", {side: defender.index, move_id: move.moveId});
+          disguiseEvents.push({
+            turn: clock, actor: attacker.index, target: defender.index,
+            move_id: move.moveId, before_form: formBefore, after_form: defender.activeFormId
+          });
+        }
+        return result;
       } finally {
         battle.onMoveResolved = oldResolved;
       }
@@ -606,7 +617,8 @@ function runObservedV2(input) {
     for (const row of intents) if (row.status === "queued") row.status = "not_resolved";
   }
   return {schema: "observed-native-v2", ...status,
-    ...(status.status === "complete" ? {events, initial: initialState} : {}), ...V2_FLAGS};
+    ...(status.status === "complete" ? {events, initial: initialState,
+      ...(disguiseEvents.length ? {disguise_events: disguiseEvents} : {})} : {}), ...V2_FLAGS};
 }
 
 module.exports = {runObserved, runObservedV2};

@@ -96,15 +96,21 @@ def public_observation(view):
     team = []
     for row in own["team"]:
         member = pick(row, "species hp max_hp energy_points buffs cooldown_ms combatant_id fast_move")
+        if "disguise" in row:
+            member["disguise"] = row["disguise"]
         member["charged_moves"] = [pick(move, "move_id energy_cost") for move in row["charged_moves"]]
         team.append(member)
     event_fields = ("seq", "turn", "kind", "actor", "species",
-                    "move_id", "shielded", "previous_species", "forced")
+                    "move_id", "shielded", "previous_species", "forced", "by_move", "disguise")
+    enemy_out = {**pick(opponent, "active_species shields"),
+                 "revealed": [{**pick(row, "species fainted hp_bucket_5pct seen_moves"),
+                               **({"disguise": row["disguise"]} if "disguise" in row else {})}
+                              for row in opponent["revealed"]]}
+    if "active_disguise" in opponent:
+        enemy_out["active_disguise"] = opponent["active_disguise"]
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
-            "opponent": {**pick(opponent, "active_species shields"),
-                         "revealed": [pick(row, "species fainted hp_bucket_5pct seen_moves")
-                                      for row in opponent["revealed"]]},
+            "opponent": enemy_out,
             "recent_events": [{key: row[key] for key in event_fields if key in row}
                               for row in view["recent_events"]]}
 
@@ -231,7 +237,8 @@ class BattleSessions:
                     raise ValueError("Invalid battle outcome")
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
-                                  "elapsed_ms": info["elapsed_ms"]}
+                                  "elapsed_ms": info["elapsed_ms"],
+                                  **({"disguise_model": info["disguise_model"]} if "disguise_model" in info else {})}
                 session.observation = None
                 session.environment.close()
             else:
