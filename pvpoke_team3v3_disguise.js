@@ -154,7 +154,9 @@ function createTeam3v3Session(handoff, {
 
     battle.actionPolicy = (native, actor) => {
       const a = turnActions[actor.index];
-      if (!a || a === "wait") return null;
+      if (!a || a === "wait") {
+        return new TimelineAction("wait", actor.index, native.getTurns(), 0, {priority: actor.priority});
+      }
       const [kind, value] = a.split("_");
       return new TimelineAction(kind === "charge" ? "charged" : kind, actor.index,
         native.getTurns(), Number(value ?? 0), {priority: actor.priority, charge: 1});

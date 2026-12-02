@@ -137,6 +137,35 @@ class MimikyuPhase4Tests(unittest.TestCase):
         self.assertEqual(obs_clock['own']['team'][1]['disguise'], 'intact')
         self.assertFalse(any(a.startswith('switch_') for a in obs_clock['legal_actions']))
 
+        # Test 2b (T-07 / T-16): Explicit wait must not execute a fallback fast move.
+        wait_own = run_team3v3_script(
+            handoff,
+            [['wait', 'fast'], ['wait', 'wait'], ['wait', 'wait']],
+            gamemaster_path=self.gm,
+            pvpoke_source=self.pvpoke_source,
+        )
+        wait_own_replay = wait_own['replay']
+        self.assertEqual([e for e in wait_own_replay['events'] if e['actor'] == 0 and e['kind'] == 'fast'], [])
+        self.assertEqual(wait_own_replay['state']['sides'][0]['team'][0]['energy_points'], 0)
+        opp_lead = wait_own_replay['state']['sides'][1]['team'][0]
+        self.assertEqual(opp_lead['hp'], opp_lead['max_hp'])
+        self.assertGreater(opp_lead['energy_points'], 0)
+        self.assertEqual(len([e for e in wait_own_replay['events'] if e['actor'] == 1 and e['kind'] == 'fast']), 1)
+
+        wait_opp = run_team3v3_script(
+            handoff,
+            [['fast', 'wait'], ['wait', 'wait'], ['wait', 'wait']],
+            gamemaster_path=self.gm,
+            pvpoke_source=self.pvpoke_source,
+        )
+        wait_opp_replay = wait_opp['replay']
+        self.assertEqual([e for e in wait_opp_replay['events'] if e['actor'] == 1 and e['kind'] == 'fast'], [])
+        self.assertEqual(wait_opp_replay['state']['sides'][1]['team'][0]['energy_points'], 0)
+        own_lead = wait_opp_replay['state']['sides'][0]['team'][0]
+        self.assertEqual(own_lead['hp'], own_lead['max_hp'])
+        self.assertGreater(own_lead['energy_points'], 0)
+        self.assertEqual(len([e for e in wait_opp_replay['events'] if e['actor'] == 0 and e['kind'] == 'fast']), 1)
+
         # Test 3: pvpoke_battle_policy.js switchPrefix / branch allows Mimikyu (with provisional-v1).
         branch_res = self.client.strategy('switch_branch', {
             'lead': quag,
