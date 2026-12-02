@@ -34,6 +34,16 @@ function integer(value, min, max) {
   return Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
+function makeSeededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let n = Math.imul(state ^ (state >>> 15), state | 1);
+    n ^= n + Math.imul(n ^ (n >>> 7), n | 61);
+    return ((n ^ (n >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 function identifier(value) {
   return typeof value === "string" && /^[A-Za-z0-9_:\-]{1,100}$/.test(value);
 }
@@ -135,13 +145,20 @@ function createTeam3v3Session(handoff, {
     battle.setPlayers(players);
     sides.forEach((side, index) => battle.setNewPokemon(side.team[0], index, false, false));
 
-    const events = [], disguiseEvents = [];
+    const events = [], disguiseEvents = [], randomness = [];
+    const random = makeSeededRandom(seed);
     let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
     let turnActions = ["wait", "wait"];
+    let cmpPriorityBoost = [0, 0];
     let shieldQueue = [];
     let shieldCursor = 0;
     let result = null;
 
+    function draw(kind) {
+      const roll = random();
+      randomness.push({turn: battle.getTurns(), kind, roll});
+      return roll;
+    }
     function emit(kind, actor, fields = {}) {
       events.push({seq: events.length + 1, turn: battle.getTurns(), kind, actor, ...fields});
     }
@@ -158,8 +175,9 @@ function createTeam3v3Session(handoff, {
         return new TimelineAction("wait", actor.index, native.getTurns(), 0, {priority: actor.priority});
       }
       const [kind, value] = a.split("_");
+      const priority = actor.priority + (kind === "charge" ? cmpPriorityBoost[actor.index] : 0);
       return new TimelineAction(kind === "charge" ? "charged" : kind, actor.index,
-        native.getTurns(), Number(value ?? 0), {priority: actor.priority, charge: 1});
+        native.getTurns(), Number(value ?? 0), {priority, charge: 1});
     };
 
     battle.shieldPolicy = defIndex => {
@@ -175,9 +193,13 @@ function createTeam3v3Session(handoff, {
         throw new UnsupportedMechanic();
       }
       if (action.type === "charged" && action.valid && !action.processed) {
-        if (elapsed + CHARGE_MS > BATTLE_MS) throw new BattleClockExpired();
         const move = actor.chargedMoves[action.value];
-        if (!supportsMove(move)) throw new UnsupportedMechanic();
+        if (actor.hp <= 0 && actor.faintSource === "charged" && !move?.hasTag("ignoresFaint")) {
+          action.valid = false;
+        } else {
+          if (elapsed + CHARGE_MS > BATTLE_MS) throw new BattleClockExpired();
+          if (!supportsMove(move)) throw new UnsupportedMechanic();
+        }
       }
       const switched = action.type === "switch" && action.valid && !action.processed;
       const forced = switched && actor.hp === 0;
@@ -260,9 +282,17 @@ function createTeam3v3Session(handoff, {
         return;
       }
       turnActions = entry.actions.slice();
+      cmpPriorityBoost = [0, 0];
+      if (turnActions[0]?.startsWith("charge_") && turnActions[1]?.startsWith("charge_") &&
+          pokemon[0].stats.atk === pokemon[1].stats.atk) {
+        const cmpWinner = draw("cmp_tie") < 0.5 ? 1 : 0;
+        cmpPriorityBoost[cmpWinner] = 1;
+      }
       shieldQueue = entry.shieldChoices.slice();
       shieldCursor = 0;
       chargesThisTurn = 0;
+      const nativeRandom = Math.random;
+      Math.random = () => draw("move_buff");
       try {
         battle.step();
       } catch (error) {
@@ -276,6 +306,8 @@ function createTeam3v3Session(handoff, {
           return;
         }
         throw error;
+      } finally {
+        Math.random = nativeRandom;
       }
       if (chargesThisTurn === 0) elapsed += TURN_MS;
       lastCharged = chargesThisTurn > 0;
@@ -299,7 +331,7 @@ function createTeam3v3Session(handoff, {
       }
     }
 
-    return {battle, pokemon, sides, events, disguiseEvents, applyEntry,
+    return {battle, pokemon, sides, events, disguiseEvents, randomness, applyEntry,
       getElapsed: () => elapsed, getResult: () => result, getLastCharged: () => lastCharged};
   }
 
@@ -488,6 +520,7 @@ function createTeam3v3Session(handoff, {
       starting_shields: shields,
       initial: initialState,
       decisions: decisionLog,
+      randomness: runtime.randomness,
       events: runtime.events,
       disguise_events: runtime.disguiseEvents,
       state: snapshotFrom(runtime),

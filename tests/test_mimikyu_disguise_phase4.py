@@ -257,6 +257,82 @@ class MimikyuPhase4Tests(unittest.TestCase):
         self.assertIsNotNone(fm['direct_summary_1_1'])
         self.assertIsNotNone(fm['comparison_only_plus_one_shield'])
 
+    def test_3v3_seeded_cmp_tie_and_buff_persistence_across_wait_turns(self):
+        gm_data = json.loads(self.gm.read_text(encoding='utf-8'))
+        gm_data['moves'].append({
+            'moveId': 'NIGHT_SLASH',
+            'name': 'Night Slash',
+            'type': 'dark',
+            'power': 50,
+            'energy': 35,
+            'energyGain': 0,
+            'cooldown': 500,
+            'turns': 1,
+            'buffs': [2, 0],
+            'buffTarget': 'self',
+            'buffApplyChance': 0.125,
+        })
+        for entry in gm_data['pokemon']:
+            if entry['speciesId'] == 'quagsire':
+                entry['chargedMoves'].append('NIGHT_SLASH')
+        custom_gm = self.root / 'gm_night_slash.json'
+        custom_gm.write_text(json.dumps(gm_data), encoding='utf-8')
+
+        quag_base = self._prepared(
+            'quagsire', fast='MUD_SHOT', charged=['EARTHQUAKE', 'SLUDGE_BOMB'],
+            ivs={'attack': 4, 'defense': 15, 'hp': 10}, level=28.5,
+        )
+        quag_ns = {**quag_base, 'charged1': 'NIGHT_SLASH'}
+        mim = self._prepared('mimikyu', fast='SHADOW_CLAW', charged=['SHADOW_SNEAK', 'PLAY_ROUGH'], level=25)
+        azu = self._prepared('azumarill', fast='BUBBLE', charged=['HYDRO_PUMP', 'ICE_BEAM'],
+                             ivs={'attack': 4, 'defense': 15, 'hp': 13}, level=43)
+        clod = self._prepared('clodsire', fast='POISON_STING', charged=['SLUDGE_BOMB', 'EARTHQUAKE'],
+                              ivs={'attack': 4, 'defense': 14, 'hp': 10}, level=29.5)
+
+        def team(rows, tag):
+            return [{**r, 'combatant_id': f'{tag}_{i}', 'roster_clause_id': f'{r["species"]}_{i}'} for i, r in enumerate(rows)]
+
+        handoff = {
+            'schema': 'rl-private-3v3-handoff-v1',
+            'ruleset_id': 'great-open-1500',
+            'own_team': team([quag_ns, mim, azu], 'own'),
+            'opponent_team': team([quag_ns, clod, azu], 'opp'),
+        }
+
+        # 1) Equal-attack CMP tie: same seed reproduces, different seeds branch.
+        cmp_opts_0 = {
+            'seed': 0, 'shields': [0, 0],
+            'initial': [[{'hp_points': 1, 'energy_points': 50}, {}, {}],
+                        [{'hp_points': 1, 'energy_points': 50}, {}, {}]],
+        }
+        cmp0_a = run_team3v3_script(handoff, [['charge_0', 'charge_0']], gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source, options=cmp_opts_0)
+        cmp0_b = run_team3v3_script(handoff, [['charge_0', 'charge_0']], gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source, options=cmp_opts_0)
+        self.assertEqual(cmp0_a, cmp0_b)
+        self.assertEqual([e['actor'] for e in cmp0_a['replay']['events'] if e['kind'] == 'charged'], [1])
+        self.assertEqual([e['actor'] for e in cmp0_a['replay']['events'] if e['kind'] == 'faint'], [0])
+
+        cmp1 = run_team3v3_script(
+            handoff, [['charge_0', 'charge_0']],
+            gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source,
+            options={**cmp_opts_0, 'seed': 1},
+        )
+        self.assertEqual([e['actor'] for e in cmp1['replay']['events'] if e['kind'] == 'charged'], [0])
+        self.assertEqual([e['actor'] for e in cmp1['replay']['events'] if e['kind'] == 'faint'], [1])
+
+        # 2) Probabilistic buff persists across subsequent wait turns with no new charged move.
+        buff_opts_4 = {'seed': 4, 'shields': [0, 0], 'initial': [[{'energy_points': 50}, {}, {}], [{}, {}, {}]]}
+        ns_t1 = run_team3v3_script(handoff, [['charge_0', 'wait']], gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source, options=buff_opts_4)
+        ns_t3 = run_team3v3_script(handoff, [['charge_0', 'wait'], ['wait', 'wait'], ['wait', 'wait']], gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source, options=buff_opts_4)
+        self.assertEqual(ns_t1['final']['observation']['own']['team'][0]['buffs'], [2, 0])
+        self.assertEqual(ns_t3['final']['observation']['own']['team'][0]['buffs'], [2, 0])
+
+        ns_42 = run_team3v3_script(
+            handoff, [['charge_0', 'wait'], ['wait', 'wait'], ['wait', 'wait']],
+            gamemaster_path=custom_gm, pvpoke_source=self.pvpoke_source,
+            options={**buff_opts_4, 'seed': 42},
+        )
+        self.assertEqual(ns_42['final']['observation']['own']['team'][0]['buffs'], [0, 0])
+
 
 if __name__ == '__main__':
     unittest.main()
