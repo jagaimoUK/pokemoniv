@@ -53,7 +53,7 @@ class Context:
                 or not integer(self.fast_gain, 0, 100)
                 or not isinstance(self.public_opponent, str)
                 or not re.fullmatch(r"[a-z0-9_]{1,80}", self.public_opponent)
-                or type(self.initial_disguise) is not tuple or len(self.initial_disguise) != 2
+                or type(self.initial_disguise) not in (tuple, list) or len(self.initial_disguise) != 2
                 or any(x not in (None, "intact", "busted") for x in self.initial_disguise)):
             raise ValueError("Invalid public context")
 
@@ -61,7 +61,7 @@ class Context:
     def key(self):
         parts = [MODEL, self.build_id, self.costs, self.initial_energy,
                  self.initial_shields, self.fast_gain, self.public_opponent]
-        if self.initial_disguise != (None, None):
+        if tuple(self.initial_disguise) != (None, None):
             parts.append(self.initial_disguise)
         return digest(parts)
 
