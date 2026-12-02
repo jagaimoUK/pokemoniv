@@ -99,8 +99,10 @@ def _verify_zip(archive: ZipFile, ticket: dict) -> dict:
 
 
 class IVWorkflow:
-    def __init__(self, backend):
+    def __init__(self, backend, *, iv_search=None, disguise_boundary_evaluator=None):
         self.backend = backend
+        self.iv_search = iv_search
+        self.disguise_boundary_evaluator = disguise_boundary_evaluator
         self._lock = threading.RLock()
         self._ticket = None
         self._request_ids = []
@@ -310,7 +312,9 @@ class IVWorkflow:
                 if ticket["report_format"] == "app":
                     app_selection = recommendations_from_zip(
                         archive, ticket["candidate"], ticket["english_name"],
-                        ticket["batch_mode"], ticket["focus_opponents"], ticket["selection_policy"])
+                        ticket["batch_mode"], ticket["focus_opponents"], ticket["selection_policy"],
+                        iv_search=self.iv_search,
+                        disguise_boundary_evaluator=self.disguise_boundary_evaluator)
                     reports = {}
                 else:
                     reports = {

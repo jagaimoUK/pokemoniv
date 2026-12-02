@@ -618,6 +618,56 @@ class MimikyuPhase3Tests(unittest.TestCase):
         self.assertTrue(ev_ots['by_tactic']['dynamic']['live_observable'])
         self.assertEqual(ev_ots['complete_info_theoretical_wins'], [])
 
+    def test_normal_selection_integrates_disguise_iv_boundaries_when_iv_search_provided(self):
+        import io
+        from zipfile import ZipFile
+
+        cand = {'species': 'mimikyu', 'fast': 'SHADOW_CLAW', 'charged1': 'SHADOW_SNEAK', 'charged2': 'PLAY_ROUGH'}
+        buf = io.BytesIO()
+        with ZipFile(buf, 'w') as zf:
+            zf.writestr('manifest.json', json.dumps({
+                'cp_cap': 1500, 'max_level': 50,
+                'candidate_battle_levels': {'4/14/15': 25.0},
+            }))
+            zf.writestr('opponent_modes_report.csv',
+                'mode,species,fast,charged1,charged2,atk,def,hp,level\n'
+                'default,clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE,0,15,15,30.0\n'
+                'default,azumarill,BUBBLE,ICE_BEAM,PLAY_ROUGH,0,15,15,45.5\n')
+            for shield in SHIELDS:
+                r0 = 620 if shield == 's1' else 540
+                zf.writestr(f'default_{shield}.csv',
+                    'candidate,Clodsire,Azumarill,rating_gt500,rating_lt500,rating_eq500,mean_rating\n'
+                    f'Mimikyu 4/14/15,{r0},450,1,1,0,500\n')
+        buf.seek(0)
+        with ZipFile(buf) as archive:
+            # Without iv_search, normal selection must not fake verified Disguise IV boundaries.
+            sel_unverified = recommendations_from_zip(archive, cand, 'Mimikyu', 'simple')
+            self.assertFalse(sel_unverified['disguise_boundaries_verified'])
+            self.assertEqual(sel_unverified['recommendations'][0]['disguise_boundaries']['status'], 'unavailable')
+            self.assertNotIn('disguise_comparison', sel_unverified['recommendations'][0])
+
+            # With iv_search, normal selection integrates real intact-vs-busted IV boundaries & ratings.
+            sel_verified = recommendations_from_zip(archive, cand, 'Mimikyu', 'simple', iv_search=self.iv_search)
+            self.assertTrue(sel_verified['disguise_boundaries_verified'])
+            rec = sel_verified['recommendations'][0]
+            self.assertEqual(rec['disguise_boundaries']['status'], 'complete')
+            self.assertTrue(rec['disguise_boundaries']['verified'])
+            self.assertIn('intact_boundary_counts', rec['disguise_boundaries'])
+            self.assertIn('busted_boundary_counts', rec['disguise_boundaries'])
+            self.assertIn('boundary_diff', rec['disguise_boundaries'])
+            comp = rec['disguise_comparison']
+            self.assertIsInstance(comp['intact_rating'], int)
+            self.assertIsInstance(comp['busted_rating'], int)
+            self.assertEqual(comp['rating_delta'], comp['busted_rating'] - comp['intact_rating'])
+            self.assertIn('変動IV', comp['boundary_notes'])
+
+        # Non-Mimikyu recommendations remain completely unchanged.
+        quag = {'species': 'quagsire', 'fast': 'MUD_SHOT', 'charged1': 'AQUA_TAIL', 'charged2': 'STONE_EDGE'}
+        with _build_zip(quag, {(0, 15, 15): {s: [560, 440] for s in SHIELDS}}) as q_arch:
+            q_sel = recommendations_from_zip(q_arch, quag, 'Quagsire', 'simple', iv_search=self.iv_search)
+        self.assertNotIn('disguise_boundaries_verified', q_sel)
+        self.assertNotIn('disguise_comparison', q_sel['recommendations'][0])
+
 
 if __name__ == '__main__':
     unittest.main()
