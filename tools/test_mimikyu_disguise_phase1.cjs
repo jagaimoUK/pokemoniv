@@ -177,32 +177,40 @@ test("M-15: the pinned engine excludes the instant Gulp Missile pseudo-move", ()
   assert.equal(activations(battle).length, 0);
 });
 
-test("M-10: a Busted teammate re-enters with its HP, energy and only the native stage", () => {
-  const {battle, target, attacker} = matchup();
-  const bench = new Pokemon("azumarill", 0, battle);
-  bench.setLevel(20, false);
-  bench.initialize(false);
-  battle.setPlayers([{
-    getTeam: () => [target, bench], reset() {}, startSwitchTimer() {}
-  }, {reset() {}}]);
-  hit(battle, attacker, target, "ACID_SPRAY");
-  target.energy = 55;
-  const hp = target.hp;
-  const switchAction = (pokemon, slot) => {
-    const action = new TimelineAction("switch", 0, battle.getTurns(), slot, {priority: 0});
-    action.valid = true;
-    battle.processAction(action, pokemon, attacker);
-  };
-  switchAction(target, 1);
-  assert.deepEqual(target.statBuffs, [0, -1]);
-  switchAction(bench, 0);
-  // Deliberately bypasses the decision and clock layers to isolate switch-in state.
-  assert.deepEqual([target.hp, target.energy], [hp, 55]);
-  assert.equal(target.getDisguiseState(), "busted");
-  assert.deepEqual(target.statBuffs, [0, -1]);
-  assert.ok(hit(battle, attacker, target, "AQUA_TAIL") > 1);
-  assert.equal(activations(battle).length, 1);
-});
+for (const {move, opponent, defenseOnHit} of [
+  {move: "AQUA_TAIL", opponent: "quagsire", defenseOnHit: -1},
+  {move: "PSYCHIC_FANGS", opponent: "morpeko_full_belly", defenseOnHit: -2}
+]) {
+  test(`M-08/M-10: ${move} leaves defense at ${defenseOnHit} on hit and -1 after re-entry`, () => {
+    const {battle, target, attacker} = matchup({opponent});
+    const bench = new Pokemon("azumarill", 0, battle);
+    bench.setLevel(20, false);
+    bench.initialize(false);
+    battle.setPlayers([{
+      getTeam: () => [target, bench], reset() {}, startSwitchTimer() {}
+    }, {reset() {}}]);
+    hit(battle, attacker, target, move);
+    assert.equal(target.getDisguiseState(), "busted");
+    assert.deepEqual(target.statBuffs, [0, defenseOnHit]);
+
+    target.energy = 55;
+    const hp = target.hp;
+    const switchAction = (pokemon, slot) => {
+      const action = new TimelineAction("switch", 0, battle.getTurns(), slot, {priority: 0});
+      action.valid = true;
+      battle.processAction(action, pokemon, attacker);
+    };
+    switchAction(target, 1);
+    assert.deepEqual(target.statBuffs, [0, -1]);
+    switchAction(bench, 0);
+    // Bypass the decision and clock layers to isolate the engine's switch-in state.
+    assert.deepEqual([target.hp, target.energy], [hp, 55]);
+    assert.equal(target.getDisguiseState(), "busted");
+    assert.deepEqual(target.statBuffs, [0, -1]);
+    assert.ok(hit(battle, attacker, target, move) > 1);
+    assert.equal(activations(battle).length, 1);
+  });
+}
 
 test("T-03: a Busted starting form carries precisely one native defense stage", () => {
   const {battle, target, attacker} = matchup();

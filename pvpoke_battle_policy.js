@@ -183,12 +183,15 @@ function createRunner(ctx) {
       turns_to_breakthrough:outcome==='self_ko_win'?b.getTurns()-1:null};
     return result;
   }
+  function nativeDisguiseBuffs(p) {
+    const form = p.disguise === undefined ? undefined : gm.getPokemonById(p.form);
+    return form?.nativeStatBuffs ?? [0, 0];
+  }
   function benchedSnapshot(p) {
     if (p.disguise === undefined) return p;
-    // Outgoing Mimikyu keeps Disguise state (intact vs busted + native -1 Def) and clears normal buffs.
     return {
       ...p,
-      buffs: p.disguise === 'busted' ? [0, -1] : [0, 0],
+      buffs: [...nativeDisguiseBuffs(p)],
     };
   }
   function switchPrefix(req) {
@@ -207,8 +210,11 @@ function createRunner(ctx) {
     return {status:'calculated',opening,delay};
   }
   function toInitial(p){
+    // Snapshots expose effective stages; battle reset reapplies the form's native stages.
+    const native = nativeDisguiseBuffs(p);
     return {
-      hp_points:p.hp,energy_points:p.energy_points,buffs:p.buffs,cooldown_ms:p.cooldown_ms,
+      hp_points:p.hp,energy_points:p.energy_points,buffs:p.buffs.map((stage,i)=>stage-native[i]),
+      cooldown_ms:p.cooldown_ms,
       move_buff_meters:p.move_buff_meters,
       ...(p.disguise !== undefined ? {disguise:p.disguise} : {})
     };

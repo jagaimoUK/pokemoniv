@@ -121,6 +121,40 @@ try{
  assert.equal(swBranch.status,'calculated');
  assert.equal(swBranch.disguise_model,'provisional-v1');
  assert.equal(swBranch.realized.safe_disguise,'intact');
+
+ const aquaticRunner=adapter.strategyRunner({ActionLogic:{decideAction(b,poke){
+  const charged=poke.speciesId==='quagsire'&&poke.energy>=poke.chargedMoves[0].energy;
+  return {type:charged?'charged':'fast',actor:poke.index,turn:b.getTurns(),value:0,
+   settings:{priority:poke.priority},valid:false,processed:false};
+ }}});
+ const openingRequest={
+  lead:rows[0],safe:rows[2],opponent_lead:mimikyuRow,shields:[0,0],
+  initial_lead:{energy_points:35},lead_turns:1,chase_delay_turns:0,
+ };
+ const continuation=aquaticRunner.switchPrefix(openingRequest);
+ assert.equal(continuation.status,'calculated',continuation.reason);
+ assert.deepEqual(continuation.opening.events.filter(e=>e.kind==='charged').map(e=>e.move_id),['AQUA_TAIL']);
+ assert.equal(continuation.opening.terminal[1].disguise,'busted');
+ assert.deepEqual(continuation.opening.terminal[1].buffs,[0,-1]);
+ assert.equal(continuation.delay.turns,0);
+ assert.equal(continuation.delay.initial[1].disguise,'busted');
+ assert.deepEqual(continuation.delay.initial[1].buffs,[0,-1]);
+ assert.deepEqual(continuation.delay.terminal[1].buffs,[0,-1]);
+
+ // A normal debuff remains when the affected Pokémon stays on the field.
+ const debuffed=aquaticRunner.switchPrefix({...openingRequest,initial_opponent:{buffs:[0,-1]}});
+ assert.deepEqual(debuffed.opening.terminal[1].buffs,[0,-2]);
+ assert.deepEqual(debuffed.delay.initial[1].buffs,[0,-2]);
+
+ const chase=aquaticRunner.branch({
+  lead:rows[1],safe:mimikyuRow,opponent_lead:rows[0],chaser:rows[3],shields:[0,0],
+  initial_lead:{},initial_opponent:{energy_points:35},lead_turns:0,chase_delay_turns:2,
+ });
+ assert.equal(chase.status,'calculated',chase.reason);
+ assert.equal(chase.delay.terminal[0].disguise,'busted');
+ assert.deepEqual(chase.delay.terminal[0].buffs,[0,-1]);
+ assert.equal(chase.chase.initial[0].disguise,'busted');
+ assert.deepEqual(chase.chase.initial[0].buffs,[0,-1]);
 }finally{
  fs.rmSync(tmpDir,{recursive:true,force:true});
 }
