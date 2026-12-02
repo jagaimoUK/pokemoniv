@@ -139,6 +139,22 @@ HEAD: <SHA>
 
 Web/Android連携には上記の機能別設計書を参照し、Android固有の照合設定はWeb機能に適用しない。
 
+## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
+
+- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
+- リンク記載時は、参照可能な正本 URL（`main` 反映前は作業ブランチ URL と `main` 予定 URL）および関連作業ブランチ／対象範囲を明記する。
+- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
+
+### 進行中の開発指示書
+
+- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
+  - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
+  - 関連ブランチ（いずれも `main` 未統合）：
+    - Phase 1：`docs/mimikyu-disguise-phase1-20261202`（`docs/mimikyu-disguise-phase1.md`, `tools/test_mimikyu_disguise_phase1.cjs`）
+    - Phase 2：`feature/mimikyu-disguise-phase2-20261202`
+    - Phase 3：`feature/mimikyu-disguise-phase3-20261202`
+  - 関連 PR：PR #126（未来メタ・仮仕様）、PR #123（Draft 維持・3対3 / 6→3）、PR #124（マージ済み・最新仕様は `main` を確認）。Phase 4〜6 は未着手。
+
 ## AI間の作業場所・再開地点の共有（2026-12-02）
 
 厳選アプリと読み取りアプリ、ChatGPT・Codex・Antigravityに共通して適用する。Notionの既存「ポケモンアプリプロジェクト管理所」内のタスクデータベースを作業場所の正本とし、別の作業管理DBを新設しない。
@@ -150,3 +166,7 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 - Notionの作業場所は技術進捗の正本ではない。GitHub PRの既存 `[AI-HANDOFF v1]`・`[PROJECT-STATUS v1]` を維持し、最新コード・HEAD・テスト結果と照合する。
 - Notionの接続・権限・対象DBが利用できない場合は、記録未実施と理由を報告し、ユーザーが転記できる最小限の情報をチャットに示す。安全な開発を不必要に停止させず、Notion更新のための短間隔ポーリングや重複更新を行わない。
 - 各AI環境でNotionへの認可と本ルールの読み込みが必要。公開リポジトリ、PRコメント、公開ログにNotionの非公開ページ/チャットURL、セッションID、認証情報、実ユーザーデータを記載しない。Notion接続は承認済みの方法を使用し、接続の追加・認証情報の変更・共有公開を無断で行わない。ChatGPT接続PvPoke MCPの使用禁止は維持する。
+
+## 旧Railway連携の再確認省略（2026-12-02）
+
+- ユーザーは旧RailwayのGitHub連携を解除済みと報告し、今後の再確認は不要と明示した。旧Railwayに関する定例確認・プラグイン接続要求・解除確認待ちを省略する（上記の旧Railway再確認に関するルールに優先）。ただし、新たな連携再開を示す具体的な情報が出た場合は報告する。本番デプロイの承認・現行環境の安全確認・データ保護は維持する。
