@@ -138,3 +138,19 @@ HEAD: <SHA>
 - ユーザーの操作と開発AIの担当作業を区別する。別のAIや新規チャットに過去の会話が自動で渡ると仮定しない。
 
 Web/Android連携には上記の機能別設計書を参照し、Android固有の照合設定はWeb機能に適用しない。
+
+## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
+
+- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
+- リンク記載時は、参照可能な正本 URL（`main` 反映前は作業ブランチ URL と `main` 予定 URL）および関連作業ブランチ／対象範囲を明記する。
+- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
+
+### 進行中の開発指示書
+
+- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
+  - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
+  - 関連ブランチ（いずれも `main` 未統合）：
+    - Phase 1：`docs/mimikyu-disguise-phase1-20261202`（`docs/mimikyu-disguise-phase1.md`, `tools/test_mimikyu_disguise_phase1.cjs`）
+    - Phase 2：`feature/mimikyu-disguise-phase2-20261202`
+    - Phase 3：`feature/mimikyu-disguise-phase3-20261202`
+  - 関連 PR：PR #126（未来メタ・仮仕様）、PR #123（Draft 維持・3対3 / 6→3）、PR #124（マージ済み・最新仕様は `main` を確認）。Phase 4〜6 は未着手。
