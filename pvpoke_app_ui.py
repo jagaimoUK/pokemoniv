@@ -1166,6 +1166,7 @@ function render(result,append=false){
  if(selection.input_notices)selection.input_notices.forEach(n=>node('p',n,panel,'note'));
  if(selection.minior_experimental)node('p','メテノの戦術比較（試験版）：流星で即撃ち／コアまで温存／状況判断を同じ条件で比較。表示Ratingは各対面で最良の戦術を選んだ上限値です。実機のCP・レベル調整が未検証のため、この結果だけで個体を博士に送らないでください。',panel,'note');
  if(result.disguise_model||selection.disguise_model||['mimikyu','mimikyu_busted'].includes(String(result.candidate?.species||'').toLowerCase()))node('p','ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。発動時の1 HP減少や防御補正は実機未確定のため、この結果だけで整理候補（博士送り）にしないでください。',panel,'note');
+ else if(selection.provisional_disguise_opponent)node('p','仮仕様のミミッキュとの対面を含むため、この結果は自動整理の対象外です。',panel,'note');
  if(result.rules?.super_max_mode==='hypothesis_1_pl52')node('p','※未確定参考計算（仮説1：スーパーMAX PL+2＝上限PL52で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.rules?.super_max_mode==='hypothesis_2_pl53')node('p','※未確定参考計算（仮説2：相棒ブースト＋PL+2＝上限PL53で試算中。ゲーム内確定仕様ではありません）',panel,'note');
  else if(result.mega_condition?.super_max_pl_hypothesis_status==='unconfirmed_deferred')node('p','スーパー MAX PL+2 仮説保留（公式仕様・実機検証が未確定のため、仮説値では計算していません）',panel,'note');
@@ -2619,6 +2620,9 @@ function isProvisionalOrUnexploredResult(r){
  const s=r?.selection;
  if(!s||s.complete!==true)return true;
  if(r.disguise_model||s.disguise_model)return true;
+ // Saved app results predating the opponent flag cannot establish cleanup eligibility.
+ if(s.provisional_disguise_opponent===true||
+    (s.format==='app-recommendations-v1'&&s.provisional_disguise_opponent!==false))return true;
  const species=String(r.candidate?.species||s.candidate?.species||'').toLowerCase();
  if(species==='mimikyu'||species==='mimikyu_busted'||species.startsWith('minior'))return true;
  if(s.minior_experimental)return true;

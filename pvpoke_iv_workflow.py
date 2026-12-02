@@ -614,7 +614,8 @@ def build_pool_diff(app_selection: dict, diff_context: dict) -> dict:
     target_species = diff_context.get("target_species_id") or ""
     rules = diff_context.get("rules") or {}
     cleanup_blocked_reasons = []
-    if target_species in ("mimikyu", "mimikyu_busted") or app_selection.get("disguise_model"):
+    if (target_species in ("mimikyu", "mimikyu_busted") or app_selection.get("disguise_model")
+            or app_selection.get("provisional_disguise_opponent")):
         cleanup_blocked_reasons.append("provisional_disguise_model")
     if target_species.startswith("minior") or app_selection.get("minior_experimental"):
         cleanup_blocked_reasons.append("provisional_minior_oracle")

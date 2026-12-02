@@ -6,9 +6,12 @@ Unresolved non-dominated candidates remain visible for human/GPT review.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import csv
+import io
 import math
 import json
 import hashlib
+import re
 from zipfile import ZipFile
 
 from pvpoke_selection_matrix import MODES, SHIELDS, SelectionMatrix, load_selection_matrix
@@ -16,6 +19,26 @@ from pvpoke_go_search import search_string
 from pvpoke_app_sizes import pumpkin_form
 from pvpoke_candidate_comparison import rating_dominators, rival_summaries
 from pvpoke_classic_curator import curate_for_box
+
+
+DISGUISE_SPECIES = frozenset(("mimikyu", "mimikyu_busted"))
+DISGUISE_OPPONENT_LABEL = re.compile(r"^(?:mimikyu(?:_busted)?|ミミッキュ)(?=$|[\s(（])", re.IGNORECASE)
+
+
+def _has_disguise_opponent(archive: ZipFile, matrices: dict[str, SelectionMatrix]) -> bool:
+    try:
+        report = archive.read("opponent_modes_report.csv")
+    except KeyError:
+        report = None
+    if report is not None:
+        rows = csv.DictReader(io.StringIO(report.decode("utf-8-sig")))
+        if any(row.get("mode") in matrices and (row.get("species") or "").strip().lower() in DISGUISE_SPECIES
+               for row in rows):
+            return True
+    # Older archives can lack the species report. Read the full column list,
+    # including opponents absent from the winning evidence shown in the UI.
+    return any(DISGUISE_OPPONENT_LABEL.match(label.lstrip())
+               for matrix in matrices.values() for label in matrix.opponents)
 
 
 @dataclass(frozen=True)
@@ -286,10 +309,14 @@ def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: st
     if batch_mode not in ("simple", "detailed"):
         raise ValueError("batch_mode must be simple or detailed")
     modes = ("default",) if batch_mode == "simple" else MODES
-    selection = recommend({mode: load_selection_matrix(archive, mode) for mode in modes},
-                          candidate, english_name, focus_opponents, policy)
+    matrices = {mode: load_selection_matrix(archive, mode) for mode in modes}
+    selection = recommend(matrices, candidate, english_name, focus_opponents, policy)
+    has_disguise_opponent = _has_disguise_opponent(archive, matrices)
+    selection["provisional_disguise_opponent"] = has_disguise_opponent
+    if has_disguise_opponent:
+        selection["cleanup_eligible"] = False
     species_lower = str(candidate.get('species', '')).lower()
-    if species_lower in ('mimikyu', 'mimikyu_busted'):
+    if species_lower in DISGUISE_SPECIES:
         from pvpoke_mimikyu_tactics import classify_tactical_aptitudes
         selection['disguise_model'] = 'provisional-v1'
         selection['cleanup_eligible'] = False
