@@ -15,8 +15,10 @@ function freeze(x) {
   return x;
 }
 function state(p) {
+  const disguise = p.getDisguiseState();
   return {species:p.speciesId, form:p.activeFormId, hp:p.hp, max_hp:p.stats.hp,
     energy_points:p.energy, shields:p.shields, buffs:[...p.statBuffs], cooldown_ms:p.cooldown,
+    ...(disguise === undefined ? {} : {disguise}),
     move_buff_meters:Object.fromEntries([p.fastMove,...p.chargedMoves].filter(m=>m.buffApplyMeter!==undefined).map(m=>[m.moveId,m.buffApplyMeter]))};
 }
 function createRunner(ctx) {
@@ -38,6 +40,7 @@ function createRunner(ctx) {
       p.startEnergy=s.energy_points ?? 0;
       p.startStatBuffs=s.buffs || [0,0];
       p.startCooldown=s.cooldown_ms || 0;
+      if (s.disguise !== undefined) p.setStartDisguise(s.disguise);
       if (!Number.isInteger(p.startHp) || p.startHp<1 || p.startHp>p.stats.hp) throw Error('Invalid initial HP');
       if (!Number.isInteger(p.startEnergy)||p.startEnergy<0||p.startEnergy>100) throw Error('Invalid energy_points');
       p.setShields(req.shields[i]); p.baitShields=bait[i]?1:0;

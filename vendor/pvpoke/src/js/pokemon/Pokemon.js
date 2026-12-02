@@ -1919,8 +1919,25 @@ function Pokemon(id, i, b, d){
 		return arr;
 	}
 
-	// Resets Pokemon prior to battle
+	// The initial Disguise state is a battle condition, independent of ordinary stages.
+	this.setStartDisguise = function(state){
+		if(self.originalFormId != "mimikyu" || ! ["intact", "busted"].includes(state)){
+			throw Error("Invalid initial Disguise state");
+		}
+		const formId = state == "busted" ? "mimikyu_busted" : "mimikyu";
+		if(! gm.getPokemonById(formId)?.formChange){
+			throw Error("Disguise form unavailable");
+		}
+		self.startFormId = formId;
+	}
 
+	this.getDisguiseState = function(){
+		if(self.originalFormId == "mimikyu"){
+			return self.activeFormId == "mimikyu_busted" ? "busted" : "intact";
+		}
+	}
+
+	// Resets Pokemon prior to battle or on re-entry after switching.
 	this.reset = function(isSwitch = false){
 		self.hp = self.startHp;
 		self.energy = self.startEnergy;
@@ -1931,7 +1948,7 @@ function Pokemon(id, i, b, d){
 		self.faintSource = '';
 
 		if(self.formChange && (self.formChange.resetOnSwitch || ! isSwitch)){
-			self.changeForm(self.startFormId);
+			self.changeForm(self.startFormId, false);
 		}
 
 		self.applyStatBuffs(self.nativeStatBuffs);
@@ -2468,7 +2485,7 @@ function Pokemon(id, i, b, d){
 
 	// Change the Pokemon's form during battle
 
-	this.changeForm = function(id){
+	this.changeForm = function(id, applyNativeBuffs = true){
 		id = typeof id !== 'undefined' ? id : null;
 
 		var formId = id;
@@ -2493,10 +2510,8 @@ function Pokemon(id, i, b, d){
 		}
 
 		// Apply form specific stat buffs or debuffs
-		if(form?.nativeStatBuffs){
-			self.nativeStatBuffs[0] = form.nativeStatBuffs[0];
-			self.nativeStatBuffs[1] = form.nativeStatBuffs[1];
-
+		self.nativeStatBuffs = form.nativeStatBuffs ? [...form.nativeStatBuffs] : [0, 0];
+		if(applyNativeBuffs && form.nativeStatBuffs){
 			self.applyStatBuffs(self.nativeStatBuffs);
 		}
 

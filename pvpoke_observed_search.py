@@ -249,7 +249,7 @@ def prepare(sandbox, worlds, controllers, branches, horizon, roles=None):
     context = None
     self_identity = None
     for world in worlds:
-        normalized, payload = sandbox.prepare(world)
+        normalized, payload = sandbox.prepare(world, allow_disguise=False)
         if payload.pop("actions") or payload.pop("shield_decisions"):
             raise ValueError("Observed search cannot include a scripted action")
         own, opponent = normalized["combatants"]

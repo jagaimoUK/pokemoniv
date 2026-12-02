@@ -226,7 +226,7 @@ class TacticSearch:
         return _json_hash([self.sandbox.calculation_version, content_hash(Path(__file__))])
 
     def start(self, request):
-        spec, _ = self.sandbox.prepare(request)
+        spec, _ = self.sandbox.prepare(request, allow_disguise=False)
         candidates = _candidates(self.sandbox, spec)
         if not candidates:
             raise TacticSearchError('No supported tactics')

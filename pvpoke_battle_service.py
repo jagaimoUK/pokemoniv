@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 SPEC_SCHEMA = 'battle-spec-v1'
 RESULT_SCHEMA = 'battle-result-v1'
+DISGUISE_MODEL = 'provisional-v1'
 MAX_REQUEST_BYTES = 128 * 1024
 ROOT = Path(__file__).resolve().parent
 OUTCOMES = {
@@ -101,12 +102,31 @@ def _boolean(value, name):
 
 def _terminal_state(state):
     max_hp = _integer(state['max_hp'], 'maximum HP', 1, 10000)
-    return {
+    normalized = {
         'hp': _integer(state['hp'], 'remaining HP', 0, max_hp), 'max_hp': max_hp,
         'energy_points': _integer(state['energy_points'], 'remaining energy', 0, 100),
         'shields': _integer(state['shields'], 'remaining shields', 0, 2),
         'buffs': [_integer(stage, 'stage', -4, 4) for stage in _items(state['buffs'], 'buffs', 2, 2)],
     }
+    if 'disguise' in state:
+        normalized['disguise'] = _disguise_state(state['disguise'])
+    return normalized
+
+
+def _disguise_state(value):
+    if value not in ('intact', 'busted'):
+        raise ValueError('Invalid Disguise state')
+    return value
+
+
+def _disguise_metadata(spec, terminal):
+    """Mark results that use the provisional rules and verify the side they affect."""
+    for side, state in zip(spec['combatants'], terminal):
+        start = side['initial'].get('disguise')
+        actual = state.get('disguise')
+        if (start is None) != (actual is None) or (start == 'busted' and actual != 'busted'):
+            raise ValueError('Disguise state disagrees with the combatant')
+    return {'disguise_model': DISGUISE_MODEL} if any('disguise' in state for state in terminal) else {}
 
 
 def _resolved_move(event, index):
@@ -151,7 +171,7 @@ def validate_complete_result(result, key, spec, versions):
         'schema', 'status', 'battle_key', 'spec', 'versions', 'outcome', 'rating',
         'terminal', 'shields_used', 'damage', 'executed_moves', 'action_results',
         'turns', 'simulation_elapsed_ms', 'compute_wall_ms',
-    ))
+    ), ('disguise_model',))
     _object(versions, 'battle versions', ('engine', 'game_data'))
     for version in versions.values():
         _identifier(version, 'battle version', r'[a-f0-9]{64}')
@@ -165,6 +185,9 @@ def validate_complete_result(result, key, spec, versions):
     metrics = _battle_metrics(result, events_field='executed_moves', elapsed_field='simulation_elapsed_ms')
     if metrics['terminal'] != result['terminal']:
         raise ValueError('Unexpected terminal state fields')
+    if {field: result[field] for field in ('disguise_model',) if field in result} != _disguise_metadata(
+            spec, metrics['terminal']):
+        raise ValueError('Disguise model disagrees with the combatants')
     timing = result['compute_wall_ms']
     if type(timing) not in (int, float) or not 0 <= timing < math.inf:
         raise ValueError('Invalid battle compute time')
@@ -253,13 +276,24 @@ class BattleService:
         charged = [_move(move) for move in _items(moves['charged'], 'charged moves', 0, 3)]
         if len(set(charged)) != len(charged):
             raise ValueError('Duplicate charged move')
-        initial = _object(value['initial'], 'initial state', ('hp', 'energy', 'shields', 'stages'))
+        initial = _object(value['initial'], 'initial state', ('hp', 'energy', 'shields', 'stages'),
+                          ('disguise',))
         hp = initial['hp']
         if hp != 'full':
             _integer(hp, 'initial HP', 1, 10000)
         energy = _integer(initial['energy'], 'energy', 0, 100)
         shields = _integer(initial['shields'], 'shields', 0, 2)
         stages = [_integer(stage, 'stage', -4, 4) for stage in _items(initial['stages'], 'stages', 2, 2)]
+        disguise = None
+        if species in ('mimikyu', 'mimikyu_busted'):
+            disguise = _disguise_state(initial.get('disguise', 'busted' if species.endswith('_busted') else 'intact'))
+            if species == 'mimikyu_busted' and disguise != 'busted':
+                raise ValueError('The Busted form requires the Busted initial state')
+            species = 'mimikyu'
+            if not all(self.species.get(form, {}).get('formChange') for form in ('mimikyu', 'mimikyu_busted')):
+                raise UnsupportedBattle('Disguise forms are unavailable in the active game data')
+        elif 'disguise' in initial:
+            raise ValueError('Disguise state is only valid for Mimikyu')
         pokemon = self.species.get(species)
         if pokemon is None:
             raise ValueError('Unknown species or form')
@@ -308,6 +342,8 @@ class BattleService:
         }
         if mega_level is not None:
             normalized['mega_level'] = mega_level
+        if disguise is not None:
+            normalized['initial']['disguise'] = disguise
         return normalized, {key: item for key, item in prepared.items() if key != 'level_override'}
 
     def _prepare(self, request):
@@ -403,7 +439,8 @@ class BattleService:
         initial = [value['initial'] for value in combatants]
         payload = {
             'self': rows[0], 'opponent': rows[1], 'shields': [state['shields'] for state in initial],
-            'initial': [{'hp_points': state['hp'], 'energy_points': state['energy'], 'buffs': state['stages']}
+            'initial': [{'hp_points': state['hp'], 'energy_points': state['energy'], 'buffs': state['stages'],
+                         **({'disguise': state['disguise']} if 'disguise' in state else {})}
                         for state in initial],
             'attack_policies': list(attack), 'bait': bait,
         }
@@ -485,12 +522,13 @@ class BattleService:
             self._verify_engine(result['engine_sources'])
             self._check_inputs()
             outcome = OUTCOMES[result['outcome']]
+            metrics = _battle_metrics(result, events_field='events', elapsed_field='elapsed_ms')
             return {
                 'schema': RESULT_SCHEMA, 'status': 'partial' if outcome in ('timeout', 'boundary') else 'complete',
                 'battle_key': key, 'spec': spec,
                 'versions': dict(self.versions),
                 'outcome': outcome, 'action_results': [],
-                **_battle_metrics(result, events_field='events', elapsed_field='elapsed_ms'),
+                **metrics, **_disguise_metadata(spec, metrics['terminal']),
                 'compute_wall_ms': (time.perf_counter() - started) * 1000,
             }
         except (DirectMatrixError, OSError, KeyError, TypeError, ValueError):

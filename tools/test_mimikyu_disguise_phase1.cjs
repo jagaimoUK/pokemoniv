@@ -19,8 +19,8 @@ const gamemasterHash = createHash("sha256").update(fs.readFileSync(gamemaster)).
 assert.ok(approvedSnapshots.includes(gamemasterHash), "Expected a pinned Phase 1 GameMaster snapshot");
 
 process.env.PVP_PVPOKE_SOURCE ||= path.resolve(__dirname, "../vendor/pvpoke");
-const {loadMaster} = require("../pvpoke_node_matrix.js");
-const {runSandbox, UnsupportedDynamicForm} = require("../pvpoke_sandbox_runner.js");
+const {loadMaster, strategyRunner} = require("../pvpoke_node_matrix.js");
+const {runSandbox} = require("../pvpoke_sandbox_runner.js");
 loadMaster(gamemaster);
 const {Battle, Pokemon, DamageCalculator, TimelineAction} =
   vm.runInThisContext("({Battle, Pokemon, DamageCalculator, TimelineAction})");
@@ -121,18 +121,11 @@ test("M-07/M-08/M-09: number, order and cap of defense stages in the pinned engi
   assert.equal(target.statBuffs[1], -4);
 });
 
-test("M-10/M-14: native switch-in reset preserves Busted and new battle clears it", () => {
+test("M-14: a fresh battle restores intact Disguise and clears the old defense penalty", () => {
   const {battle, target, attacker} = matchup({shields: 1});
   hit(battle, attacker, target, "ACID_SPRAY");
-  const [hp, energy] = [target.hp, target.energy];
-  // Exercise the same saved inputs as the outgoing switch, then the native switch-in reset.
-  target.setStartHp(hp);
-  target.setStartEnergy(energy);
-  target.setStartBuffs([0, 0]);
-  target.reset(true);
-  assert.deepEqual([target.hp, target.energy, target.activeFormId], [hp, energy, "mimikyu_busted"]);
-  assert.deepEqual(target.statBuffs, [0, -1]);
-
+  assert.equal(target.getDisguiseState(), "busted");
+  assert.deepEqual(target.statBuffs, [0, -3]);
   battle.start();
   assert.equal(target.activeFormId, "mimikyu");
   assert.deepEqual(target.statBuffs, [0, 0]);
@@ -184,7 +177,7 @@ test("M-15: the pinned engine excludes the instant Gulp Missile pseudo-move", ()
   assert.equal(activations(battle).length, 0);
 });
 
-test("3v3 integration probe: the simulate-mode switch path currently resets a Busted teammate", () => {
+test("M-10: a Busted teammate re-enters with its HP, energy and only the native stage", () => {
   const {battle, target, attacker} = matchup();
   const bench = new Pokemon("azumarill", 0, battle);
   bench.setLevel(20, false);
@@ -193,6 +186,7 @@ test("3v3 integration probe: the simulate-mode switch path currently resets a Bu
     getTeam: () => [target, bench], reset() {}, startSwitchTimer() {}
   }, {reset() {}}]);
   hit(battle, attacker, target, "ACID_SPRAY");
+  target.energy = 55;
   const hp = target.hp;
   const switchAction = (pokemon, slot) => {
     const action = new TimelineAction("switch", 0, battle.getTurns(), slot, {priority: 0});
@@ -200,11 +194,14 @@ test("3v3 integration probe: the simulate-mode switch path currently resets a Bu
     battle.processAction(action, pokemon, attacker);
   };
   switchAction(target, 1);
+  assert.deepEqual(target.statBuffs, [0, -1]);
   switchAction(bench, 0);
   // Deliberately bypasses the decision and clock layers to isolate switch-in state.
-  assert.equal(target.hp, hp);
-  assert.equal(target.activeFormId, "mimikyu");
-  assert.deepEqual(target.statBuffs, [0, 0]);
+  assert.deepEqual([target.hp, target.energy], [hp, 55]);
+  assert.equal(target.getDisguiseState(), "busted");
+  assert.deepEqual(target.statBuffs, [0, -1]);
+  assert.ok(hit(battle, attacker, target, "AQUA_TAIL") > 1);
+  assert.equal(activations(battle).length, 1);
 });
 
 test("T-03: a Busted starting form carries precisely one native defense stage", () => {
@@ -213,13 +210,17 @@ test("T-03: a Busted starting form carries precisely one native defense stage", 
   move.stab = 1.2000000476837158;
   hit(battle, attacker, target, "AQUA_TAIL");
   const spentDamage = DamageCalculator.damage(attacker, target, move);
-  target.startFormId = target.activeFormId;
-  battle.start();
-  assert.equal(target.nativeStatBuffs[1], -1);
-  assert.deepEqual(
-    [target.statBuffs[1], DamageCalculator.damage(attacker, target, move)],
-    [-1, spentDamage]
-  );
+  assert.equal(spentDamage, 41);
+  target.setStartDisguise("busted");
+  for (let run = 0; run < 2; run++) {
+    battle.start();
+    assert.equal(target.getDisguiseState(), "busted");
+    assert.equal(target.nativeStatBuffs[1], -1);
+    assert.deepEqual(
+      [target.statBuffs[1], DamageCalculator.damage(attacker, target, move)],
+      [-1, spentDamage]
+    );
+  }
 });
 
 test("T-10 check: the standard Matrix accepts Mimikyu on either side", () => {
@@ -241,10 +242,37 @@ test("T-10 check: the standard Matrix accepts Mimikyu on either side", () => {
   }
 });
 
-test("T-10 check: Sandbox currently rejects the same prepared Mimikyu", () => {
-  const [self, opponent] = preparedRows();
-  assert.throws(() => runSandbox({
-    gamemaster_path: gamemaster, shields: [0, 0], initial: [{}, {}], actions: [],
-    shield_decisions: [], self, opponent
-  }), UnsupportedDynamicForm);
-});
+for (const disguise of ["intact", "busted"]) {
+  for (const shieldCount of [0, 1]) {
+    test(`T-10: standard/Sandbox replay parity, ${disguise} with ${shieldCount} shield(s)`, () => {
+      const [self, opponent] = preparedRows();
+      opponent.charged2 = "ACID_SPRAY";
+      const setup = {
+        gamemaster_path: gamemaster, self, opponent, shields: [shieldCount, 0],
+        initial: [{hp_points: 70, energy_points: 17, buffs: [0, -1], disguise},
+          {hp_points: 105, energy_points: 100}]
+      };
+      const standard = strategyRunner().run(setup);
+      const charges = standard.events.filter(event => event.kind === "charged");
+      assert.ok(charges.length >= 2, "The replay must exercise multiple charged moves");
+      // Omitted Sandbox actions follow its native fast fallback. Each charge
+      // and shield choice is specified from the actual standard battle.
+      const actions = charges.map(({index, turn, actor, kind, move_id}) =>
+        ({id: String(index), turn, actor, kind, move_id}));
+      const shield_decisions = charges.map(({index, actor, shielded}) =>
+        ({action_id: String(index), defender: 1 - actor, use_shield: shielded}));
+      const replay = runSandbox({...setup, actions, shield_decisions});
+      const snapshots = states => states.map(({species, form, cooldown_ms, move_buff_meters, ...state}) => state);
+      assert.deepEqual(replay.initial, snapshots(standard.initial));
+      assert.deepEqual(replay.terminal, snapshots(standard.terminal));
+      assert.deepEqual(replay.events.map(({action_id, ...event}) => event), standard.events);
+      assert.deepEqual([replay.rating, replay.turns, replay.damage, replay.shields_used],
+        [standard.rating, standard.turns, standard.damage, standard.shields_used]);
+      assert.equal(replay.outcome, {self_ko_win: "self_win", opponent_ko_win: "opponent_win"}[standard.outcome]);
+      assert.deepEqual(replay.initial[0].buffs, [0, disguise === "busted" ? -2 : -1]);
+      const trigger = replay.trace.filter(step => step.before[0].disguise === "intact" &&
+        step.after[0].disguise === "busted");
+      assert.equal(trigger.length, disguise === "intact" ? 1 : 0);
+    });
+  }
+}

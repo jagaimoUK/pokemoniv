@@ -22,6 +22,7 @@
       }
     },
     "outcome": {"enum": ["self_win", "opponent_win", "simultaneous_ko", "timeout", "boundary"]},
+    "disguise_model": {"const": "provisional-v1"},
     "rating": {"type": "integer", "minimum": 0, "maximum": 1000},
     "terminal": {
       "type": "array", "minItems": 2, "maxItems": 2,
@@ -33,7 +34,8 @@
           "max_hp": {"type": "integer", "minimum": 1},
           "energy_points": {"type": "integer", "minimum": 0, "maximum": 100},
           "shields": {"$ref": "#/$defs/shields"},
-          "buffs": {"$ref": "battle-spec-v1.schema.json#/$defs/stages"}
+          "buffs": {"$ref": "battle-spec-v1.schema.json#/$defs/stages"},
+          "disguise": {"enum": ["intact", "busted"]}
         }
       }
     },

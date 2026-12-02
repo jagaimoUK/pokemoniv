@@ -98,7 +98,8 @@
             "hp": {"oneOf": [{"const": "full"}, {"type": "integer", "minimum": 1, "maximum": 10000}]},
             "energy": {"type": "integer", "minimum": 0, "maximum": 100},
             "shields": {"type": "integer", "minimum": 0, "maximum": 2},
-            "stages": {"$ref": "#/$defs/stages"}
+            "stages": {"$ref": "#/$defs/stages", "description": "Ordinary attack and defense stages before applying any native form modifier."},
+            "disguise": {"enum": ["intact", "busted"], "description": "Mimikyu only. Omission starts with Disguise intact. Busted explicitly selects a spent starting state for analysis."}
           }
         }
       }
