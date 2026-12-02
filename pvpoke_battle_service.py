@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from pathlib import Path
 
 from pvpoke_batch_v2 import CP_CAP, MAX_LEVEL, optimize
-from pvpoke_calculation_version import content_hash
+from pvpoke_calculation_version import DISGUISE_MODEL, content_hash
 from pvpoke_direct_backend import DirectMatrixClient, DirectMatrixError
 from pvpoke_mega import (
     MEGA_DOWNSCALING_CUPS,
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 SPEC_SCHEMA = 'battle-spec-v1'
 RESULT_SCHEMA = 'battle-result-v1'
-DISGUISE_MODEL = 'provisional-v1'
 MAX_REQUEST_BYTES = 128 * 1024
 ROOT = Path(__file__).resolve().parent
 OUTCOMES = {

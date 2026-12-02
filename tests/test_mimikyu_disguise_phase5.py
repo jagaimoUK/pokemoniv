@@ -37,11 +37,102 @@ class MimikyuPhase5Tests(unittest.TestCase):
             gamemaster_hash='gm1', pokemonjs_hash='pk1', cp_cap=1500, max_level=50,
             epoch='e1', engine_hash='eng1', disguise_model='verified-v1',
         )
-        # T-15: non-Disguise namespace hash is strictly unchanged.
+        # T-15: non-Disguise namespace hash is strictly unchanged (including Mega & Cup modes).
         self.assertEqual(base, empty_explicit)
+        import hashlib
+        mega_new = cache_namespace(
+            gamemaster_hash='gm1', pokemonjs_hash='pk1', cp_cap=1500, max_level=50,
+            epoch='e1', engine_hash='eng1', mega_level=3, downscaling_mode='allow_cp_downscaling',
+            cup_id='great_mega', disguise_model='',
+        )
+        mega_legacy = hashlib.sha256(json.dumps(
+            [2, 'gm1', 'pk1', 1500, 50, 'e1', 'eng1', 3, 'allow_cp_downscaling', '', 'great_mega'],
+            separators=(',', ':'),
+        ).encode()).hexdigest()
+        self.assertEqual(mega_new, mega_legacy)
         # T-11: Disguise versions never collide with non-Disguise or older Disguise namespaces.
         self.assertNotEqual(base, prov)
         self.assertNotEqual(prov, verified)
+        self.assertNotEqual(mega_new, cache_namespace(
+            gamemaster_hash='gm1', pokemonjs_hash='pk1', cp_cap=1500, max_level=50,
+            epoch='e1', engine_hash='eng1', mega_level=3, downscaling_mode='allow_cp_downscaling',
+            cup_id='great_mega', disguise_model='provisional-v1',
+        ))
+
+    def test_batch_cache_namespace_and_web_selection_context_wire_disguise_model(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock, patch
+        import pvpoke_batch_v2 as batch_mod
+        import pvpoke_web as web
+
+        # T-11: pvpoke_batch_v2 passes disguise_model='provisional-v1' iff Mimikyu is in candidates or opponents.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            data_dir = home / 'game_data'
+            data_dir.mkdir()
+            (data_dir / 'gamemaster.json').write_text('{}', encoding='utf-8')
+            (data_dir / 'Pokemon.js').write_text('var cpms=[];', encoding='utf-8')
+            for fname in ('candidates.csv', 'opponents.csv', 'prepared_candidates.csv', 'prepared_opponents.csv'):
+                (home / fname).write_text('x\n', encoding='utf-8')
+
+            class FakeClient:
+                memory_samples = []
+                def __init__(self, *a, **kw): pass
+                def simulate(self, c, o, pair, **kw):
+                    return [['', *[r['species'] for r in o], 'Wins', 'Losses', 'Draws', 'Average'],
+                            *[ [f"{r['species']} {r['atk']}/{r['def']}/{r['hp']}", *([520] * len(o)), len(o), 0, 0, 520] for r in c ]]
+                def close(self): pass
+
+            quag = [{'species': 'quagsire', 'fast': 'MUD_SHOT', 'charged1': 'AQUA_TAIL', 'charged2': 'STONE_EDGE', 'atk': 0, 'def': 11, 'hp': 12}]
+            mim = [{'species': 'mimikyu', 'fast': 'SHADOW_CLAW', 'charged1': 'SHADOW_SNEAK', 'charged2': 'PLAY_ROUGH', 'atk': 4, 'def': 14, 'hp': 15}]
+            for label, c_rows, o_rows, expected_disguise in (
+                ('non_mimikyu', quag, quag, ''),
+                ('mimikyu_opp', quag, mim, 'provisional-v1'),
+                ('mimikyu_cand', mim, quag, 'provisional-v1'),
+            ):
+                with self.subTest(case=label), ExitStack() as stack:
+                    stack.enter_context(patch.dict(batch_mod.os.environ, {'PVP_ENGINE': 'direct', 'PVP_FORCE_RECALCULATE': '0'}))
+                    stack.enter_context(patch.object(batch_mod, 'DIR', home))
+                    stack.enter_context(patch.object(batch_mod, 'OUT', home / f'results_{label}'))
+                    stack.enter_context(patch.object(batch_mod, 'DATA', data_dir))
+                    stack.enter_context(patch.object(batch_mod, 'CAND', home / 'candidates.csv'))
+                    stack.enter_context(patch.object(batch_mod, 'OPPS', home / 'opponents.csv'))
+                    stack.enter_context(patch.object(batch_mod, 'calculation_version', return_value='a' * 64))
+                    stack.enter_context(patch.object(batch_mod, 'prepare', return_value=({'timestamp': 't'}, c_rows, o_rows)))
+                    stack.enter_context(patch.object(batch_mod.direct_backend, 'DirectMatrixClient', FakeClient))
+                    stack.enter_context(patch.object(batch_mod.pvpoke_archive, 'archive_dir', return_value=home))
+                    ns_spy = stack.enter_context(patch.object(batch_mod.matchup_cache, 'cache_namespace', wraps=batch_mod.matchup_cache.cache_namespace))
+                    batch_mod.run(shield_set='equal')
+                    self.assertEqual(ns_spy.call_args.kwargs['disguise_model'], expected_disguise)
+
+        # T-14 / T-15: _active_selection_context carries disguise_model without marking non-Mimikyu stale.
+        ctx = web._active_selection_context()
+        self.assertEqual(ctx['disguise_model'], 'provisional-v1')
+        with tempfile.TemporaryDirectory() as d:
+            store = BattleStore(Path(d) / 'hist.sqlite3')
+            species_ids = {'mimikyu', 'quagsire'}
+            app_operation(store, {
+                'action': 'selection_save', 'species_id': 'quagsire', 'request_id': 'req_quag_legacy',
+                'meta_sha256': ctx['meta_sha256'] or ('a' * 64),
+                'calculation_version': ctx['calculation_version'] or ('b' * 64),
+                'policy_version': ctx['policy_version'], 'rules_digest': ctx['rules_digest'],
+                'ranking_source_date': ctx['ranking_source_date'],
+                'candidates': [{'ivs': '0/11/12', 'role': 'important', 'moves': ['MUD_SHOT', 'AQUA_TAIL', 'STONE_EDGE'], 'evidence': []}],
+            }, species_ids=species_ids)
+            app_operation(store, {
+                'action': 'selection_save', 'species_id': 'mimikyu', 'request_id': 'req_mim_legacy',
+                'meta_sha256': ctx['meta_sha256'] or ('a' * 64),
+                'calculation_version': ctx['calculation_version'] or ('b' * 64),
+                'policy_version': ctx['policy_version'], 'rules_digest': ctx['rules_digest'],
+                'ranking_source_date': ctx['ranking_source_date'],
+                'candidates': [{'ivs': '4/14/15', 'role': 'important', 'moves': ['SHADOW_CLAW', 'SHADOW_SNEAK', 'PLAY_ROUGH'], 'evidence': []}],
+            }, species_ids=species_ids)
+            ctx_full = {**ctx, 'meta_sha256': ctx['meta_sha256'] or ('a' * 64), 'calculation_version': ctx['calculation_version'] or ('b' * 64)}
+            quag_snap = app_operation(store, {'action': 'selection_latest', 'species_id': 'quagsire'}, species_ids=species_ids, current_context=ctx_full)['snapshot']
+            mim_snap = app_operation(store, {'action': 'selection_latest', 'species_id': 'mimikyu'}, species_ids=species_ids, current_context=ctx_full)['snapshot']
+            self.assertFalse(quag_snap['needs_reevaluation'])
+            self.assertTrue(mim_snap['needs_reevaluation'])
+            self.assertIn('disguise_spec_unverified', mim_snap['freshness']['reasons'])
 
     def test_selection_history_detects_disguise_spec_updates_and_preserves_old_records(self):
         with tempfile.TemporaryDirectory() as d:

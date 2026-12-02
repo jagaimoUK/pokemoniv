@@ -1129,6 +1129,8 @@ function renderSaveSelection(result,parent){
     policy_version:result.selection.policy?.version||'',candidates};
    if(activeSelectionContext?.ranking_source_date)savePayload.ranking_source_date=activeSelectionContext.ranking_source_date;
    if(activeSelectionContext?.rules_digest)savePayload.rules_digest=activeSelectionContext.rules_digest;
+   const disguiseModel=result.disguise_model||result.selection?.disguise_model||((['mimikyu','mimikyu_busted'].includes(String(species).toLowerCase())||result.selection?.provisional_disguise_opponent===true)?activeSelectionContext?.disguise_model:null);
+   if(disguiseModel)savePayload.disguise_model=disguiseModel;
    const data=await api('missing-analysis',savePayload);
    message('重要個体の結果を保存しました（保存版 '+data.revision+'）。');
   }catch(e){message(e.message,true);}

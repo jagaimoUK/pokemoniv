@@ -196,6 +196,18 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  assert.deepEqual(calls[0].data.candidates.map(r=>[r.role,r.instance_id,r.goal]),
   [['important','confirmed-individual','PL 29.5'],['alternative',null,'']]);
  assert.equal(calls[0].data.request_id,calls[1].data.request_id);
+ assert.equal('disguise_model' in calls[0].data,false);
+
+ // Mimikyu (or provisional Disguise opponent) selection_save wires disguise_model from result or activeSelectionContext.
+ calls.length=0;
+ context.activeSelectionContext={ranking_source_date:'2026-12-01',rules_digest:'r'.repeat(64),disguise_model:'provisional-v1'};
+ const mimResult={...context.saved,candidate:{...context.saved.candidate,species:'mimikyu'},disguise_model:'provisional-v1',
+  selection:{...context.saved.selection,disguise_model:'provisional-v1'}};
+ const mimTarget=element();context.mimPanel=mimTarget;context.mimResult=mimResult;
+ vm.runInContext('renderSaveSelection(mimResult,mimPanel)',context);
+ const mimSave=flat(mimTarget).find(n=>n.textContent==='最新結果として保存');
+ await mimSave.onclick();
+ assert.equal(calls[0].data.disguise_model,'provisional-v1');
  console.log('Explicit important/alternative save, individual goal and retry ID: OK');
 
  // The standard run freezes the merged pool before planning, and force only disables the cache.

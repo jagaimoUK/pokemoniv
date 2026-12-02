@@ -25,6 +25,11 @@ COUNTER_TAGS = {
 }
 
 
+OPEN_TEAMSHEET_CUPS = frozenset({
+    'open_teamsheet', 'play_pokemon_championship', 'show_six_open_teamsheet',
+})
+
+
 def _combat_row(service_row: dict) -> dict:
     keys = ('species', 'fast', 'charged1', 'charged2', 'atk', 'def', 'hp', 'level', 'cp')
     row = {k: service_row[k] for k in keys}
@@ -34,15 +39,28 @@ def _combat_row(service_row: dict) -> dict:
     return row
 
 
+def _public_moves_allowed(spec: dict, *, open_teamsheet: bool | None = None) -> bool:
+    """Allow opponent equipped moves only when open-teamsheet tournament rules apply (§5.4)."""
+    if open_teamsheet is not None:
+        if type(open_teamsheet) is not bool:
+            raise ValueError('open_teamsheet must be a boolean')
+        return open_teamsheet
+    rules = spec.get('rules') or {}
+    cup_id = str(rules.get('cup_id') or 'all').strip().lower()
+    return cup_id in OPEN_TEAMSHEET_CUPS
+
+
 def _legal_policies_for_side(shields_count: int, disguise_state: str | None,
-                             *, backline_shield_value: float = 0.0) -> tuple[list[dict], list[dict]]:
+                             *, backline_shield_value: float = 0.0,
+                             public_moves: bool = False) -> tuple[list[dict], list[dict]]:
     """Return (legal_tactics, excluded_illegal_tactics) enforcing shield legality."""
+    pm = bool(public_moves)
     legal = [
         {'id': 'standard', 'label': '標準PvPoke戦術',
          'policy': {'kind': 'standard'}, 'bait': True, 'public_moves': False, 'live_observable': False},
         {'id': 'consume_first', 'label': 'ばけのかわを先に消費',
          'policy': {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'consume_first'},
-         'bait': True, 'public_moves': True, 'live_observable': True},
+         'bait': True, 'public_moves': pm, 'live_observable': True},
     ]
     excluded = []
 
@@ -50,7 +68,7 @@ def _legal_policies_for_side(shields_count: int, disguise_state: str | None,
         legal.append({
             'id': 'preserve_1', 'label': 'シールド1枚で温存',
             'policy': {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'preserve_1'},
-            'bait': True, 'public_moves': True, 'live_observable': True,
+            'bait': True, 'public_moves': pm, 'live_observable': True,
         })
     else:
         reason = 'ばけのかわが未発動ではないため選択不可' if disguise_state != 'intact' else 'シールド残数0のため選択不可'
@@ -60,7 +78,7 @@ def _legal_policies_for_side(shields_count: int, disguise_state: str | None,
         legal.append({
             'id': 'preserve_2', 'label': 'シールド2枚で温存',
             'policy': {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'preserve_2'},
-            'bait': True, 'public_moves': True, 'live_observable': True,
+            'bait': True, 'public_moves': pm, 'live_observable': True,
         })
     else:
         reason = 'ばけのかわが未発動ではないため選択不可' if disguise_state != 'intact' else f'シールド残数{shields_count}（2枚未満）のため選択不可'
@@ -71,7 +89,7 @@ def _legal_policies_for_side(shields_count: int, disguise_state: str | None,
             'id': 'conserve_backline', 'label': '後続のためにシールド温存',
             'policy': {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': max(1, min(2, shields_count)),
                        'disguise_mode': 'dynamic' if disguise_state == 'intact' else 'consume_first'},
-            'bait': True, 'public_moves': True, 'live_observable': True,
+            'bait': True, 'public_moves': pm, 'live_observable': True,
             'backline_shield_value': max(0.5, float(backline_shield_value or 0.5)),
         })
     else:
@@ -81,7 +99,7 @@ def _legal_policies_for_side(shields_count: int, disguise_state: str | None,
         'id': 'dynamic', 'label': '公開観測による動的判断',
         'policy': {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0,
                    'disguise_mode': 'dynamic' if disguise_state == 'intact' else 'consume_first'},
-        'bait': True, 'public_moves': True, 'live_observable': True,
+        'bait': True, 'public_moves': pm, 'live_observable': True,
         'backline_shield_value': float(backline_shield_value or 0.0),
     })
     return legal, excluded
@@ -160,7 +178,8 @@ def _summarize_run(tactic_id: str, label: str, res: dict, *,
 
 
 def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto',
-                             backline_shield_value: float = 0.0) -> dict:
+                             backline_shield_value: float = 0.0,
+                             open_teamsheet: bool | None = None) -> dict:
     """Evaluate legal shield tactics and emit the 5 independent Spec §5.3 outputs."""
     if target_side not in ('auto', 'self', 'opponent'):
         raise ValueError('target_side must be auto, self, or opponent')
@@ -176,10 +195,12 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         raise ValueError('At least one side must be mimikyu')
     eval_side = mim_sides[0] if target_side == 'auto' else (0 if target_side == 'self' else 1)
 
+    public_moves_allowed = _public_moves_allowed(spec, open_teamsheet=open_teamsheet)
     shields_on_side = payload['shields'][eval_side]
     disguise_state = payload['initial'][eval_side].get('disguise', 'intact')
     legal_tactics, excluded_illegal = _legal_policies_for_side(
         shields_on_side, disguise_state, backline_shield_value=backline_shield_value,
+        public_moves=public_moves_allowed,
     )
 
     by_tactic = {}
@@ -229,10 +250,12 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         s_pol = {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'dynamic' if disguise_state == 'intact' else 'consume_first'}
         if eval_side == 0:
             res = _run_policy(service, payload, self_policy=s_pol, opp_policy=var_opp_pol,
-                              bait=var_bait, public_moves=True, backline_shield_value=backline_shield_value)
+                              bait=var_bait, public_moves=public_moves_allowed,
+                              backline_shield_value=backline_shield_value)
         else:
             res = _run_policy(service, payload, self_policy=var_opp_pol, opp_policy=s_pol,
-                              bait=(var_bait[1], var_bait[0]), public_moves=True, backline_shield_value=backline_shield_value)
+                              bait=(var_bait[1], var_bait[0]), public_moves=public_moves_allowed,
+                              backline_shield_value=backline_shield_value)
         side_rating, self_rating, is_win, _, _ = _side_outcome_metrics(res, eval_side)
         if is_win:
             opp_action_wins.append({
@@ -247,6 +270,25 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         row for row in by_tactic.values()
         if not row['live_observable'] and row['win']
     ]
+    if not public_moves_allowed:
+        open_pol = {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0,
+                    'disguise_mode': 'dynamic' if disguise_state == 'intact' else 'consume_first'}
+        if eval_side == 0:
+            open_res = _run_policy(service, payload, self_policy=open_pol, opp_policy={'kind': 'standard'},
+                                  bait=(True, True), public_moves=True,
+                                  backline_shield_value=backline_shield_value)
+        else:
+            open_res = _run_policy(service, payload, self_policy={'kind': 'standard'}, opp_policy=open_pol,
+                                  bait=(True, True), public_moves=True,
+                                  backline_shield_value=backline_shield_value)
+        _, _, open_win, _, _ = _side_outcome_metrics(open_res, eval_side)
+        if open_win:
+            complete_info_theoretical_wins.append(
+                _summarize_run(
+                    'theoretical_open_info', '完全情報（相手技公開仮定）', open_res,
+                    live_observable=False, eval_side=eval_side,
+                )
+            )
 
     return {
         'target_side': 'self' if eval_side == 0 else 'opponent',
@@ -255,6 +297,8 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         'plus_one_shield_used': False,
         'plus_one_shield_as_primary_rank': False,
         'public_observation_only': True,
+        'information_regime': 'open_teamsheet' if public_moves_allowed else 'blind_public_observation',
+        'public_moves_used': public_moves_allowed,
         'naive_average_is_live_winrate': False,
         'mathematically_guaranteed_worst': False,
         'standard_eval': standard_eval,

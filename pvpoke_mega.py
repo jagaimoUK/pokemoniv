@@ -1359,7 +1359,7 @@ def evaluate_selection_freshness(
         str(rec.get('species_id') or '').lower() in ('mimikyu', 'mimikyu_busted')
         or str(cur.get('species_id') or '').lower() in ('mimikyu', 'mimikyu_busted')
     )
-    if is_mimikyu or rec_disguise is not None or cur_disguise is not None:
+    if is_mimikyu or rec_disguise is not None:
         checked_axes.append('disguise_spec')
         if not rec_disguise or not cur_disguise:
             reasons.append('disguise_spec_unverified')

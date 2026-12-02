@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 SCHEMA = 1
+DISGUISE_MODEL = "provisional-v1"
 CALCULATION_FILES = (
     "pvpoke_batch_v2.py", "pvpoke_24_workflow.py", "pvpoke_iv_modes.py",
     "pvpoke_form_rules.py", "pvpoke_direct_backend.py", "pvpoke_node_matrix.js",

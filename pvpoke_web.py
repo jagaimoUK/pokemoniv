@@ -196,6 +196,7 @@ def load_catalog():
 
 def _active_selection_context():
     from pvpoke_battle_service import _json_hash
+    from pvpoke_calculation_version import DISGUISE_MODEL
     from pvpoke_mega import load_gl_ranking_snapshot, resolve_battle_rules
 
     gm_version = None
@@ -225,6 +226,7 @@ def _active_selection_context():
         'ranking_source_date': ranking_date,
         'policy_version': 'box-first-v3',
         'rules_digest': rules_digest,
+        'disguise_model': DISGUISE_MODEL,
     }
 
 

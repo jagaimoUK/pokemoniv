@@ -530,6 +530,40 @@ class MimikyuPhase3Tests(unittest.TestCase):
             apt_to = classify_tactical_aptitudes(ev)
             self.assertEqual(apt_to['labels'], [])
 
+    def test_public_moves_rule_separation_between_blind_and_open_teamsheet(self):
+        from unittest.mock import patch
+        from pvpoke_mimikyu_tactics import evaluate_mimikyu_tactics
+
+        base = battle_spec(left=0, right=1, shields=(2, 2))
+        self_mim = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=2), base['combatants'][1]],
+        }
+        seen_public_flags = []
+        orig_strategy = self.client.strategy
+
+        def recording_strategy(kind, req):
+            seen_public_flags.append((req.get('shield_policies'), req.get('public_moves')))
+            return orig_strategy(kind, req)
+
+        with patch.object(self.client, 'strategy', side_effect=recording_strategy):
+            blind_eval = evaluate_mimikyu_tactics(self.service, self_mim)
+            self.assertEqual(blind_eval['information_regime'], 'blind_public_observation')
+            self.assertFalse(blind_eval['public_moves_used'])
+            live_flags = [pm for pols, pm in seen_public_flags if pols[0].get('kind') != 'standard']
+            # All live-observable tactics use public_moves=False; only theoretical_open_info uses True.
+            self.assertIn(False, live_flags)
+            self.assertEqual(live_flags.count(True), 1)
+
+            seen_public_flags.clear()
+            ots_eval = self.iv_search.evaluate_disguise_tactics(self_mim, open_teamsheet=True)
+            self.assertEqual(ots_eval['information_regime'], 'open_teamsheet')
+            self.assertTrue(ots_eval['public_moves_used'])
+            self.assertTrue(all(pm for pols, pm in seen_public_flags if pols[0].get('kind') != 'standard'))
+
+            with self.assertRaises(ValueError):
+                evaluate_mimikyu_tactics(self.service, self_mim, open_teamsheet='yes')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -489,11 +489,13 @@ class IVSearch:
             'battle_outcomes_verified': bool(battle_comparisons),
         }
 
-    def evaluate_disguise_tactics(self, request, *, target_side='auto', backline_shield_value=0.0):
+    def evaluate_disguise_tactics(self, request, *, target_side='auto', backline_shield_value=0.0,
+                                  open_teamsheet=None):
         """Evaluate legal Disguise shield tactics without leaking hidden opponent state."""
         from pvpoke_mimikyu_tactics import evaluate_mimikyu_tactics
         return evaluate_mimikyu_tactics(
-            self.service, request, target_side=target_side, backline_shield_value=backline_shield_value,
+            self.service, request, target_side=target_side,
+            backline_shield_value=backline_shield_value, open_teamsheet=open_teamsheet,
         )
 
     def staged_counter_search(self, mimikyu_spec, meta_targets, *, owned_counter_ivs=None, budget=8, resume_after=0):

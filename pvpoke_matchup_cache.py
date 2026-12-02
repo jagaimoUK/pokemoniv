@@ -38,8 +38,10 @@ def cache_namespace(
 ):
     """Do not share results across different Pokémon data, operator epochs, Mega, or Disguise conditions."""
     data = [VERSION, gamemaster_hash, pokemonjs_hash, cp_cap, max_level, epoch, engine_hash]
-    if mega_level is not None or downscaling_mode or super_max_mode or cup_id or disguise_model:
-        data.extend([mega_level, downscaling_mode, super_max_mode, cup_id, disguise_model])
+    if mega_level is not None or downscaling_mode or super_max_mode or cup_id:
+        data.extend([mega_level, downscaling_mode, super_max_mode, cup_id])
+    if disguise_model:
+        data.append({"disguise_model": disguise_model})
     return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
 
 
