@@ -1,6 +1,7 @@
 """Mimikyu Disguise tactical evaluation, aptitude classification, and staged counter search."""
 from __future__ import annotations
 
+import math
 from time import perf_counter
 
 from pvpoke_battle_service import DISGUISE_MODEL
@@ -105,14 +106,43 @@ def _run_policy(service, base_payload: dict, *, self_policy: dict, opp_policy: d
     return service.client.strategy('detail', req)
 
 
-def _summarize_run(tactic_id: str, label: str, res: dict, *, live_observable: bool) -> dict:
+def _side_outcome_metrics(res: dict, eval_side: int) -> tuple[int, int, bool, bool, bool]:
+    """Return (side_rating, self_rating, is_win, is_loss, is_timeout) from eval_side's perspective."""
+    self_rating = int(res['rating'])
+    if eval_side == 0:
+        side_rating = self_rating
+        win_outcome, loss_outcome = 'self_ko_win', 'opponent_ko_win'
+    else:
+        terminal = res.get('terminal') or ()
+        if (len(terminal) >= 2 and terminal[0].get('max_hp', 0) > 0
+                and terminal[1].get('max_hp', 0) > 0):
+            hp0, max0 = terminal[0]['hp'], terminal[0]['max_hp']
+            hp1, max1 = terminal[1]['hp'], terminal[1]['max_hp']
+            side_rating = math.floor((hp1 / max1 + (max0 - hp0) / max0) * 500)
+        else:
+            side_rating = 1000 - self_rating
+        win_outcome, loss_outcome = 'opponent_ko_win', 'self_ko_win'
+    outcome = res.get('outcome')
+    is_timeout = outcome == 'timeout'
+    is_win = outcome == win_outcome
+    is_loss = outcome == loss_outcome
+    return side_rating, self_rating, is_win, is_loss, is_timeout
+
+
+def _summarize_run(tactic_id: str, label: str, res: dict, *,
+                   live_observable: bool, eval_side: int = 0) -> dict:
+    side_rating, self_rating, is_win, is_loss, is_timeout = _side_outcome_metrics(res, eval_side)
     return {
         'tactic_id': tactic_id,
         'label': label,
         'live_observable': live_observable,
+        'target_side': 'self' if eval_side == 0 else 'opponent',
         'outcome': res.get('outcome'),
-        'rating': int(res['rating']),
-        'win': int(res['rating']) > 500,
+        'rating': side_rating,
+        'self_rating': self_rating,
+        'win': is_win,
+        'loss': is_loss,
+        'timed_out': is_timeout,
         'turns': res.get('turns'),
         'shields_used': list(res.get('shields_used', [0, 0])),
         'terminal': [
@@ -158,23 +188,29 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         pol = spec_item['policy']
         if eval_side == 0:
             s_pol, o_pol = pol, {'kind': 'standard'}
+            bait_pair = (spec_item['bait'], True)
         else:
             s_pol, o_pol = {'kind': 'standard'}, pol
+            bait_pair = (True, spec_item['bait'])
         res = _run_policy(
             service, payload, self_policy=s_pol, opp_policy=o_pol,
-            bait=(spec_item['bait'], True),
+            bait=bait_pair,
             public_moves=spec_item['public_moves'],
             backline_shield_value=spec_item.get('backline_shield_value', backline_shield_value),
         )
         summary = _summarize_run(
-            spec_item['id'], spec_item['label'], res, live_observable=spec_item['live_observable'],
+            spec_item['id'], spec_item['label'], res,
+            live_observable=spec_item['live_observable'], eval_side=eval_side,
         )
         by_tactic[spec_item['id']] = summary
         if spec_item['id'] == 'standard':
             standard_eval = summary
 
     live_runs = [row for row in by_tactic.values() if row['live_observable']]
-    worst_explored_case = min(live_runs, key=lambda r: (r['rating'], r['tactic_id'])) if live_runs else standard_eval
+    worst_explored_case = (
+        min(live_runs, key=lambda r: (r['win'], not r['loss'], r['rating'], r['tactic_id']))
+        if live_runs else standard_eval
+    )
 
     # Compare opponent-action-dependent win conditions (e.g. opponent no-bait or alternate shield policy)
     # without conflating them with guaranteed live wins.
@@ -189,7 +225,6 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
             {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 1, 'disguise_mode': 'consume_first'},
             (True, True),
         ))
-    base_live = by_tactic.get('dynamic') or standard_eval
     for var_id, var_opp_pol, var_bait in opp_variants:
         s_pol = {'kind': 'conserve', 'danger_ratio': 0.95, 'reserve': 0, 'disguise_mode': 'dynamic' if disguise_state == 'intact' else 'consume_first'}
         if eval_side == 0:
@@ -198,10 +233,12 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
         else:
             res = _run_policy(service, payload, self_policy=var_opp_pol, opp_policy=s_pol,
                               bait=(var_bait[1], var_bait[0]), public_moves=True, backline_shield_value=backline_shield_value)
-        if int(res['rating']) > 500:
+        side_rating, self_rating, is_win, _, _ = _side_outcome_metrics(res, eval_side)
+        if is_win:
             opp_action_wins.append({
                 'condition': var_id,
-                'rating': int(res['rating']),
+                'rating': side_rating,
+                'self_rating': self_rating,
                 'outcome': res['outcome'],
                 'depends_on_opponent_action': True,
             })
@@ -233,6 +270,16 @@ def evaluate_mimikyu_tactics(service, request: dict, *, target_side: str = 'auto
     }
 
 
+def _is_tactic_win(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    if row.get('outcome') == 'timeout' or row.get('timed_out'):
+        return False
+    if 'win' in row:
+        return bool(row['win'])
+    return row.get('rating', 0) > 500
+
+
 def classify_tactical_aptitudes(candidate_eval: dict, *, owned_ivs: tuple[str, ...] | list[str] = ()) -> dict:
     """Classify a Mimikyu candidate into non-exclusive explanatory tactical labels (§6.2).
 
@@ -245,32 +292,33 @@ def classify_tactical_aptitudes(candidate_eval: dict, *, owned_ivs: tuple[str, .
     preserve_2 = by_tactic.get('preserve_2') or {}
     dynamic = by_tactic.get('dynamic') or {}
     backline = by_tactic.get('conserve_backline') or {}
+    side_idx = 1 if candidate_eval.get('target_side') == 'opponent' else 0
 
     labels = []
     reasons = {}
 
-    live_scores = [r['rating'] for r in by_tactic.values() if isinstance(r, dict) and 'rating' in r]
-    if std.get('win') and sum(1 for s in live_scores if s > 500) >= max(2, len(live_scores) // 2 + 1):
+    live_rows = [r for r in by_tactic.values() if isinstance(r, dict) and 'rating' in r]
+    if _is_tactic_win(std) and sum(1 for r in live_rows if _is_tactic_win(r)) >= max(2, len(live_rows) // 2 + 1):
         labels.append('stable')
-        reasons['stable'] = '標準戦術および複数の合法戦術で安定してRating>500を維持'
+        reasons['stable'] = '標準戦術および複数の合法戦術で安定して勝利を維持'
 
     best_preserve = max(
         (r for r in (preserve_1, preserve_2) if isinstance(r, dict) and 'rating' in r),
-        key=lambda r: r['rating'],
+        key=lambda r: (int(_is_tactic_win(r)), r['rating']),
         default=None,
     )
-    if best_preserve and (best_preserve['rating'] > 500 and (
-        not consume.get('win') or best_preserve['rating'] >= consume.get('rating', 0) + 15
+    if best_preserve and (_is_tactic_win(best_preserve) and (
+        not _is_tactic_win(consume) or best_preserve['rating'] >= consume.get('rating', 0) + 15
     )):
         labels.append('disguise_preserve')
         reasons['disguise_preserve'] = '通常シールドによるばけのかわ温存で評価または勝敗が向上'
 
-    if consume.get('win') and consume.get('shields_used', [2, 0])[0] <= min(
-        r.get('shields_used', [2, 0])[0] for r in by_tactic.values() if isinstance(r, dict)
+    if _is_tactic_win(consume) and consume.get('shields_used', [2, 2])[side_idx] <= min(
+        r.get('shields_used', [2, 2])[side_idx] for r in by_tactic.values() if isinstance(r, dict)
     ):
         labels.append('early_consume')
         reasons['early_consume'] = 'ばけのかわを先に消費してシールドを温存しつつ勝利可能'
-    elif backline.get('win') and not std.get('win'):
+    elif _is_tactic_win(backline) and not _is_tactic_win(std):
         labels.append('early_consume')
         reasons['early_consume'] = '後続温存戦術でシールドを残して成立'
 
@@ -279,13 +327,13 @@ def classify_tactical_aptitudes(candidate_eval: dict, *, owned_ivs: tuple[str, .
         reasons['matchup_specialist'] = '重要対面・劣勢シールド・早期決着など特定対面に強い特化要素あり'
 
     has_tactic_flip = any(
-        isinstance(r, dict) and r.get('win') for r in by_tactic.values()
-    ) and not std.get('win')
+        _is_tactic_win(r) for r in by_tactic.values()
+    ) and not _is_tactic_win(std)
     if has_tactic_flip or candidate_eval.get('opponent_action_dependent_wins') or candidate_eval.get('complete_info_theoretical_wins'):
         labels.append('conditional_tactic')
         reasons['conditional_tactic'] = '標準戦術以外（特定戦術・相手行動・条件付き）で勝ち筋が成立'
 
-    if not labels and std.get('win'):
+    if not labels and _is_tactic_win(std):
         labels.append('stable')
         reasons['stable'] = '標準条件でのみ勝利を確認'
 
@@ -390,8 +438,8 @@ def staged_counter_search(iv_search, mimikyu_spec: dict, meta_targets: list[dict
         if tactic_evaluations < budget:
             tactic_evaluations += 1
             tactic_eval = evaluate_mimikyu_tactics(service, pair_spec, target_side='opponent')
-            ratings = [r['rating'] for r in tactic_eval['by_tactic'].values()]
-            if any(r > 500 for r in ratings) and any(r <= 500 for r in ratings):
+            tactic_runs = list(tactic_eval['by_tactic'].values())
+            if any(r['win'] for r in tactic_runs) and any(not r['win'] for r in tactic_runs):
                 shield_tactic_flip = True
             # Check favorable residual even on loss: Mimikyu becomes busted (-1 Def) or shields forced > 0 or terminal energy advantage
             std_term = tactic_eval['standard_eval']['terminal']
@@ -403,7 +451,7 @@ def staged_counter_search(iv_search, mimikyu_spec: dict, meta_targets: list[dict
                 residual_favorable = True
 
         tags = []
-        if std_rating > 500:
+        if std_res.get('outcome') == 'self_ko_win':
             tags.append('consistent_winner')
         if std_rating <= 500 and (abs(std_rating - 500) <= 60 or b_cmp['shifted_iv_count'] > 0):
             if b_cmp['shifted_iv_count'] > 0 and abs(std_rating - 500) <= 80:

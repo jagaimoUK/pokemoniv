@@ -354,6 +354,9 @@ class MimikyuPhase3Tests(unittest.TestCase):
             self.assertTrue(apt['for_explanation_only'])
             self.assertFalse(apt['split_storage_by_label'])
             self.assertFalse(apt['ranked_by_mean_only'])
+            self.assertFalse(apt['shield_order_verified'])
+            self.assertNotIn('disguise_preserve', apt['labels'])
+            self.assertNotIn('early_consume', apt['labels'])
             self.assertGreaterEqual(len(apt['labels']), 1)
 
     def test_tactical_evaluation_aptitude_labels_and_staged_counter_search(self):
@@ -447,6 +450,85 @@ class MimikyuPhase3Tests(unittest.TestCase):
         self.assertEqual(step2['explored_target_count'], 1)
         self.assertEqual(step2['unexplored_target_count'], 0)
         self.assertIn('irreplaceable_role', step2['candidates'][0]['counter_tags'])
+
+    def test_tactical_evaluation_distinguishes_timeout_and_opponent_perspective(self):
+        from unittest.mock import patch
+        from pvpoke_mimikyu_tactics import classify_tactical_aptitudes, evaluate_mimikyu_tactics
+
+        base = battle_spec(left=0, right=1, shields=(1, 1))
+        # 1) Mirrored real engine evaluation: self Mimikyu vs opponent Mimikyu
+        self_spec = {
+            **base,
+            'combatants': [_mimikyu_combatant(disguise='intact', shields=1), base['combatants'][1]],
+        }
+        opp_spec = {
+            **base,
+            'combatants': [base['combatants'][1], _mimikyu_combatant(disguise='intact', shields=1)],
+        }
+        self_eval = evaluate_mimikyu_tactics(self.service, self_spec, target_side='self')
+        opp_eval = evaluate_mimikyu_tactics(self.service, opp_spec, target_side='opponent')
+
+        for tactic_id in ('standard', 'consume_first', 'preserve_1', 'dynamic', 'conserve_backline'):
+            s_row = self_eval['by_tactic'][tactic_id]
+            o_row = opp_eval['by_tactic'][tactic_id]
+            self.assertEqual(s_row['target_side'], 'self')
+            self.assertEqual(o_row['target_side'], 'opponent')
+            self.assertEqual(s_row['win'], o_row['win'], tactic_id)
+            self.assertEqual(s_row['loss'], o_row['loss'], tactic_id)
+            self.assertLessEqual(abs(s_row['rating'] - o_row['rating']), 1, tactic_id)
+            if o_row['win']:
+                self.assertGreater(o_row['rating'], 500)
+                self.assertLess(o_row['self_rating'], 500)
+
+        self.assertEqual(
+            self_eval['worst_explored_case']['tactic_id'],
+            opp_eval['worst_explored_case']['tactic_id'],
+        )
+        self.assertEqual(
+            self_eval['worst_explored_case']['win'],
+            opp_eval['worst_explored_case']['win'],
+        )
+
+        # Opponent-action-dependent wins for opponent Mimikyu must only list opponent_ko_win.
+        for item in opp_eval['opponent_action_dependent_wins']:
+            self.assertEqual(item['outcome'], 'opponent_ko_win')
+            self.assertGreater(item['rating'], 500)
+            self.assertLess(item['self_rating'], 500)
+
+        # 2) Timeout outcome with >500 HP rating must NOT count as a win on either side.
+        def fake_timeout(service, payload, *, self_policy, opp_policy, bait=(True, True),
+                         public_moves=True, backline_shield_value=0.0):
+            # Side 0 ahead on HP (rating 620, side-1 rating 380) when testing self;
+            # flipped (side-0 rating 380, side-1 rating 620) when Mimikyu is on side 1.
+            mim_on_opp = payload['opponent']['species'] == 'mimikyu'
+            if mim_on_opp:
+                t0, t1, r = {'hp': 60, 'max_hp': 100}, {'hp': 84, 'max_hp': 100}, 380
+            else:
+                t0, t1, r = {'hp': 84, 'max_hp': 100}, {'hp': 60, 'max_hp': 100}, 620
+            return {
+                'outcome': 'timeout',
+                'rating': r,
+                'turns': 480,
+                'shields_used': [0, 0],
+                'terminal': [
+                    {**t0, 'energy_points': 0, 'shields': payload['shields'][0], 'buffs': [0, 0]},
+                    {**t1, 'energy_points': 0, 'shields': payload['shields'][1], 'buffs': [0, 0]},
+                ],
+            }
+
+        with patch('pvpoke_mimikyu_tactics._run_policy', side_effect=fake_timeout):
+            to_self = evaluate_mimikyu_tactics(self.service, self_spec, target_side='self')
+            to_opp = evaluate_mimikyu_tactics(self.service, opp_spec, target_side='opponent')
+
+        for ev in (to_self, to_opp):
+            self.assertFalse(ev['standard_eval']['win'])
+            self.assertFalse(ev['standard_eval']['loss'])
+            self.assertTrue(ev['standard_eval']['timed_out'])
+            self.assertGreater(ev['standard_eval']['rating'], 500)
+            self.assertEqual(ev['opponent_action_dependent_wins'], [])
+            self.assertEqual(ev['complete_info_theoretical_wins'], [])
+            apt_to = classify_tactical_aptitudes(ev)
+            self.assertEqual(apt_to['labels'], [])
 
 
 if __name__ == '__main__':

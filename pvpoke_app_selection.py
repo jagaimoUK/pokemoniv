@@ -386,21 +386,21 @@ def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: st
         selection['disguise_notice'] = 'ミミッキュの「ばけのかわ」は仮仕様（provisional-v1）で計算しています。この結果だけで整理候補にしないでください。'
         for rec in selection.get('recommendations', ()):
             evidence = rec.get('evidence') or ()
-            disadvantage_wins = sum(1 for e in evidence if e.get('disadvantage'))
-            focus_wins = sum(1 for e in evidence if e.get('focus'))
-            win_shields = {e.get('shield') for e in evidence if e.get('rating', 0) > 500}
+            focus_wins = sum(1 for e in evidence if e.get('focus') and e.get('rating', 0) > 500)
+            win_count = sum(1 for e in evidence if e.get('rating', 0) > 500)
+            std_rating = max((e['rating'] for e in evidence), default=500)
             synthetic_eval = {
                 'ivs': rec.get('ivs'),
                 'by_tactic': {
-                    'standard': {'win': rec.get('evidence_count', 0) > 0, 'rating': evidence[0]['rating'] if evidence else 500},
-                    **({'preserve_1': {'win': True, 'rating': max(e['rating'] for e in evidence)}} if '2-2' in win_shields or '1-1' in win_shields else {}),
-                    **({'consume_first': {'win': True, 'rating': max(e['rating'] for e in evidence), 'shields_used': [0, 0]}} if '0-0' in win_shields or '0-1' in win_shields or '0-2' in win_shields else {}),
+                    'standard': {'win': win_count > 0, 'rating': std_rating},
                 },
-                'specialist_win_count': len(evidence),
+                'specialist_win_count': win_count,
                 'focus_win': focus_wins > 0,
-                'opponent_action_dependent_wins': disadvantage_wins > 0,
             }
-            rec['tactical_aptitudes'] = classify_tactical_aptitudes(synthetic_eval)
+            apt = classify_tactical_aptitudes(synthetic_eval)
+            apt['shield_order_verified'] = False
+            apt['shield_order_note'] = '標準マトリクス勝敗のみのため、シールド消費順（温存／早期消費）は未検証です。'
+            rec['tactical_aptitudes'] = apt
         return selection
     if not species_lower.startswith('minior'):
         return selection
