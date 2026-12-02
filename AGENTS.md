@@ -8,8 +8,10 @@
 
 ## 2. 作業開始・ルール正本
 - 毎回、対象リポジトリのリモートmain:AGENTS.mdと対象ブランチのAGENTS.md、対象PRの最新AI-HANDOFF・HEADを実際に取得する。ルールの最新mainと作業対象SHAを混同しない。関連手順書もリモートmainから取得する。
-- 正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
-- Android正本：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/AGENTS.md
+- 共通指示の編集正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
+- 読み取りアプリの共通指示：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/AGENTS.md
+- 両GitHubのAGENTS.mdとChatGPTプロジェクト指示は同一内容（8,000文字以内）を維持する。共通ルール変更は両mainへの反映を計画し、同一内容・Git blob SHAを確認。ChatGPT設定はユーザーが全文を貼り替え、AIは変更済みと偽らない。差異があれば報告し、無条件に古い版を適用しない。
+- 作業開始時は対象リポジトリの最新main:docs/repository-rules.md と進行中一覧（第8章）を必ず取得し、共通規則と併用する。両アプリにまたがる作業は両固有文書を読む。固有の安全・承認条件を省略せず、未取得なら該当する危険な操作を停止する。移行途中でmainに固有文書が未反映なら承認済み作業ブランチと従来のmain規則を照合し、その旨を明示する。
 - 最新mainの禁止事項・データ保護・承認条件・PR #123 Draft維持を照合し、作業固有の追加制約を保持する。矛盾は報告し、安全上の制約と最新の明示指示を優先。未取得・未解決なら危険な操作を停止する。mainに未導入の場合は最新承認済みルールと作業ブランチの規則を併用し、その旨を明示する。
 - 作業ツリー・未コミット変更・他作業者のブランチ・設定・DB・保存/学習データ・チェックポイントを保護。PRの依存関係を確認してから必要な共通ルールだけ差分で同期し、大きな変更はPR差分でレビューし、必要時のみ軽量な自動検査を追加する。全置換、強制push、無関係なrebase/merge、一括同期はしない。照合は各PR開始時とルール変更後の次回開始時に行い、結果（差分なし/未同期/意図した例外）をAI-HANDOFFへ記録する。
 - サブエージェントは並列化・独立レビューに明確な利益がある場合のみ、同時最大2体。担当ファイル分離、同一ファイル同時編集・再委任禁止。
@@ -51,7 +53,7 @@ HEAD: <SHA>
   1. 完了内容・成否（1〜3文）、PRコメントリンク（未記録なら理由）、学習ポイント。
   2. 推奨モデル・思考量・環境と3軸の選定理由は指示用コードブロックの外に記載。
   3. 次工程があれば「次にCodexに送る指示：」（他AIの場合は宛先を明記）。なければ「開発工程は完了」。
-- 開発AIへ送る実行指示・引き継ぎ文は、必ず単一のコードブロック（`````text`` 等）で囲み、コピーボタン1回でそのまま送れる完結した指示文にする。通常の技術説明・相談には適用しない。原則1〜3文、複雑な作業は必要な長さを許容する。
+- 開発AIへ送る実行指示・引き継ぎ文は、必ず単一のコードブロック（text等の言語指定可）で囲み、コピーボタン1回でそのまま送れる完結した指示文にする。通常の技術説明・相談には適用しない。原則1〜3文、複雑な作業は必要な長さを許容する。
 - 指示には目的・対象・今回固有の要求/制約・検証条件と、関連する正本URL・Git参照・必読箇所を記載する。共通ルールや既存仕様の全文転記は不要。参照不能なら必要情報を補い、追加コピーが必要な場合は明示する。ユーザー操作とAI担当を区別し、過去会話の自動共有を前提にしない。
 - 出力形式のルールを追加・変更する際は、必要性・既存規則との重複・副作用を検証し、原則として既存規則へ統合する。
 
@@ -69,20 +71,12 @@ HEAD: <SHA>
 - 作業対象の未承認チェックは必要性・影響を調査し、維持/簡略化/廃止を相談。理由なく削除せず無関係な全機能監査は不要。秘密漏洩・データ消失・不可逆操作を防ぐ必須対策は例外（必要性・影響を説明）。開発時のテスト・静的検査は承認不要。具体条件は最新の機能別仕様書を参照。
 - 実機案内は対象アプリ（厳選Web/読み取りAndroid/GO）、画面・折りたたみ・入力欄・ボタン、成功条件、エラー/競合の表示位置・文言を具体化。迷いやすい箇所を重点説明。丁寧な日本語、難しい概念は具体例、技術記録・対外文書は正式な文体。
 
-## 8. 機能別設計書・配備手順
-- メガ厳選・重要個体保存・差分計算・メガCP/PL・パーティ・Android同期/オーバーレイは、厳選リポジトリの docs/mega-iv-selection-cross-app-design.md（全15問の確定要求＋技術検証）の第2・3・5・8章を実際に読み、最新PR引き継ぎ・コードと照合。mainに存在するか確認し、未反映なら docs/mega-iv-cross-app-spec-20261125 ブランチの同パスを参照。Android固有の照合設定をWebへ適用しない。本機能群のPRマージ・本番デプロイは別途明示承認必須。設計書の確認を反映済みと混同しない。
-  - main正本：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mega-iv-selection-cross-app-design.md
-  - 未反映時：https://github.com/jagaimoUK/pokemoniv/blob/docs/mega-iv-cross-app-spec-20261125/docs/mega-iv-selection-cross-app-design.md
-- Termuxから本番VM（pokemoniv-web / pokemoniv-production / asia-northeast1-a）への接続・配備案内は必ず最新mainの deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md を読む。1ステップ1行、シェル切替と後続コマンドを混在させない。Termux/proot Ubuntu root/VM root/一般ユーザーの現在プロンプトで分岐。Ubuntu rootからは `<GCE_USER>@pokemoniv-web` を明示（不明ならガイドのmetadata.items.ssh-keys確認手順）。コードは ~/pokemoniv、/srv/pokemoniv はデータ領域。docker compose はsudo必須。メール・ユーザー名・IP・鍵・env内容を公開しない。
-- 複数工程/セッション/リポジトリにまたがる開発指示書はGitHubのdocs等に保管し、main:AGENTS.mdに正本URL・関連ブランチ・対象範囲を記載。main反映前は作業ブランチURLとmain予定URLを記載し、本番・マージの承認条件を守る。完了時はユーザー確認後にAGENTS.mdのリンクだけ外し、指示書は履歴として残す。
-- ミミッキュ「ばけのかわ」統合改善は docs/mimikyu-disguise-integration-spec.md を正本とし、関連PR #126/#123/#124と最新作業PRを照合する。PR #123 Draft維持。以下のブランチ・フェーズ情報は登録時点の記録であり、最新PRを確認する。
-
-### 進行中の開発指示書
-
-- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
-  - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
-  - 関連ブランチ（いずれも `main` 未統合）：
-    - Phase 1：`docs/mimikyu-disguise-phase1-20261202`（`docs/mimikyu-disguise-phase1.md`, `tools/test_mimikyu_disguise_phase1.cjs`）
-    - Phase 2：`feature/mimikyu-disguise-phase2-20261202`
-    - Phase 3：`feature/mimikyu-disguise-phase3-20261202`
-  - 関連 PR：PR #126（未来メタ・仮仕様）、PR #123（Draft 維持・3対3 / 6→3）、PR #124（マージ済み・最新仕様は `main` を確認）。Phase 4〜6 は未着手。
+## 8. 固有規則・機能別設計書・開発指示書
+- 厳選固有規則：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/repository-rules.md
+- 読み取り固有規則：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/docs/repository-rules.md
+- 進行中の開発指示書一覧（両アプリ共通）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/active-development-specs.md
+- Androidの正本確認・署名・APK公開・バージョン管理・破壊的自動操作の保護は固有規則に従う。署名APKはユーザーが要求したときのみ、承認済みmainの手動ワークフローで作成。署名・既存データを保護し、個体検索・名前入力・タグ自動化では docs/automation-check-policy.md を必読とする。
+- メガ厳選・重要個体保存・差分計算・メガCP/PL・パーティ・Android連携では厳選側 docs/mega-iv-selection-cross-app-design.md の第2・3・5・8章を実際に読み、最新PR・コードと照合する。main未反映時の参照先は厳選固有規則を確認。本機能群のPRマージ・本番デプロイは別途明示承認必須。Android固有照合設定をWebへ適用しない。
+- Termuxから本番VMへの接続・配備は厳選固有規則と最新mainの deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md を必読とする。1ステップ1行、現在のシェル/プロンプトで分岐し、シェル切替と後続コマンドを混在させない。
+- 複数工程/セッション/リポジトリにまたがる開発指示書はGitHubのdocs等に保管し、進行中一覧に正本URL・関連ブランチ・対象範囲を記載。main反映前は作業ブランチURLとmain予定URLを記載し、本番・マージの承認条件を守る。完了時はユーザー確認後に一覧のリンクだけ外し、指示書は履歴として残す。
+- ミミッキュ「ばけのかわ」統合改善は厳選側 docs/mimikyu-disguise-integration-spec.md と進行中一覧を正本とし、関連PR #126/#123/#124と最新作業PRを照合する。PR #123 Draft維持。過去のフェーズ情報を最新とみなさない。
