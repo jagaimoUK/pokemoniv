@@ -59,8 +59,22 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
       ['manual', 'random', 'counter', 'meta', 'mirror']);
     if (width === 320) {
+      await page.locator('#own-source').selectOption('custom');
+      await page.locator('#copy-own-saved').click();
+      await page.locator('#own-custom-slots .slot-species').first().waitFor({state: 'visible'});
+      await viewportFits();
+      await page.locator('#own-source').selectOption('saved');
+      await page.locator('#cpu-mode').selectOption('random');
+      assert(await page.locator('#cpu-fixed-wrap').isVisible());
+      await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
+      await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
+      assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
+      await page.locator('#cpu-fixed-slots .slot-clear').first().click();
+      assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 0 体/);
       await page.locator('#cpu-mode').selectOption('mirror');
       assert(await page.locator('#manual-opponent').isHidden());
+      assert(await page.locator('#cpu-fixed-wrap').isHidden());
       await page.locator('#cpu-mode').selectOption('manual');
       await page.locator('#opponent').selectOption(opponent);
       await page.locator('#timer-seconds').fill('1');

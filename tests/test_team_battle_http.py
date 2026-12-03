@@ -167,22 +167,188 @@ class TeamBattleHTTPTests(unittest.TestCase):
         other_rows = deepcopy(self.rows)
         other_rows[0].update(atk=15 if self.rows[0]["atk"] == 0 else 0, level_override=None)
         other = self.store.save_party({"name": "Different IV", "members": other_rows})
-        with patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})), patch.object(
-                web.DirectMatrixClient, "simulate", autospec=True,
-                return_value=[[0] * 7] + [[0] + [i * 100] * 6 for i in range(6)]) as matrix:
+
+        def fake_simulate(_client, own_rows, opp_rows, _shield):
+            return [[0] * (len(opp_rows) + 1)] + [
+                [0] + [i * 100] * len(opp_rows) for i in range(len(own_rows))
+            ]
+
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(81)),
+              patch.object(web.DirectMatrixClient, "simulate", autospec=True,
+                           side_effect=fake_simulate) as matrix):
             previews = []
+            calls_per_party = []
             for party_id, action in ((self.party["id"], "0,1,2|0"), (other["id"], "5,4,3|5")):
+                before_calls = len(matrix.call_args_list)
                 status, state = self.request("start", {"party_id": party_id, "cpu_mode": "counter"})
                 self.assertEqual(status, 200, state)
+                calls_per_party.append([c.args[1:] for c in matrix.call_args_list[before_calls:]])
                 previews.append(state["observation"])
                 self.assertEqual(self.step(state, action)["status"], "battle")
                 self.assertEqual(self.request("close", self.reference(state))[0], 200)
             self.assertNotEqual(previews[0]["own_six"][0]["atk"], previews[1]["own_six"][0]["atk"])
-            self.assertEqual(matrix.call_count, 2)
-            self.assertEqual(matrix.call_args_list[0].args[1:], matrix.call_args_list[1].args[1:])
-            self.assertEqual(matrix.call_args.args[3], (1, 1))
+            self.assertEqual(previews[0]["opponent_public_six"], previews[1]["opponent_public_six"])
+            self.assertGreaterEqual(len(calls_per_party[0]), 1)
+            self.assertEqual(calls_per_party[0], calls_per_party[1])
+            self.assertTrue(any(c[2] in battle.EVAL_SHIELDS for c in calls_per_party[0]))
         for invalid in ("impossible", None, ["counter"]):
             self.assertEqual(self.request("start", {"party_id": self.party["id"], "cpu_mode": invalid})[0], 400)
+
+    def test_free_rosters_work_without_saved_parties_or_mutating_storage(self):
+        before = self.store.path.read_bytes()
+        own_free = [
+            {"species": row["species"], **{k: row[k] for k in battle.MOVE_FIELDS}}
+            for row in self.rows
+        ]
+        opp_free = [
+            {"species": row["species"], **{k: row[k] for k in battle.MOVE_FIELDS}}
+            for row in self.enemy
+        ]
+        status, state = self.request("start", {
+            "own_members": own_free,
+            "opponent_members": opp_free,
+            "cpu_mode": "manual",
+        })
+        self.assertEqual(status, 200, state)
+        self.battles.append((state["battle_id"], None))
+        view = state["observation"]
+        self.assertEqual([r["species"] for r in view["own_six"]], [r["species"] for r in own_free])
+        self.assertEqual([r["species"] for r in view["opponent_public_six"]], [r["species"] for r in opp_free])
+        active = self.step(state, "0,1,2|0")
+        self.assertEqual(active["status"], "battle")
+        self.assertEqual(self.request("close", self.reference(state))[0], 200)
+        self.battles.clear()
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+        # Reject ambiguous or invalid setups.
+        for bad in (
+            {"party_id": self.party["id"], "own_members": own_free, "cpu_mode": "manual"},
+            {"own_members": own_free[:5], "cpu_mode": "mirror"},
+            {"party_id": self.party["id"], "cpu_mode": "manual", "cpu_fixed": own_free[:1]},
+            {"party_id": self.party["id"], "cpu_mode": "mirror", "cpu_fixed": own_free[:1]},
+            {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [{"species": row["species"]} for row in self.rows] + [{"species": "extra"}]},
+        ):
+            self.assertEqual(self.request("start", bad)[0], 400)
+
+    def test_cpu_fixed_slots_preserve_exact_forms_and_moves_and_fill_remainder(self):
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+        # Pick non-default moves for fixed slot 0 to verify moves are never overwritten.
+        fixed_row = self.rows[0]
+        alt_fast = next((m for m in self.catalog[fixed_row["species"]]["fastMoves"] if m != fixed_row["fast"]), fixed_row["fast"])
+        fixed_spec = {
+            "species": fixed_row["species"],
+            "fast": alt_fast,
+            "charged1": fixed_row["charged2"],
+            "charged2": fixed_row["charged1"],
+        }
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19))):
+            for count, mode in ((1, "random"), (3, "meta"), (6, "counter")):
+                fixed_inputs = [fixed_spec] + [
+                    {"species": r["species"], **{k: r[k] for k in battle.MOVE_FIELDS}}
+                    for r in self.rows[1:count]
+                ]
+                status, state = self.request("start", {
+                    "party_id": self.party["id"],
+                    "cpu_mode": mode,
+                    "cpu_fixed": fixed_inputs,
+                })
+                self.assertEqual(status, 200, state)
+                pub = state["observation"]["opponent_public_six"]
+                self.assertEqual(len(pub), 6)
+                self.assertEqual(len({r["roster_clause_id"] for r in pub}), 6)
+                matched = next((r for r in pub if r["species"] == fixed_spec["species"]), None)
+                self.assertIsNotNone(matched)
+                self.assertEqual(matched["known_moves"], [fixed_spec["fast"], fixed_spec["charged1"], fixed_spec["charged2"]])
+                self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+        # Duplicate species clause in fixed slots is rejected cleanly.
+        dup_spec = [{"species": fixed_row["species"]}, {"species": fixed_row["species"]}]
+        self.assertEqual(self.request("start", {
+            "party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": dup_spec,
+        })[0], 422)
+
+        # Extreme 6 fixed slots that cannot cover meta emit roster_notice without mutating fixed slots.
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19)),
+              patch.object(web.DirectMatrixClient, "simulate", autospec=True,
+                           side_effect=lambda _c, own_rows, opp_rows, _s: (
+                               [[0] * (len(opp_rows) + 1)]
+                               + [[0] + [200] * len(opp_rows) for _ in range(len(own_rows))]
+                           ))):
+            six_fixed = [
+                {"species": r["species"], **{k: r[k] for k in battle.MOVE_FIELDS}}
+                for r in self.rows
+            ]
+            status, state = self.request("start", {
+                "party_id": self.party["id"],
+                "cpu_mode": "meta",
+                "cpu_fixed": six_fixed,
+            })
+            self.assertEqual(status, 200, state)
+            self.assertIn("roster_notice", state)
+            self.assertIn("固定枠の制約", state["roster_notice"])
+            self.assertEqual(
+                {r["species"] for r in state["observation"]["opponent_public_six"]},
+                {r["species"] for r in six_fixed},
+            )
+            self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+    def test_complementary_builder_beats_naive_single_sum_and_random_is_diverse(self):
+        # Construct 7 candidate species: candidate 0..5 all lose to enemy[0] (rating 200),
+        # while candidate 6 beats enemy[0] (rating 750) and covers holes cleanly.
+        ids = [f"c{i}" for i in range(7)]
+        fake_species = {
+            cid: {"dex": 100 + i, "types": [["water", "fire", "grass", "electric", "ground", "steel", "fairy"][i]]}
+            for i, cid in enumerate(ids)
+        }
+        pool = [
+            {"species": cid, "fast": "F", "charged1": "C1", "charged2": "C2",
+             "atk": 0, "def": 15, "hp": 15, "level": 50, "cp": 1500,
+             "combatant_id": cid, "roster_clause_id": f"d{i}"}
+            for i, cid in enumerate(ids)
+        ]
+        meta_rows = pool[:6]
+        weights = {cid: 1 / 6 for cid in ids[:6]}
+        matrix = {}
+        for sh in battle.EVAL_SHIELDS:
+            for c in ids:
+                for m in ids[:6]:
+                    if c == "c6":
+                        matrix[(c, m, sh)] = 760 if m == "c0" else 560
+                    else:
+                        matrix[(c, m, sh)] = 200 if m == "c0" else 640
+        id_to_row = {r["combatant_id"]: r for r in pool}
+        rosters, metrics, _ = battle._build_complementary_teams(
+            "counter", pool, [], meta_rows, weights, matrix,
+            species=fake_species, rng=Random(42), focus_rows=meta_rows,
+        )
+        # Naive individual sum would exclude c6; complementary builder MUST include c6 so c0 is covered!
+        self.assertIn("c6", rosters[0])
+        self.assertEqual(metrics["d0"], 0.0)
+
+        # Verify random mode returns multiple distinct completed teams across seeds when pool is larger.
+        ids10 = [f"m{i}" for i in range(10)]
+        sp10 = {cid: {"dex": 200 + i, "types": [_t := ["water", "fire", "grass", "electric", "ground", "steel", "fairy", "ghost", "dark", "ice"][i]]} for i, cid in enumerate(ids10)}
+        pool10 = [
+            {"species": cid, "fast": "F", "charged1": "C1", "charged2": "C2",
+             "atk": 0, "def": 15, "hp": 15, "level": 50, "cp": 1500,
+             "combatant_id": cid, "roster_clause_id": f"x{i}"}
+            for i, cid in enumerate(ids10)
+        ]
+        mat10 = {(c, m, sh): (640 if (int(c[1:]) + int(m[1:])) % 3 != 0 else 420)
+                 for c in ids10 for m in ids10[:6] for sh in battle.EVAL_SHIELDS}
+        seen_teams = set()
+        for s in range(1, 12):
+            chosen_rosters, _, _ = battle._build_complementary_teams(
+                "random", pool10, [], pool10[:6], {cid: 1/6 for cid in ids10[:6]},
+                mat10, species=sp10, rng=Random(s),
+            )
+            seen_teams.add(frozenset(chosen_rosters[0]))
+        self.assertGreaterEqual(len(seen_teams), 2)
 
     def test_saved_party_to_native_ko_without_private_fields_or_writes(self):
         before = self.store.path.read_bytes()

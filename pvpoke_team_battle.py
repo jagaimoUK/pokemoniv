@@ -1,16 +1,22 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
 from copy import deepcopy
 from dataclasses import dataclass, field
-from itertools import combinations
+from functools import lru_cache
+import csv
+import io
+import json
 import logging
 import os
+from pathlib import Path
 import re
 import secrets
 from threading import Lock, Timer
 from time import monotonic
 
 from pvpoke_app_input import load_gl_import_rankings
+import pvpoke_meta_presets as meta_presets
 from pvpoke_party_backend import PartyBuilder
+import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 
@@ -21,16 +27,77 @@ OPERATIONS = ("start", "state", "step", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
-MAX_REQUEST_BYTES = 2048
+MAX_REQUEST_BYTES = 16384
 RULESET = "cp1500-lv50-v1"
 CPU_MODES = ("manual", "random", "counter", "meta", "mirror")
 MOVE_FIELDS = ("fast", "charged1", "charged2")
 CPU_POOL_SIZE = 24
+EVAL_META_SIZE = 24
+EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
+SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
 DISGUISE_MODEL = "provisional-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
+
+_ROLE_SCORES_PATH = Path(__file__).resolve().parent / "data" / "cp1500_role_scores_20261015.json"
+
+_ALL_TYPES = (
+    "normal", "fire", "water", "electric", "grass", "ice",
+    "fighting", "poison", "ground", "flying", "psychic", "bug",
+    "rock", "ghost", "dragon", "dark", "steel", "fairy",
+)
+_TYPE_SUPER = {
+    "normal": (),
+    "fire": ("grass", "ice", "bug", "steel"),
+    "water": ("fire", "ground", "rock"),
+    "electric": ("water", "flying"),
+    "grass": ("water", "ground", "rock"),
+    "ice": ("grass", "ground", "flying", "dragon"),
+    "fighting": ("normal", "ice", "rock", "dark", "steel"),
+    "poison": ("grass", "fairy"),
+    "ground": ("fire", "electric", "poison", "rock", "steel"),
+    "flying": ("grass", "fighting", "bug"),
+    "psychic": ("fighting", "poison"),
+    "bug": ("grass", "psychic", "dark"),
+    "rock": ("fire", "ice", "flying", "bug"),
+    "ghost": ("psychic", "ghost"),
+    "dragon": ("dragon",),
+    "dark": ("psychic", "ghost"),
+    "steel": ("ice", "rock", "fairy"),
+    "fairy": ("fighting", "dragon", "dark"),
+}
+_TYPE_RESIST = {
+    "normal": ("rock", "steel"),
+    "fire": ("fire", "water", "rock", "dragon"),
+    "water": ("water", "grass", "dragon"),
+    "electric": ("electric", "grass", "dragon"),
+    "grass": ("fire", "grass", "poison", "flying", "bug", "dragon", "steel"),
+    "ice": ("fire", "water", "ice", "steel"),
+    "fighting": ("poison", "flying", "psychic", "bug", "fairy"),
+    "poison": ("poison", "ground", "rock", "ghost"),
+    "ground": ("grass", "bug"),
+    "flying": ("electric", "rock", "steel"),
+    "psychic": ("psychic", "steel"),
+    "bug": ("fire", "fighting", "poison", "flying", "ghost", "steel", "fairy"),
+    "rock": ("fighting", "ground", "steel"),
+    "ghost": ("dark",),
+    "dragon": ("steel",),
+    "dark": ("fighting", "dark", "fairy"),
+    "steel": ("fire", "water", "electric", "steel"),
+    "fairy": ("fire", "poison", "steel"),
+}
+_TYPE_IMMUNE = {
+    "normal": ("ghost",),
+    "electric": ("ground",),
+    "fighting": ("ghost",),
+    "poison": ("steel",),
+    "ground": ("flying",),
+    "psychic": ("dark",),
+    "ghost": ("normal",),
+    "dragon": ("fairy",),
+}
 
 
 def enabled():
@@ -43,10 +110,89 @@ class BattleRequestError(ValueError):
         self.status = status
 
 
-def prepare_roster(rows, *, catalog, species, cpms, engine):
-    """Convert Party Builder cards in their original slot order."""
-    if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
-        raise ValueError("Exactly six saved members are required")
+def _type_multiplier(atk_type, def_types):
+    mult = 1.0
+    se = _TYPE_SUPER.get(atk_type, ())
+    nve = _TYPE_RESIST.get(atk_type, ())
+    imm = _TYPE_IMMUNE.get(atk_type, ())
+    for def_type in def_types or ():
+        t = str(def_type).lower()
+        if t in imm:
+            mult *= 0.390625
+        elif t in se:
+            mult *= 1.6
+        elif t in nve:
+            mult *= 0.625
+    return mult
+
+
+def shared_weakness_metrics(sids, species):
+    """Measure shared defensive weaknesses and type diversity across a partial or full roster."""
+    weak_counts = []
+    double_weak_counts = []
+    seen_types = set()
+    for sid in sids:
+        for t in (species.get(sid, {}).get("types") or ()):
+            if t and t != "none":
+                seen_types.add(str(t).lower())
+    for atk_type in _ALL_TYPES:
+        weak = 0
+        double_weak = 0
+        for sid in sids:
+            mult = _type_multiplier(atk_type, species.get(sid, {}).get("types") or ())
+            if mult > 1.05:
+                weak += 1
+                if mult > 2.0:
+                    double_weak += 1
+        weak_counts.append(weak)
+        double_weak_counts.append(double_weak)
+    max_shared_weak = max(weak_counts, default=0)
+    excess_shared_weak = sum(max(0, c - 2) for c in weak_counts)
+    double_weak_overlap = sum(max(0, c - 1) for c in double_weak_counts)
+    return {
+        "max_shared_weak": max_shared_weak,
+        "excess_shared_weak": excess_shared_weak,
+        "double_weak_overlap": double_weak_overlap,
+        "unique_types": len(seen_types),
+    }
+
+
+@lru_cache(maxsize=1)
+def load_role_scores():
+    """Load bundled CP1500 role priors keyed by (dex, is_shadow)."""
+    scores = {}
+    try:
+        data = json.loads(_ROLE_SCORES_PATH.read_text(encoding="utf-8"))
+        cols = data.get("columns", [])
+        idx = {name: i for i, name in enumerate(cols)}
+        for row in data.get("rows", []):
+            dex = row[idx["dex"]]
+            name = str(row[idx["name"]])
+            is_shadow = "シャドウ" in name or "shadow" in name.lower()
+            entry = {
+                "overall": float(row[idx["overall"]]) / 100.0,
+                "leads": float(row[idx["leads"]]) / 100.0,
+                "closers": float(row[idx["closers"]]) / 100.0,
+                "switches": float(row[idx["switches"]]) / 100.0,
+                "consistency": float(row[idx["consistency"]]) / 100.0,
+            }
+            key = (int(dex), is_shadow)
+            prev = scores.get(key)
+            if prev is None or entry["overall"] > prev["overall"]:
+                scores[key] = entry
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return scores
+
+
+def _is_legal_cpu_species(sid, raw):
+    return (bool(raw)
+            and "mega" not in (raw.get("tags") or ())
+            and not sid.startswith("minior")
+            and not (raw.get("formChange") and sid != "mimikyu"))
+
+
+def _validate_level_overrides(rows):
     for row in rows:
         level = row.get("level_override")
         if level is None:
@@ -55,8 +201,79 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
             level = float(level)
         if type(level) not in (int, float) or not 1 <= level <= 50 or level * 2 % 1 != 0:
             raise ValueError("Invalid saved level override")
+
+
+def prepare_roster(rows, *, catalog, species, cpms, engine):
+    """Convert Party Builder cards in their original slot order."""
+    if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
+        raise ValueError("Exactly six saved members are required")
+    _validate_level_overrides(rows)
     normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
     return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+
+
+def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成"):
+    """Validate and normalize a 6-member custom roster without mutating moves."""
+    if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
+        raise BattleRequestError(400, "6体の編成を指定してください")
+    allowed = {"species", *MOVE_FIELDS, "atk", "def", "hp", "level_override"}
+    for row in rows:
+        if not row.keys() <= allowed:
+            raise BattleRequestError(400, "編成メンバーの項目が不正です")
+        sid = str(row.get("species") or "").strip().lower()
+        if sid.endswith("_shadow-shadow"):
+            sid = sid.removesuffix("-shadow")
+        raw = species.get(sid)
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+            raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
+    try:
+        _validate_level_overrides(rows)
+        normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, label)
+        return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+    except ValueError as error:
+        raise BattleRequestError(422, str(error)) from error
+
+
+def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
+    """Normalize 0..6 fixed CPU slots while strictly preserving specified forms and moves."""
+    if type(rows) is not list or len(rows) > 6 or any(type(row) is not dict for row in rows):
+        raise BattleRequestError(400, "CPU固定枠は0〜6体で指定してください")
+    if not rows:
+        return []
+    allowed = {"species", *MOVE_FIELDS}
+    filled = []
+    for row in rows:
+        if not row.keys() <= allowed:
+            raise BattleRequestError(400, "CPU固定枠の項目が不正です")
+        sid = str(row.get("species") or "").strip().lower()
+        if sid.endswith("_shadow-shadow"):
+            sid = sid.removesuffix("-shadow")
+        raw = species.get(sid)
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+            raise BattleRequestError(422, f"CPU固定枠: このルールで使用できないポケモンです ({sid or '未選択'})")
+        if all(row.get(k) for k in MOVE_FIELDS):
+            entry = {"species": sid, **{k: str(row[k]).strip().upper() for k in MOVE_FIELDS}}
+        else:
+            default_row = PartyBuilder._default_member_row(sid, catalog)
+            entry = {
+                "species": sid,
+                "fast": str(row.get("fast") or default_row["fast"]).strip().upper(),
+                "charged1": str(row.get("charged1") or default_row["charged1"]).strip().upper(),
+                "charged2": str(row.get("charged2") or default_row["charged2"]).strip().upper(),
+            }
+            if entry["charged1"] == entry["charged2"] and not row.get("charged2"):
+                charged_pool = catalog[sid].get("chargedMoves") or []
+                alt = next((m for m in charged_pool if m != entry["charged1"]), entry["charged2"])
+                entry["charged2"] = alt
+        filled.append(entry)
+    try:
+        normalized = PartyBuilder._normalize(filled, catalog, species, cpms, engine, "CPU固定枠")
+    except ValueError as error:
+        raise BattleRequestError(422, str(error)) from error
+    result = [prepared(prepared_card(row)) for row in normalized]
+    if len({row["roster_clause_id"] for row in result}) != len(result):
+        raise BattleRequestError(422, "CPU固定枠に同じ種族（図鑑番号）が重複しています")
+    return result
 
 
 def prepared_card(row):
@@ -64,13 +281,41 @@ def prepared_card(row):
 
 
 def cpu_mode(payload):
+    """Validate battle setup payload and return cpu_mode."""
     mode = payload.get("cpu_mode", "manual")
-    if (not {"party_id"} <= payload.keys() <= {"party_id", "opponent_party_id", "cpu_mode"}
-            or mode not in CPU_MODES or ("opponent_party_id" in payload and mode != "manual")):
+    allowed = {"party_id", "own_members", "opponent_party_id", "opponent_members", "cpu_mode", "cpu_fixed"}
+    if not payload.keys() <= allowed or mode not in CPU_MODES:
         raise BattleRequestError(400, "Invalid battle setup")
-    ids = (payload[k] for k in ("party_id", "opponent_party_id") if k in payload)
-    if any(type(value) is not str or not 1 <= len(value) <= 64 for value in ids):
+    has_party = "party_id" in payload
+    has_own = "own_members" in payload
+    if has_party == has_own:
+        raise BattleRequestError(400, "Invalid battle setup")
+    if has_party and (type(payload["party_id"]) is not str or not 1 <= len(payload["party_id"]) <= 64):
         raise BattleRequestError(400, "Invalid party ID")
+    if has_own and (type(payload["own_members"]) is not list or len(payload["own_members"]) != 6):
+        raise BattleRequestError(400, "Invalid own roster")
+    has_opp_id = "opponent_party_id" in payload
+    has_opp_members = "opponent_members" in payload
+    has_fixed = "cpu_fixed" in payload
+    if mode == "manual":
+        if has_fixed or (has_opp_id and has_opp_members):
+            raise BattleRequestError(400, "Invalid battle setup")
+        if has_opp_id and (type(payload["opponent_party_id"]) is not str or not 1 <= len(payload["opponent_party_id"]) <= 64):
+            raise BattleRequestError(400, "Invalid party ID")
+        if has_opp_members and (type(payload["opponent_members"]) is not list or len(payload["opponent_members"]) != 6):
+            raise BattleRequestError(400, "Invalid opponent roster")
+        if not has_party and not has_opp_id and not has_opp_members:
+            raise BattleRequestError(400, "Invalid battle setup")
+    elif mode == "mirror":
+        if has_opp_id or has_opp_members or has_fixed:
+            raise BattleRequestError(400, "Invalid battle setup")
+    else:
+        if has_opp_id or has_opp_members:
+            raise BattleRequestError(400, "Invalid battle setup")
+        if has_fixed:
+            fixed = payload["cpu_fixed"]
+            if type(fixed) is not list or len(fixed) > 6 or any(type(r) is not dict for r in fixed):
+                raise BattleRequestError(400, "Invalid CPU fixed slots")
     return mode
 
 
@@ -88,12 +333,11 @@ def public_cards(roster):
     return [{"species": row["species"], **{key: row[key] for key in MOVE_FIELDS}} for row in roster]
 
 
-def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine):
-    pool, used = [], set()
+def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine, excluded_clauses=frozenset(), limit=CPU_POOL_SIZE):
+    pool, used = [], set(excluded_clauses)
     for sid in sorted(rankings, key=lambda sid: (-rankings[sid], sid)):
         entry, raw = catalog.get(sid), species.get(sid)
-        if (not entry or not raw or "mega" in (raw.get("tags") or ()) or sid.startswith("minior")
-                or (raw.get("formChange") and sid != "mimikyu")):
+        if not entry or not _is_legal_cpu_species(sid, raw):
             continue
         moves = entry.get("default_moves")
         if not moves:
@@ -108,71 +352,630 @@ def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine):
         if clause not in used:
             pool.append(row)
             used.add(clause)
-        if len(pool) == CPU_POOL_SIZE:
+        if len(pool) == limit:
             break
-    if len(pool) < 6:
+    if len(pool) + len(excluded_clauses) < 6:
         raise BattleRequestError(503, "Great League CPU roster data unavailable")
     return pool
 
 
-def generate_cpu_roster(mode, player_public_six, manual_six, *, rng, rate_matchups, game_data):
-    """Build the roster and optional scores solely from public cards and game data."""
+def _load_meta_targets(rankings, pool, *, catalog, species, cpms, engine):
+    """Build weighted Great League meta targets reusing bundled preset data when available."""
+    meta_rows = []
+    try:
+        gl_preset = next((x for x in meta_presets.bundled()["items"] if x.get("id") == "pvpoke:great"), None)
+    except Exception:
+        gl_preset = None
+    if gl_preset and gl_preset.get("csv"):
+        raw_rows = []
+        for fields in csv.reader(io.StringIO(gl_preset["csv"])):
+            if len(fields) < 4:
+                continue
+            sid = fields[0].strip().lower()
+            if sid.endswith("_shadow-shadow"):
+                sid = sid.removesuffix("-shadow")
+            entry, raw = catalog.get(sid), species.get(sid)
+            if not entry or not _is_legal_cpu_species(sid, raw):
+                continue
+            fast, c1, c2 = fields[1].strip().upper(), fields[2].strip().upper(), fields[3].strip().upper()
+            if fast in entry.get("fastMoves", ()) and c1 in entry.get("chargedMoves", ()) and c2 in entry.get("chargedMoves", ()) and c1 != c2:
+                raw_rows.append({"species": sid, "fast": fast, "charged1": c1, "charged2": c2})
+        if len(raw_rows) >= 6:
+            normalized = PartyBuilder._normalize(raw_rows, catalog, species, cpms, engine, "メタ")
+            dedup = {}
+            for row in normalized:
+                dedup.setdefault(row["id"], prepared(prepared_card(row)))
+            sorted_rows = sorted(
+                dedup.values(),
+                key=lambda r: (-float(rankings.get(r["species"], 50.0)), r["species"], r["combatant_id"]),
+            )[:EVAL_META_SIZE]
+            meta_rows = sorted_rows
+    if len(meta_rows) < 6:
+        meta_rows = list(pool)
+    meta_rows_for_weights = [
+        {"id": row["combatant_id"], "species": row["species"], "meta_group_id": row["species"]}
+        for row in meta_rows
+    ]
+    group_weights = {
+        row["species"]: max(0.25, float(rankings.get(row["species"], 50.0)) / 100.0)
+        for row in meta_rows
+    }
+    weights = core.weight_rows(meta_rows_for_weights, group_weights)
+    return meta_rows, weights
+
+
+def _matrix_from_callbacks(own_rows, opp_rows, *, simulate_matrix=None, rate_matchups=None,
+                           shields_list=EVAL_SHIELDS):
+    """Obtain a {(own_id, opp_id, shield): rating} dict via cached matrix or rate_matchups."""
+    if simulate_matrix is not None:
+        return simulate_matrix(own_rows, opp_rows, shields_list)
+    matrix = {}
+    if rate_matchups is None:
+        return matrix
+    for shield in shields_list:
+        try:
+            values = rate_matchups(own_rows, opp_rows, shields=shield)
+        except TypeError:
+            if shield != (1, 1):
+                continue
+            values = rate_matchups(own_rows, opp_rows)
+        for a, own in enumerate(own_rows):
+            for b, opp in enumerate(opp_rows):
+                matrix[(own["combatant_id"], opp["combatant_id"], tuple(shield))] = values[a][b]
+    return matrix
+
+
+def _active_shields_in_matrix(roster_ids, target_ids, matrix):
+    found = []
+    for sh in EVAL_SHIELDS:
+        if any(core.lookup(matrix, own, enemy, sh) is not None for own in roster_ids for enemy in target_ids):
+            found.append(sh)
+    if not found:
+        for sh in core.ALL_SHIELDS:
+            if any(core.lookup(matrix, own, enemy, sh) is not None for own in roster_ids for enemy in target_ids):
+                found.append(sh)
+                break
+    return tuple(found) or (core.STANDARD,)
+
+
+def _member_role_profiles(candidate_ids, target_ids, weights, matrix, id_to_row, species, role_scores):
+    """Compute per-candidate lead/switch/closer/consistency profiles from matrix and priors."""
+    profiles = {}
+    for cid in candidate_ids:
+        row = id_to_row[cid]
+        sid = row["species"]
+        raw_sp = species.get(sid, {})
+        dex = int(raw_sp.get("dex") or 0)
+        is_shadow = "shadow" in sid.split("_")
+        prior = role_scores.get((dex, is_shadow)) or role_scores.get((dex, False)) or {}
+
+        def _weighted_strength(sh):
+            tot_w = 0.0
+            acc = 0.0
+            for tid in target_ids:
+                val = core.lookup(matrix, cid, tid, sh)
+                if val is not None:
+                    w = weights.get(tid, 0.0)
+                    tot_w += w
+                    acc += w * core.strength(val)
+            return (acc / tot_w) if tot_w > 0 else 0.0
+
+        s22 = _weighted_strength((2, 2))
+        s11 = _weighted_strength((1, 1))
+        s00 = _weighted_strength((0, 0))
+        fallback = s11 or s22 or s00
+        lead = 0.7 * (s22 or fallback) + 0.3 * prior.get("leads", fallback)
+        switch = 0.7 * (s11 or fallback) + 0.3 * prior.get("switches", fallback)
+        closer = 0.7 * (s00 or fallback) + 0.3 * prior.get("closers", fallback)
+        consistency = prior.get("consistency", 0.75)
+        profiles[cid] = {
+            "lead": lead,
+            "switch": switch,
+            "closer": closer,
+            "consistency": consistency,
+        }
+    return profiles
+
+
+def evaluate_cpu_team(roster_ids, *, meta_ids, weights, matrix, id_to_row, species,
+                      role_profiles, active_shields=None, focus_ids=(), focus_weights=None):
+    """Evaluate a complete 6-member team across coverage, synergy, redundancy, weaknesses, roles, and 3-pick flexibility."""
+    shields = active_shields or _active_shields_in_matrix(roster_ids, meta_ids, matrix)
+    raw_sw = {sh: SHIELD_WEIGHTS.get(sh, 1.0 / len(shields)) for sh in shields}
+    sw_total = sum(raw_sw.values()) or 1.0
+    norm_sw = {sh: raw_sw[sh] / sw_total for sh in shields}
+    primary_sh = (1, 1) if (1, 1) in shields else shields[0]
+
+    w_d0 = w_sev0 = w_d1 = w_cov = 0.0
+    for sh in shields:
+        sw = norm_sw[sh]
+        ts = core.team_summary(roster_ids, meta_ids, matrix, weights, sh)
+        w_d0 += sw * ts["d0"]
+        w_sev0 += sw * ts["severity0"]
+        w_d1 += sw * ts["d1"]
+        w_cov += sw * ts["coverage"]
+
+    focus_d0 = focus_sev0 = focus_d1 = focus_cov = 0.0
+    if focus_ids and focus_weights:
+        for sh in shields:
+            sw = norm_sw[sh]
+            fts = core.team_summary(roster_ids, focus_ids, matrix, focus_weights, sh)
+            focus_d0 += sw * fts["d0"]
+            focus_sev0 += sw * fts["severity0"]
+            focus_d1 += sw * fts["d1"]
+            focus_cov += sw * fts["coverage"]
+
+    # Mutual complementarity across all pairs using core.pair_summary.
+    pair_eval_ids = focus_ids if (focus_ids and len(meta_ids) < 6) else meta_ids
+    pair_eval_weights = focus_weights if (focus_ids and len(meta_ids) < 6) else weights
+    balances = []
+    member_best_balance = {cid: 0.0 for cid in roster_ids}
+    for i, a in enumerate(roster_ids):
+        for b in roster_ids[i + 1:]:
+            ps = core.pair_summary(a, b, pair_eval_ids, matrix, pair_eval_weights, primary_sh)
+            bal = ps["balance"]
+            balances.append(bal)
+            if bal > member_best_balance[a]:
+                member_best_balance[a] = bal
+            if bal > member_best_balance[b]:
+                member_best_balance[b] = bal
+    mean_balance = sum(balances) / len(balances) if balances else 0.0
+    min_member_balance = min(member_best_balance.values(), default=0.0)
+
+    # Shared defensive weakness & type diversity.
+    weak_info = shared_weakness_metrics([id_to_row[cid]["species"] for cid in roster_ids], species)
+
+    # Off-meta / severe blowout resilience: fraction of targets where team's best rating < 350.
+    blowout_w = 0.0
+    for tid in meta_ids:
+        vals = [core.lookup(matrix, cid, tid, primary_sh) for cid in roster_ids]
+        known = [v for v in vals if v is not None]
+        if known and max(known) < 350:
+            blowout_w += weights.get(tid, 0.0)
+
+    # Role balance across lead / safe-switch / closer.
+    leads = sorted((role_profiles[cid]["lead"] for cid in roster_ids), reverse=True)
+    switches = sorted((role_profiles[cid]["switch"] for cid in roster_ids), reverse=True)
+    closers = sorted((role_profiles[cid]["closer"] for cid in roster_ids), reverse=True)
+    avg_consistency = sum(role_profiles[cid]["consistency"] for cid in roster_ids) / len(roster_ids)
+    role_score = (
+        0.35 * (sum(leads[:2]) / 2.0)
+        + 0.35 * (sum(switches[:2]) / 2.0)
+        + 0.30 * (sum(closers[:2]) / 2.0)
+    )
+
+    # 3-pokemon selection flexibility across legal triples.
+    top_targets = sorted(meta_ids, key=lambda tid: -weights.get(tid, 0.0))[:12]
+    if focus_ids:
+        top_targets = list(dict.fromkeys([*focus_ids, *top_targets]))[:12]
+    top_w_raw = {tid: (focus_weights.get(tid, 0.0) * 0.65 + weights.get(tid, 0.0) * 0.35)
+                 if (focus_ids and focus_weights) else weights.get(tid, 0.0)
+                 for tid in top_targets}
+    top_w_sum = sum(top_w_raw.values()) or 1.0
+    top_weights = {tid: v / top_w_sum for tid, v in top_w_raw.items()}
+
+    triple_scores = []
+    for trio in core.legal_triples(roster_ids):
+        ts = core.team_summary(trio, top_targets, matrix, top_weights, primary_sh)
+        triple_scores.append((ts["d0"], ts["severity0"], -ts["coverage"]))
+    triple_scores.sort()
+    top5 = triple_scores[:5]
+    flex_d0 = sum(x[0] for x in top5) / len(top5) if top5 else 1.0
+    flex_cov = sum(-x[2] for x in top5) / len(top5) if top5 else 0.0
+
+    # Composite minimization loss (lower is stronger / better complemented).
+    loss = (
+        w_d0 * 1.40
+        + w_sev0 * 0.90
+        + w_d1 * 0.35
+        - w_cov * 0.70
+        + (focus_d0 * 1.70 + focus_sev0 * 1.00 + focus_d1 * 0.45 - focus_cov * 0.90)
+        + weak_info["excess_shared_weak"] * 0.14
+        + weak_info["double_weak_overlap"] * 0.08
+        - 0.012 * weak_info["unique_types"]
+        + blowout_w * 0.25
+        - mean_balance * 0.45
+        - min_member_balance * 0.25
+        + flex_d0 * 0.45
+        - flex_cov * 0.30
+        - role_score * 0.20
+        - avg_consistency * 0.08
+    )
+    metrics = {
+        "loss": round(loss, 6),
+        "d0": round(w_d0, 6),
+        "d1": round(w_d1, 6),
+        "coverage": round(w_cov, 6),
+        "focus_d0": round(focus_d0, 6),
+        "focus_coverage": round(focus_cov, 6),
+        "mean_balance": round(mean_balance, 6),
+        "max_shared_weak": weak_info["max_shared_weak"],
+        "excess_shared_weak": weak_info["excess_shared_weak"],
+        "flex_d0": round(flex_d0, 6),
+        "flex_cov": round(flex_cov, 6),
+        "role_score": round(role_score, 6),
+    }
+    return loss, metrics
+
+
+def _build_complementary_teams(mode, pool, fixed_rows, meta_rows, weights, matrix, *,
+                               species, rng, focus_rows=()):
+    """Use core.beam_search and multi-factor team evaluation to produce completed rosters."""
+    id_to_row = {row["combatant_id"]: row for row in [*fixed_rows, *pool]}
+    candidate_ids = list(id_to_row.keys())
+    fixed_ids = [row["combatant_id"] for row in fixed_rows]
+    clause = {cid: row["roster_clause_id"] for cid, row in id_to_row.items()}
+    meta_ids = [row["combatant_id"] for row in meta_rows]
+    focus_ids = [row["combatant_id"] for row in focus_rows]
+    focus_weights = {cid: 1.0 / len(focus_ids) for cid in focus_ids} if focus_ids else None
+    active_shields = _active_shields_in_matrix(candidate_ids, meta_ids, matrix)
+    raw_sw = {sh: SHIELD_WEIGHTS.get(sh, 1.0 / len(active_shields)) for sh in active_shields}
+    sw_total = sum(raw_sw.values()) or 1.0
+    norm_sw = {sh: raw_sw[sh] / sw_total for sh in active_shields}
+
+    role_scores = load_role_scores()
+    role_profiles = _member_role_profiles(
+        candidate_ids, meta_ids, weights, matrix, id_to_row, species, role_scores)
+
+    # Precompute per-candidate type weakness vectors and memoize partial ranks for fast mobile start.
+    weak_vecs = {}
+    double_weak_vecs = {}
+    cand_types = {}
+    for cid in candidate_ids:
+        types = species.get(id_to_row[cid]["species"], {}).get("types") or ()
+        cand_types[cid] = frozenset(str(t).lower() for t in types if t and t != "none")
+        mults = [_type_multiplier(atk_type, types) for atk_type in _ALL_TYPES]
+        weak_vecs[cid] = tuple(1 if m > 1.05 else 0 for m in mults)
+        double_weak_vecs[cid] = tuple(1 if m > 2.0 else 0 for m in mults)
+
+    # Precompute per-candidate per-shield target rating/strength tuples for exact team_summary math.
+    target_weights = [weights.get(tid, 0.0) for tid in meta_ids]
+    shield_tables = []
+    for sh in active_shields:
+        sw = norm_sw[sh]
+        rows_by_cid = {}
+        for cid in candidate_ids:
+            vals = [core.lookup(matrix, cid, tid, sh) for tid in meta_ids]
+            rows_by_cid[cid] = [(v, core.strength(v)) for v in vals]
+        shield_tables.append((sw, rows_by_cid))
+
+    focus_tables = []
+    if focus_ids and focus_weights:
+        f_weights = [focus_weights.get(tid, 0.0) for tid in focus_ids]
+        for sh in active_shields:
+            sw = norm_sw[sh]
+            rows_by_cid = {}
+            for cid in candidate_ids:
+                vals = [core.lookup(matrix, cid, tid, sh) for tid in focus_ids]
+                rows_by_cid[cid] = [(v, core.strength(v)) for v in vals]
+            focus_tables.append((sw, rows_by_cid))
+
+    def _fast_summary_metrics(partial_ids, tables, t_weights):
+        w_d0 = w_sev0 = w_d1 = w_cov = 0.0
+        for sw, rows_by_cid in tables:
+            d0 = d1 = sev0 = cov = 0.0
+            cand_rows = [rows_by_cid[cid] for cid in partial_ids]
+            for j, w in enumerate(t_weights):
+                winners = 0
+                best_r = -1
+                best_s = 0.0
+                missing = False
+                for r_list in cand_rows:
+                    val, st = r_list[j]
+                    if val is None:
+                        missing = True
+                        break
+                    if val > 500:
+                        winners += 1
+                    if val > best_r:
+                        best_r = val
+                    if st > best_s:
+                        best_s = st
+                if missing:
+                    continue
+                cov += w * best_s
+                if winners == 0:
+                    d0 += w
+                    if best_r < 500:
+                        sev0 += w * ((500 - best_r) / 500.0)
+                elif winners == 1:
+                    d1 += w
+            w_d0 += sw * d0
+            w_sev0 += sw * sev0
+            w_d1 += sw * d1
+            w_cov += sw * cov
+        return w_d0, w_sev0, w_d1, w_cov
+
+    partial_cache = {}
+
+    def _partial_rank(partial_ids):
+        key = tuple(sorted(partial_ids))
+        cached = partial_cache.get(key)
+        if cached is not None:
+            return cached
+        w_d0, w_sev0, w_d1, w_cov = _fast_summary_metrics(key, shield_tables, target_weights)
+        f_loss = 0.0
+        if focus_tables:
+            f_d0, f_sev0, f_d1, f_cov = _fast_summary_metrics(key, focus_tables, f_weights)
+            f_loss = f_d0 * 1.70 + f_sev0 * 1.00 + f_d1 * 0.45 - f_cov * 0.90
+
+        excess_shared = 0
+        double_overlap = 0
+        for idx in range(len(_ALL_TYPES)):
+            wc = sum(weak_vecs[cid][idx] for cid in key)
+            if wc > 2:
+                excess_shared += wc - 2
+            dc = sum(double_weak_vecs[cid][idx] for cid in key)
+            if dc > 1:
+                double_overlap += dc - 1
+        unique_types = len(set().union(*(cand_types[cid] for cid in key))) if key else 0
+        role_bonus = (
+            max((role_profiles[cid]["lead"] for cid in key), default=0.0)
+            + max((role_profiles[cid]["switch"] for cid in key), default=0.0)
+            + max((role_profiles[cid]["closer"] for cid in key), default=0.0)
+        ) / 3.0
+        score = (
+            w_d0 * 1.40 + w_sev0 * 0.90 + w_d1 * 0.35 - w_cov * 0.70
+            + f_loss
+            + excess_shared * 0.14
+            + double_overlap * 0.08
+            - 0.012 * unique_types
+            - 0.10 * role_bonus
+        )
+        res = (round(score, 6),)
+        partial_cache[key] = res
+        return res
+
+    if len(fixed_ids) == 6:
+        loss, metrics = evaluate_cpu_team(
+            fixed_ids, meta_ids=meta_ids, weights=weights, matrix=matrix,
+            id_to_row=id_to_row, species=species, role_profiles=role_profiles,
+            active_shields=active_shields, focus_ids=focus_ids, focus_weights=focus_weights)
+        notice = None
+        if metrics["d0"] > 0.25 or metrics["excess_shared_weak"] > 0:
+            notice = "固定枠の制約により一部の環境メタや共通弱点を補完しきれていません（指定枠を保持して対戦します）。"
+        return [fixed_ids], metrics, notice
+
+    discovered = {}
+
+    def _collect(search_locks, width, expansion, max_finalists):
+        built = core.beam_search(
+            candidate_ids, meta_ids, matrix, weights,
+            locks=search_locks, width=width, expansion=expansion,
+            clause=clause, rank_fn=_partial_rank, max_finalists=max_finalists,
+        )
+        for item in built["finalists"]:
+            key = frozenset(item["roster"])
+            if key not in discovered:
+                discovered[key] = list(item["roster"])
+
+    _collect(fixed_ids, width=10, expansion=14, max_finalists=6)
+
+    fixed_clauses = {clause[cid] for cid in fixed_ids}
+    anchor_candidates = [cid for cid in candidate_ids if cid not in fixed_ids and clause[cid] not in fixed_clauses]
+    if mode == "random" and anchor_candidates:
+        sample_anchors = list(anchor_candidates)
+        rng.shuffle(sample_anchors)
+        chosen_anchors = []
+        seen_anchor_types = set()
+        for cid in sample_anchors:
+            primary_type = tuple(species.get(id_to_row[cid]["species"], {}).get("types") or ())[:1]
+            if primary_type not in seen_anchor_types or len(chosen_anchors) < 5:
+                chosen_anchors.append(cid)
+                seen_anchor_types.add(primary_type)
+            if len(chosen_anchors) >= 5:
+                break
+        for anchor in chosen_anchors:
+            try:
+                _collect([*fixed_ids, anchor], width=4, expansion=10, max_finalists=3)
+            except ValueError:
+                continue
+    elif anchor_candidates:
+        # Explore diverse top anchors to avoid greedy local optima in meta/counter modes.
+        chosen_anchors = []
+        seen_types = set()
+        for cid in anchor_candidates:
+            ptype = tuple(species.get(id_to_row[cid]["species"], {}).get("types") or ())[:1]
+            if ptype not in seen_types:
+                chosen_anchors.append(cid)
+                seen_types.add(ptype)
+            if len(chosen_anchors) >= 2:
+                break
+        for anchor in chosen_anchors:
+            try:
+                _collect([*fixed_ids, anchor], width=5, expansion=10, max_finalists=3)
+            except ValueError:
+                continue
+
+    scored = []
+    for roster_ids in discovered.values():
+        loss, metrics = evaluate_cpu_team(
+            roster_ids, meta_ids=meta_ids, weights=weights, matrix=matrix,
+            id_to_row=id_to_row, species=species, role_profiles=role_profiles,
+            active_shields=active_shields, focus_ids=focus_ids, focus_weights=focus_weights)
+        scored.append((loss, tuple(sorted(roster_ids)), roster_ids, metrics))
+    scored.sort(key=lambda item: (item[0], item[1]))
+
+    best_loss, _, best_roster, best_metrics = scored[0]
+    notice = None
+    if fixed_ids and (best_metrics["d0"] > 0.25 or best_metrics["excess_shared_weak"] > 0):
+        notice = "固定枠の制約により一部の環境メタや共通弱点を補完しきれていません（実現可能な範囲の最善を編成しました）。"
+
+    if mode != "random":
+        return [best_roster], best_metrics, notice
+
+    # Random mode draws from multiple diverse, quality-validated completed rosters.
+    best_d0 = best_metrics["d0"]
+    best_weak = best_metrics["max_shared_weak"]
+    qualified = [
+        item for item in scored
+        if item[0] <= best_loss + 0.14
+        and item[3]["d0"] <= best_d0 + 0.08
+        and item[3]["max_shared_weak"] <= max(2, best_weak)
+    ]
+    if len(qualified) < 3:
+        qualified = scored[:min(6, len(scored))]
+
+    diverse = [qualified[0]]
+    for item in qualified[1:]:
+        cand_set = set(item[2])
+        if all(len(cand_set - set(prev[2])) >= 2 for prev in diverse):
+            diverse.append(item)
+        if len(diverse) >= 6:
+            break
+    if len(diverse) < min(4, len(qualified)):
+        for item in qualified:
+            if item not in diverse:
+                diverse.append(item)
+            if len(diverse) >= min(6, len(qualified)):
+                break
+
+    chosen = rng.choice(diverse)
+    return [chosen[2]], chosen[3], notice
+
+
+def generate_cpu_roster(mode, player_public_six, manual_six, *, rng, rate_matchups=None,
+                        simulate_matrix=None, game_data, fixed_cpu_inputs=()):
+    """Build the CPU roster and optional evaluation artifacts solely from public cards and game data."""
     if mode == "manual":
-        return manual_six, None
+        return manual_six, None, None
     if mode == "mirror":
-        return prepare_roster(player_public_six, **game_data), None
+        return prepare_roster(player_public_six, **game_data), None, None
+
+    fixed_rows = prepare_fixed_cpu(fixed_cpu_inputs or [], **game_data)
+    fixed_clauses = {row["roster_clause_id"] for row in fixed_rows}
     rankings, _ = load_gl_import_rankings()
-    pool = ranked_cpu_pool(rankings, **game_data)
-    if mode == "random":
-        return rng.sample(pool, 6), None
-    if mode == "meta":
-        roster = pool[:6]
-        rng.shuffle(roster)
-        return roster, [[rankings[row["species"]]] for row in roster]
-    # Battle Ratings against default-IV replicas of the player's public cards.
-    # One bounded matrix serves both roster construction and trio selection.
-    opponents = prepare_roster(player_public_six, **game_data)
-    scores = rate_matchups(pool, opponents)
-    slots = sorted(range(len(pool)), key=lambda i: sum(scores[i]), reverse=True)[:6]
-    rng.shuffle(slots)
-    return [pool[i] for i in slots], [scores[i] for i in slots]
+    pool = ranked_cpu_pool(rankings, **game_data, excluded_clauses=fixed_clauses)
+    all_candidates = [*fixed_rows, *pool]
+    id_to_row = {row["combatant_id"]: row for row in all_candidates}
+
+    meta_rows, weights = _load_meta_targets(rankings, all_candidates, **game_data)
+    # Default-IV replicas of the player's public cards (never private IVs or private picks).
+    public_opponents = prepare_roster(player_public_six, **game_data) if mode == "counter" else []
+    eval_targets_by_id = {row["combatant_id"]: row for row in meta_rows}
+    for row in public_opponents:
+        eval_targets_by_id.setdefault(row["combatant_id"], row)
+    eval_targets = list(eval_targets_by_id.values())
+
+    matrix = _matrix_from_callbacks(
+        all_candidates, eval_targets,
+        simulate_matrix=simulate_matrix, rate_matchups=rate_matchups,
+        shields_list=EVAL_SHIELDS,
+    )
+
+    rosters, _metrics, notice = _build_complementary_teams(
+        mode, pool, fixed_rows, meta_rows, weights, matrix,
+        species=game_data["species"], rng=rng, focus_rows=public_opponents,
+    )
+    selected_ids = list(rosters[0])
+    rng.shuffle(selected_ids)
+    cpu_six = [id_to_row[cid] for cid in selected_ids]
+
+    # Pre-compute public 6v6 scores against player's public cards for choose_cpu_three.
+    opp_replicas = public_opponents or prepare_roster(player_public_six, **game_data)
+    scores_or_context = {
+        "mode": mode,
+        "cpu_six": cpu_six,
+        "opp_replicas": opp_replicas,
+        "matrix": matrix,
+        "simulate_matrix": simulate_matrix,
+        "rate_matchups": rate_matchups,
+    }
+    return cpu_six, scores_or_context, notice
 
 
 def choose_cpu_three(scores, rng):
+    """Select CPU's 3-member battle team and lead using only public information."""
     if scores is None:
         return rng.sample(range(6), 3)
+    if isinstance(scores, list):
+        # Legacy list-of-lists scores compatibility.
+        def coverage(trio):
+            covered = [max(column) for column in zip(*(scores[i] for i in trio))]
+            total = sum(sum(scores[i]) for i in trio)
+            return (total,) if len(covered) == 1 else (min(covered), sum(covered), total)
 
-    def coverage(trio):
-        covered = [max(column) for column in zip(*(scores[i] for i in trio))]
-        total = sum(sum(scores[i]) for i in trio)
-        return (total,) if len(covered) == 1 else (min(covered), sum(covered), total)
+        options = sorted(combinations(range(6), 3), key=coverage, reverse=True)
+        trio = rng.choice(options[:4])
+        lead = rng.choice(sorted(trio, key=lambda i: sum(scores[i]), reverse=True)[:2])
+        bench = [i for i in trio if i != lead]
+        rng.shuffle(bench)
+        return [lead, *bench]
 
-    options = sorted(combinations(range(6), 3), key=coverage, reverse=True)
-    trio = rng.choice(options[:4])
-    lead = rng.choice(sorted(trio, key=lambda i: sum(scores[i]), reverse=True)[:2])
-    bench = [i for i in trio if i != lead]
-    rng.shuffle(bench)
-    return [lead, *bench]
+    cpu_six = scores["cpu_six"]
+    opp_replicas = scores["opp_replicas"]
+    cpu_ids = [row["combatant_id"] for row in cpu_six]
+    opp_ids = [row["combatant_id"] for row in opp_replicas]
+    id_to_slot = {cid: idx for idx, cid in enumerate(cpu_ids)}
+    cpu_clause = {row["combatant_id"]: row["roster_clause_id"] for row in cpu_six}
+    opp_clause = {row["combatant_id"]: row["roster_clause_id"] for row in opp_replicas}
+
+    existing_matrix = scores.get("matrix", {})
+    missing_shields = tuple(
+        sh for sh in core.ALL_SHIELDS
+        if any(core.lookup(existing_matrix, c, o, sh) is None for c in cpu_ids for o in opp_ids)
+    )
+    mat_extra = _matrix_from_callbacks(
+        cpu_six, opp_replicas,
+        simulate_matrix=scores.get("simulate_matrix"),
+        rate_matchups=scores.get("rate_matchups"),
+        shields_list=missing_shields,
+    ) if missing_shields else {}
+    combined = {**existing_matrix, **mat_extra}
+    if all(core.lookup(combined, c, o, sh) is not None for c in cpu_ids for o in opp_ids for sh in core.ALL_SHIELDS):
+        picked = core.choose_three(
+            cpu_ids, opp_ids, combined,
+            clause=cpu_clause, enemy_clause=opp_clause,
+        )
+        recs = picked.get("recommendations") or []
+        if recs:
+            top_k = recs[:2] if scores["mode"] == "counter" else recs[:3]
+            chosen = rng.choice(top_k)["selection"]
+            return [id_to_slot[cid] for cid in chosen]
+
+    # Fallback when only partial shields are available (e.g. mocked single-shield tests).
+    active_sh = _active_shields_in_matrix(cpu_ids, opp_ids, combined)[0]
+    row_scores = [
+        [core.lookup(combined, c, o, active_sh) or 500 for o in opp_ids]
+        for c in cpu_ids
+    ]
+    return choose_cpu_three(row_scores, rng)
 
 
-def setup_rosters(payload, get_party, *, rate_matchups, **game_data):
+def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=None, **game_data):
     mode = cpu_mode(payload)
-    own = saved_party(get_party, payload["party_id"])
+    own = saved_party(get_party, payload["party_id"]) if "party_id" in payload else None
     opponent_id = payload.get("opponent_party_id")
-    opponent = (saved_party(get_party, opponent_id)
-                if opponent_id is not None and opponent_id != payload["party_id"] else own)
+    opponent = (
+        saved_party(get_party, opponent_id)
+        if opponent_id is not None and (own is None or opponent_id != payload.get("party_id"))
+        else own
+    )
     try:
-        own_six = prepare_roster(own.get("members"), **game_data)
-        manual_six = (prepare_roster(opponent.get("opponents" if opponent_id is None else "members"), **game_data)
-                      if mode == "manual" else None)
+        if own is not None:
+            own_six = prepare_roster(own.get("members"), **game_data)
+        else:
+            own_six = prepare_free_roster(payload["own_members"], **game_data, label="自分の6体")
+        if mode == "manual":
+            if "opponent_members" in payload:
+                manual_six = prepare_free_roster(payload["opponent_members"], **game_data, label="CPUの6体")
+            elif opponent_id is not None:
+                manual_six = prepare_roster(opponent.get("members"), **game_data)
+            else:
+                manual_six = prepare_roster(own.get("opponents"), **game_data)
+        else:
+            manual_six = None
         rng = secrets.SystemRandom()
-        opponent_six, scores = generate_cpu_roster(
-            mode, public_cards(own_six), manual_six, rng=rng, rate_matchups=rate_matchups, game_data=game_data)
+        opponent_six, scores, notice = generate_cpu_roster(
+            mode, public_cards(own_six), manual_six,
+            rng=rng, rate_matchups=rate_matchups, simulate_matrix=simulate_matrix,
+            game_data=game_data, fixed_cpu_inputs=payload.get("cpu_fixed") or (),
+        )
     except BattleRequestError:
         raise
     except ValueError as error:
         raise BattleRequestError(422, "Both sides need six valid Great League members") from error
-    return own_six, opponent_six, choose_cpu_three(scores, rng)
+    return own_six, opponent_six, choose_cpu_three(scores, rng), notice
 
 
 def public_observation(view):
@@ -219,6 +1022,7 @@ class BattleSession:
     observation: dict | None
     expires_at: float
     disguise_model: str | None
+    roster_notice: str | None = None
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
@@ -229,6 +1033,7 @@ class BattleSession:
     def snapshot(self, battle_id):
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
+                **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -240,7 +1045,7 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False):
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None):
         with self._lock:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
@@ -262,7 +1067,8 @@ class BattleSessions:
             # whether an unrevealed opponent was actually selected.
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
-                                    monotonic() + self._idle_seconds, disguise_model)
+                                    monotonic() + self._idle_seconds, disguise_model,
+                                    roster_notice=roster_notice)
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
