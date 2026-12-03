@@ -38,9 +38,24 @@ const server=http.createServer((req,res)=>{
   const before=await page.evaluate(()=>new Promise(resolve=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onsuccess=()=>{const q=req.result.transaction('kv').objectStore('kv').get('session');q.onsuccess=()=>{resolve(q.result.cards.map(c=>[c.species,c.fast,c.charged].join('|')));req.result.close();};};}));
   for(let i=2;i<10;i++){await page.click('#card');assert.equal((await page.locator('#answer').textContent()).split(' → ').length,4);await page.click('#correct');await page.waitForFunction(index=>document.querySelector('#progress').textContent.startsWith(index<10?`${index+1} /`:'10問'),i+1);}
   await page.locator('#completed').waitFor({state:'visible'});assert(await page.locator('#finishHome').isVisible());assert(await page.locator('#replay').isVisible());
+  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 100%（10 / 10問）');
+  assert(await page.locator('#retryMissed').isHidden());
   await page.click('#replay');await page.waitForFunction(()=>document.querySelector('#progress').textContent.startsWith('1 /'));
   const after=await page.evaluate(()=>new Promise(resolve=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onsuccess=()=>{const q=req.result.transaction('kv').objectStore('kv').get('session');q.onsuccess=()=>{resolve(q.result.cards.map(c=>[c.species,c.fast,c.charged].join('|')));req.result.close();};};}));
   assert.deepEqual([...before].sort(),[...after].sort());assert.notDeepEqual(before,after);
+  for(let i=0;i<10;i++){
+   await page.click('#card');await page.click(i===0?'#again':'#correct');
+   await page.waitForFunction(index=>document.querySelector('#progress').textContent.startsWith(index<10?`${index+1} /`:'10問'),i+1);
+  }
+  await page.reload();await page.click('#resume');
+  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 90%（9 / 10問）');
+  await page.click('#retryMissed');await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 1');
+  await page.click('#card');await page.click('#again');await page.locator('#retryMissed').waitFor({state:'visible'});
+  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 0%（0 / 1問）');
+  await page.click('#undo');await page.locator('#answer').waitFor({state:'visible'});await page.click('#correct');
+  await page.locator('#completed').waitFor({state:'visible'});
+  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 100%（1 / 1問）');
+  assert(await page.locator('#retryMissed').isHidden());
   await page.click('#homeBtn');await page.click('#create');await page.fill('#deckName','技の練習');await page.fill('#search','nidoqueen');await page.locator('#results button').first().click();assert(await page.locator('#fastOptions input').count()>1);assert(await page.locator('#chargedOptions input').count()>2);
   await page.locator('#fastOptions input').first().check();await page.locator('#chargedOptions input').last().check();await page.click('#addMon');await page.click('#saveDeck');await page.locator('#home').waitFor({state:'visible'});assert(await page.locator('#deck option').count()===11);
   await page.reload();await page.locator('#home').waitFor({state:'visible'});assert(await page.locator('#deck option').count()===11);

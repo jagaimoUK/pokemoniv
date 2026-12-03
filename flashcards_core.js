@@ -138,5 +138,21 @@
     for(const d of existing.values())result.push(d);
     return result;
   }
-  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks};
+  function gradeSession(session,correct){
+    const grades=Array.isArray(session.grades)?session.grades.slice():[];
+    // Earlier answers in a legacy session are unknown, not incorrect.
+    while(grades.length<session.index)grades.push(null);
+    grades[session.index]=correct;
+    return {...session,index:session.index+1,grades};
+  }
+  function sessionResult(session){
+    let correct=0,answered=0;const missed=[];
+    for(let i=0;i<Math.min(session.index,session.cards.length);i++){
+      const grade=session.grades?.[i];
+      if(grade===true){correct++;answered++;}
+      else if(grade===false){missed.push(session.cards[i]);answered++;}
+    }
+    return {correct,answered,missed,percent:answered?Math.round(100*correct/answered):null};
+  }
+  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks,gradeSession,sessionResult};
 });
