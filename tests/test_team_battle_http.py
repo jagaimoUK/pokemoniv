@@ -56,7 +56,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
         patches.enter_context(patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "1"}))
         patches.enter_context(patch.object(web, "PARTY", self.store))
         patches.enter_context(patch.object(web, "TEAM_BATTLES", self.sessions))
-        patches.enter_context(patch.object(web, "CATALOG", {"ready": True, "species": self.catalog}))
+        patches.enter_context(patch.object(web, "CATALOG", {"ready": True, "species": self.catalog, "presets": []}))
         patches.enter_context(patch.object(web.engine, "DATA", self.work))
         patches.enter_context(patch.object(web.engine, "game_data", return_value=(self.gm, self.cpms, self.species)))
         patches.enter_context(patch.object(gateway.backend, "BASE", "http://127.0.0.1:%d" % local.server_port))
