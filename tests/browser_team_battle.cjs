@@ -55,15 +55,47 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#setup').waitFor({state: 'visible'});
     await viewportFits();
     await page.locator('#own').selectOption(party);
-    if (width === 320) await page.locator('#opponent').selectOption(opponent);
+    assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
+    assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
+      ['manual', 'random', 'counter', 'meta', 'mirror']);
+    if (width === 320) {
+      await page.locator('#cpu-mode').selectOption('mirror');
+      assert(await page.locator('#manual-opponent').isHidden());
+      await page.locator('#cpu-mode').selectOption('manual');
+      await page.locator('#opponent').selectOption(opponent);
+      await page.locator('#timer-seconds').fill('1');
+      await page.clock.install();
+    }
 
     const initial = await clickAndRead('#start', 'start');
     assert.equal(initial.status, 'select_three');
     await page.locator('#preview-enemy li').last().waitFor();
     assert.equal(await page.locator('#preview-enemy li').count(), 6);
-    for (const slot of [0, 1, 4]) await page.locator('#picks input').nth(slot).check();
+    assert.equal(await page.locator('#picks li').count(), 6);
+    for (const selector of ['#picks', '#preview-enemy']) {
+      assert.equal(await page.locator(selector).getByText('通常技', {exact: false}).count(), 6);
+      assert.equal(await page.locator(selector).getByText('ゲージ技', {exact: false}).count(), 6);
+    }
+    assert.equal(initial.observation.opponent_selected_three_known, false);
+    assert.equal(await page.locator('#lead').count(), 0);
+    const inputs = page.locator('#picks input');
+    const positions = page.locator('#picks .pick-order');
+    await inputs.nth(1).check();
+    await inputs.nth(4).check();
+    await inputs.nth(1).uncheck();
+    assert.equal(await positions.nth(4).textContent(), '1 先発');
+    await inputs.nth(1).check();
     assert(await page.locator('#select-three').isDisabled());
-    await page.locator('#lead').selectOption('4');
+    await inputs.nth(0).check();
+    assert.deepEqual([await positions.nth(1).textContent(), await positions.nth(0).textContent()], ['2番手', '3番手']);
+    if (width === 320) {
+      await page.clock.fastForward(1250);
+      await page.locator('#selection-expired').filter({hasText: '引き続き選出できます。'}).waitFor({state: 'visible'});
+      assert(await page.locator('#battle').isHidden());
+      assert(await page.locator('#select-three').isEnabled());
+      const fresh = await context.request.post(origin + prefix + 'state', {data: {battle_id: initial.battle_id}});
+      assert.equal((await fresh.json()).revision, 0);
+    }
     await viewportFits();
 
     if (width === 390) {
@@ -79,7 +111,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
     let state = await clickAndRead('#select-three', width === 390 ? 'state' : 'step');
     assert.equal(state.revision, 1);
     assert.equal(state.status, 'battle');
-    assert.equal(state.observation.own.team[0].species, initial.observation.own_six[4].species);
+    assert.deepEqual(state.observation.own.team.map(row => row.species),
+      [4, 1, 0].map(i => initial.observation.own_six[i].species));
     await page.locator('#battle').waitFor();
     await viewportFits();
 

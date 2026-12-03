@@ -1,6 +1,7 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
 from copy import deepcopy
 from dataclasses import dataclass, field
+from itertools import combinations
 import logging
 import os
 import re
@@ -8,6 +9,7 @@ import secrets
 from threading import Lock, Timer
 from time import monotonic
 
+from pvpoke_app_input import load_gl_import_rankings
 from pvpoke_party_backend import PartyBuilder
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
@@ -21,6 +23,9 @@ API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
 MAX_REQUEST_BYTES = 2048
 RULESET = "cp1500-lv50-v1"
+CPU_MODES = ("manual", "random", "counter", "meta", "mirror")
+MOVE_FIELDS = ("fast", "charged1", "charged2")
+CPU_POOL_SIZE = 24
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
 DISGUISE_MODEL = "provisional-v1"
@@ -51,32 +56,123 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
         if type(level) not in (int, float) or not 1 <= level <= 50 or level * 2 % 1 != 0:
             raise ValueError("Invalid saved level override")
     normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
-    roster = [{key: row["id" if key == "combatant_id" else key] for key in FIELDS}
-              for row in normalized]
-    return six(roster, prepared, with_ids=True)
+    return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
 
 
-def saved_rosters(payload, get_party, **game_data):
-    if not {"party_id"} <= payload.keys() <= {"party_id", "opponent_party_id"}:
+def prepared_card(row):
+    return {key: row["id" if key == "combatant_id" else key] for key in FIELDS}
+
+
+def cpu_mode(payload):
+    mode = payload.get("cpu_mode", "manual")
+    if (not {"party_id"} <= payload.keys() <= {"party_id", "opponent_party_id", "cpu_mode"}
+            or mode not in CPU_MODES or ("opponent_party_id" in payload and mode != "manual")):
         raise BattleRequestError(400, "Invalid battle setup")
-    party_ids = tuple(payload.values())
-    if any(type(value) is not str or not 1 <= len(value) <= 64 for value in party_ids):
+    ids = (payload[k] for k in ("party_id", "opponent_party_id") if k in payload)
+    if any(type(value) is not str or not 1 <= len(value) <= 64 for value in ids):
         raise BattleRequestError(400, "Invalid party ID")
+    return mode
+
+
+def saved_party(get_party, party_id):
     try:
-        own = get_party(payload["party_id"])
-        opponent_id = payload.get("opponent_party_id")
-        opponent = own if opponent_id is None or opponent_id == payload["party_id"] else get_party(opponent_id)
+        party = get_party(party_id)
     except ValueError as error:
         raise BattleRequestError(404, "Saved party not found") from error
+    if party.get("ruleset") not in (None, "cp1500-lv50"):
+        raise BattleRequestError(422, "Unsupported saved ruleset")
+    return party
+
+
+def public_cards(roster):
+    return [{"species": row["species"], **{key: row[key] for key in MOVE_FIELDS}} for row in roster]
+
+
+def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine):
+    pool, used = [], set()
+    for sid in sorted(rankings, key=lambda sid: (-rankings[sid], sid)):
+        entry, raw = catalog.get(sid), species.get(sid)
+        if (not entry or not raw or "mega" in (raw.get("tags") or ()) or sid.startswith("minior")
+                or (raw.get("formChange") and sid != "mimikyu")):
+            continue
+        moves = entry.get("default_moves")
+        if not moves:
+            continue
+        try:
+            normalized, = PartyBuilder._normalize(
+                [{"species": sid, **moves}], catalog, species, cpms, engine, "CPU")
+            row = prepared(prepared_card(normalized))
+        except ValueError:
+            continue
+        clause = row["roster_clause_id"]
+        if clause not in used:
+            pool.append(row)
+            used.add(clause)
+        if len(pool) == CPU_POOL_SIZE:
+            break
+    if len(pool) < 6:
+        raise BattleRequestError(503, "Great League CPU roster data unavailable")
+    return pool
+
+
+def generate_cpu_roster(mode, player_public_six, manual_six, *, rng, rate_matchups, game_data):
+    """Build the roster and optional scores solely from public cards and game data."""
+    if mode == "manual":
+        return manual_six, None
+    if mode == "mirror":
+        return prepare_roster(player_public_six, **game_data), None
+    rankings, _ = load_gl_import_rankings()
+    pool = ranked_cpu_pool(rankings, **game_data)
+    if mode == "random":
+        return rng.sample(pool, 6), None
+    if mode == "meta":
+        roster = pool[:6]
+        rng.shuffle(roster)
+        return roster, [[rankings[row["species"]]] for row in roster]
+    # Battle Ratings against default-IV replicas of the player's public cards.
+    # One bounded matrix serves both roster construction and trio selection.
+    opponents = prepare_roster(player_public_six, **game_data)
+    scores = rate_matchups(pool, opponents)
+    slots = sorted(range(len(pool)), key=lambda i: sum(scores[i]), reverse=True)[:6]
+    rng.shuffle(slots)
+    return [pool[i] for i in slots], [scores[i] for i in slots]
+
+
+def choose_cpu_three(scores, rng):
+    if scores is None:
+        return rng.sample(range(6), 3)
+
+    def coverage(trio):
+        covered = [max(column) for column in zip(*(scores[i] for i in trio))]
+        total = sum(sum(scores[i]) for i in trio)
+        return (total,) if len(covered) == 1 else (min(covered), sum(covered), total)
+
+    options = sorted(combinations(range(6), 3), key=coverage, reverse=True)
+    trio = rng.choice(options[:4])
+    lead = rng.choice(sorted(trio, key=lambda i: sum(scores[i]), reverse=True)[:2])
+    bench = [i for i in trio if i != lead]
+    rng.shuffle(bench)
+    return [lead, *bench]
+
+
+def setup_rosters(payload, get_party, *, rate_matchups, **game_data):
+    mode = cpu_mode(payload)
+    own = saved_party(get_party, payload["party_id"])
+    opponent_id = payload.get("opponent_party_id")
+    opponent = (saved_party(get_party, opponent_id)
+                if opponent_id is not None and opponent_id != payload["party_id"] else own)
     try:
-        if any(party.get("ruleset") not in (None, "cp1500-lv50") for party in (own, opponent)):
-            raise ValueError("Unsupported saved ruleset")
         own_six = prepare_roster(own.get("members"), **game_data)
-        opponent_six = prepare_roster(
-            opponent.get("opponents" if opponent_id is None else "members"), **game_data)
+        manual_six = (prepare_roster(opponent.get("opponents" if opponent_id is None else "members"), **game_data)
+                      if mode == "manual" else None)
+        rng = secrets.SystemRandom()
+        opponent_six, scores = generate_cpu_roster(
+            mode, public_cards(own_six), manual_six, rng=rng, rate_matchups=rate_matchups, game_data=game_data)
+    except BattleRequestError:
+        raise
     except ValueError as error:
         raise BattleRequestError(422, "Both sides need six valid Great League members") from error
-    return own_six, opponent_six
+    return own_six, opponent_six, choose_cpu_three(scores, rng)
 
 
 def public_observation(view):
@@ -144,14 +240,17 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent):
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False):
         with self._lock:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
             preview = [{key: row[key] for key in ("species", "roster_clause_id")} for row in opponent]
-            chosen = secrets.SystemRandom().sample(range(6), 3)
+            if ordered_selection:
+                for item, row in zip(preview, opponent):
+                    item["known_moves"] = [row[key] for key in MOVE_FIELDS]
             environment = SixToThreeEnvironment(
-                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET)
+                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
+                ordered_selection=ordered_selection)
             try:
                 view, _ = environment.reset(seed=secrets.randbits(32))
                 observation = public_observation(view)

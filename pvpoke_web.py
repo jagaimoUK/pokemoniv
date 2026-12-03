@@ -19,6 +19,7 @@ import math
 import os
 import signal
 import sqlite3
+import tempfile
 from pathlib import Path
 import secrets
 import shutil
@@ -837,10 +838,28 @@ class Handler(BaseHTTPRequestHandler):
                 if not ready:
                     return self.respond(503, {'error': 'Game data unavailable'})
                 _, cpms, full_species = engine.game_data()
-                own, opponent = team_battle.saved_rosters(
-                    payload, PARTY.get_party, catalog=catalog, species=full_species,
-                    cpms=cpms, engine=engine)
-                result = TEAM_BATTLES.start(scope, engine.DATA / 'gamemaster.json', own, opponent)
+                gamemaster = engine.DATA / 'gamemaster.json'
+
+                def rate_matchups(candidates, opponents):
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        raise team_battle.BattleRequestError(409, 'Another calculation is running')
+                    try:
+                        with tempfile.TemporaryDirectory() as log_dir:
+                            client = DirectMatrixClient(gamemaster=gamemaster, log_dir=log_dir,
+                                                        timeout_seconds=8)
+                            try:
+                                return [row[1:] for row in client.simulate(candidates, opponents, (1, 1))[1:]]
+                            finally:
+                                client.close()
+                    finally:
+                        release_compute(token)
+
+                own, opponent, chosen = team_battle.setup_rosters(
+                    payload, PARTY.get_party, rate_matchups=rate_matchups,
+                    catalog=catalog, species=full_species, cpms=cpms, engine=engine)
+                result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
+                                            ordered_selection='cpu_mode' in payload)
             elif operation == 'step':
                 token = try_reserve_compute('team_battle')
                 if token is None:

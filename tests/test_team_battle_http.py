@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from random import Random
 import re
 import tempfile
 from threading import Barrier, Event, Thread
@@ -131,6 +132,57 @@ class TeamBattleHTTPTests(unittest.TestCase):
         with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
             self.assertEqual(get(battle.PAGE_PATH)[0], 404)
             self.assertNotIn(b'href="/app/team-battle"', get("/app/party")[2])
+
+    def test_cpu_modes_publish_six_movesets_and_keep_three_private(self):
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(81))):
+            for mode in battle.CPU_MODES:
+                with self.subTest(mode=mode):
+                    state = self.start(cpu_mode=mode)
+                    view = state["observation"]
+                    self.assertEqual(len(view["legal_actions"]), 120)
+                    self.assertFalse(view["opponent_selected_three_known"])
+                    self.assertEqual(len(view["opponent_public_six"]), 6)
+                    for row in view["opponent_public_six"]:
+                        self.assertEqual(set(row), {"species", "known_moves", "roster_clause_id"})
+                        self.assertEqual(len(row["known_moves"]), 3)
+                    if mode == "mirror":
+                        self.assertEqual(
+                            [(r["species"], r["known_moves"]) for r in view["opponent_public_six"]],
+                            [(r["species"], [r[key] for key in battle.MOVE_FIELDS]) for r in view["own_six"]])
+                    active = self.step(state, "4,2,0|4")["observation"]
+                    self.assertEqual([row["species"] for row in active["own"]["team"]],
+                                     [view["own_six"][i]["species"] for i in (4, 2, 0)])
+                    self.assertEqual(len(active["opponent"]["revealed"]), 1)
+                    self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+    def test_counter_uses_public_moves_and_default_ivs_before_player_selects(self):
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+        other_rows = deepcopy(self.rows)
+        other_rows[0].update(atk=15 if self.rows[0]["atk"] == 0 else 0, level_override=None)
+        other = self.store.save_party({"name": "Different IV", "members": other_rows})
+        with patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})), patch.object(
+                web.DirectMatrixClient, "simulate", autospec=True,
+                return_value=[[0] * 7] + [[0] + [i * 100] * 6 for i in range(6)]) as matrix:
+            previews = []
+            for party_id, action in ((self.party["id"], "0,1,2|0"), (other["id"], "5,4,3|5")):
+                status, state = self.request("start", {"party_id": party_id, "cpu_mode": "counter"})
+                self.assertEqual(status, 200, state)
+                previews.append(state["observation"])
+                self.assertEqual(self.step(state, action)["status"], "battle")
+                self.assertEqual(self.request("close", self.reference(state))[0], 200)
+            self.assertNotEqual(previews[0]["own_six"][0]["atk"], previews[1]["own_six"][0]["atk"])
+            self.assertEqual(matrix.call_count, 2)
+            self.assertEqual(matrix.call_args_list[0].args[1:], matrix.call_args_list[1].args[1:])
+            self.assertEqual(matrix.call_args.args[3], (1, 1))
+        for invalid in ("impossible", None, ["counter"]):
+            self.assertEqual(self.request("start", {"party_id": self.party["id"], "cpu_mode": invalid})[0], 400)
 
     def test_saved_party_to_native_ko_without_private_fields_or_writes(self):
         before = self.store.path.read_bytes()

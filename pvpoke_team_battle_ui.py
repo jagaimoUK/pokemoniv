@@ -8,12 +8,18 @@ HTML = r'''<!doctype html>
 a{color:#bbebd4}h1{font-size:1.6rem;margin:12px 0}h2{font-size:1.15rem;margin:0 0 12px}
 h3,p,ul{margin:8px 0}h3{font-size:1rem}p,li{overflow-wrap:anywhere}
 section{margin:12px 0;padding:14px;border:1px solid #47645d;border-radius:16px;background:#203138}
-label{display:block}select,input[type=password]{display:block;width:100%;margin:5px 0 12px}
-button,select,input[type=password]{min-height:44px;border:1px solid #76a797;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:#12252b}
+label{display:block}select,input[type=password],input[type=number]{display:block;width:100%;margin:5px 0 12px}
+button,select,input[type=password],input[type=number]{min-height:44px;border:1px solid #76a797;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:#12252b}
 button{background:#385c50;cursor:pointer;overflow-wrap:anywhere}button:disabled{opacity:.48;cursor:default}
 :focus-visible{outline:2px solid #baf4c9;outline-offset:2px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .pick{min-height:44px;display:flex;gap:7px;align-items:center;padding:4px 0}
+.preview-grid{gap:6px}.preview-grid>*{min-width:0}
+.preview-grid ul{list-style:none;padding:0;margin:0}
+.roster-card{border-top:1px solid #47645d;margin:0;padding:8px 0;overflow-wrap:anywhere}
+.roster-card small{display:block;color:#cde9d9;font-size:.82rem}
+.roster-name{font-weight:bold}.pick-order{color:#baf4c9;white-space:nowrap}
+#selection-time{font-variant-numeric:tabular-nums}
 .pick input{width:20px;height:20px;flex:none;margin:2px}fieldset{min-width:0;border:0;padding:0;margin:8px 0}
 ul{padding-inline-start:20px}li{margin:4px 0}
 #status{min-height:1.5em;color:#cde9d9}#controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -28,12 +34,25 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button>接続</button></form></section>
 <section id="setup" hidden><h2>保存パーティ</h2>
 <label for="own">自分</label><select id="own"></select>
-<label for="opponent">CPU</label><select id="opponent"></select>
+<label for="cpu-mode">CPUの編成モード</label>
+<select id="cpu-mode" aria-describedby="cpu-description">
+<option value="manual">手動</option><option value="random">ランダム</option>
+<option value="counter">苦手な相手</option><option value="meta">環境重視</option>
+<option value="mirror">ミラーマッチ</option></select>
+<p id="cpu-description"></p>
+<div id="manual-opponent"><label for="opponent">CPUの保存パーティ</label><select id="opponent"></select></div>
+<label for="timer-seconds">選出タイマー（秒）</label>
+<input id="timer-seconds" type="number" min="1" max="300" value="90" required aria-describedby="timer-info">
+<p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
 <button id="start">見せ合いを始める</button></section>
-<section id="preview" hidden><h2>3体と先発を選ぶ</h2>
-<h3>CPUの見せ合い6体</h3><ul id="preview-enemy"></ul>
-<fieldset><legend id="selection-count">選出 0 / 3</legend><div class="grid" id="picks"></div></fieldset>
-<label for="lead">先発</label><select id="lead"></select>
+<section id="preview" hidden><h2>3体を選ぶ</h2>
+<p>チェック順が先発・2番手・3番手になります。</p>
+<p id="selection-time" role="timer" aria-label="選出の残り時間"></p>
+<p id="selection-expired" role="status" aria-live="polite"></p>
+<div class="grid preview-grid">
+<fieldset><legend id="selection-count">自分 0 / 3</legend><ul id="picks"></ul></fieldset>
+<div><h3>CPUの6体</h3><ul id="preview-enemy"></ul></div>
+</div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden><h2 id="phase" aria-live="polite"></h2><p id="clock"></p>
 <div id="actions" class="grid" aria-label="この局面でできる操作"></div>
@@ -47,8 +66,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 const $ = id => document.getElementById(id);
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, current=null, loaded=false, busy=false, stale=false;
-const picks = new Set();
-let lead = '';
+const picks = [];
+let selectionDeadline=0, selectionTimer=null;
+const cpuDescriptions={
+  manual:'保存済みの相手6体を使い、CPUが3体を抽選します。',
+  random:'通常スーパーリーグの上位候補から6体と3体を抽選します。',
+  counter:'自分の公開6体に対する相性から、CPUが6体と3体を選びます。',
+  meta:'通常スーパーリーグのランキング上位から編成します。',
+  mirror:'自分と同じ種族・技の6体を標準個体値で編成します。'
+};
 
 function message(text){$('status').textContent=text;}
 function name(id){return catalog[id]?.name_ja || catalog[id]?.name || id;}
@@ -74,40 +100,76 @@ async function api(path, payload={}){
   return data;
 }
 function selectionAction(){
-  return [...picks].sort((a,b)=>a-b).join(',')+'|'+lead;
+  return picks.join(',')+'|'+picks[0];
 }
 function selectionControls(){
-  $('selection-count').textContent='選出 '+picks.size+' / 3';
-  for(const box of $('picks').querySelectorAll('input')){
-    box.disabled=busy||stale||(!box.checked&&picks.size===3);
+  $('selection-count').textContent='自分 '+picks.length+' / 3';
+  for(const [slot,box] of [...$('picks').querySelectorAll('input')].entries()){
+    const position=picks.indexOf(slot)+1;
+    box.disabled=busy||stale||(!box.checked&&picks.length===3);
+    box.closest('label').querySelector('.pick-order').textContent=['','1 先発','2番手','3番手'][position];
   }
-  $('lead').replaceChildren(new Option('選択してください',''),...[...picks].sort((a,b)=>a-b)
-    .map(slot=>new Option(name(current.observation.own_six[slot].species),String(slot))));
-  $('lead').value=lead;
-  $('lead').disabled=busy||stale||!picks.size;
-  $('select-three').disabled=busy||stale||picks.size!==3||
+  $('select-three').disabled=busy||stale||picks.length!==3||
     !current.observation.legal_actions.includes(selectionAction());
 }
+function rosterDetails(species, moveIds){
+  const details=document.createElement('span');
+  const title=document.createElement('span');
+  title.className='roster-name';
+  title.textContent=name(species);
+  details.append(title);
+  if(moveIds.length){
+    const fast=document.createElement('small'), charged=document.createElement('small');
+    fast.textContent='通常技 '+move(moveIds[0]);
+    charged.textContent='ゲージ技 '+moveIds.slice(1).map(move).join(' / ');
+    details.append(fast,charged);
+  }
+  return details;
+}
 function renderPreview(view){
-  list('preview-enemy',view.opponent_public_six.map(row=>name(row.species)));
+  $('preview-enemy').replaceChildren(...view.opponent_public_six.map(row=>{
+    const card=document.createElement('li');
+    card.className='roster-card';
+    card.append(rosterDetails(row.species,row.known_moves));
+    return card;
+  }));
   $('picks').replaceChildren(...view.own_six.map((row,slot)=>{
-    const label=document.createElement('label');
+    const card=document.createElement('li'), label=document.createElement('label');
+    card.className='roster-card';
     label.className='pick';
-    const box=document.createElement('input');
+    const box=document.createElement('input'), order=document.createElement('small');
+    order.className='pick-order';
     box.type='checkbox';
-    box.checked=picks.has(slot);
+    box.checked=picks.includes(slot);
     box.addEventListener('change',()=>{
-      if(box.checked) picks.add(slot);
-      else {
-        picks.delete(slot);
-        if(lead===String(slot)) lead='';
-      }
+      if(box.checked) picks.push(slot);
+      else picks.splice(picks.indexOf(slot),1);
       selectionControls();
     });
-    label.append(box,name(row.species));
-    return label;
+    const details=rosterDetails(row.species,[row.fast,row.charged1,row.charged2]);
+    details.prepend(order);
+    label.append(box,details);
+    card.append(label);
+    return card;
   }));
   selectionControls();
+}
+function showSelectionTime(){
+  const seconds=Math.max(0,Math.ceil((selectionDeadline-Date.now())/1000));
+  $('selection-time').textContent='残り '+seconds+' 秒';
+  if(seconds===0){
+    $('selection-expired').textContent='選出時間を過ぎました。引き続き選出できます。';
+    stopSelectionTimer();
+  }
+}
+function stopSelectionTimer(){
+  clearInterval(selectionTimer);
+  selectionTimer=null;
+}
+function showCpuMode(){
+  const mode=$('cpu-mode').value;
+  $('manual-opponent').hidden=mode!=='manual';
+  $('cpu-description').textContent=cpuDescriptions[mode];
 }
 function renderBattle(view){
   const {own, opponent}=view;
@@ -151,8 +213,11 @@ function render(){
   $('start').disabled=busy||!$('own').value;
   $('own').disabled=busy;
   $('opponent').disabled=busy;
+  $('cpu-mode').disabled=busy;
+  $('timer-seconds').disabled=busy;
   $('login-form').querySelector('button').disabled=busy;
   if(current?.status==='select_three') renderPreview(view);
+  else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
   if(current&&!view){
     const labels={self_ko_win:'勝利',opponent_ko_win:'敗北',simultaneous_ko:'引き分け（同時KO）',
@@ -165,8 +230,8 @@ function render(){
 function clearBattle(){
   current=null;
   stale=false;
-  picks.clear();
-  lead='';
+  picks.length=0;
+  stopSelectionTimer();
 }
 async function perform(task){
   if(busy) return;
@@ -224,12 +289,22 @@ $('login-form').addEventListener('submit',event=>{
   perform(loadParties);
 });
 $('own').addEventListener('change',()=>{$('start').disabled=busy||!$('own').value;});
-$('start').addEventListener('click',()=>perform(async()=>{
-  const payload={party_id:$('own').value};
-  if($('opponent').value) payload.opponent_party_id=$('opponent').value;
-  current=await api(route+'start',payload);
-}));
-$('lead').addEventListener('change',()=>{lead=$('lead').value;selectionControls();});
+$('cpu-mode').addEventListener('change',showCpuMode);
+showCpuMode();
+$('start').addEventListener('click',()=>{
+  const timer=$('timer-seconds');
+  if(!timer.reportValidity()) return;
+  const seconds=timer.valueAsNumber;
+  perform(async()=>{
+    const payload={party_id:$('own').value,cpu_mode:$('cpu-mode').value};
+    if(payload.cpu_mode==='manual'&&$('opponent').value) payload.opponent_party_id=$('opponent').value;
+    current=await api(route+'start',payload);
+    $('selection-expired').textContent='';
+    selectionDeadline=Date.now()+seconds*1000;
+    selectionTimer=setInterval(showSelectionTime,250);
+    showSelectionTime();
+  });
+});
 $('select-three').addEventListener('click',()=>step(selectionAction()));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{
