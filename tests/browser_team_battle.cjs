@@ -8,14 +8,17 @@ const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
 import sys
 from unittest.mock import patch
-from test_team_battle_http import TeamBattleHTTPTests, gateway
+from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 
 test = TeamBattleHTTPTests()
 try:
     test.setUp()
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
-    with patch.object(gateway, "APP_ORIGIN", origin):
+    ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
+    for row in test.rows:
+        test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
+    with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
 finally:
@@ -61,17 +64,38 @@ async function checkWidth(browser, origin, party, opponent, width) {
     if (width === 320) {
       await page.locator('#own-source').selectOption('custom');
       await page.locator('#copy-own-saved').click();
-      await page.locator('#own-custom-slots .slot-species').first().waitFor({state: 'visible'});
+      const ownCards = page.locator('#own-custom-slots .slot-species');
+      await ownCards.first().waitFor({state: 'visible'});
+      await page.waitForFunction(()=>[...document.querySelectorAll('#own-custom-slots .slot-species')].every(input=>input.value));
+      const unsavedSix = await ownCards.evaluateAll(inputs=>inputs.map(input=>input.value));
+      assert.equal(unsavedSix.length, 6);
+      assert(unsavedSix.every(Boolean));
       await viewportFits();
-      await page.locator('#own-source').selectOption('saved');
       await page.locator('#cpu-mode').selectOption('random');
       assert(await page.locator('#cpu-fixed-wrap').isVisible());
       await page.locator('#cpu-fixed-wrap summary').click();
       await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
       await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
       assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
+      await page.locator('#cpu-mode').selectOption('meta');
+      const fixed = page.locator('#cpu-fixed-slots .builder-slot').first();
+      const moveFields = ['.slot-fast', '.slot-c1', '.slot-c2'];
+      const fixedMoves = await Promise.all(moveFields.map(selector=>fixed.locator(selector).inputValue()));
+      const preview = await clickAndRead('#start', 'start');
+      const opponentSix = preview.observation.opponent_public_six;
+      assert.equal(opponentSix.length, 6);
+      assert.deepEqual(preview.observation.own_six.map(row=>row.species), unsavedSix);
+      assert.deepEqual(opponentSix.find(row=>row.species==='fearow')?.known_moves, fixedMoves);
+      assert.equal(preview.observation.opponent_selected_three_known, false);
+      const badges = page.locator('#preview-enemy .roster-fixed');
+      await badges.first().waitFor();
+      assert.equal(await badges.count(), 1);
+      assert.match(await badges.first().locator('..').textContent(), /fearow|オニドリル/i);
+      await clickAndRead('#close', 'close');
+      await page.locator('#setup').waitFor({state: 'visible'});
       await page.locator('#cpu-fixed-slots .slot-clear').first().click();
       assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 0 体/);
+      await page.locator('#own-source').selectOption('saved');
       await page.locator('#cpu-mode').selectOption('mirror');
       assert(await page.locator('#manual-opponent').isHidden());
       assert(await page.locator('#cpu-fixed-wrap').isHidden());
@@ -85,6 +109,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(initial.status, 'select_three');
     await page.locator('#preview-enemy li').last().waitFor();
     assert.equal(await page.locator('#preview-enemy li').count(), 6);
+    assert.equal(await page.locator('#preview-enemy .roster-fixed').count(), 0);
     assert.equal(await page.locator('#picks li').count(), 6);
     for (const selector of ['#picks', '#preview-enemy']) {
       assert.equal(await page.locator(selector).getByText('通常技', {exact: false}).count(), 6);

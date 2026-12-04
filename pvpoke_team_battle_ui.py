@@ -19,6 +19,7 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 .preview-grid ul{list-style:none;padding:0;margin:0}
 .roster-card{border-top:1px solid #47645d;margin:0;padding:8px 0;overflow-wrap:anywhere}
 .roster-card small{display:block;color:#cde9d9;font-size:.82rem}
+.roster-card .roster-fixed{color:#baf4c9;font-weight:bold}
 .roster-name{font-weight:bold}.pick-order{color:#baf4c9;white-space:nowrap}
 .builder-list{display:flex;flex-direction:column;gap:10px;margin:8px 0 12px}
 .builder-slot{border:1px solid #47645d;border-radius:12px;padding:10px;background:#18292f}
@@ -113,6 +114,7 @@ const emptySlots = () => Array.from({length:6},()=>({species:'',fast:'',charged1
 const ownSlots = emptySlots();
 const cpuSlots = emptySlots();
 const fixedSlots = emptySlots();
+let confirmedCpuFixed = new Set();
 const cpuDescriptions={
   manual:'保存済みまたは自由編成の相手6体を使い、CPUが3体を抽選します。',
   random:'相互補完と強さを評価した複数の完成パーティ候補から6体と3体を抽選します。',
@@ -411,7 +413,14 @@ function renderPreview(view){
   $('preview-enemy').replaceChildren(...view.opponent_public_six.map(row=>{
     const card=document.createElement('li');
     card.className='roster-card';
-    card.append(rosterDetails(row.species,row.known_moves));
+    const details=rosterDetails(row.species,row.known_moves);
+    if(confirmedCpuFixed.has(row.species)){
+      const mark=document.createElement('small');
+      mark.className='roster-fixed';
+      mark.textContent='指定した固定枠';
+      details.prepend(mark);
+    }
+    card.append(details);
     return card;
   }));
   $('picks').replaceChildren(...view.own_six.map((row,slot)=>{
@@ -507,6 +516,7 @@ function render(){
 }
 function clearBattle(){
   current=null;
+  confirmedCpuFixed=new Set();
   stale=false;
   picks.length=0;
   stopSelectionTimer();
@@ -619,6 +629,7 @@ $('start').addEventListener('click',()=>{
       if(check.members.length) payload.cpu_fixed=check.members;
     }
     current=await api(route+'start',payload);
+    confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
     $('selection-expired').textContent='';
     selectionDeadline=Date.now()+seconds*1000;
     selectionTimer=setInterval(showSelectionTime,250);
