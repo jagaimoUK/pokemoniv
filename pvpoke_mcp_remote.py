@@ -53,6 +53,7 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_meta_investment as investment
 
 APP_ACCESS = AppAccess()
 
@@ -686,10 +687,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
+        elif self.path == investment.PAGE_PATH:
+            from pvpoke_meta_investment_ui import HTML
+            page = HTML
         else:
             tools = ('<a href="/app/missing">不足分析</a>' if missing_enabled() else '')
             if sandbox_enabled():
                 tools += '<a href="/app/sandbox">Sandbox</a>'
+            tools += '<a href="/app/meta-investment" aria-label="確保・育成必要度">確保・育成</a>'
             page = APP_HTML.replace('<!--MISSING_ANALYSIS_NAV-->', tools)
             if sandbox_enabled():
                 page = page.replace('data-sandbox="0"', 'data-sandbox="1"', 1)
@@ -756,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def app_request(self, reader_instance=None, *, battle_scope=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
-        if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
+        if self.path not in team_battle.APP_ROUTES and self.path not in investment.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
                              '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
@@ -833,6 +838,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(503, {'error': 'Battle service unavailable'})
                 if type(result) is not dict or result.get('status') != 'complete':
                     return self.respond(503, {'error': 'Battle result incomplete'})
+                return self.respond(200, result)
+            if self.path in investment.APP_ROUTES:
+                result = backend._request(investment.API_PATH + self.path.removeprefix(investment.APP_PATH),
+                                          args, headers={'X-PvPoke-Token': backend._token()}, timeout=75)
                 return self.respond(200, result)
             if self.path.startswith('/app-api/party/'):
                 try:
@@ -1008,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != '/health':
             is_app_shell = (
-                self.path in ('/', '/app', '/app/party', '/app/migration',
+                self.path in ('/', '/app', '/app/party', '/app/migration', investment.PAGE_PATH,
                               MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH, SANDBOX_PAGE_PATH + '?observed=1')
                 or self.path.startswith('/app?')
             )
@@ -1030,7 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ('/flashcards', '/app/party', '/app/migration', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
+        if self.path in ('/flashcards', '/app/party', '/app/migration', investment.PAGE_PATH, MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
                          SANDBOX_PAGE_PATH + '?observed=1'):
             return self.app_page()
         # This one read-only route contains only global, fixed PvP rankings
@@ -1161,7 +1170,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.unauthorized()
         compute_route = (self.path in ('/app-api/run', '/app-api/selection-diff', '/app-api/party/start',
                                         '/app-api/party/compare-swap', '/app-api/party/mega-importance',
-                                        '/app-api/batch-start', '/app-api/batch-resume') or
+                                        '/app-api/batch-start', '/app-api/batch-resume',
+                                        investment.APP_PATH + 'start') or
                          (self.path == '/app-api/battles/simulate' and
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or

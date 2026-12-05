@@ -4,7 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from pvpoke_meta_investment import SHIELDS, evaluate, observation_weights, summarize
+from pvpoke_battle_store import BattleStore
+from pvpoke_mega import compute_cp
+from pvpoke_meta_investment import SHIELDS, evaluate, observation_weights, personal_requirements, summarize
+from pvpoke_meta_investment_source import reference_entry
+from pvpoke_ownership import Ownership
 from pvpoke_party_backend import PartyBuilder
 
 
@@ -64,7 +68,7 @@ class MetaInvestmentTests(unittest.TestCase):
             entry = {"id": "custom", "name": "test", "sha256": "x", "cp": 1500,
                      "source": "custom", "csv": "opponent,FAST,A,B\n"}
 
-            def normalize(rows, *_):
+            def normalize(rows, *_, **kwargs):
                 return [{**row, "id": row["species"], "meta_group_id": row["species"],
                          "atk": row.get("atk", 1), "def": row.get("def", 2),
                          "hp": row.get("hp", 3), "cp": 1500, "level": 25}
@@ -97,3 +101,51 @@ class MetaInvestmentTests(unittest.TestCase):
         self.assertEqual(new["comparisons"], ["substitute"])
         self.assertIsNone(unsupported["need_percent"])
         self.assertEqual(result["weighting"]["kind"], "equal")
+
+    def test_reference_lists_preserve_cup_data_and_third_moves(self):
+        standard = reference_entry("great")
+        mega = reference_entry("great_mega")
+        self.assertNotEqual(standard["sha256"], mega["sha256"])
+        self.assertTrue(standard["opponents"])
+        self.assertTrue(any(row.get("charged3") for row in mega["opponents"]))
+        self.assertFalse(any(row.get("charged3") for row in standard["opponents"]))
+
+    def test_personal_requires_whole_box_and_uses_only_the_owner_ledger(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "inventory.sqlite3"
+            stats = {"atk": 180, "def": 140, "hp": 100}
+            catalog = {"testmon": {"baseStats": stats}}
+            cpms = [.65] * 100
+            ivs = {"attack": 1, "defense": 2, "hp": 3}
+            cp = compute_cp(stats, ivs, 25, cpms)
+            owner = Ownership(BattleStore(path), species_ids=catalog)
+            other = Ownership(BattleStore(path, owner_scope="other"), species_ids=catalog)
+            build = {"species": "testmon", "id": "build", "atk": 1, "def": 2, "hp": 3,
+                     "level": 25, "cp": cp, "fast": "FAST", "charged1": "FIRST", "charged2": "SECOND"}
+            result = {"items": [{"status": "evaluated", "build": build, "need_percent": 44.5}]}
+            observation = {"species_id": "testmon", "ivs": ivs, "current_cp": cp,
+                           "current_level": 25, "current_moves": {"fast": "FAST", "charged": ["FIRST", "SECOND"]}}
+
+            def check(expected_state, acquire=None, train=None):
+                item = personal_requirements(result, owner, catalog, cpms)["items"][0]
+                self.assertEqual((item["state"], item["acquire_percent"], item["train_percent"]),
+                                 (expected_state, acquire, train))
+
+            other.confirm("other-event", "other-instance", expected_revision=0, state="confirmed_owned",
+                          observation=observation, register_if_missing=True)
+            check("unverified")
+            owner.confirm_scope("partial", expected_ledger_revision=owner.revision(),
+                                species_id="testmon", search="", box_range=[1, 100],
+                                complete=True, absence_confirmed=True)
+            check("unverified")
+            owner.confirm_scope("whole", expected_ledger_revision=owner.revision(),
+                                species_id="testmon", search="", box_range=[1, 100000],
+                                complete=True, absence_confirmed=True)
+            check("absent", 44.5)
+            owner.confirm("owner-first", "owner-instance", expected_revision=0, state="confirmed_owned",
+                          observation={**observation, "current_moves": {"fast": "FAST", "charged": ["FIRST"]}},
+                          register_if_missing=True)
+            check("training_required", 0, 44.5)
+            owner.confirm("owner-second", "owner-instance", expected_revision=1, state="confirmed_owned",
+                          observation=observation, preserve_identity=True)
+            check("ready", 0, 0)

@@ -97,8 +97,12 @@ def setup():
 
 def game_data(refresh=False):
     install_snapshot(DATA, urlget, refresh=refresh)
-    master = DATA / 'gamemaster.json'
-    pokemon_js = DATA / 'Pokemon.js'
+    return read_game_data(DATA)
+
+
+def read_game_data(data):
+    master = data / 'gamemaster.json'
+    pokemon_js = data / 'Pokemon.js'
     gm = json.loads(master.read_text(encoding='utf-8'))
     src = pokemon_js.read_text(encoding='utf-8')
     match = re.search(r'\bvar\s+cpms\s*=\s*\[([^\]]+)\]', src, re.S)
@@ -175,7 +179,7 @@ def charged_move_pool(pokemon, cp_cap=CP_CAP):
     return moves
 
 
-def optimize(rows, species, cpms, fname, cp_cap=CP_CAP, rules=None):
+def optimize(rows, species, cpms, fname, cp_cap=CP_CAP, rules=None, *, allow_single_charged=False):
     resolved_rules = resolve_battle_rules(rules) if rules is not None else None
     effective_cp_cap = resolved_rules['cp_cap'] if (resolved_rules and resolved_rules['cp_cap'] is not None) else cp_cap
     allow_downscale = bool(resolved_rules and resolved_rules['allow_cp_downscaling'] is True)
@@ -201,6 +205,8 @@ def optimize(rows, species, cpms, fname, cp_cap=CP_CAP, rules=None):
         allowed_fast = set(p['fastMoves'])
         allowed_charged = set(charged_move_pool(p, cp_cap=effective_cp_cap))
         for key, allowed in [('fast', allowed_fast), ('charged1', allowed_charged), ('charged2', allowed_charged)]:
+            if key == 'charged2' and allow_single_charged and len(allowed_charged) == 1 and row[key] == '':
+                continue
             if row[key] not in allowed:
                 raise ValueError(f'{fname} {idx}行目: 未対応の技: {key}={row[key]} ({row["species"]})')
         if row['charged1'] == row['charged2']:

@@ -37,6 +37,8 @@ import pvpoke_archive as archives
 import pvpoke_result_cache as result_cache
 from pvpoke_calculation_version import calculation_version, content_hash, force_recalculate
 import pvpoke_meta_live as meta_live
+import pvpoke_meta_investment as investment
+import pvpoke_meta_investment_source as investment_source
 import pvpoke_meta_presets as meta_presets
 import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
@@ -74,6 +76,7 @@ BATCH_OUTPUT = WORK / 'batch24_results'
 MAX_CAND = MAX_CANDIDATES
 MAX_OPPS = 100
 PARTY = PartyBuilder(WORK)
+INVESTMENT = investment.InvestmentBuilder(WORK)
 TEAM_BATTLES = team_battle.BattleSessions()
 PRESETS = [
     ('マリルリ', 'azumarill', 'BUBBLE', 'ICE_BEAM', 'PLAY_ROUGH'),
@@ -914,13 +917,50 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(503, {'error': 'Team battle service unavailable'})
         return self.respond(200, result)
 
+    def investment_request(self, action, payload):
+        if action == 'status':
+            return self.respond(200, INVESTMENT.run_status(payload.get('job_id')))
+        if action == 'cancel':
+            return self.respond(200, INVESTMENT.cancel(payload.get('job_id')))
+        if action == 'personal':
+            job = INVESTMENT.run_status(payload.get('job_id'))
+            if job['status'] != 'done':
+                return self.respond(409, {'error': '一般必要度の計算が完了していません'})
+            catalog, _, cpms, game = investment_source.load_context(WORK)
+            if job['result'].get('game_data_version') != game.source_version:
+                return self.respond(200, {'items': []})
+            try:
+                inventory = Ownership(BattleStore.from_volume(), species_ids=catalog)
+                response = investment.personal_requirements(job['result'], inventory, catalog, cpms)
+            except (BattleStoreError, OwnershipUnavailable, OSError, sqlite3.Error):
+                response = {'items': []}
+            return self.respond(200, response)
+        if action == 'catalog':
+            result = investment_source.catalog_response(
+                WORK, investment.LEAGUES, meta_presets.listing(WORK)['items'],
+                {'targets': investment.MAX_TARGETS, 'opponents': investment.MAX_OPPONENTS},
+            )
+            return self.respond(200, result)
+        token = try_reserve_compute('investment')
+        if token is None:
+            return self.respond(409, {'error': '他の計算中です'})
+        try:
+            catalog, species, cpms, game = investment_source.load_context(WORK)
+            result = INVESTMENT.start(payload, catalog=catalog, species=species,
+                                      cpms=cpms, engine=game, work=WORK, global_lock=LOCK,
+                                      global_status=STATUS, release_owner=lambda: release_compute(token))
+        except Exception:
+            release_compute(token)
+            raise
+        return self.respond(200, result)
+
     def do_POST(self):
         global CANCEL_REQUESTED, BATTLE_RUNNING
         if not self._trusted_local_host():
             return self.respond(403, {'error': 'Local host required'})
         path = urlparse(self.path).path
         is_team_battle = path in team_battle.API_ROUTES
-        if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
+        if not is_team_battle and path not in investment.API_ROUTES and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
                         '/api/party/list','/api/party/get','/api/party/save',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
@@ -954,6 +994,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if is_team_battle:
                 return self.team_battle_request(path.removeprefix(team_battle.API_PATH), payload)
+            if path in investment.API_ROUTES:
+                return self.investment_request(path.removeprefix(investment.API_PATH), payload)
             if common_battle:
                 enabled = {MISSING_API_PATH: missing_enabled, SANDBOX_API_PATH: sandbox_enabled}.get(path)
                 allowed = enabled() if enabled else os.environ.get('PVP_BATTLE_API_ENABLED') == '1'

@@ -157,7 +157,7 @@ class PartyBuilder:
                 db.executemany("DELETE FROM runs WHERE id=?", stale)
 
     @staticmethod
-    def _normalize(rows, catalog, species, cpms, engine, label):
+    def _normalize(rows, catalog, species, cpms, engine, label, *, allow_single_charged=False):
         if not isinstance(rows, list) or not rows:
             raise ValueError(label + "を登録してください")
         prepared = []
@@ -176,8 +176,9 @@ class PartyBuilder:
                 raise ValueError(label + ": 未登録ポケモン " + sid)
             moves = [str(raw.get(k) or "").strip().upper() for k in
                      ("fast", "charged1", "charged2")]
+            single = allow_single_charged and len(set(p["chargedMoves"])) == 1 and moves[2] == ""
             if (moves[0] not in p["fastMoves"] or
-                any(m not in p["chargedMoves"] for m in moves[1:]) or
+                    moves[1] not in p["chargedMoves"] or (not single and moves[2] not in p["chargedMoves"]) or
                 moves[1] == moves[2]):
                 raise ValueError(label + ": 技構成が不正です " + sid)
             ivs = [raw.get(k) for k in ("atk", "def", "hp")]
@@ -214,7 +215,10 @@ class PartyBuilder:
                     if c3 in moves[1:]:
                         raise ValueError(label + ": 追加ゲージ技が通常ゲージ技と重複しています " + sid)
                     source["charged3"] = c3
-            p0 = engine.optimize([source], species, cpms, label)[0]
+            if single:
+                p0 = engine.optimize([source], species, cpms, label, allow_single_charged=True)[0]
+            else:
+                p0 = engine.optimize([source], species, cpms, label)[0]
             if "mega_level" in source and "mega_level" not in p0:
                 p0["mega_level"] = source["mega_level"]
             if "charged3" in source and "charged3" not in p0:
