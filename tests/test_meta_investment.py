@@ -1,0 +1,99 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from pvpoke_meta_investment import SHIELDS, evaluate, observation_weights, summarize
+from pvpoke_party_backend import PartyBuilder
+
+
+class MetaInvestmentTests(unittest.TestCase):
+    def summarize(self, values):
+        weights = {key: 1 / len(values) for key in values}
+        matrix = {(cid, enemy, shield): rating for enemy, ratings in values.items()
+                  for cid, rating in zip(("new", "before", "alt"), ratings)
+                  for shield in SHIELDS}
+        return summarize("new", "before", ["before", "alt"], weights, matrix, weights)
+
+    def test_independent_components_and_full_denominator(self):
+        result = self.summarize({
+            "a": (550, 499, 499),
+            "b": (525, 550, 550),
+            "c": (550, 499, 501),
+            "d": (499, 500, 499),
+        })
+        self.assertAlmostEqual(result["coverage"], .625)
+        self.assertAlmostEqual(result["points"]["coverage"], 31.25)
+        self.assertAlmostEqual(result["points"]["unique"], 7.5)
+        self.assertAlmostEqual(result["points"]["improvement"], 7.5)
+        self.assertAlmostEqual(result["unfavorable_improvement"], 1)
+        self.assertAlmostEqual(result["win_rate_delta"], .5)
+        self.assertEqual(result["need_percent"], 46.3)
+
+    def test_missing_zero_and_full_scores_are_distinct(self):
+        missing = self.summarize({"a": (550, 499, None)})
+        self.assertIsNone(missing["need_percent"])
+        self.assertEqual(len(missing["missing"]), 3)
+        self.assertEqual(self.summarize({"a": (499, 600, 600)})["need_percent"], 0)
+        self.assertIsNone(self.summarize({"a": (499, 600, 600)})["unfavorable_improvement"])
+        self.assertEqual(self.summarize({"a": (550, 499, 499)})["need_percent"], 100)
+
+    def test_species_weights_must_cover_selected_groups_and_split_variants(self):
+        rows = [{"id": "a1", "species": "a", "meta_group_id": "a"},
+                {"id": "a2", "species": "a", "meta_group_id": "a"},
+                {"id": "b", "species": "b", "meta_group_id": "b"}]
+        weights, proof = observation_weights(None, rows)
+        self.assertEqual(weights, {"a1": .25, "a2": .25, "b": .5})
+        self.assertEqual(proof["kind"], "equal")
+        evidence = {"source": "https://example.com/usage", "from": "2025-01-01",
+                    "to": "2025-01-07", "opponent_slots": 100,
+                    "counts": {"a": 40, "b": 10}}
+        weights, proof = observation_weights(evidence, rows)
+        self.assertEqual(weights, {"a1": .4, "a2": .4, "b": .2})
+        self.assertEqual(proof["represented_share"], .5)
+        with self.assertRaises(ValueError):
+            observation_weights({**evidence, "counts": {"a": 40}}, rows)
+
+    def test_mega_and_independent_new_species_use_same_matrix_and_report_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            party = PartyBuilder(work)
+            ids = ("sableye", "sableye_mega", "newcomer", "substitute", "opponent")
+            catalog = {sid: {"fastMoves": ["FAST"], "chargedMoves": ["A", "B"]} for sid in ids}
+            entry = {"id": "custom", "name": "test", "sha256": "x", "cp": 1500,
+                     "source": "custom", "csv": "opponent,FAST,A,B\n"}
+
+            def normalize(rows, *_):
+                return [{**row, "id": row["species"], "meta_group_id": row["species"],
+                         "atk": row.get("atk", 1), "def": row.get("def", 2),
+                         "hp": row.get("hp", 3), "cp": 1500, "level": 25}
+                        for row in rows]
+
+            def simulate(jid, pool, opponents, *args, **kwargs):
+                self.assertEqual(kwargs["shields_list"], SHIELDS)
+                self.assertEqual({row["id"] for row in pool}, set(ids[:-1]))
+                ratings = {"sableye": 480, "sableye_mega": 550, "newcomer": 525, "substitute": 500}
+                matrix = {(row["id"], "opponent", shield): ratings[row["id"]]
+                          for row in pool for shield in SHIELDS}
+                return matrix, {"hits": 0, "computed": len(matrix)}
+
+            with (patch("pvpoke_meta_investment.presets.resolve", return_value=entry),
+                  patch("pvpoke_meta_investment.calculation_version", return_value="version"),
+                  patch.object(party, "_normalize", side_effect=normalize),
+                  patch.object(party, "_matrix", side_effect=simulate)):
+                result = evaluate({
+                    "league": "great_mega", "meta_preset_id": "custom", "targets": [
+                        {"species": "sableye_mega", "kind": "mega"},
+                        {"species": "newcomer", "kind": "new_species", "baseline": {"species": "substitute"}},
+                        {"species": "sableye", "kind": "new_move"},
+                    ]}, party, None, catalog=catalog, species={}, cpms=[],
+                    engine=SimpleNamespace(HEADER=["species", "fast", "charged1", "charged2"], DATA=work),
+                    work=work)
+        mega, new, unsupported = result["items"]
+        self.assertEqual(mega["baseline"], "sableye")
+        self.assertEqual(mega["need_percent"], 100)
+        self.assertEqual(new["need_percent"], 50)
+        self.assertEqual(new["comparisons"], ["substitute"])
+        self.assertIsNone(unsupported["need_percent"])
+        self.assertEqual(result["weighting"]["kind"], "equal")
