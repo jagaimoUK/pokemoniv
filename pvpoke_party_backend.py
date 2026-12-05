@@ -681,69 +681,41 @@ class PartyBuilder:
             raise ValueError("固定枠のメガ候補数が大会・カップの許可上限を超えています")
         # Only choose one variant of each species for each final six.
         # Wrap rank with explicit legality rather than silently accepting duplicates.
-        legal = []
-        for value in ids:
-            if value in locked or clause[value] not in {clause[x] for x in locked}:
-                legal.append(value)
-        candidates = legal
-        # Use independent beam expansion with clause filtering.
+        locked_clauses = {clause[x] for x in locked}
+        candidates = [
+            value for value in ids
+            if value in locked or clause[value] not in locked_clauses
+        ]
         width = min(32, max(1, int(args.get("beam_width", 16))))
-        beam = [tuple(sorted(locked))]
-        for _ in range(len(locked), 6):
-            pool = {}
-            for partial in beam:
-                existing = {clause[x] for x in partial}
-                mega_used = sum(1 for x in partial if x in megas)
-                choices = [
-                    x for x in candidates
-                    if x not in partial and clause[x] not in existing
-                    and (effective_six_mega_cap is None or x not in megas or mega_used < effective_six_mega_cap)
-                ]
-                choices.sort(key=lambda x: core.rank_partial((*partial, x), opponents, matrix, weights))
-                for x in choices[:24]:
-                    roster = tuple(sorted((*partial, x)))
-                    pool[roster] = core.rank_partial(roster, opponents, matrix, weights)
-            beam = sorted(pool, key=lambda x: (pool[x], x))[:width]
-            if not beam:
-                raise ValueError("種族重複・メガ枠制限を満たして6体を組めません")
-        best = beam[0]
-        for _ in range(2):
-            options = [(core.rank_partial(best, opponents, matrix, weights), best)]
-            for old in best:
-                if old in locked:
-                    continue
-                keep = [x for x in best if x != old]
-                used = {clause[x] for x in keep}
-                mega_used = sum(1 for x in keep if x in megas)
-                for replacement in candidates:
-                    if clause[replacement] in used:
-                        continue
-                    if effective_six_mega_cap is not None and replacement in megas and mega_used >= effective_six_mega_cap:
-                        continue
-                    value = tuple(sorted(keep + [replacement]))
-                    options.append((core.rank_partial(value, opponents, matrix, weights), value))
-            next_best = min(options)[1]
-            if next_best == best:
-                break
-            best = next_best
-        finalists = sorted(set([best, *beam]),
-                           key=lambda r: (core.rank_partial(r, opponents, matrix, weights), r))[:3]
-        return {"roster": list(best), "finalists": [{"roster": list(r)} for r in finalists],
+
+        def _mega_legal(partial, candidate):
+            if effective_six_mega_cap is None or candidate not in megas:
+                return True
+            return sum(1 for x in partial if x in megas) < effective_six_mega_cap
+
+        built = core.beam_search(
+            candidates, opponents, matrix, weights,
+            locks=locked, width=width, expansion=24,
+            clause=clause, is_legal=_mega_legal, max_finalists=3,
+        )
+        return {"roster": built["roster"], "finalists": built["finalists"],
                 "locked": locked, "beam_width": width,
                 "candidate_count": len(candidates), "scope": "候補内の暫定結果。全探索ではありません"}
 
     def _matrix(self, jid, pool, opponents, version, engine, work, *, enemy_ids,
-                recommendation_only_ids=frozenset(), full_conditions=False, known=None):
+                recommendation_only_ids=frozenset(), full_conditions=False, known=None,
+                shields_list=None):
         # Cache namespaced by exact prepared inputs, engine/data version and direction.
         # Standard Matrix results are never confused with detailed policy outcomes.
         matrix, stats = dict(known or {}), {"hits": 0, "computed": 0}
-        total = len(pool) * len(opponents) * 9
+        active_shields = tuple(shields_list) if shields_list is not None else core.ALL_SHIELDS
+        total = len(pool) * len(opponents) * len(active_shields)
         done = 0
         matrix_started = time.monotonic()
         with self._db() as db:
             client = None
             try:
-                for shield in core.ALL_SHIELDS:
+                for shield in active_shields:
                     for start in range(0, len(pool), 6):
                         own_chunk = pool[start:start + 6]
                         for col in range(0, len(opponents), 10):

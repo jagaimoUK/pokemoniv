@@ -115,11 +115,12 @@ class SixToThreeEnvironment:
     """One selection action followed by the same episode's tactical decisions."""
 
     def __init__(self, gamemaster, own_six, opponent_public_six, opponent_private_six,
-                 opponent_chosen_three, opponent_lead, *, ruleset_id,
+                 opponent_chosen_three, opponent_lead, *, ruleset_id, ordered_selection=False,
                  source=ROOT / "vendor/pvpoke", timeout=10.0):
         self._rosters = deepcopy((own_six, opponent_public_six, opponent_private_six,
                                   opponent_chosen_three, opponent_lead))
         self._ruleset_id = ruleset_id
+        self._ordered_selection = ordered_selection
         self._battle = ThreeVThreeEnvironment(gamemaster, source=source, timeout=timeout)
         self._selection = None
         self._chosen_action = None
@@ -140,7 +141,8 @@ class SixToThreeEnvironment:
             raise ValueError("Seed must be a 32-bit unsigned integer")
         if type(horizon) is not int or not 1 <= horizon <= 500:
             raise ValueError("Invalid horizon")
-        self._selection = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id)
+        self._selection = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id,
+                                              ordered_selection=self._ordered_selection)
         self._chosen_action = None
         self._seed, self._horizon = seed, horizon
         return self.observe(), {"training_eligible": False}

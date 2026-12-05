@@ -19,6 +19,7 @@ import math
 import os
 import signal
 import sqlite3
+import tempfile
 from pathlib import Path
 import secrets
 import shutil
@@ -837,10 +838,55 @@ class Handler(BaseHTTPRequestHandler):
                 if not ready:
                     return self.respond(503, {'error': 'Game data unavailable'})
                 _, cpms, full_species = engine.game_data()
-                own, opponent = team_battle.saved_rosters(
-                    payload, PARTY.get_party, catalog=catalog, species=full_species,
-                    cpms=cpms, engine=engine)
-                result = TEAM_BATTLES.start(scope, engine.DATA / 'gamemaster.json', own, opponent)
+                gamemaster = engine.DATA / 'gamemaster.json'
+
+                def rate_matchups(candidates, opponents, shields=(1, 1)):
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        raise team_battle.BattleRequestError(409, 'Another calculation is running')
+                    try:
+                        with tempfile.TemporaryDirectory() as log_dir:
+                            client = DirectMatrixClient(gamemaster=gamemaster, log_dir=log_dir,
+                                                        timeout_seconds=8)
+                            try:
+                                return [row[1:] for row in client.simulate(candidates, opponents, shields)[1:]]
+                            finally:
+                                client.close()
+                    finally:
+                        release_compute(token)
+
+                def simulate_matrix(candidates, opponents, shields_list):
+                    version = calculation_version(engine.DATA)
+                    if version is None or not hasattr(PARTY, '_matrix'):
+                        matrix = {}
+                        for shield in shields_list:
+                            values = rate_matchups(candidates, opponents, shields=shield)
+                            for a, own_row in enumerate(candidates):
+                                for b, opp_row in enumerate(opponents):
+                                    matrix[(own_row['combatant_id'], opp_row['combatant_id'], tuple(shield))] = values[a][b]
+                        return matrix
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        raise team_battle.BattleRequestError(409, 'Another calculation is running')
+                    try:
+                        pb_own = [{**r, 'id': r['combatant_id']} for r in candidates]
+                        pb_opp = [{**r, 'id': r['combatant_id']} for r in opponents]
+                        matrix, _ = PARTY._matrix(
+                            None, pb_own, pb_opp, version, engine, WORK,
+                            enemy_ids={r['combatant_id'] for r in opponents},
+                            full_conditions=True, shields_list=shields_list,
+                        )
+                        return matrix
+                    finally:
+                        release_compute(token)
+
+                own, opponent, chosen, notice = team_battle.setup_rosters(
+                    payload, PARTY.get_party, rate_matchups=rate_matchups,
+                    simulate_matrix=simulate_matrix,
+                    catalog=catalog, species=full_species, cpms=cpms, engine=engine)
+                result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
+                                            ordered_selection='cpu_mode' in payload,
+                                            roster_notice=notice)
             elif operation == 'step':
                 token = try_reserve_compute('team_battle')
                 if token is None:

@@ -5,7 +5,7 @@ opponent choices and IVs are private evaluator state, not policy inputs.
 """
 from __future__ import annotations
 from copy import deepcopy
-from itertools import combinations
+from itertools import combinations, permutations
 import math
 import re
 
@@ -72,7 +72,7 @@ class SixToThreeSelection:
     """
 
     def __init__(self, own_six, opponent_public_six, opponent_private_six,
-                 opponent_chosen_three, opponent_lead, *, ruleset_id):
+                 opponent_chosen_three, opponent_lead, *, ruleset_id, ordered_selection=False):
         if not ident(ruleset_id):
             raise ValueError("Explicit versioned ruleset ID required")
         self._own = six(own_six, prepared, True)
@@ -93,17 +93,16 @@ class SixToThreeSelection:
                 type(opponent_lead) is not int or
                 opponent_lead not in opponent_chosen_three):
             raise ValueError("Invalid hidden opponent selection")
-        self._enemy_trio = tuple(sorted(opponent_chosen_three))
+        self._enemy_trio = tuple(opponent_chosen_three if ordered_selection else sorted(opponent_chosen_three))
         self._enemy_lead = opponent_lead
         self._ruleset = ruleset_id
-        self._actions = {
-            f"{i},{j},{k}|{lead}": (combo, lead)
-            for combo in combinations(range(6), 3)
-            for i, j, k in [combo]
-            for lead in combo
-        }
-        if len(self._actions) != 60:
-            raise RuntimeError("Invalid preview action count")
+        if ordered_selection:
+            self._actions = {f"{i},{j},{k}|{i}": ((i, j, k), i)
+                             for i, j, k in permutations(range(6), 3)}
+        else:
+            self._actions = {f"{i},{j},{k}|{lead}": ((i, j, k), lead)
+                             for i, j, k in combinations(range(6), 3)
+                             for lead in (i, j, k)}
         self._choice = None
 
     def observe(self):
