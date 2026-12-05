@@ -540,7 +540,8 @@ def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
 def run_experiment(*, policy_variant="v2", train_episodes=24,
                    evaluate_seen=12, evaluate_unseen=12, seed=12,
                    epsilon=0.25, load_path=None, save_path=None,
-                   guarded_ablation=False, fixed_selection_mode=None):
+                   guarded_ablation=False, fixed_selection_mode=None,
+                   lcb_coeff=None):
     if policy_variant not in MULTI_POLICY_VARIANTS:
         raise ValueError("Unknown policy variant")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
@@ -551,6 +552,11 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         raise ValueError("--guarded-ablation is supported for v2, v3, v4, and v5 only")
     if fixed_selection_mode is not None and type(fixed_selection_mode) is not str:
         raise ValueError("fixed_selection_mode must be a string or None")
+    if lcb_coeff is not None:
+        if policy_variant not in ("v5", "v6"):
+            raise ValueError("--lcb-coeff is supported for v5 and v6 only")
+        if type(lcb_coeff) not in (int, float) or lcb_coeff < 0:
+            raise ValueError("lcb_coeff must be non-negative")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
     train_schedule = build_training_schedule(train_episodes, seed)
@@ -565,8 +571,9 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         raise RuntimeError("Train and evaluation seed windows must be disjoint")
 
     policy_class = MULTI_POLICY_VARIANTS[policy_variant]
+    policy_kwargs = {"lcb_coeff": float(lcb_coeff)} if lcb_coeff is not None else {}
     learner = (read_checkpoint(load_path, seed, policy_class)
-               if load_path is not None else policy_class(seed=seed))
+               if load_path is not None else policy_class(seed=seed, **policy_kwargs))
 
     with MultiOpponentNativeBattle(GAME_DATA) as worker:
         train_stats = train_multi_opponent(
@@ -580,7 +587,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
 
         def _make_eval_policies(split_policy_seed):
             trained_p = policy_class.restore(snapshot, seed=split_policy_seed)
-            untrained_p = policy_class(seed=split_policy_seed)
+            untrained_p = policy_class(seed=split_policy_seed, **policy_kwargs)
             guarded_p = (
                 GUARDED_VARIANTS[policy_variant].restore(snapshot, seed=split_policy_seed)
                 if guarded_ablation else None
@@ -704,7 +711,8 @@ def _aggregate_split(reports, split_key):
 def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
                               train_episodes=128, evaluate_seen=16,
                               evaluate_unseen=16, epsilon=0.25,
-                              guarded_ablation=False, fixed_selection_mode=None):
+                              guarded_ablation=False, fixed_selection_mode=None,
+                              lcb_coeff=None):
     seed_list = tuple(seeds)
     if not seed_list or len(seed_list) > 8 or len(set(seed_list)) != len(seed_list):
         raise ValueError("Expected 1..8 distinct integer seeds")
@@ -718,6 +726,7 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
             epsilon=epsilon,
             guarded_ablation=guarded_ablation,
             fixed_selection_mode=fixed_selection_mode,
+            lcb_coeff=lcb_coeff,
         )
         for s in seed_list
     ]
@@ -725,8 +734,9 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
         "mode": "local_multi_seed_rl_comparison_v1",
         "policy_variant": policy_variant,
         "model_schema": reports[0]["model_schema"],
-        "seeds": list(seed_list),
         "fixed_selection_mode": fixed_selection_mode,
+        "lcb_coeff": lcb_coeff,
+        "seeds": list(seed_list),
         "train_episodes_per_seed": train_episodes,
         "training_summary": {
             "episodes": sum(r["training"]["episodes"] for r in reports),
@@ -776,6 +786,7 @@ def main():
         help="Optional comma-separated seeds (1..8) for multi-seed aggregation",
     )
     p.add_argument("--epsilon", type=float, default=0.25)
+    p.add_argument("--lcb-coeff", type=float, default=None)
     p.add_argument("--load", type=Path)
     p.add_argument("--save", type=Path)
     p.add_argument("--eval-only", action="store_true")
@@ -800,6 +811,7 @@ def main():
                 epsilon=args.epsilon,
                 guarded_ablation=args.guarded_ablation,
                 fixed_selection_mode=args.fixed_selection,
+                lcb_coeff=args.lcb_coeff,
             )
         else:
             report = run_experiment(
@@ -813,6 +825,7 @@ def main():
                 save_path=args.save,
                 guarded_ablation=args.guarded_ablation,
                 fixed_selection_mode=args.fixed_selection,
+                lcb_coeff=args.lcb_coeff,
             )
     except (ValueError, RuntimeError, FileExistsError) as exc:
         p.error(str(exc))
