@@ -31,6 +31,7 @@ from tools.rl_multi_env import (
 from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
 from tools.rl_td_v4 import DiscountedTDV4Policy, GuardedWaitV4Policy
 from tools.rl_td_v5 import EnergySwitchTDV5Policy, GuardedWaitV5Policy
+from tools.rl_td_v6 import TargetedTDV6Policy, GuardedWaitV6Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
@@ -39,12 +40,14 @@ MULTI_POLICY_VARIANTS = {
     "v3": AbstractedMonteCarloPolicy,
     "v4": DiscountedTDV4Policy,
     "v5": EnergySwitchTDV5Policy,
+    "v6": TargetedTDV6Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
     "v3": GuardedWaitV3Policy,
     "v4": GuardedWaitV4Policy,
     "v5": GuardedWaitV5Policy,
+    "v6": GuardedWaitV6Policy,
 }
 
 SEEN_EVAL_OFFSET = 100000
@@ -206,6 +209,7 @@ def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
     episode_seed = scenario["episode_seed"]
     learned = policy.snapshot()["values"] if policy is not None else None
     state_hits = action_hits = 0
+    lcb_comparable = lcb_deviated = 0
     value_sign_counts = {"positive": 0, "zero": 0, "negative": 0, "unseen_action": 0}
     optional_tactical_counts = {
         "decisions": 0, "positive": 0, "zero": 0, "negative": 0,
@@ -292,6 +296,8 @@ def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
             has_action = audit["has_action"]
             state_hits += int(has_state)
             action_hits += int(has_action)
+            lcb_comparable += int(bool(audit.get("lcb_comparable")))
+            lcb_deviated += int(bool(audit.get("lcb_deviated")))
             if has_action:
                 learned_return = audit["learned_return"]
                 value_sign = ("positive" if learned_return > 0 else
@@ -355,6 +361,10 @@ def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
                 "public_clock_before_final_action": final_public_clock,
                 "action_counts": action_counts,
                 "public_wait_reasons": wait_reasons,
+                "lcb_audit": {
+                    "comparable_decisions": lcb_comparable,
+                    "deviations": lcb_deviated,
+                },
                 "coverage": None if learned is None else {
                     "state_hits": state_hits,
                     "chosen_action_hits": action_hits,
@@ -493,6 +503,16 @@ def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
         m["timing"] = _timing_stats(timings[kind], m["episodes"], m["total_decisions"])
         m["selection_analysis"] = _selection_analysis(results[kind], results["fixed"])
         m["by_opponent_policy"] = _by_opponent_policy(results[kind])
+        m["lcb_audit"] = {
+            "comparable_decisions": sum(
+                row.get("lcb_audit", {}).get("comparable_decisions", 0)
+                for row in results[kind]
+            ),
+            "deviations": sum(
+                row.get("lcb_audit", {}).get("deviations", 0)
+                for row in results[kind]
+            ),
+        }
         metrics[kind] = m
 
     comparisons = {
@@ -626,10 +646,121 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             "note": (
                 "Small-sample synthetic multi-roster diagnostic; not a live-meta "
                 "competitive win-rate guarantee. v1/v2 exact keys do not transfer "
-                "to unseen species; v3/v4/v5 transfer via public type/move abstraction "
+                "to unseen species; v3/v4/v5/v6 transfer via public type/move abstraction "
                 "and linear 6v3 selection features."
             ),
         },
+    }
+
+
+def _aggregate_split(reports, split_key):
+    splits = [r["evaluation"][split_key] for r in reports if r["evaluation"][split_key] is not None]
+    if not splits:
+        return None
+    participants = tuple(splits[0]["metrics"])
+    agg_metrics = {}
+    for who in participants:
+        rows = [sp["metrics"][who] for sp in splits]
+        episodes = sum(m["episodes"] for m in rows)
+        complete = sum(m["complete"] for m in rows)
+        wins = sum(m["wins"] for m in rows)
+        losses = sum(m["losses"] for m in rows)
+        draws = sum(m["draws"] for m in rows)
+        timeouts = sum(m["discard_reasons"].get("timeout", 0) for m in rows)
+        fast_wait = sum(m["public_wait_reasons"]["fast_available_when_waiting"] for m in rows)
+        total_decisions = sum(m["total_decisions"] for m in rows)
+        elapsed = sum(m["timing"]["elapsed_sec"] for m in rows)
+        lcb_comp = sum(m.get("lcb_audit", {}).get("comparable_decisions", 0) for m in rows)
+        lcb_dev = sum(m.get("lcb_audit", {}).get("deviations", 0) for m in rows)
+        cov_rows = [m["learned_coverage"] for m in rows if m.get("learned_coverage") is not None]
+        tac_dec = sum(c["tactical_decisions"] for c in cov_rows)
+        tac_st_hits = sum(c["tactical_state_hits"] for c in cov_rows)
+        tac_act_hits = sum(c["tactical_action_hits"] for c in cov_rows)
+        agg_metrics[who] = {
+            "episodes": episodes,
+            "complete": complete,
+            "wins": wins,
+            "losses": losses,
+            "draws": draws,
+            "timeouts": timeouts,
+            "win_fraction_among_completed": round(wins / complete, 4) if complete else None,
+            "fast_available_when_waiting": fast_wait,
+            "lcb_comparable_decisions": lcb_comp,
+            "lcb_deviations": lcb_dev,
+            "tactical_state_hit_fraction": round(tac_st_hits / tac_dec, 4) if tac_dec else None,
+            "tactical_action_hit_fraction": round(tac_act_hits / tac_dec, 4) if tac_dec else None,
+            "timing": _timing_stats(elapsed, episodes, total_decisions),
+        }
+
+    paired_keys = tuple(splits[0]["paired"])
+    agg_paired = {}
+    for pk in paired_keys:
+        p_rows = [sp["paired"][pk] for sp in splits]
+        keys = tuple(p_rows[0])
+        agg_paired[pk] = {k: sum(row[k] for row in p_rows) for k in keys}
+    return {"metrics": agg_metrics, "paired": agg_paired}
+
+
+def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
+                              train_episodes=128, evaluate_seen=16,
+                              evaluate_unseen=16, epsilon=0.25,
+                              guarded_ablation=False, fixed_selection_mode=None):
+    seed_list = tuple(seeds)
+    if not seed_list or len(seed_list) > 8 or len(set(seed_list)) != len(seed_list):
+        raise ValueError("Expected 1..8 distinct integer seeds")
+    reports = [
+        run_experiment(
+            policy_variant=policy_variant,
+            train_episodes=train_episodes,
+            evaluate_seen=evaluate_seen,
+            evaluate_unseen=evaluate_unseen,
+            seed=s,
+            epsilon=epsilon,
+            guarded_ablation=guarded_ablation,
+            fixed_selection_mode=fixed_selection_mode,
+        )
+        for s in seed_list
+    ]
+    return {
+        "mode": "local_multi_seed_rl_comparison_v1",
+        "policy_variant": policy_variant,
+        "model_schema": reports[0]["model_schema"],
+        "seeds": list(seed_list),
+        "fixed_selection_mode": fixed_selection_mode,
+        "train_episodes_per_seed": train_episodes,
+        "training_summary": {
+            "episodes": sum(r["training"]["episodes"] for r in reports),
+            "complete": sum(r["training"]["complete"] for r in reports),
+            "wins": sum(r["training"]["wins"] for r in reports),
+            "losses": sum(r["training"]["losses"] for r in reports),
+            "draws": sum(r["training"]["draws"] for r in reports),
+            "timeouts": sum(r["training"]["discard_reasons"].get("timeout", 0) for r in reports),
+            "mean_tactical_states": round(
+                sum(r["checkpoint"]["tactical_states"] for r in reports) / len(reports), 1
+            ),
+        },
+        "aggregated_evaluation": {
+            "seen_rosters_fresh_seeds": _aggregate_split(reports, "seen_rosters_fresh_seeds"),
+            "unseen_rosters_fresh_seeds": _aggregate_split(reports, "unseen_rosters_fresh_seeds"),
+        },
+        "per_seed_summary": [
+            {
+                "seed": r["seed"],
+                "tactical_states": r["checkpoint"]["tactical_states"],
+                "train_complete": r["training"]["complete"],
+                "seen_trained_wld": (
+                    [r["evaluation"]["seen_rosters_fresh_seeds"]["metrics"]["trained"][k]
+                     for k in ("wins", "losses", "draws")]
+                    if r["evaluation"]["seen_rosters_fresh_seeds"] else None
+                ),
+                "unseen_trained_wld": (
+                    [r["evaluation"]["unseen_rosters_fresh_seeds"]["metrics"]["trained"][k]
+                     for k in ("wins", "losses", "draws")]
+                    if r["evaluation"]["unseen_rosters_fresh_seeds"] else None
+                ),
+            }
+            for r in reports
+        ],
     }
 
 
@@ -640,6 +771,10 @@ def main():
     p.add_argument("--evaluate-seen", type=int, default=12)
     p.add_argument("--evaluate-unseen", type=int, default=12)
     p.add_argument("--seed", type=int, default=12)
+    p.add_argument(
+        "--seeds", default=None,
+        help="Optional comma-separated seeds (1..8) for multi-seed aggregation",
+    )
     p.add_argument("--epsilon", type=float, default=0.25)
     p.add_argument("--load", type=Path)
     p.add_argument("--save", type=Path)
@@ -652,18 +787,33 @@ def main():
     args = p.parse_args()
     train_count = 0 if args.eval_only else args.train
     try:
-        report = run_experiment(
-            policy_variant=args.policy,
-            train_episodes=train_count,
-            evaluate_seen=args.evaluate_seen,
-            evaluate_unseen=args.evaluate_unseen,
-            seed=args.seed,
-            epsilon=args.epsilon,
-            load_path=args.load,
-            save_path=args.save,
-            guarded_ablation=args.guarded_ablation,
-            fixed_selection_mode=args.fixed_selection,
-        )
+        if args.seeds is not None:
+            if args.load is not None or args.save is not None:
+                raise ValueError("--seeds cannot be combined with --load or --save")
+            seed_list = [int(part.strip()) for part in args.seeds.split(",") if part.strip()]
+            report = run_multi_seed_experiment(
+                policy_variant=args.policy,
+                seeds=seed_list,
+                train_episodes=train_count,
+                evaluate_seen=args.evaluate_seen,
+                evaluate_unseen=args.evaluate_unseen,
+                epsilon=args.epsilon,
+                guarded_ablation=args.guarded_ablation,
+                fixed_selection_mode=args.fixed_selection,
+            )
+        else:
+            report = run_experiment(
+                policy_variant=args.policy,
+                train_episodes=train_count,
+                evaluate_seen=args.evaluate_seen,
+                evaluate_unseen=args.evaluate_unseen,
+                seed=args.seed,
+                epsilon=args.epsilon,
+                load_path=args.load,
+                save_path=args.save,
+                guarded_ablation=args.guarded_ablation,
+                fixed_selection_mode=args.fixed_selection,
+            )
     except (ValueError, RuntimeError, FileExistsError) as exc:
         p.error(str(exc))
     print(json.dumps(report, sort_keys=True))

@@ -394,6 +394,8 @@ class EnergySwitchTDV5Policy:
                     "optional_tactical": False,
                     "negative_with_unseen_alt": False,
                     "unseen_with_positive_alt": False,
+                    "lcb_comparable": False,
+                    "lcb_deviated": False,
                 }
             feat = v5_selection_features_for(view, raw_action, self._oracle)
             score = self._score_selection_features(feat)
@@ -405,6 +407,8 @@ class EnergySwitchTDV5Policy:
                 "optional_tactical": False,
                 "negative_with_unseen_alt": False,
                 "unseen_with_positive_alt": False,
+                "lcb_comparable": False,
+                "lcb_deviated": False,
             }
 
         key, canonical_legal, raw_to_canon, _ = abstract_tactical_view_v5(view, self._oracle)
@@ -423,6 +427,14 @@ class EnergySwitchTDV5Policy:
                 neg_unseen_alt = any(a not in table for a in canonical_legal if a != canon_action)
             if not has_action:
                 unseen_pos_alt = any(table.get(a, (0, 0.0))[1] > 0 for a in canonical_legal if a != canon_action)
+        ordered = sorted(canonical_legal, key=CANONICAL_PRIORITY.index)
+        baseline = ordered[0]
+        base_n = table.get(baseline, (0, 0.0))[0]
+        lcb_comparable = (
+            len(ordered) > 1 and base_n >= self._lcb_min_visits and
+            any(table.get(a, (0, 0.0))[0] >= self._lcb_min_visits for a in ordered[1:])
+        )
+        lcb_deviated = len(ordered) > 1 and canon_action != baseline
         return {
             "kind": "tactics",
             "has_state": has_state,
@@ -431,6 +443,8 @@ class EnergySwitchTDV5Policy:
             "optional_tactical": optional_tactical,
             "negative_with_unseen_alt": neg_unseen_alt,
             "unseen_with_positive_alt": unseen_pos_alt,
+            "lcb_comparable": lcb_comparable,
+            "lcb_deviated": lcb_deviated,
         }
 
     def learn(self, decisions, *, reward, selection_reward):
