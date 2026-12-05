@@ -139,6 +139,7 @@ def _comparison(service, payload):
                        'form_distinct': owned_sid != current['species_id'],
                        'reachable_forms': reachable,
                        'owned_instances': inventory[:32], 'inventory_match_count': len(inventory),
+                       'role_ownership_confirmed': bool(result['confirmed_instances']),
                        'gl_mega_ranking': first.get('gl_mega_ranking'),
                        'training_goal': first.get('training_goal'),
                        'conditions': conditions})

@@ -22,6 +22,8 @@ input,select,button{font:inherit;color:inherit;min-height:44px;border:1px solid 
 .guide-banner{padding:.75rem .95rem;border:1px solid var(--accent);border-left:5px solid var(--accent);border-radius:.85rem;background:rgba(189,235,208,.09);font-size:.92rem}
 .step-pill{display:inline-block;padding:.1rem .55rem;margin-right:.4rem;border-radius:99px;background:var(--accent);color:#112b23;font-weight:800;font-size:.8rem}
 .guide-hint{display:inline-flex;align-items:center;gap:.3rem;padding:.25rem .6rem;margin:.35rem 0;border-radius:.6rem;background:rgba(189,235,208,.15);border-left:3px solid var(--accent);color:var(--accent);font-size:.84rem;font-weight:700}
+.decision-grid{display:grid;gap:.65rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}
+.decision-grid>div{min-width:0;padding:.65rem;background:var(--inset);border-radius:.65rem;overflow-wrap:anywhere}.decision-grid ul{margin:.35rem 0 0}.decision-grid li+li{margin-top:.4rem}.decision-grid button{text-align:left;max-width:100%;overflow-wrap:anywhere}
 .focus-box{border:1px solid rgba(189,235,208,.45);border-radius:1rem}
 @media(min-width:40rem){.moves{grid-template-columns:repeat(3,minmax(0,1fr))}.moves .wide{grid-column:auto}}
 @media(max-width:24rem){.actions button{max-width:100%}.match{padding-left:.45rem;padding-right:.45rem}}
@@ -85,7 +87,7 @@ input,select,button{font:inherit;color:inherit;min-height:44px;border:1px solid 
 <p id="sandbox-tactic-summary" class="muted"></p>
 <ul id="sandbox-tactic-items" class="inventory"></ul>
 </div></section>
-<section id="results" class="results stack" aria-labelledby="results-heading" hidden><h2 id="results-heading" tabindex="-1">不足分析の結果</h2><p id="edited" class="muted" hidden>入力が変更されました。表示中の結果は前回の条件です。</p><div id="result-tree"></div></section>
+<section id="results" class="results stack" aria-labelledby="results-heading" hidden><h2 id="results-heading" tabindex="-1">不足分析の結果</h2><p id="edited" class="muted" hidden>入力が変更されました。表示中の結果は前回の条件です。</p><div id="tournament-summary" class="stack"></div><div id="result-tree"></div></section>
 <details id="inventory-panel" class="edit"><summary>手持ちポケモン一覧・ボックス確認範囲</summary>
 <div class="stack">
 <p class="muted">登録済みの個体一覧・変更履歴・ボックス確認範囲を閲覧および更新します。未登録・未確認の個体は「未所持」とはみなされません。</p>
@@ -517,7 +519,13 @@ function addScenario(focus,initial=null){
  if(focus){markEdited();editor.species.focus();}
  setBusy(false);
 }
-function markEdited(){editRevision+=1;if(displayed)$('edited').hidden=editRevision===displayed.revision;}
+function markEdited(){
+ editRevision+=1;
+ if(displayed){
+  $('edited').hidden=false;
+  $('tournament-summary').hidden=true;
+ }
+}
 
 function conditionKey(condition){
  return JSON.stringify([condition.spec?.combatants?.[1]||condition.opponent,condition.shields,condition.spec?.combatants?.[0]?.initial?.energy]);
@@ -604,6 +612,7 @@ function renderMatch(parent,condition,current,result,request){
    node('p',heldLabel(peer),row,'muted');
   }
  }
+ return box;
 }
 function checkbox(parent,text){
  const label=node('label',null,parent,'check');
@@ -930,8 +939,91 @@ function defaultBuildForForm(targetSid,sourceCandidate){
  else if(sourceCandidate.species_id&&sourceCandidate.species_id!==targetSid)out.owned_species_id=sourceCandidate.species_id;
  return out;
 }
+// This is a view of the existing comparison, not a second calculation or a team recommendation.
+function renderTournamentSummary(result,targets,isStale,revision){
+ const root=$('tournament-summary');
+ root.replaceChildren();root.hidden=editRevision!==revision;
+ node('h3','大会前チェック',root);
+ if(isStale){
+  node('p','結果が古いため、手持ちや厳選の判断には使えません。現在の条件で保存済みの対面結果を照合してください。',root,'muted');
+  return;
+ }
+ const role=roles[result.role.role_id]||result.role.role_id;
+ node('p',role+' ／ 優先度 '+(priorities[result.role.priority]||result.role.priority),root,'muted');
+ const next={
+  covered:result.candidates.some(candidate=>candidate.status==='sufficient'&&candidate.role_ownership_confirmed===true)
+   ?'まずは条件を満たす手持ちを確認':'手持ちで補うには開始ゲージの条件を確認',
+  ownership_confirmation_needed:'まずは条件を満たした候補の所持・技・育成状況を確認',
+  evidence_pending:'厳選の前に、未計算の重要対面を確認',
+  gap:'比較した候補では不足。厳選・別候補の検討へ',
+ };
+ node('strong',next[result.state]||'判断に必要な対面結果を確認',root);
+ const grid=node('div',null,root,'decision-grid');
+ const own=node('div',null,grid);
+ const close=node('div',null,grid);
+ node('h3','手持ち・代替候補',own);
+ node('h3','確認したい重要対面',close);
+ const list=node('ul',null,own,'inventory');
+ const order={ready:0,conditionalOwned:1,ownedToCheck:2,qualified:3,conditional:4};
+ const candidates=result.candidates.flatMap(candidate=>{
+  const exact=candidate.role_ownership_confirmed===true;
+  const held=candidate.owned_instances.some(record=>record.state==='confirmed_owned');
+  const type=candidate.status==='sufficient'
+   ?(exact?'ready':held?'ownedToCheck':'qualified')
+   :candidate.status==='conditional'?(exact?'conditionalOwned':held?'ownedToCheck':'conditional')
+   :held?'ownedToCheck':null;
+  return type?[{candidate,type}]:[];
+ }).sort((a,b)=>order[a.type]-order[b.type]);
+ const jump=({target,ancestors})=>{
+  for(const panel of [...ancestors,target])panel.open=true;
+  const heading=target.firstElementChild;
+  heading.focus({preventScroll:true});heading.scrollIntoView({block:'start'});
+ };
+ for(const {candidate,type} of candidates){
+  const target=targets.get(candidate.build_id);
+  const row=node('li',null,list);
+  button(row,buildText(candidate),()=>jump({target:target.card,ancestors:target.ancestors}),'quiet');
+  const label={
+   ready:'手持ちで条件達成',
+   conditionalOwned:'手持ち・開始ゲージ条件付き',
+   ownedToCheck:candidate.status==='unavailable'?'所持記録あり・条件未達':candidate.status==='pending'
+    ?'所持記録あり・未計算の対面あり':'所持記録あり・構成や開始条件を要確認',
+   qualified:'対面条件を満たす・所持未確認',
+   conditional:'開始ゲージ条件付き・所持未確認',
+  }[type];
+  node('p',label+' ／ '+comparisonLabel(candidate,result.reference),row,'muted');
+ }
+ if(!candidates.length)node('p','この比較に条件達成候補・所持記録はありません。未計算なら、まだ不足とは判断できません。',own,'muted');
+ const reference=result.candidates.find(candidate=>candidate.build_id===result.reference.build_id);
+ const referenceTarget=targets.get(result.reference.build_id);
+ // A condition is covered only by an exact, confirmed build that meets the role for all selected matchups.
+ const ready=candidates.filter(entry=>entry.type==='ready');
+ const baseRows=(reference?.conditions||[]).map(condition=>{
+  const key=conditionKey(condition);
+  const peers=ready.filter(({candidate})=>candidate.build_id!==reference.build_id
+   && candidate.conditions.some(other=>conditionKey(other)===key&&other.state==='complete'&&other.meets===true));
+  return {condition,peers};
+ });
+ const verified=baseRows.filter(({condition})=>condition.state==='complete'&&condition.meets!=null).length;
+ node('p','基準個体で確認済み '+verified+' / '+baseRows.length+' 対面',close,'muted');
+ const matchList=node('ul',null,close,'inventory');
+ const unresolved=baseRows.filter(({condition})=>condition.state!=='complete'||condition.meets!==true);
+ for(const {condition,peers} of unresolved){
+  const row=node('li',null,matchList);
+  const energy=condition.spec?.combatants?.[0]?.initial?.energy??0;
+  const title=name(condition.opponent.species_id)+' · 盾 '+condition.shields.join('/')+(energy?' · 開始ゲージ '+energy:'');
+  const target=referenceTarget.matches.get(condition);
+  button(row,title,()=>jump({target,ancestors:[...referenceTarget.ancestors,referenceTarget.card]}),'quiet');
+  const label=condition.state==='complete'&&condition.meets===false?'基準個体で条件未達':'基準個体では未計算・結果なし';
+  node('p',label+(peers.length?' ／ 手持ちの代替あり：'+peers.map(({candidate})=>name(candidate.species_id)).join('、'):''),row,'muted');
+ }
+ if(baseRows.length&&!unresolved.length)node('p','基準個体は指定の全対面で条件を満たします。',close,'muted');
+ node('p','指定した候補・IV・技・対面だけの判定です。未確認を未所持と見なさず、パーティ全体での入替や実戦での再現性は別に確認してください。',root,'muted');
+}
+
 function renderResult(result,request,revision){
  const tree=$('result-tree');tree.replaceChildren();
+ const targets=new Map();
  fixedEvidenceTargets.clear();$('tactic-evidence-results').replaceChildren();
  const species=detail(tree,name(result.reference.species_id),'edit',true);
  const role=detail(species,roles[result.role.role_id]||result.role.role_id,'role',true);
@@ -983,9 +1075,11 @@ function renderResult(result,request,revision){
     compareSavedObserved(result.evaluation_id,candidate.build_id,content)),'quiet');
   }
   node('h3','対面ごとの結果',body);
-  for(const condition of candidate.conditions)renderMatch(body,condition,candidate,result,request);
+  const matches=new Map(candidate.conditions.map(condition=>[condition,renderMatch(body,condition,candidate,result,request)]));
+  targets.set(candidate.build_id,{card,matches,ancestors:[species,role]});
   renderInventory(body,candidate,request);
  }
+ renderTournamentSummary(result,targets,isStale,revision);
  displayed={revision,evaluation_id:result.evaluation_id};$('edited').hidden=editRevision===revision;$('results').hidden=false;
 }
 async function evaluate(request,revision){

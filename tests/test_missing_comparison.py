@@ -116,6 +116,7 @@ class MissingLocalTests(server.ServerFixture):
             self.assertEqual(code, 200)
             self.assertEqual(initial['state'], 'evidence_pending')
             self.assertEqual([item['status'] for item in initial['candidates']], ['pending', 'pending'])
+            self.assertFalse(any(item['role_ownership_confirmed'] for item in initial['candidates']))
             engine.assert_not_called()
         for candidate in initial['candidates']:
             battle = candidate['conditions'][0]['spec']
@@ -145,7 +146,12 @@ class MissingLocalTests(server.ServerFixture):
             self.assertEqual(self.compare({**update, 'event_id': 'stale'})[0], 409)
             _, reevaluated = self.compare(payload)
             self.assertEqual(reevaluated['state'], 'covered')
-            self.assertEqual(self.compare(case(threshold=10000))[1]['state'], 'gap')
+            self.assertEqual([item['role_ownership_confirmed'] for item in reevaluated['candidates']],
+                             [True, False])
+            gap = self.compare(case(threshold=10000))[1]
+            self.assertEqual(gap['state'], 'gap')
+            self.assertFalse(any(item['role_ownership_confirmed'] for item in gap['candidates']))
+            self.assertEqual(gap['candidates'][0]['owned_instances'][0]['state'], 'confirmed_owned')
             _, explored = self.compare({'action': 'explore', 'evaluation_id': reevaluated['evaluation_id'],
                                         'build_id': candidate['build_id'], 'budget': 0})
             self.assertEqual(explored['eligible_iv_count'], 4096)

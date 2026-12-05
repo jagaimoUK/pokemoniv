@@ -344,6 +344,7 @@ async function checkWidth(browser, width) {
     await fillBuild(page, '#scenarios', rows[2]);
     await page.locator('#evaluate').click();
     await page.getByText('対戦証拠待ち', {exact: true}).waitFor();
+    await page.locator('#tournament-summary').getByText('厳選の前に、未計算の重要対面を確認').waitFor();
     await page.locator('summary').filter({hasText: '重要IVを探索'}).click();
     await page.getByRole('button', {name: '探索範囲を確認'}).click();
     await page.getByText('達成を確認したIV　0/15/15', {exact: true}).waitFor();
@@ -472,11 +473,106 @@ async function checkWidth(browser, width) {
   }
 }
 
+async function tournamentSummary(browser, width) {
+  const page = await browser.newPage({viewport: {width, height: 844}});
+  const summary = page.locator('#tournament-summary');
+  const calls = [];
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let state = 'covered';
+  const build = (row, id) => ({
+    build_id: id, species_id: row.species, ivs: {attack: row.atk, defense: row.def, hp: row.hp},
+    level: row.level, moves: {fast: row.fast, charged: [row.charged1, row.charged2]},
+  });
+  try {
+    await page.route('http://127.0.0.1:9876/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/app/missing') return route.fulfill({contentType: 'text/html', body: html, headers: {'Content-Security-Policy': csp}});
+      if (path === '/favicon.ico') return route.fulfill({status: 404, body: ''});
+      calls.push(path);
+      if (path === '/app-api/catalog') return route.fulfill({json: {ready: true, species}});
+      const request = route.request().postDataJSON();
+      assert.equal(request.action, 'evaluate');
+      const ref = build(rows[0], 'ref');
+      const alt = build(rows[1], 'alt');
+      const matches = (...meets) => meets.map((value, i) => {
+        const opponent = build(rows[2], 'opp');
+        const spec = {combatants: [{initial: {energy: state === 'conditional' ? i * 12 : 0}}, opponent]};
+        return {opponent, shields: i === 0 ? [1, 1] : [0, 1], spec,
+                state: value === null ? 'unknown' : 'complete', meets: value};
+      });
+      const exact = {state: 'confirmed_owned', build_match: 'exact', instance_id: 'synthetic', revision: 1};
+      const candidates = [
+        {...ref, status: 'unavailable', owned_instances: [exact], role_ownership_confirmed: false,
+          conditions: matches(false, null)},
+        {...build(rows[3], 'unconfirmed'), comparison: 'cross_species', status: 'sufficient',
+          owned_instances: [], role_ownership_confirmed: false, conditions: matches(true, true)},
+        {...alt, comparison: 'cross_species', status: state === 'conditional' ? 'conditional' : 'sufficient',
+          owned_instances: [exact], role_ownership_confirmed: true, conditions: matches(true, true)},
+      ];
+      if (state === 'gap') {
+        candidates[0].conditions = matches(false, false);
+        candidates.splice(1);
+      }
+      if (state === 'ownership_confirmation_needed') candidates.splice(2);
+      return route.fulfill({json: {state: ['stale','conditional'].includes(state) ? 'covered' : state,
+                                   evidence_state: state === 'stale' ? 'stale' : 'partial',
+                                   reference: ref, role: {role_id: 'lead', priority: 3}, candidates,
+                                   evaluation_id: 'e'.repeat(64), can_calculate: false, can_sandbox: false}});
+    });
+    await page.goto('http://127.0.0.1:9876/app/missing');
+    await page.locator('#workspace').waitFor({state: 'visible'});
+    await fillBuild(page, '#reference', rows[0]);
+    await fillBuild(page, '#scenarios', rows[2]);
+    const evaluate = () => page.locator('#evaluate').click();
+    await evaluate();
+    await summary.getByText('まずは条件を満たす手持ちを確認', {exact: true}).waitFor();
+    const owned = summary.locator('.decision-grid > div').nth(0);
+    assert.match(await owned.locator('li').nth(0).innerText(), /手持ちで条件達成 ／ 別種の代替候補/);
+    assert.match(await owned.locator('li').nth(1).innerText(), /所持記録あり・条件未達/);
+    assert.match(await owned.locator('li').nth(2).innerText(), /対面条件を満たす・所持未確認/);
+    const match = summary.locator('.decision-grid > div').nth(1);
+    assert.match(await match.locator('li').nth(0).innerText(), /基準個体で条件未達 ／ 手持ちの代替あり/);
+    assert.match(await match.locator('li').nth(1).innerText(), /盾 0\/1\s+基準個体では未計算・結果なし/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await owned.getByRole('button').first().click();
+    await page.locator('#result-tree summary:focus').filter({hasText:'別種の代替候補'}).waitFor();
+    await match.getByRole('button').first().click();
+    await page.locator('#result-tree details.match[open] > summary:focus').waitFor();
+    assert.equal(calls.length, 2, 'summary and jumps must not trigger requests');
+
+    state = 'conditional';
+    await evaluate();
+    await summary.getByText('手持ちで補うには開始ゲージの条件を確認', {exact: true}).waitFor();
+    await summary.getByText(/手持ち・開始ゲージ条件付き/).waitFor();
+    assert.equal(await summary.getByText(/手持ちの代替あり/).count(), 0);
+    state = 'ownership_confirmation_needed';
+    await evaluate();
+    await summary.getByText(/まずは条件を満たした候補の所持・技・育成状況を確認/).waitFor();
+    state = 'gap';
+    await evaluate();
+    await summary.getByText(/比較した候補では不足/).waitFor();
+    assert.equal(await summary.getByText(/未計算・結果なし/).count(), 0);
+    state = 'stale';
+    await evaluate();
+    await summary.getByText(/結果が古いため/).waitFor();
+    assert.equal(await summary.getByRole('button').count(), 0);
+    await page.locator('#priority').selectOption('2');
+    assert.equal(await summary.isVisible(), false);
+    assert.equal(await page.locator('#edited').isVisible(), true);
+    assert.equal(calls.length, 6);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROME_BIN || undefined});
   try {
     for (const width of [320, 390]) await checkWidth(browser, width);
-    console.log('Mobile missing analysis and read-only IV exploration passed');
+    for (const width of [320, 390, 1280]) await tournamentSummary(browser, width);
+    console.log('Missing analysis, read-only IV exploration and tournament summary passed');
   } finally {
     await browser.close();
   }
