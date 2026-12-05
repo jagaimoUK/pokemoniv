@@ -23,16 +23,17 @@ from tools.evaluate_rl_mc import (
     BASELINE_SELECTION, MAX_DECISIONS, _metrics, fixed_public_action,
 )
 from tools.rl_multi_env import (
-    GAME_DATA, HELDOUT_UNSEEN_ROSTERS, OPPONENT_SELECTION_POLICIES,
-    OPPONENT_TACTIC_POLICIES, TRAIN_ROSTERS, MultiOpponentEpisodeEnv,
-    MultiOpponentNativeBattle, assert_disjoint_rosters, build_matchup_rosters,
-    select_opponent_trio,
+    ALL_TRAIN_OPPONENT_TACTIC_POLICIES, GAME_DATA, HELDOUT_UNSEEN_ROSTERS,
+    OPPONENT_SELECTION_POLICIES, OPPONENT_TACTIC_POLICIES, TRAIN_ROSTERS,
+    MultiOpponentEpisodeEnv, MultiOpponentNativeBattle, assert_disjoint_rosters,
+    build_matchup_rosters, select_opponent_trio,
 )
 from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
 from tools.rl_td_v4 import DiscountedTDV4Policy, GuardedWaitV4Policy
 from tools.rl_td_v5 import EnergySwitchTDV5Policy, GuardedWaitV5Policy
 from tools.rl_td_v6 import TargetedTDV6Policy, GuardedWaitV6Policy
 from tools.rl_td_v7 import ResidualAdvantageTDV7Policy, GuardedWaitV7Policy
+from tools.rl_td_v8 import TargetedResidualTDV8Policy, GuardedWaitV8Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
@@ -43,6 +44,7 @@ MULTI_POLICY_VARIANTS = {
     "v5": EnergySwitchTDV5Policy,
     "v6": TargetedTDV6Policy,
     "v7": ResidualAdvantageTDV7Policy,
+    "v8": TargetedResidualTDV8Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
@@ -51,6 +53,7 @@ GUARDED_VARIANTS = {
     "v5": GuardedWaitV5Policy,
     "v6": GuardedWaitV6Policy,
     "v7": GuardedWaitV7Policy,
+    "v8": GuardedWaitV8Policy,
 }
 
 SEEN_EVAL_OFFSET = 100000
@@ -70,22 +73,30 @@ def _timing_stats(elapsed_sec, episodes, decisions):
     }
 
 
-def build_training_schedule(count, seed, *, rosters=TRAIN_ROSTERS):
-    if type(count) is not int or not 0 <= count <= 256:
-        raise ValueError("Training episodes must be 0..256")
+def build_training_schedule(count, seed, *, rosters=TRAIN_ROSTERS,
+                            rare_branch_focus=False):
+    if type(count) is not int or not 0 <= count <= 512:
+        raise ValueError("Training episodes must be 0..512")
     roster_names = tuple(rosters)
     if len(roster_names) < 2:
         raise ValueError("At least two training rosters are required")
+    tactic_pool = (
+        ALL_TRAIN_OPPONENT_TACTIC_POLICIES if rare_branch_focus
+        else OPPONENT_TACTIC_POLICIES
+    )
     rng = random.Random(seed)
     schedule = []
     for index in range(count):
         episode_seed = seed + index
         own_name = roster_names[index % len(roster_names)]
         opp_candidates = [n for n in roster_names if n != own_name]
-        opp_name = rng.choice(opp_candidates)
-        opp_tactic = OPPONENT_TACTIC_POLICIES[index % len(OPPONENT_TACTIC_POLICIES)]
+        if rare_branch_focus:
+            opp_name = opp_candidates[(index // len(roster_names)) % len(opp_candidates)]
+        else:
+            opp_name = rng.choice(opp_candidates)
+        opp_tactic = tactic_pool[index % len(tactic_pool)]
         opp_sel_policy = OPPONENT_SELECTION_POLICIES[
-            (index // len(OPPONENT_TACTIC_POLICIES)) % len(OPPONENT_SELECTION_POLICIES)
+            (index // len(tactic_pool)) % len(OPPONENT_SELECTION_POLICIES)
         ]
         opp_chosen, opp_lead = select_opponent_trio(opp_sel_policy, episode_seed + 17)
         schedule.append({
@@ -544,7 +555,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
                    evaluate_seen=12, evaluate_unseen=12, seed=12,
                    epsilon=0.25, load_path=None, save_path=None,
                    guarded_ablation=False, fixed_selection_mode=None,
-                   lcb_coeff=None):
+                   lcb_coeff=None, rare_branch_focus=False):
     if policy_variant not in MULTI_POLICY_VARIANTS:
         raise ValueError("Unknown policy variant")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
@@ -562,7 +573,9 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             raise ValueError("lcb_coeff must be non-negative")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
-    train_schedule = build_training_schedule(train_episodes, seed)
+    train_schedule = build_training_schedule(
+        train_episodes, seed, rare_branch_focus=rare_branch_focus,
+    )
     seen_scenarios = build_evaluation_scenarios("seen", evaluate_seen, seed)
     unseen_scenarios = build_evaluation_scenarios("unseen", evaluate_unseen, seed)
 
@@ -636,12 +649,16 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         checkpoint_info["tactical_adv_weights"] = dict(
             zip(snapshot["tactical_linear"]["adv_features"], snapshot["tactical_linear"]["adv_weights"])
         )
+        checkpoint_info["tactical_adv_stat_n"] = dict(
+            zip(snapshot["tactical_linear"]["adv_features"], snapshot["tactical_linear"]["adv_stat_n"])
+        )
 
     return {
         "mode": "local_multi_roster_multi_opponent_mc_v1",
         "policy_variant": policy_variant,
         "model_schema": snapshot["schema"],
         "fixed_selection_mode": fixed_selection_mode,
+        "rare_branch_focus": rare_branch_focus,
         "seed": seed,
         "epsilon": epsilon,
         "checkpoint": checkpoint_info,
@@ -720,7 +737,7 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
                               train_episodes=128, evaluate_seen=16,
                               evaluate_unseen=16, epsilon=0.25,
                               guarded_ablation=False, fixed_selection_mode=None,
-                              lcb_coeff=None):
+                              lcb_coeff=None, rare_branch_focus=False):
     seed_list = tuple(seeds)
     if not seed_list or len(seed_list) > 8 or len(set(seed_list)) != len(seed_list):
         raise ValueError("Expected 1..8 distinct integer seeds")
@@ -735,14 +752,23 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
             guarded_ablation=guarded_ablation,
             fixed_selection_mode=fixed_selection_mode,
             lcb_coeff=lcb_coeff,
+            rare_branch_focus=rare_branch_focus,
         )
         for s in seed_list
     ]
+    mean_adv_stat_n = None
+    if all("tactical_adv_stat_n" in r["checkpoint"] for r in reports):
+        feat_keys = tuple(reports[0]["checkpoint"]["tactical_adv_stat_n"])
+        mean_adv_stat_n = {
+            k: round(sum(r["checkpoint"]["tactical_adv_stat_n"][k] for r in reports) / len(reports), 2)
+            for k in feat_keys
+        }
     return {
         "mode": "local_multi_seed_rl_comparison_v1",
         "policy_variant": policy_variant,
         "model_schema": reports[0]["model_schema"],
         "fixed_selection_mode": fixed_selection_mode,
+        "rare_branch_focus": rare_branch_focus,
         "lcb_coeff": lcb_coeff,
         "seeds": list(seed_list),
         "train_episodes_per_seed": train_episodes,
@@ -756,6 +782,7 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
             "mean_tactical_states": round(
                 sum(r["checkpoint"]["tactical_states"] for r in reports) / len(reports), 1
             ),
+            "mean_adv_stat_n": mean_adv_stat_n,
         },
         "aggregated_evaluation": {
             "seen_rosters_fresh_seeds": _aggregate_split(reports, "seen_rosters_fresh_seeds"),
@@ -799,6 +826,7 @@ def main():
     p.add_argument("--save", type=Path)
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--guarded-ablation", action="store_true")
+    p.add_argument("--rare-branch-focus", action="store_true")
     p.add_argument(
         "--fixed-selection", default=None,
         help="Optional matched selection override during evaluation ('matched_random' or 'i,j,k|lead')",
@@ -820,6 +848,7 @@ def main():
                 guarded_ablation=args.guarded_ablation,
                 fixed_selection_mode=args.fixed_selection,
                 lcb_coeff=args.lcb_coeff,
+                rare_branch_focus=args.rare_branch_focus,
             )
         else:
             report = run_experiment(
@@ -834,6 +863,7 @@ def main():
                 guarded_ablation=args.guarded_ablation,
                 fixed_selection_mode=args.fixed_selection,
                 lcb_coeff=args.lcb_coeff,
+                rare_branch_focus=args.rare_branch_focus,
             )
     except (ValueError, RuntimeError, FileExistsError) as exc:
         p.error(str(exc))
