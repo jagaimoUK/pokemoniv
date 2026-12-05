@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Local multi-roster, multi-opponent Monte Carlo training & independent evaluation runner.
+
+Reuses existing 6v3 selection (SixToThreeSelection), native 3v3 engine
+(createTeamSession / chooseTeamCpu), MC learners (v1/v2), checkpoint protection,
+and public metric verification without modifying production or practice-battle UI.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import random
+import sys
+from time import perf_counter
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from pvpoke_rl_mc_train import play_episode, public_state
+from pvpoke_rl_team_env import verified_6v3_return
+from tools.evaluate_rl_mc import (
+    BASELINE_SELECTION, MAX_DECISIONS, _metrics, fixed_public_action,
+)
+from tools.rl_multi_env import (
+    GAME_DATA, HELDOUT_UNSEEN_ROSTERS, OPPONENT_SELECTION_POLICIES,
+    OPPONENT_TACTIC_POLICIES, TRAIN_ROSTERS, MultiOpponentEpisodeEnv,
+    MultiOpponentNativeBattle, assert_disjoint_rosters, build_matchup_rosters,
+    select_opponent_trio,
+)
+from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
+from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
+
+SEEN_EVAL_OFFSET = 100000
+UNSEEN_EVAL_OFFSET = 200000
+EVAL_POLICY_SEED_OFFSET = 70000
+MAX_SEED = 2**32 - 500000
+
+
+def _timing_stats(elapsed_sec, episodes, decisions):
+    safe_sec = max(elapsed_sec, 1e-9)
+    return {
+        "elapsed_sec": round(elapsed_sec, 4),
+        "episodes_per_sec": round(episodes / safe_sec, 3),
+        "decisions_per_sec": round(decisions / safe_sec, 2),
+        "ms_per_decision": round((elapsed_sec * 1000.0) / decisions, 3) if decisions else None,
+    }
+
+
+def build_training_schedule(count, seed, *, rosters=TRAIN_ROSTERS):
+    if type(count) is not int or not 0 <= count <= 256:
+        raise ValueError("Training episodes must be 0..256")
+    roster_names = tuple(rosters)
+    if len(roster_names) < 2:
+        raise ValueError("At least two training rosters are required")
+    rng = random.Random(seed)
+    schedule = []
+    for index in range(count):
+        episode_seed = seed + index
+        own_name = roster_names[index % len(roster_names)]
+        opp_candidates = [n for n in roster_names if n != own_name]
+        opp_name = rng.choice(opp_candidates)
+        opp_tactic = OPPONENT_TACTIC_POLICIES[index % len(OPPONENT_TACTIC_POLICIES)]
+        opp_sel_policy = OPPONENT_SELECTION_POLICIES[
+            (index // len(OPPONENT_TACTIC_POLICIES)) % len(OPPONENT_SELECTION_POLICIES)
+        ]
+        opp_chosen, opp_lead = select_opponent_trio(opp_sel_policy, episode_seed + 17)
+        schedule.append({
+            "episode_seed": episode_seed,
+            "own_roster_name": own_name,
+            "opponent_roster_name": opp_name,
+            "opponent_tactic_policy": opp_tactic,
+            "opponent_selection_policy": opp_sel_policy,
+            "opponent_chosen_three": opp_chosen,
+            "opponent_lead": opp_lead,
+        })
+    return schedule
+
+
+def build_evaluation_scenarios(split_kind, count, seed):
+    if split_kind not in ("seen", "unseen"):
+        raise ValueError("split_kind must be 'seen' or 'unseen'")
+    if type(count) is not int or not 0 <= count <= 64:
+        raise ValueError("Evaluation episodes must be 0..64")
+    if split_kind == "seen":
+        rosters = TRAIN_ROSTERS
+        offset = SEEN_EVAL_OFFSET
+    else:
+        rosters = HELDOUT_UNSEEN_ROSTERS
+        offset = UNSEEN_EVAL_OFFSET
+    roster_names = tuple(rosters)
+    rng = random.Random(seed + offset)
+    scenarios = []
+    for index in range(count):
+        episode_seed = seed + offset + index
+        own_name = roster_names[index % len(roster_names)]
+        opp_candidates = [n for n in roster_names if n != own_name]
+        opp_name = opp_candidates[(index // len(roster_names)) % len(opp_candidates)]
+        if len(opp_candidates) > 1 and index >= len(roster_names):
+            opp_name = rng.choice(opp_candidates)
+        opp_tactic = OPPONENT_TACTIC_POLICIES[index % len(OPPONENT_TACTIC_POLICIES)]
+        opp_sel_policy = OPPONENT_SELECTION_POLICIES[
+            (index // len(OPPONENT_TACTIC_POLICIES)) % len(OPPONENT_SELECTION_POLICIES)
+        ]
+        opp_chosen, opp_lead = select_opponent_trio(opp_sel_policy, episode_seed + 31)
+        scenarios.append({
+            "episode_seed": episode_seed,
+            "own_roster_name": own_name,
+            "opponent_roster_name": opp_name,
+            "opponent_tactic_policy": opp_tactic,
+            "opponent_selection_policy": opp_sel_policy,
+            "opponent_chosen_three": opp_chosen,
+            "opponent_lead": opp_lead,
+        })
+    return scenarios
+
+
+def train_multi_opponent(policy, schedule, *, epsilon=0.25,
+                         rosters=TRAIN_ROSTERS, worker=None):
+    stats = {
+        "episodes": len(schedule),
+        "complete": 0,
+        "discarded": 0,
+        "discard_reasons": {},
+        "wins": 0,
+        "draws": 0,
+        "losses": 0,
+        "decisions": 0,
+        "updates": 0,
+        "rosters_used": sorted({item["own_roster_name"] for item in schedule}),
+        "opponent_tactic_policies_used": sorted(
+            {item["opponent_tactic_policy"] for item in schedule}
+        ),
+        "opponent_selection_policies_used": sorted(
+            {item["opponent_selection_policy"] for item in schedule}
+        ),
+    }
+    if not schedule:
+        stats["timing"] = _timing_stats(0.0, 0, 0)
+        return stats
+
+    def _run_with(active_worker):
+        t0 = perf_counter()
+        for item in schedule:
+            own_six, opp_pub, opp_priv = build_matchup_rosters(
+                rosters[item["own_roster_name"]],
+                rosters[item["opponent_roster_name"]],
+            )
+            env = MultiOpponentEpisodeEnv(
+                active_worker, own_six, opp_pub, opp_priv,
+                item["opponent_chosen_three"], item["opponent_lead"],
+                ruleset_id="great-league-v1",
+                opponent_policy=item["opponent_tactic_policy"],
+                opponent_policy_seed=item["episode_seed"],
+            )
+            result = play_episode(
+                env, policy, seed=item["episode_seed"], epsilon=epsilon, learn=True,
+            )
+            stats[result["status"]] += 1
+            stats["decisions"] += result["decisions"]
+            stats["updates"] += int(result["updated"])
+            if result["status"] == "complete":
+                stats[{1: "wins", 0: "draws", -1: "losses"}[result["reward"]]] += 1
+            else:
+                reason = result.get("outcome")
+                reason = reason if reason in ("timeout", "unsupported") else "other"
+                stats["discard_reasons"][reason] = stats["discard_reasons"].get(reason, 0) + 1
+        stats["timing"] = _timing_stats(
+            perf_counter() - t0, len(schedule), stats["decisions"]
+        )
+
+    if worker is not None:
+        _run_with(worker)
+    else:
+        with MultiOpponentNativeBattle(GAME_DATA) as owned_worker:
+            _run_with(owned_worker)
+    return stats
+
+
+def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
+                       max_decisions=MAX_DECISIONS,
+                       fixed_selection=BASELINE_SELECTION):
+    """Evaluate one scenario with ZERO learning updates and public-only views."""
+    own_six, opp_pub, opp_priv = build_matchup_rosters(
+        rosters[scenario["own_roster_name"]],
+        rosters[scenario["opponent_roster_name"]],
+    )
+    episode_seed = scenario["episode_seed"]
+    learned = policy.snapshot()["values"] if policy is not None else None
+    state_hits = action_hits = 0
+    value_sign_counts = {"positive": 0, "zero": 0, "negative": 0, "unseen_action": 0}
+    optional_tactical_counts = {
+        "decisions": 0, "positive": 0, "zero": 0, "negative": 0,
+        "unseen_action": 0, "negative_with_unseen_alternative": 0,
+        "unseen_with_positive_alternative": 0,
+    }
+    selection_seen = selection_action_seen = None
+    selection_action = None
+    action_counts = {"wait": 0, "fast": 0, "charged": 0,
+                     "switch": 0, "shield": 0, "selection": 0}
+    final_public_clock = None
+    wait_reasons = {
+        "forced_only_wait": 0, "optional_wait": 0,
+        "cooldown_forced": 0, "other_forced": 0,
+        "fast_available_when_waiting": 0,
+        "charge_available_when_waiting": 0,
+        "switch_available_when_waiting": 0,
+        "optional_turn_wait": 0, "optional_other_phase_wait": 0,
+    }
+
+    env = MultiOpponentEpisodeEnv(
+        worker, own_six, opp_pub, opp_priv,
+        scenario["opponent_chosen_three"], scenario["opponent_lead"],
+        ruleset_id="great-league-v1",
+        opponent_policy=scenario["opponent_tactic_policy"],
+        opponent_policy_seed=episode_seed,
+    )
+    view, _ = env.reset(seed=episode_seed)
+    for step in range(1, max_decisions + 1):
+        if view is None:
+            raise ValueError("No active public evaluation observation")
+        if label == "fixed":
+            action = fixed_public_action(view, selection=fixed_selection)
+        else:
+            action, _ = policy.choose(view, epsilon=0.0)
+        if action not in view["legal_actions"]:
+            raise ValueError("Policy produced an illegal action")
+        if view["phase"] != "select_three":
+            clock = (view.get("elapsed_ms"), view.get("turn"))
+            if all(type(n) is int and n >= 0 for n in clock):
+                final_public_clock = {"elapsed_ms": clock[0], "turn": clock[1]}
+        action_group = (
+            "charged" if action.startswith("charge_") else
+            "switch" if action.startswith("switch_") else
+            "shield" if action.startswith("shield_") else
+            "selection" if view["phase"] == "select_three" else action
+        )
+        action_counts[action_group] += 1
+        if action == "wait":
+            legal = view["legal_actions"]
+            if legal == ["wait"]:
+                wait_reasons["forced_only_wait"] += 1
+                if view["phase"] == "turn":
+                    current = view["own"]["team"][view["own"]["active_slot"]]
+                    cooldown = current.get("cooldown_ms")
+                    if type(cooldown) is int and cooldown > 500:
+                        wait_reasons["cooldown_forced"] += 1
+                    else:
+                        wait_reasons["other_forced"] += 1
+                else:
+                    wait_reasons["other_forced"] += 1
+            else:
+                wait_reasons["optional_wait"] += 1
+                wait_reasons["switch_available_when_waiting"] += int(
+                    any(a.startswith("switch_") for a in legal))
+                wait_reasons[
+                    "optional_turn_wait" if view["phase"] == "turn"
+                    else "optional_other_phase_wait"
+                ] += 1
+                wait_reasons["fast_available_when_waiting"] += int("fast" in legal)
+                wait_reasons["charge_available_when_waiting"] += int(
+                    any(a.startswith("charge_") for a in legal))
+
+        kind, key, _ = (policy.encode_state(view) if learned is not None
+                        else public_state(view))
+        if kind == "selection":
+            selection_action = action
+        if learned is not None:
+            actions_seen = learned[kind].get(key, {})
+            has_state = bool(actions_seen)
+            has_action = action in actions_seen
+            state_hits += int(has_state)
+            action_hits += int(has_action)
+            if has_action:
+                learned_return = actions_seen[action][1]
+                value_sign = ("positive" if learned_return > 0 else
+                              "negative" if learned_return < 0 else "zero")
+                value_sign_counts[value_sign] += 1
+            else:
+                value_sign_counts["unseen_action"] += 1
+            if kind == "tactics" and len(view["legal_actions"]) > 1:
+                optional_tactical_counts["decisions"] += 1
+                sign = value_sign if has_action else "unseen_action"
+                optional_tactical_counts[sign] += 1
+                if has_action and learned_return < 0:
+                    optional_tactical_counts["negative_with_unseen_alternative"] += int(
+                        any(a not in actions_seen
+                            for a in view["legal_actions"] if a != action))
+                if not has_action:
+                    optional_tactical_counts["unseen_with_positive_alternative"] += int(
+                        any(actions_seen.get(a, (0, 0))[1] > 0
+                            for a in view["legal_actions"] if a != action))
+            if kind == "selection":
+                selection_seen = has_state
+                selection_action_seen = has_action
+
+        view, reward, terminated, truncated, info = env.step(action)
+        if terminated or truncated:
+            target = verified_6v3_return(reward, terminated, truncated, info)
+            return {
+                "status": "complete" if target is not None else "discarded",
+                "reward": target,
+                "outcome": info.get("outcome") if type(info) is dict else None,
+                "decisions": step,
+                "opponent_tactic_policy": scenario["opponent_tactic_policy"],
+                "public_clock_before_final_action": final_public_clock,
+                "action_counts": action_counts,
+                "public_wait_reasons": wait_reasons,
+                "coverage": None if learned is None else {
+                    "state_hits": state_hits,
+                    "chosen_action_hits": action_hits,
+                    "value_sign_counts": value_sign_counts,
+                    "optional_tactical_counts": optional_tactical_counts,
+                    "selection_state_seen": selection_seen,
+                    "selection_action_seen": selection_action_seen,
+                },
+                "selection_action": selection_action,
+            }
+    raise RuntimeError("Episode exceeded evaluation decision budget")
+
+
+def _selection_analysis(rows, fixed_rows):
+    chosen = [r["selection_action"] for r in rows if r.get("selection_action") is not None]
+    counts = {}
+    for act in chosen:
+        counts[act] = counts.get(act, 0) + 1
+    diff_pairs = [
+        (r["reward"], f["reward"])
+        for r, f in zip(rows, fixed_rows)
+        if r.get("selection_action") != f.get("selection_action")
+        and r["status"] == "complete" and f["status"] == "complete"
+    ]
+    return {
+        "unique_selections": len(counts),
+        "top_selections": sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5],
+        "different_from_fixed_total": sum(
+            r.get("selection_action") != f.get("selection_action")
+            for r, f in zip(rows, fixed_rows)
+        ),
+        "when_different_from_fixed": {
+            "both_completed": len(diff_pairs),
+            "candidate_better": sum(a > b for a, b in diff_pairs),
+            "equal_return": sum(a == b for a, b in diff_pairs),
+            "candidate_worse": sum(a < b for a, b in diff_pairs),
+        },
+    }
+
+
+def _by_opponent_policy(rows):
+    grouped = {}
+    for row in rows:
+        name = row["opponent_tactic_policy"]
+        bucket = grouped.setdefault(name, {
+            "episodes": 0, "complete": 0, "discarded": 0,
+            "wins": 0, "losses": 0, "draws": 0,
+        })
+        bucket["episodes"] += 1
+        if row["status"] == "complete":
+            bucket["complete"] += 1
+            bucket[{1: "wins", 0: "draws", -1: "losses"}[row["reward"]]] += 1
+        else:
+            bucket["discarded"] += 1
+    return grouped
+
+
+def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
+                   fixed_selection=BASELINE_SELECTION, worker=None):
+    if not scenarios:
+        return {"episodes": 0, "evaluation_policy_updated": False}
+    participants = [("fixed", None), ("untrained", untrained), ("trained", trained)]
+    if guarded is not None:
+        participants.append(("guarded", guarded))
+    prior = {
+        name: json.dumps(policy.snapshot(), sort_keys=True)
+        for name, policy in participants if policy is not None
+    }
+    results = {kind: [] for kind, _ in participants}
+    timings = {kind: 0.0 for kind, _ in participants}
+
+    def _run_with(active_worker):
+        for scenario in scenarios:
+            for kind, policy in participants:
+                t0 = perf_counter()
+                row = evaluate_multi_one(
+                    policy, kind, scenario, rosters=rosters,
+                    worker=active_worker, fixed_selection=fixed_selection,
+                )
+                timings[kind] += perf_counter() - t0
+                results[kind].append(row)
+
+    if worker is not None:
+        _run_with(worker)
+    else:
+        with MultiOpponentNativeBattle(GAME_DATA) as owned_worker:
+            _run_with(owned_worker)
+
+    # Fail closed if any evaluation policy was mutated during evaluation.
+    if any(json.dumps(policy.snapshot(), sort_keys=True) != prior[name]
+           for name, policy in participants if policy is not None):
+        raise RuntimeError("Independent evaluation mutated a policy checkpoint")
+
+    def pairwise(candidate, competitor, prefix):
+        pairs = [
+            (a["reward"], b["reward"])
+            for a, b in zip(results[candidate], results[competitor])
+            if a["status"] == "complete" and b["status"] == "complete"
+        ]
+        selected = [
+            (a.get("selection_action"), b.get("selection_action"))
+            for a, b in zip(results[candidate], results[competitor])
+            if a.get("selection_action") is not None and b.get("selection_action") is not None
+        ]
+        return {
+            "both_completed": len(pairs),
+            prefix + "_better": sum(a > b for a, b in pairs),
+            "equal_return": sum(a == b for a, b in pairs),
+            prefix + "_worse": sum(a < b for a, b in pairs),
+            "selection_compared": len(selected),
+            "same_selection": sum(a == b for a, b in selected),
+            "different_selection": sum(a != b for a, b in selected),
+        }
+
+    metrics = {}
+    for kind in results:
+        m = _metrics(results[kind])
+        m["timeout_rate"] = round(
+            m["discard_reasons"].get("timeout", 0) / m["episodes"], 4
+        ) if m["episodes"] else None
+        m["timing"] = _timing_stats(timings[kind], m["episodes"], m["total_decisions"])
+        m["selection_analysis"] = _selection_analysis(results[kind], results["fixed"])
+        m["by_opponent_policy"] = _by_opponent_policy(results[kind])
+        metrics[kind] = m
+
+    comparisons = {
+        "trained_vs_fixed": pairwise("trained", "fixed", "trained"),
+        "trained_vs_untrained": pairwise("trained", "untrained", "trained"),
+        "untrained_vs_fixed": pairwise("untrained", "fixed", "untrained"),
+    }
+    if guarded is not None:
+        comparisons["guarded_vs_trained"] = pairwise("guarded", "trained", "guarded")
+        comparisons["guarded_vs_fixed"] = pairwise("guarded", "fixed", "guarded")
+
+    return {
+        "episodes": len(scenarios),
+        "evaluation_policy_updated": False,
+        "rosters_used": sorted({s["own_roster_name"] for s in scenarios} |
+                               {s["opponent_roster_name"] for s in scenarios}),
+        "opponent_tactic_policies_used": sorted(
+            {s["opponent_tactic_policy"] for s in scenarios}
+        ),
+        "metrics": metrics,
+        "paired": comparisons,
+    }
+
+
+def run_experiment(*, policy_variant="v2", train_episodes=24,
+                   evaluate_seen=12, evaluate_unseen=12, seed=12,
+                   epsilon=0.25, load_path=None, save_path=None,
+                   guarded_ablation=False):
+    if policy_variant not in POLICY_VARIANTS:
+        raise ValueError("Unknown policy variant")
+    if type(seed) is not int or not 0 <= seed <= MAX_SEED:
+        raise ValueError("Invalid experiment seed")
+    if not 0 <= epsilon <= 1:
+        raise ValueError("epsilon must be in [0,1]")
+    if guarded_ablation and policy_variant != "v2":
+        raise ValueError("--guarded-ablation is v2-only")
+
+    assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
+    train_schedule = build_training_schedule(train_episodes, seed)
+    seen_scenarios = build_evaluation_scenarios("seen", evaluate_seen, seed)
+    unseen_scenarios = build_evaluation_scenarios("unseen", evaluate_unseen, seed)
+
+    # Assert strict seed separation across train / seen-eval / unseen-eval.
+    train_seeds = {s["episode_seed"] for s in train_schedule}
+    seen_seeds = {s["episode_seed"] for s in seen_scenarios}
+    unseen_seeds = {s["episode_seed"] for s in unseen_scenarios}
+    if (train_seeds & seen_seeds) or (train_seeds & unseen_seeds) or (seen_seeds & unseen_seeds):
+        raise RuntimeError("Train and evaluation seed windows must be disjoint")
+
+    policy_class = POLICY_VARIANTS[policy_variant]
+    learner = (read_checkpoint(load_path, seed, policy_class)
+               if load_path is not None else policy_class(seed=seed))
+
+    with MultiOpponentNativeBattle(GAME_DATA) as worker:
+        train_stats = train_multi_opponent(
+            learner, train_schedule, epsilon=epsilon,
+            rosters=TRAIN_ROSTERS, worker=worker,
+        )
+        if save_path is not None:
+            save_new_checkpoint(save_path, learner)
+
+        eval_policy_seed = seed + EVAL_POLICY_SEED_OFFSET
+        snapshot = learner.snapshot()
+        trained_eval = policy_class.restore(snapshot, seed=eval_policy_seed)
+        untrained_eval = policy_class(seed=eval_policy_seed)
+        guarded_eval = (
+            GuardedWaitMonteCarloPolicy.restore(snapshot, seed=eval_policy_seed)
+            if guarded_ablation else None
+        )
+
+        seen_eval = evaluate_split(
+            trained=trained_eval, untrained=untrained_eval,
+            scenarios=seen_scenarios, rosters=TRAIN_ROSTERS,
+            guarded=guarded_eval, worker=worker,
+        ) if seen_scenarios else None
+
+        unseen_eval = evaluate_split(
+            trained=trained_eval, untrained=untrained_eval,
+            scenarios=unseen_scenarios, rosters=HELDOUT_UNSEEN_ROSTERS,
+            guarded=guarded_eval, worker=worker,
+        ) if unseen_scenarios else None
+
+    return {
+        "mode": "local_multi_roster_multi_opponent_mc_v1",
+        "policy_variant": policy_variant,
+        "model_schema": snapshot["schema"],
+        "seed": seed,
+        "epsilon": epsilon,
+        "checkpoint": {
+            "loaded_from": str(load_path) if load_path else None,
+            "saved_to": str(save_path) if save_path else None,
+            "cumulative_completed_matches": learner.completed_matches,
+            "selection_states": len(snapshot["values"]["selection"]),
+            "tactical_states": len(snapshot["values"]["tactics"]),
+        },
+        "isolation_verified": {
+            "disjoint_unseen_rosters": True,
+            "disjoint_seed_windows": True,
+            "evaluation_learning_disabled": True,
+            "public_only_observations": True,
+        },
+        "training": train_stats,
+        "evaluation": {
+            "seen_rosters_fresh_seeds": seen_eval,
+            "unseen_rosters_fresh_seeds": unseen_eval,
+        },
+        "limits": {
+            "note": (
+                "Small-sample synthetic multi-roster diagnostic; not a live-meta "
+                "competitive win-rate guarantee. Exact tabular state keys may have "
+                "near-zero reuse on unseen species/movesets."
+            ),
+        },
+    }
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--policy", choices=tuple(POLICY_VARIANTS), default="v2")
+    p.add_argument("--train", type=int, default=24)
+    p.add_argument("--evaluate-seen", type=int, default=12)
+    p.add_argument("--evaluate-unseen", type=int, default=12)
+    p.add_argument("--seed", type=int, default=12)
+    p.add_argument("--epsilon", type=float, default=0.25)
+    p.add_argument("--load", type=Path)
+    p.add_argument("--save", type=Path)
+    p.add_argument("--eval-only", action="store_true")
+    p.add_argument("--guarded-ablation", action="store_true")
+    args = p.parse_args()
+    train_count = 0 if args.eval_only else args.train
+    try:
+        report = run_experiment(
+            policy_variant=args.policy,
+            train_episodes=train_count,
+            evaluate_seen=args.evaluate_seen,
+            evaluate_unseen=args.evaluate_unseen,
+            seed=args.seed,
+            epsilon=args.epsilon,
+            load_path=args.load,
+            save_path=args.save,
+            guarded_ablation=args.guarded_ablation,
+        )
+    except (ValueError, RuntimeError, FileExistsError) as exc:
+        p.error(str(exc))
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
