@@ -171,6 +171,39 @@ class V8RareBranchPolicyTests(unittest.TestCase):
         self.assertTrue(multi["rare_branch_focus"])
         self.assertIsNotNone(multi["training_summary"]["mean_adv_stat_n"])
 
+    def test_two_stage_freeze_selection_protects_weights_and_runs_cleanly(self):
+        for cls in (ResidualAdvantageTDV7Policy, TargetedResidualTDV8Policy):
+            p = cls(seed=5, freeze_selection=True)
+            p._selection_weights = [0.25, 0.5, -0.3, 0.1, 0.2, -0.1, 0.05]
+            p._selection_updates = 12
+            self.assertEqual(p._effective_selection_epsilon(0.25), 0.0)
+            snap_before_sel = list(p._selection_weights)
+            res = play_episode(FakeMatch(final="win"), p, epsilon=0.25, learn=True)
+            self.assertTrue(res["updated"])
+            self.assertEqual(p._selection_weights, snap_before_sel)
+            self.assertEqual(p._selection_updates, 12)
+            self.assertGreater(p._value_updates, 0)
+
+        with self.assertRaises(ValueError):
+            run_experiment(
+                policy_variant="v6", train_episodes=2, evaluate_seen=1, evaluate_unseen=1,
+                freeze_selection=True,
+            )
+
+        rep = run_experiment(
+            policy_variant="v8", train_episodes=6, stage1_episodes=4,
+            evaluate_seen=2, evaluate_unseen=2, seed=21,
+            rare_branch_focus=True, freeze_selection=True,
+        )
+        self.assertTrue(rep["freeze_selection"])
+        self.assertIsNotNone(rep["stage1_training"])
+        self.assertEqual(rep["stage1_training"]["episodes"], 4)
+        self.assertEqual(
+            rep["checkpoint"]["selection_linear_updates"],
+            rep["stage1_training"]["complete"],
+        )
+        self.assertGreater(sum(rep["checkpoint"]["tactical_branch_updates"].values()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

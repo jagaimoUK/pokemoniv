@@ -56,6 +56,7 @@ GUARDED_VARIANTS = {
     "v8": GuardedWaitV8Policy,
 }
 
+STAGE1_SEED_OFFSET = 50000
 SEEN_EVAL_OFFSET = 100000
 UNSEEN_EVAL_OFFSET = 200000
 EVAL_POLICY_SEED_OFFSET = 70000
@@ -555,7 +556,8 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
                    evaluate_seen=12, evaluate_unseen=12, seed=12,
                    epsilon=0.25, load_path=None, save_path=None,
                    guarded_ablation=False, fixed_selection_mode=None,
-                   lcb_coeff=None, rare_branch_focus=False):
+                   lcb_coeff=None, rare_branch_focus=False,
+                   freeze_selection=False, stage1_episodes=None):
     if policy_variant not in MULTI_POLICY_VARIANTS:
         raise ValueError("Unknown policy variant")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
@@ -571,6 +573,10 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             raise ValueError("--lcb-coeff is supported for v5 and v6 only")
         if type(lcb_coeff) not in (int, float) or lcb_coeff < 0:
             raise ValueError("lcb_coeff must be non-negative")
+    if freeze_selection and policy_variant not in ("v7", "v8"):
+        raise ValueError("--freeze-selection is supported for v7 and v8 only")
+    if stage1_episodes is not None and (type(stage1_episodes) is not int or not 1 <= stage1_episodes <= 512):
+        raise ValueError("stage1_episodes must be 1..512")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
     train_schedule = build_training_schedule(
@@ -579,19 +585,45 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
     seen_scenarios = build_evaluation_scenarios("seen", evaluate_seen, seed)
     unseen_scenarios = build_evaluation_scenarios("unseen", evaluate_unseen, seed)
 
-    # Assert strict seed separation across train / seen-eval / unseen-eval.
+    stage1_schedule = None
+    if freeze_selection and load_path is None and train_episodes > 0:
+        s1_count = stage1_episodes if stage1_episodes is not None else min(128, train_episodes)
+        stage1_schedule = build_training_schedule(
+            s1_count, seed + STAGE1_SEED_OFFSET, rare_branch_focus=False,
+        )
+
+    # Assert strict seed separation across train / seen-eval / unseen-eval (and stage1).
     train_seeds = {s["episode_seed"] for s in train_schedule}
     seen_seeds = {s["episode_seed"] for s in seen_scenarios}
     unseen_seeds = {s["episode_seed"] for s in unseen_scenarios}
-    if (train_seeds & seen_seeds) or (train_seeds & unseen_seeds) or (seen_seeds & unseen_seeds):
+    stage1_seeds = {s["episode_seed"] for s in stage1_schedule} if stage1_schedule else set()
+    if ((train_seeds & seen_seeds) or (train_seeds & unseen_seeds) or
+            (seen_seeds & unseen_seeds) or (stage1_seeds & train_seeds) or
+            (stage1_seeds & seen_seeds) or (stage1_seeds & unseen_seeds)):
         raise RuntimeError("Train and evaluation seed windows must be disjoint")
 
     policy_class = MULTI_POLICY_VARIANTS[policy_variant]
     policy_kwargs = {"lcb_coeff": float(lcb_coeff)} if lcb_coeff is not None else {}
-    learner = (read_checkpoint(load_path, seed, policy_class)
-               if load_path is not None else policy_class(seed=seed, **policy_kwargs))
+    if load_path is not None:
+        learner = read_checkpoint(load_path, seed, policy_class)
+        if freeze_selection:
+            learner._freeze_selection = True
+    else:
+        learner_kwargs = {**policy_kwargs}
+        if freeze_selection:
+            learner_kwargs["freeze_selection"] = True
+        learner = policy_class(seed=seed, **learner_kwargs)
 
+    stage1_stats = None
     with MultiOpponentNativeBattle(GAME_DATA) as worker:
+        if stage1_schedule is not None:
+            stage1_policy = ResidualAdvantageTDV7Policy(seed=seed + STAGE1_SEED_OFFSET)
+            stage1_stats = train_multi_opponent(
+                stage1_policy, stage1_schedule, epsilon=epsilon,
+                rosters=TRAIN_ROSTERS, worker=worker,
+            )
+            learner._selection_weights = list(stage1_policy._selection_weights)
+            learner._selection_updates = stage1_policy._selection_updates
         train_stats = train_multi_opponent(
             learner, train_schedule, epsilon=epsilon,
             rosters=TRAIN_ROSTERS, worker=worker,
@@ -659,6 +691,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         "model_schema": snapshot["schema"],
         "fixed_selection_mode": fixed_selection_mode,
         "rare_branch_focus": rare_branch_focus,
+        "freeze_selection": freeze_selection,
         "seed": seed,
         "epsilon": epsilon,
         "checkpoint": checkpoint_info,
@@ -669,6 +702,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             "evaluation_learning_disabled": True,
             "public_only_observations": True,
         },
+        "stage1_training": stage1_stats,
         "training": train_stats,
         "evaluation": {
             "seen_rosters_fresh_seeds": seen_eval,
@@ -737,7 +771,8 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
                               train_episodes=128, evaluate_seen=16,
                               evaluate_unseen=16, epsilon=0.25,
                               guarded_ablation=False, fixed_selection_mode=None,
-                              lcb_coeff=None, rare_branch_focus=False):
+                              lcb_coeff=None, rare_branch_focus=False,
+                              freeze_selection=False, stage1_episodes=None):
     seed_list = tuple(seeds)
     if not seed_list or len(seed_list) > 8 or len(set(seed_list)) != len(seed_list):
         raise ValueError("Expected 1..8 distinct integer seeds")
@@ -753,6 +788,8 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
             fixed_selection_mode=fixed_selection_mode,
             lcb_coeff=lcb_coeff,
             rare_branch_focus=rare_branch_focus,
+            freeze_selection=freeze_selection,
+            stage1_episodes=stage1_episodes,
         )
         for s in seed_list
     ]
@@ -769,6 +806,7 @@ def run_multi_seed_experiment(*, policy_variant="v6", seeds=(12, 42, 99),
         "model_schema": reports[0]["model_schema"],
         "fixed_selection_mode": fixed_selection_mode,
         "rare_branch_focus": rare_branch_focus,
+        "freeze_selection": freeze_selection,
         "lcb_coeff": lcb_coeff,
         "seeds": list(seed_list),
         "train_episodes_per_seed": train_episodes,
@@ -827,6 +865,8 @@ def main():
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--guarded-ablation", action="store_true")
     p.add_argument("--rare-branch-focus", action="store_true")
+    p.add_argument("--freeze-selection", action="store_true")
+    p.add_argument("--stage1-train", type=int, default=None)
     p.add_argument(
         "--fixed-selection", default=None,
         help="Optional matched selection override during evaluation ('matched_random' or 'i,j,k|lead')",
@@ -849,6 +889,8 @@ def main():
                 fixed_selection_mode=args.fixed_selection,
                 lcb_coeff=args.lcb_coeff,
                 rare_branch_focus=args.rare_branch_focus,
+                freeze_selection=args.freeze_selection,
+                stage1_episodes=args.stage1_train,
             )
         else:
             report = run_experiment(
@@ -864,6 +906,8 @@ def main():
                 fixed_selection_mode=args.fixed_selection,
                 lcb_coeff=args.lcb_coeff,
                 rare_branch_focus=args.rare_branch_focus,
+                freeze_selection=args.freeze_selection,
+                stage1_episodes=args.stage1_train,
             )
     except (ValueError, RuntimeError, FileExistsError) as exc:
         p.error(str(exc))

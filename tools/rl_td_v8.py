@@ -136,7 +136,8 @@ class TargetedResidualTDV8Policy(ResidualAdvantageTDV7Policy):
                  adv_l2=DEFAULT_ADV_L2,
                  selection_alpha=DEFAULT_V5_SELECTION_ALPHA,
                  selection_l2=DEFAULT_V5_SELECTION_L2,
-                 selection_epsilon=None):
+                 selection_epsilon=None,
+                 freeze_selection=False):
         if type(target_feat_samples) is not int or target_feat_samples < 1:
             raise ValueError("Invalid target_feat_samples")
         super().__init__(
@@ -158,6 +159,7 @@ class TargetedResidualTDV8Policy(ResidualAdvantageTDV7Policy):
             selection_alpha=selection_alpha,
             selection_l2=selection_l2,
             selection_epsilon=selection_epsilon,
+            freeze_selection=freeze_selection,
         )
         self._target_feat_samples = target_feat_samples
 
@@ -166,6 +168,8 @@ class TargetedResidualTDV8Policy(ResidualAdvantageTDV7Policy):
             return 0.0
         if epsilon >= 1.0:
             return 1.0
+        if self._freeze_selection and self._selection_updates > 0:
+            return 0.0
         if self._selection_epsilon is not None:
             return float(self._selection_epsilon)
         return max(float(epsilon), DEFAULT_V8_SELECTION_EPS)
@@ -283,22 +287,23 @@ class TargetedResidualTDV8Policy(ResidualAdvantageTDV7Policy):
                 raise LearningError("Invalid v8 residual advantage features")
             trajectory.append((branch, is_baseline, float(phi), val_feat, ctx_feat, adv_feat))
 
-        # 1. Selection linear ridge update.
-        step_alpha = self._selection_alpha / (1.0 + 0.05 * self._selection_updates)
-        pred_sel = self._score_selection_features(sel_feat)
-        err_sel = float(selection_reward) - pred_sel
-        new_sel = []
-        for idx, (w, x) in enumerate(zip(self._selection_weights, sel_feat)):
-            if idx == 0:
-                updated = w + (1.5 * step_alpha) * err_sel
-            else:
-                updated = w + step_alpha * (err_sel * float(x) - self._selection_l2 * w)
-            updated = max(-WEIGHT_BOUND, min(WEIGHT_BOUND, updated))
-            if not math.isfinite(updated):
-                raise LearningError("Non-finite v8 selection weight")
-            new_sel.append(updated)
-        self._selection_weights = new_sel
-        self._selection_updates += 1
+        # 1. Selection linear ridge update (skipped when frozen).
+        if not self._freeze_selection:
+            step_alpha = self._selection_alpha / (1.0 + 0.05 * self._selection_updates)
+            pred_sel = self._score_selection_features(sel_feat)
+            err_sel = float(selection_reward) - pred_sel
+            new_sel = []
+            for idx, (w, x) in enumerate(zip(self._selection_weights, sel_feat)):
+                if idx == 0:
+                    updated = w + (1.5 * step_alpha) * err_sel
+                else:
+                    updated = w + step_alpha * (err_sel * float(x) - self._selection_l2 * w)
+                updated = max(-WEIGHT_BOUND, min(WEIGHT_BOUND, updated))
+                if not math.isfinite(updated):
+                    raise LearningError("Non-finite v8 selection weight")
+                new_sel.append(updated)
+            self._selection_weights = new_sel
+            self._selection_updates += 1
 
         # 2. PBRS + bootstrapped TD(lambda) targets.
         n_steps = len(trajectory)
