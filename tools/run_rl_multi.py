@@ -30,6 +30,7 @@ from tools.rl_multi_env import (
 )
 from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
 from tools.rl_td_v4 import DiscountedTDV4Policy, GuardedWaitV4Policy
+from tools.rl_td_v5 import EnergySwitchTDV5Policy, GuardedWaitV5Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
@@ -37,11 +38,13 @@ MULTI_POLICY_VARIANTS = {
     **POLICY_VARIANTS,
     "v3": AbstractedMonteCarloPolicy,
     "v4": DiscountedTDV4Policy,
+    "v5": EnergySwitchTDV5Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
     "v3": GuardedWaitV3Policy,
     "v4": GuardedWaitV4Policy,
+    "v5": GuardedWaitV5Policy,
 }
 
 SEEN_EVAL_OFFSET = 100000
@@ -193,7 +196,8 @@ def train_multi_opponent(policy, schedule, *, epsilon=0.25,
 
 def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
                        max_decisions=MAX_DECISIONS,
-                       fixed_selection=BASELINE_SELECTION):
+                       fixed_selection=BASELINE_SELECTION,
+                       override_selection=None):
     """Evaluate one scenario with ZERO learning updates and public-only views."""
     own_six, opp_pub, opp_priv = build_matchup_rosters(
         rosters[scenario["own_roster_name"]],
@@ -233,7 +237,9 @@ def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
     for step in range(1, max_decisions + 1):
         if view is None:
             raise ValueError("No active public evaluation observation")
-        if label == "fixed":
+        if view["phase"] == "select_three" and override_selection is not None:
+            action = override_selection
+        elif label == "fixed":
             action = fixed_public_action(view, selection=fixed_selection)
         else:
             action, _ = policy.choose(view, epsilon=0.0)
@@ -406,8 +412,20 @@ def _by_opponent_policy(rows):
     return grouped
 
 
+def _resolve_matched_selection(fixed_selection_mode, scenario):
+    if fixed_selection_mode is None:
+        return None
+    if fixed_selection_mode == "matched_random":
+        rng = random.Random(scenario["episode_seed"] + 503)
+        chosen = tuple(sorted(rng.sample(range(6), 3)))
+        lead = rng.choice(chosen)
+        return f"{chosen[0]},{chosen[1]},{chosen[2]}|{lead}"
+    return fixed_selection_mode
+
+
 def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
-                   fixed_selection=BASELINE_SELECTION, worker=None):
+                   fixed_selection=BASELINE_SELECTION,
+                   fixed_selection_mode=None, worker=None):
     if not scenarios:
         return {"episodes": 0, "evaluation_policy_updated": False}
     participants = [("fixed", None), ("untrained", untrained), ("trained", trained)]
@@ -422,11 +440,14 @@ def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
 
     def _run_with(active_worker):
         for scenario in scenarios:
+            override = _resolve_matched_selection(fixed_selection_mode, scenario)
+            extra = {"override_selection": override} if override is not None else {}
             for kind, policy in participants:
                 t0 = perf_counter()
                 row = evaluate_multi_one(
                     policy, kind, scenario, rosters=rosters,
                     worker=active_worker, fixed_selection=fixed_selection,
+                    **extra,
                 )
                 timings[kind] += perf_counter() - t0
                 results[kind].append(row)
@@ -499,7 +520,7 @@ def evaluate_split(*, trained, untrained, scenarios, rosters, guarded=None,
 def run_experiment(*, policy_variant="v2", train_episodes=24,
                    evaluate_seen=12, evaluate_unseen=12, seed=12,
                    epsilon=0.25, load_path=None, save_path=None,
-                   guarded_ablation=False):
+                   guarded_ablation=False, fixed_selection_mode=None):
     if policy_variant not in MULTI_POLICY_VARIANTS:
         raise ValueError("Unknown policy variant")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
@@ -507,7 +528,9 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
     if not 0 <= epsilon <= 1:
         raise ValueError("epsilon must be in [0,1]")
     if guarded_ablation and policy_variant not in GUARDED_VARIANTS:
-        raise ValueError("--guarded-ablation is supported for v2, v3, and v4 only")
+        raise ValueError("--guarded-ablation is supported for v2, v3, v4, and v5 only")
+    if fixed_selection_mode is not None and type(fixed_selection_mode) is not str:
+        raise ValueError("fixed_selection_mode must be a string or None")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
     train_schedule = build_training_schedule(train_episodes, seed)
@@ -550,7 +573,8 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             seen_eval = evaluate_split(
                 trained=t_seen, untrained=u_seen,
                 scenarios=seen_scenarios, rosters=TRAIN_ROSTERS,
-                guarded=g_seen, worker=worker,
+                guarded=g_seen, fixed_selection_mode=fixed_selection_mode,
+                worker=worker,
             )
 
         unseen_eval = None
@@ -561,7 +585,8 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             unseen_eval = evaluate_split(
                 trained=t_unseen, untrained=u_unseen,
                 scenarios=unseen_scenarios, rosters=HELDOUT_UNSEEN_ROSTERS,
-                guarded=g_unseen, worker=worker,
+                guarded=g_unseen, fixed_selection_mode=fixed_selection_mode,
+                worker=worker,
             )
 
     checkpoint_info = {
@@ -581,6 +606,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         "mode": "local_multi_roster_multi_opponent_mc_v1",
         "policy_variant": policy_variant,
         "model_schema": snapshot["schema"],
+        "fixed_selection_mode": fixed_selection_mode,
         "seed": seed,
         "epsilon": epsilon,
         "checkpoint": checkpoint_info,
@@ -600,7 +626,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             "note": (
                 "Small-sample synthetic multi-roster diagnostic; not a live-meta "
                 "competitive win-rate guarantee. v1/v2 exact keys do not transfer "
-                "to unseen species; v3 transfers via public type/move abstraction "
+                "to unseen species; v3/v4/v5 transfer via public type/move abstraction "
                 "and linear 6v3 selection features."
             ),
         },
@@ -619,6 +645,10 @@ def main():
     p.add_argument("--save", type=Path)
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--guarded-ablation", action="store_true")
+    p.add_argument(
+        "--fixed-selection", default=None,
+        help="Optional matched selection override during evaluation ('matched_random' or 'i,j,k|lead')",
+    )
     args = p.parse_args()
     train_count = 0 if args.eval_only else args.train
     try:
@@ -632,6 +662,7 @@ def main():
             load_path=args.load,
             save_path=args.save,
             guarded_ablation=args.guarded_ablation,
+            fixed_selection_mode=args.fixed_selection,
         )
     except (ValueError, RuntimeError, FileExistsError) as exc:
         p.error(str(exc))
