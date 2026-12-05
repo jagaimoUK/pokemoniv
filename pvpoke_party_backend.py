@@ -737,17 +737,18 @@ class PartyBuilder:
                 "candidate_count": len(candidates), "scope": "候補内の暫定結果。全探索ではありません"}
 
     def _matrix(self, jid, pool, opponents, version, engine, work, *, enemy_ids,
-                recommendation_only_ids=frozenset(), full_conditions=False, known=None):
+                recommendation_only_ids=frozenset(), full_conditions=False, known=None, shields_list=None):
         # Cache namespaced by exact prepared inputs, engine/data version and direction.
         # Standard Matrix results are never confused with detailed policy outcomes.
         matrix, stats = dict(known or {}), {"hits": 0, "computed": 0}
-        total = len(pool) * len(opponents) * 9
+        active_shields = tuple(shields_list) if shields_list is not None else core.ALL_SHIELDS
+        total = len(pool) * len(opponents) * len(active_shields)
         done = 0
         matrix_started = time.monotonic()
         with self._db() as db:
             client = None
             try:
-                for shield in core.ALL_SHIELDS:
+                for shield in active_shields:
                     for start in range(0, len(pool), 6):
                         own_chunk = pool[start:start + 6]
                         for col in range(0, len(opponents), 10):
