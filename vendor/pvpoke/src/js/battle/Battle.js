@@ -1,6 +1,6 @@
 // JavaScript Document
 
-function Battle(){
+function Battle(projection){
 	var gm = GameMaster.getInstance();
 	var interface;
 
@@ -37,6 +37,8 @@ function Battle(){
 	var turns;
 	var lastProcessedTurn = 0; // Preserve the turn number so Pokemon don't act twice during Charged Move sequence
 	var deltaTime = 500;
+	const battleTimeLimit = 240000;
+	const chargeLookaheadTurns = 12;
 
 	var duration = 0;
 	var battleRatings = [];
@@ -235,6 +237,45 @@ function Battle(){
 		return queuedActions;
 	}
 
+	// A short continuation from the current turn keeps charge pauses, pending
+	// fast attacks and CMP in the same engine as the real matchup.
+	function preferredChargedMoveIndex(poke, opponent, selectedIndex){
+		if(!self.standardChargeLookahead || sandbox || players.length || decisionMethod !== "default" ||
+			buffChanceModifier !== -1 || self.shieldPolicy || !poke.hasTag("mega") ||
+			poke.activeChargedMoves.length < 3 || poke.formChange || opponent.formChange || opponent.miniorCoreForm){
+			return selectedIndex;
+		}
+
+		const selected = poke.chargedMoves[selectedIndex];
+		if(!selected){
+			return selectedIndex;
+		}
+		const cheaperMoves = poke.activeChargedMoves.filter(move => move.energy < selected.energy && move.energy <= poke.energy);
+		if(!cheaperMoves.length || (!opponent.shields && DamageCalculator.damage(poke, opponent, selected) >= opponent.hp)){
+			return selectedIndex;
+		}
+
+		const state = {pokemon, cp, turns, time, matchupDisplayTime, usePriority, queuedActions, actor: poke.index};
+		const BattleEngine = self.constructor;
+		const baseline = new BattleEngine({...state, moveIndex: selectedIndex}).previewCharge();
+		if(!baseline || !baseline.fainted || baseline.opponentFainted){
+			return selectedIndex;
+		}
+
+		let best = baseline;
+		let index = selectedIndex;
+		for(const move of cheaperMoves){
+			const moveIndex = poke.chargedMoves.indexOf(move);
+			const result = new BattleEngine({...state, moveIndex}).previewCharge();
+			if(result && result.rating > best.rating &&
+				(result.opponentFainted || result.chargedCount > baseline.chargedCount)){
+				best = result;
+				index = moveIndex;
+			}
+		}
+		return index;
+	}
+
 	// Reset all battle components and initiate the battle
 
 	this.start = function(){
@@ -335,6 +376,10 @@ function Battle(){
 
 					if(chargedMoveLastTurn && action.type != "switch"){
 						continue; // Only allow 0 turn switches after a Charged Attack sequence
+					}
+
+					if(action.type === "charged"){
+						action.value = preferredChargedMoveIndex(poke, opponent, action.value);
 					}
 
 					actionsThisTurn = true;
@@ -645,7 +690,7 @@ function Battle(){
 			}
 
 			// Check for time expired, this will also prevent accidental infinite loops
-			if(time > 240000){
+			if(time > battleTimeLimit){
 				continueBattle = false;
 			}
 
@@ -1422,7 +1467,8 @@ function Battle(){
 
 			// Roll against the buff chance to see if it applies
 
-			var buffRoll = (self.teamStepRules ? self.teamStepRules.rollBuff(move) : Math.random()) + buffChanceModifier + shieldBuffModifier; // Totally not Really Random but just to get off the ground for now
+			// Forecasts must not consume the live team battle RNG.
+			var buffRoll = (projection ? 0 : (self.teamStepRules ? self.teamStepRules.rollBuff(move) : Math.random())) + buffChanceModifier + shieldBuffModifier;
 
 			if(forceBuff){
 				buffRoll += 2; // Allow this to overcome the buffChanceModifier
@@ -2080,5 +2126,45 @@ function Battle(){
 
 	this.setDebugMode = function(value){
 		debugMode = value;
+	}
+
+	if(projection){
+		({cp, turns, time, matchupDisplayTime, usePriority} = projection);
+		pokemon = projection.pokemon.map(source => source.copyForBattleProjection(self));
+		// When projecting the second actor, replay the first actor's choice on
+		// this turn. Earlier queued attacks are already in progress.
+		const pending = projection.queuedActions.find(action => action.turn === turns);
+		queuedActions = projection.queuedActions.filter(action => action.turn < turns)
+			.map(action => new TimelineAction(action.type, action.actor, action.turn, action.value, {...action.settings}));
+		const firstTurn = turns;
+		const actor = projection.actor;
+		self.actionPolicy = (battle, poke, opponent) => {
+			if(turns === firstTurn){
+				if(poke.index === actor){
+					return new TimelineAction("charged", actor, turns, projection.moveIndex, {priority: poke.priority});
+				}
+				if(pending && pending.actor === poke.index){
+					return new TimelineAction(pending.type, poke.index, turns, pending.value, {...pending.settings, priority: poke.priority});
+				}
+			}
+			return ActionLogic.decideAction(battle, poke, opponent);
+		};
+		let chargedCount = 0;
+		self.onMoveResolved = (attacker, defender, move) => {
+			if(attacker.index === actor && move.category === "charged"){
+				chargedCount++;
+			}
+		};
+		self.previewCharge = function(){
+			const poke = pokemon[actor], opponent = pokemon[1 - actor];
+			const horizon = firstTurn + chargeLookaheadTurns;
+			while(turns < horizon && time <= battleTimeLimit && poke.hp > 0 && opponent.hp > 0){
+				self.step();
+			}
+			if(poke.hp > 0 && opponent.hp > 0){
+				return;
+			}
+			return {rating: poke.getBattleRating(), fainted: poke.hp <= 0, opponentFainted: opponent.hp <= 0, chargedCount};
+		};
 	}
 };

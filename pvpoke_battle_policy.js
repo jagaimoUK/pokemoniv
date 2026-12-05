@@ -57,6 +57,8 @@ function createRunner(ctx) {
     const policies = req.shield_policies || [{kind:'standard'},{kind:'standard'}];
     const attacks = req.attack_policies || ['standard','standard'];
     const bait = req.bait || [true,true];
+    b.standardChargeLookahead = req.public_moves !== false && req.boundary_after_turns === undefined &&
+      attacks.every(policy => policy === 'standard');
     ps.forEach((p,i)=>{
       const s=initial[i] || {};
       p.startHp=s.hp_points ?? Math.floor((s.hp_fraction ?? 1)*p.stats.hp);
