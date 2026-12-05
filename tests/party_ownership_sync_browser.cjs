@@ -32,7 +32,12 @@ const assert=require('node:assert/strict');
 
   await page.goto(config.url+'/app/party');
   await page.fill('#key',config.key);
-  await page.click('#login');
+  const [session] = await Promise.all([
+   page.waitForResponse(r=>r.url().endsWith('/app-api/session')),
+   page.click('#login')
+  ]);
+  assert.equal(session.status(),200,await session.text());
+  await session.finished();
   await page.waitForSelector('#workspace:not([hidden])');
 
   // 1. Click "手持ち一覧から候補を読み込む" and verify normal + Mega Sableye are loaded into #pool

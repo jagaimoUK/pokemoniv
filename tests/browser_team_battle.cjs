@@ -1,0 +1,208 @@
+// Play the saved-party flow through the real gateway and native worker.
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {createInterface} = require('node:readline');
+const {chromium} = require('playwright');
+
+const key = 'browser-test-' + 'x'.repeat(32);
+const fixture = String.raw`
+import sys
+from unittest.mock import patch
+from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
+
+test = TeamBattleHTTPTests()
+try:
+    test.setUp()
+    opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
+    origin = f"http://127.0.0.1:{test.gateway.server_port}"
+    ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
+    for row in test.rows:
+        test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
+    with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
+        print(origin, test.party["id"], opponent["id"], flush=True)
+        sys.stdin.read()
+finally:
+    test.doCleanups()
+`;
+
+async function checkWidth(browser, origin, party, opponent, width) {
+  const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true});
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const prefix = '/app-api/team-battle/';
+  const viewportFits = async () => assert(await page.evaluate(
+    () => document.documentElement.scrollWidth <= innerWidth));
+  const clickAndRead = async (selector, operation) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(origin + prefix + operation),
+      page.locator(selector).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    return response.json();
+  };
+
+  try {
+    if (width === 320) {
+      const cookie = await context.request.post(origin + '/app-api/session', {
+        headers: {Authorization: 'Bearer ' + key}, data: {},
+      });
+      assert.equal(cookie.status(), 200);
+    }
+    await page.goto(origin + '/app/party');
+    await page.getByRole('link', {name: '練習対戦'}).click();
+    if (width === 390) {
+      await page.locator('#key').fill(key);
+      await page.getByRole('button', {name: '接続', exact: true}).click();
+    }
+    await page.locator('#setup').waitFor({state: 'visible'});
+    await viewportFits();
+    await page.locator('#own').selectOption(party);
+    assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
+    assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
+      ['manual', 'random', 'counter', 'meta', 'mirror']);
+    if (width === 320) {
+      await page.locator('#own-source').selectOption('custom');
+      await page.locator('#copy-own-saved').click();
+      const ownCards = page.locator('#own-custom-slots .slot-species');
+      await ownCards.first().waitFor({state: 'visible'});
+      await page.waitForFunction(()=>[...document.querySelectorAll('#own-custom-slots .slot-species')].every(input=>input.value));
+      const unsavedSix = await ownCards.evaluateAll(inputs=>inputs.map(input=>input.value));
+      assert.equal(unsavedSix.length, 6);
+      assert(unsavedSix.every(Boolean));
+      await viewportFits();
+      await page.locator('#cpu-mode').selectOption('random');
+      assert(await page.locator('#cpu-fixed-wrap').isVisible());
+      await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
+      await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
+      assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
+      await page.locator('#cpu-mode').selectOption('meta');
+      const fixed = page.locator('#cpu-fixed-slots .builder-slot').first();
+      const moveFields = ['.slot-fast', '.slot-c1', '.slot-c2'];
+      const fixedMoves = await Promise.all(moveFields.map(selector=>fixed.locator(selector).inputValue()));
+      const preview = await clickAndRead('#start', 'start');
+      const opponentSix = preview.observation.opponent_public_six;
+      assert.equal(opponentSix.length, 6);
+      assert.deepEqual(preview.observation.own_six.map(row=>row.species), unsavedSix);
+      assert.deepEqual(opponentSix.find(row=>row.species==='fearow')?.known_moves, fixedMoves);
+      assert.equal(preview.observation.opponent_selected_three_known, false);
+      const badges = page.locator('#preview-enemy .roster-fixed');
+      await badges.first().waitFor();
+      assert.equal(await badges.count(), 1);
+      assert.match(await badges.first().locator('..').textContent(), /fearow|オニドリル/i);
+      await clickAndRead('#close', 'close');
+      await page.locator('#setup').waitFor({state: 'visible'});
+      await page.locator('#cpu-fixed-slots .slot-clear').first().click();
+      assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 0 体/);
+      await page.locator('#own-source').selectOption('saved');
+      await page.locator('#cpu-mode').selectOption('mirror');
+      assert(await page.locator('#manual-opponent').isHidden());
+      assert(await page.locator('#cpu-fixed-wrap').isHidden());
+      await page.locator('#cpu-mode').selectOption('manual');
+      await page.locator('#opponent').selectOption(opponent);
+      await page.locator('#timer-seconds').fill('1');
+      await page.clock.install();
+    }
+
+    const initial = await clickAndRead('#start', 'start');
+    assert.equal(initial.status, 'select_three');
+    await page.locator('#preview-enemy li').last().waitFor();
+    assert.equal(await page.locator('#preview-enemy li').count(), 6);
+    assert.equal(await page.locator('#preview-enemy .roster-fixed').count(), 0);
+    assert.equal(await page.locator('#picks li').count(), 6);
+    for (const selector of ['#picks', '#preview-enemy']) {
+      assert.equal(await page.locator(selector).getByText('通常技', {exact: false}).count(), 6);
+      assert.equal(await page.locator(selector).getByText('ゲージ技', {exact: false}).count(), 6);
+    }
+    assert.equal(initial.observation.opponent_selected_three_known, false);
+    assert.equal(await page.locator('#lead').count(), 0);
+    const inputs = page.locator('#picks input');
+    const positions = page.locator('#picks .pick-order');
+    await inputs.nth(1).check();
+    await inputs.nth(4).check();
+    await inputs.nth(1).uncheck();
+    assert.equal(await positions.nth(4).textContent(), '1 先発');
+    await inputs.nth(1).check();
+    assert(await page.locator('#select-three').isDisabled());
+    await inputs.nth(0).check();
+    assert.deepEqual([await positions.nth(1).textContent(), await positions.nth(0).textContent()], ['2番手', '3番手']);
+    if (width === 320) {
+      await page.clock.fastForward(1250);
+      await page.locator('#selection-expired').filter({hasText: '引き続き選出できます。'}).waitFor({state: 'visible'});
+      assert(await page.locator('#battle').isHidden());
+      assert(await page.locator('#select-three').isEnabled());
+      const fresh = await context.request.post(origin + prefix + 'state', {data: {battle_id: initial.battle_id}});
+      assert.equal((await fresh.json()).revision, 0);
+    }
+    await viewportFits();
+
+    if (width === 390) {
+      await page.route(origin + prefix + 'step', async route => {
+        // Commit the action before the browser's request reaches the server.
+        const first = await route.fetch();
+        const conflict = await route.fetch();
+        assert.equal(first.status(), 200);
+        assert.equal(conflict.status(), 409);
+        await route.fulfill({response: conflict});
+      }, {times: 1});
+    }
+    let state = await clickAndRead('#select-three', width === 390 ? 'state' : 'step');
+    assert.equal(state.revision, 1);
+    assert.equal(state.status, 'battle');
+    assert.deepEqual(state.observation.own.team.map(row => row.species),
+      [4, 1, 0].map(i => initial.observation.own_six[i].species));
+    await page.locator('#battle').waitFor();
+    await viewportFits();
+
+    for (let i = 0; i < 250 && state.status === 'battle'; i++) {
+      const legal = state.observation.legal_actions;
+      await page.locator('#actions button:not([disabled])').first().waitFor();
+      assert.deepEqual(await page.locator('#actions button').evaluateAll(nodes =>
+        nodes.map(node => node.dataset.action)), legal);
+      const action = ['shield_yes', 'charge_1', 'charge_0', 'fast'].find(a => legal.includes(a)) ?? legal[0];
+      const revision = state.revision;
+      state = await clickAndRead('#actions button[data-action="' + action + '"]', 'step');
+      assert.equal(state.revision, revision + 1);
+    }
+    assert.equal(state.status, 'terminated', JSON.stringify(state));
+    const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
+    await page.locator('#result').waitFor();
+    assert.equal(await page.locator('#result').textContent(), labels[state.result.outcome]);
+    assert(await page.locator('#actions').isHidden());
+    await viewportFits();
+    await clickAndRead('#close', 'close');
+    await page.locator('#setup').waitFor({state: 'visible'});
+    assert.deepEqual(errors, []);
+    console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
+  } finally {
+    await context.close();
+  }
+}
+
+async function main() {
+  const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let log = '';
+  server.stderr.on('data', chunk => { log = (log + chunk).slice(-8000); });
+  const lines = createInterface({input: server.stdout});
+  let browser;
+  try {
+    const ready = await lines[Symbol.asyncIterator]().next();
+    assert(!ready.done, log);
+    const [origin, party, opponent] = ready.value.split(' ');
+    browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
+    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, width);
+  } catch (error) {
+    console.error(log);
+    throw error;
+  } finally {
+    if (browser) await browser.close();
+    server.stdin.end();
+    lines.close();
+  }
+}
+
+main().catch(error => {console.error(error); process.exitCode = 1;});

@@ -17,12 +17,16 @@ import pvpoke_batch_v2 as engine
 import pvpoke_mcp_remote as gateway
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 from pvpoke_battle_store import BattleStore
+from pvpoke_app_access import BrowserLogin
+from pvpoke_auth_store import CredentialStore
 from pvpoke_ownership import Ownership
 import pvpoke_meta_live as meta_live
 import pvpoke_meta_presets as meta_presets
 
 workspace = tempfile.TemporaryDirectory()
 work = Path(workspace.name)
+# Keep test login cookies in a writable, disposable fixture database.
+gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
 gm = json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 # Opt-in synthetic form used only by the isolated 6-member browser contract test.
 # Never modify the on-disk bundled GameMaster or production catalog.

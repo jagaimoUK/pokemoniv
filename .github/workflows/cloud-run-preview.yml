@@ -37,6 +37,7 @@ jobs:
   deploy-preview:
     if: >
       github.repository == 'jagaimoUK/pokemoniv' &&
+      !startsWith(github.head_ref || github.ref_name, 'release/ce-') &&
       (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15

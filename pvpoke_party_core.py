@@ -465,44 +465,64 @@ def rank_partial(roster, opponents, matrix, weights):
 
 
 def beam_search(candidates, opponents, matrix, weights, *, locks=(),
-                width=16, expansion=24):
+                width=16, expansion=24, clause=None, rank_fn=None,
+                is_legal=None, max_finalists=3):
     """Deterministic bounded beam with a one-slot local improvement pass."""
     candidates = list(dict.fromkeys(candidates))
     locks = list(dict.fromkeys(locks))
     if len(locks) > 6 or any(x not in candidates for x in locks):
         raise ValueError("固定枠が候補に存在しないか6体を超えています")
+    if clause and len({clause[x] for x in locks}) != len(locks):
+        raise ValueError("固定枠に同種が含まれています")
     if len(candidates) < 6:
         raise ValueError("構築候補が6体未満です")
     if not 1 <= width <= 32 or not 1 <= expansion <= 60:
         raise ValueError("探索幅が上限を超えています")
+    rank = rank_fn or (lambda roster: rank_partial(roster, opponents, matrix, weights))
     beam = [tuple(sorted(locks))]
-    for depth in range(len(locks), 6):
+    for _depth in range(len(locks), 6):
         pool = {}
         for partial in beam:
-            remaining = (x for x in candidates if x not in partial)
-            nexts = sorted(remaining, key=lambda x: rank_partial((*partial, x), opponents, matrix, weights))[:expansion]
+            used_clauses = {clause[x] for x in partial} if clause else None
+            remaining = [
+                x for x in candidates
+                if x not in partial
+                and (used_clauses is None or clause[x] not in used_clauses)
+                and (is_legal is None or is_legal(partial, x))
+            ]
+            nexts = sorted(remaining, key=lambda x: rank((*partial, x)))[:expansion]
             for x in nexts:
                 next_roster = tuple(sorted((*partial, x)))
-                pool[next_roster] = rank_partial(next_roster, opponents, matrix, weights)
+                if next_roster not in pool:
+                    pool[next_roster] = rank(next_roster)
         beam = sorted(pool, key=lambda x: (pool[x], x))[:width]
-    if not beam:
-        raise ValueError("合法な構築がありません")
+        if not beam:
+            raise ValueError("種族重複・メガ枠制限を満たして6体を組めません" if (clause or is_legal) else "合法な構築がありません")
     best = beam[0]
     for _ in range(2):
-        ranked = [(rank_partial(best, opponents, matrix, weights), best)]
+        ranked = [(rank(best), best)]
         for old in best:
             if old in locks:
                 continue
+            keep = [x for x in best if x != old]
+            used_clauses = {clause[x] for x in keep} if clause else None
             for new in candidates:
-                if new in best:
+                if new in keep:
                     continue
-                trial = tuple(sorted((*[x for x in best if x != old], new)))
-                ranked.append((rank_partial(trial, opponents, matrix, weights), trial))
+                if used_clauses is not None and clause[new] in used_clauses:
+                    continue
+                if is_legal is not None and not is_legal(keep, new):
+                    continue
+                trial = tuple(sorted((*keep, new)))
+                ranked.append((rank(trial), trial))
         improved = min(ranked)
         if improved[1] == best:
             break
         best = improved[1]
-    return {"roster": list(best), "summary": team_summary(best, opponents, matrix, weights),
+    finalists = sorted(set([best, *beam]), key=lambda r: (rank(r), r))[:max_finalists]
+    return {"roster": list(best),
+            "finalists": [{"roster": list(r)} for r in finalists],
+            "summary": team_summary(best, opponents, matrix, weights),
             "beam_width": width, "expansion": expansion,
             "explored_candidates": len(candidates),
             "scope": "指定候補内の暫定構築。グローバル最適は保証しません"}
