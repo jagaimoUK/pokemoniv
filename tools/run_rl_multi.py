@@ -29,16 +29,19 @@ from tools.rl_multi_env import (
     select_opponent_trio,
 )
 from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
+from tools.rl_td_v4 import DiscountedTDV4Policy, GuardedWaitV4Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
 MULTI_POLICY_VARIANTS = {
     **POLICY_VARIANTS,
     "v3": AbstractedMonteCarloPolicy,
+    "v4": DiscountedTDV4Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
     "v3": GuardedWaitV3Policy,
+    "v4": GuardedWaitV4Policy,
 }
 
 SEEN_EVAL_OFFSET = 100000
@@ -504,7 +507,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
     if not 0 <= epsilon <= 1:
         raise ValueError("epsilon must be in [0,1]")
     if guarded_ablation and policy_variant not in GUARDED_VARIANTS:
-        raise ValueError("--guarded-ablation is supported for v2 and v3 only")
+        raise ValueError("--guarded-ablation is supported for v2, v3, and v4 only")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
     train_schedule = build_training_schedule(train_episodes, seed)
