@@ -32,6 +32,7 @@ from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
 from tools.rl_td_v4 import DiscountedTDV4Policy, GuardedWaitV4Policy
 from tools.rl_td_v5 import EnergySwitchTDV5Policy, GuardedWaitV5Policy
 from tools.rl_td_v6 import TargetedTDV6Policy, GuardedWaitV6Policy
+from tools.rl_td_v7 import ResidualAdvantageTDV7Policy, GuardedWaitV7Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
@@ -41,6 +42,7 @@ MULTI_POLICY_VARIANTS = {
     "v4": DiscountedTDV4Policy,
     "v5": EnergySwitchTDV5Policy,
     "v6": TargetedTDV6Policy,
+    "v7": ResidualAdvantageTDV7Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
@@ -48,6 +50,7 @@ GUARDED_VARIANTS = {
     "v4": GuardedWaitV4Policy,
     "v5": GuardedWaitV5Policy,
     "v6": GuardedWaitV6Policy,
+    "v7": GuardedWaitV7Policy,
 }
 
 SEEN_EVAL_OFFSET = 100000
@@ -627,6 +630,11 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         checkpoint_info["selection_linear_updates"] = snapshot["selection_linear"]["updates"]
         checkpoint_info["selection_linear_weights"] = dict(
             zip(snapshot["selection_linear"]["features"], snapshot["selection_linear"]["weights"])
+        )
+    if "tactical_linear" in snapshot:
+        checkpoint_info["tactical_branch_updates"] = snapshot["tactical_linear"]["branch_updates"]
+        checkpoint_info["tactical_adv_weights"] = dict(
+            zip(snapshot["tactical_linear"]["adv_features"], snapshot["tactical_linear"]["adv_weights"])
         )
 
     return {
