@@ -9,6 +9,7 @@ process.env.PVP_PVPOKE_SOURCE = path.join(root, "vendor/pvpoke");
 const {createTeamSession} = require("../pvpoke_rl_team_native.js");
 const {
   OPPONENT_POLICIES,
+  TRAIN_ONLY_OPPONENT_POLICIES,
   chooseOpponentAction,
   makeSeededRandom,
 } = require("../tools/rl_multi_opponent_worker.cjs");
@@ -47,7 +48,7 @@ function makeHandoff(leftSlots, rightSlots) {
   injected.private_replay = {own_team: ["secret_bench"]};
   injected.opponent.unseen_ivs = [15, 15, 15];
 
-  for (const policyName of OPPONENT_POLICIES) {
+  for (const policyName of [...OPPONENT_POLICIES, ...TRAIN_ONLY_OPPONENT_POLICIES]) {
     const rngA = makeSeededRandom(777);
     const rngB = makeSeededRandom(777);
     const rngC = makeSeededRandom(777);
@@ -184,6 +185,32 @@ function makeHandoff(leftSlots, rightSlots) {
   assert.notEqual(run.status, 0);
   const reply = JSON.parse(run.stdout.trim());
   assert.equal(reply.ok, false);
+}
+
+// 6. Train-only bait_pressure prioritizes lower-cost charged moves from public view.
+{
+  const baitView = {
+    schema: "rl-native-3v3-v1",
+    phase: "turn",
+    legal_actions: ["wait", "fast", "charge_0", "charge_1"],
+    own: {
+      active_slot: 0,
+      shields: 1,
+      team: [
+        {
+          species: "quagsire",
+          hp: 100,
+          max_hp: 150,
+          charged_moves: [
+            {move_id: "EARTHQUAKE", energy_cost: 65},
+            {move_id: "AQUA_TAIL", energy_cost: 35},
+          ],
+        },
+      ],
+    },
+  };
+  assert.equal(chooseOpponentAction(baitView, "bait_pressure", () => 0.1), "charge_1");
+  assert.equal(chooseOpponentAction(baitView, "bait_pressure", () => 0.9), "charge_0");
 }
 
 console.log("test_rl_multi_opponent_worker: OK");

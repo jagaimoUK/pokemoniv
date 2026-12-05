@@ -17,6 +17,10 @@ const OPPONENT_POLICIES = Object.freeze([
   "aggressive_switch",
   "exploratory_mix",
 ]);
+const TRAIN_ONLY_OPPONENT_POLICIES = Object.freeze([
+  "bait_pressure",
+  "swap_pressure",
+]);
 
 let session = null;
 let activePolicy = "standard";
@@ -41,6 +45,23 @@ function makeSeededRandom(seed) {
     n ^= n + Math.imul(n ^ (n >>> 7), n | 61);
     return ((n ^ (n >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+function pickCheapestCharge(oppView, charges) {
+  const active = oppView.own.team[oppView.own.active_slot];
+  const chargedMoves = Array.isArray(active.charged_moves) ? active.charged_moves : [];
+  let best = charges[0];
+  let bestCost = Infinity;
+  for (const act of charges) {
+    const idx = Number(act.split("_")[1]);
+    const cost = chargedMoves[idx]?.energy_cost;
+    const effCost = Number.isFinite(cost) ? cost : 50;
+    if (effCost < bestCost) {
+      bestCost = effCost;
+      best = act;
+    }
+  }
+  return best;
 }
 
 function chooseOpponentAction(oppView, policyName = "standard", rng = Math.random) {
@@ -108,6 +129,38 @@ function chooseOpponentAction(oppView, policyName = "standard", rng = Math.rando
     return legal[Math.floor(rng() * legal.length)];
   }
 
+  if (policyName === "bait_pressure") {
+    if (legal.includes("shield_yes")) {
+      return fraction >= 0.50 ? "shield_yes" : "shield_no";
+    }
+    if (oppView.phase === "replace") {
+      return switches[0] ?? "wait";
+    }
+    if (charges.length > 0) {
+      return rng() < 0.80 ? pickCheapestCharge(oppView, charges) : charges[0];
+    }
+    if (fraction < 0.35 && switches.length > 0) {
+      return switches[0];
+    }
+    return legal.includes("fast") ? "fast" : "wait";
+  }
+
+  if (policyName === "swap_pressure") {
+    if (legal.includes("shield_yes")) {
+      return fraction >= 0.35 ? "shield_yes" : "shield_no";
+    }
+    if (oppView.phase === "replace") {
+      return switches[switches.length - 1] ?? "wait";
+    }
+    if (switches.length > 0 && fraction < 0.75 && rng() < 0.35) {
+      return switches[Math.floor(rng() * switches.length)];
+    }
+    if (charges.length > 0) {
+      return charges[0];
+    }
+    return legal.includes("fast") ? "fast" : "wait";
+  }
+
   throw Error("Unsupported opponent policy");
 }
 
@@ -136,7 +189,7 @@ async function main() {
           throw Error("Invalid team reset");
         }
         const policyName = input.opponent_policy ?? "standard";
-        if (!OPPONENT_POLICIES.includes(policyName)) {
+        if (!OPPONENT_POLICIES.includes(policyName) && !TRAIN_ONLY_OPPONENT_POLICIES.includes(policyName)) {
           throw Error("Invalid opponent policy");
         }
         const policySeed = input.opponent_policy_seed ?? input.seed;
@@ -190,4 +243,9 @@ if (require.main === module) {
   main().catch(() => { process.exitCode = 1; });
 }
 
-module.exports = {OPPONENT_POLICIES, chooseOpponentAction, makeSeededRandom};
+module.exports = {
+  OPPONENT_POLICIES,
+  TRAIN_ONLY_OPPONENT_POLICIES,
+  chooseOpponentAction,
+  makeSeededRandom,
+};

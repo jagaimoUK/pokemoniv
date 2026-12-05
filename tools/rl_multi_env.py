@@ -25,6 +25,11 @@ OPPONENT_TACTIC_POLICIES = (
     "aggressive_switch",
     "exploratory_mix",
 )
+TRAIN_ONLY_OPPONENT_TACTIC_POLICIES = (
+    "bait_pressure",
+    "swap_pressure",
+)
+ALL_TRAIN_OPPONENT_TACTIC_POLICIES = OPPONENT_TACTIC_POLICIES + TRAIN_ONLY_OPPONENT_TACTIC_POLICIES
 OPPONENT_SELECTION_POLICIES = (
     "random_uniform",
     "front_biased",
@@ -292,7 +297,7 @@ class MultiOpponentNativeBattle(_NativeWorkerTransport):
             raise ValueError("Seed must be a 32-bit unsigned integer")
         if type(horizon) is not int or not 1 <= horizon <= 500:
             raise ValueError("Invalid horizon")
-        if opponent_policy not in OPPONENT_TACTIC_POLICIES:
+        if opponent_policy not in ALL_TRAIN_OPPONENT_TACTIC_POLICIES:
             raise ValueError("Invalid opponent tactic policy")
         policy_seed = seed if opponent_policy_seed is None else opponent_policy_seed
         if type(policy_seed) is not int or not 0 <= policy_seed <= 0xffffffff:
