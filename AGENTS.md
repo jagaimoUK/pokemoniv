@@ -147,6 +147,10 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 
 ### 進行中の開発指示書
 
+- **最新メタに基づくポケモン確保・育成必要度（全7工程）**
+  - 指示書正本：`docs/meta-investment-need-design.md`（[作業ブランチ](https://github.com/jagaimoUK/pokemoniv/blob/feature/meta-investment-need-20261205/docs/meta-investment-need-design.md) / [main 反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/meta-investment-need-design.md)）。
+  - 対象ブランチは `feature/meta-investment-need-20261205`。工程開始時に指示書の第1章と工程表の該当章、担当PRの最新 `[AI-HANDOFF v1]` を照合する。算出方式の承認状況は指示書の第3章を確認する。
+
 - **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
   - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
   - 関連ブランチ（いずれも `main` 未統合）：

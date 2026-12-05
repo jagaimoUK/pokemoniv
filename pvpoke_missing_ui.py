@@ -108,6 +108,7 @@ input,select,button{font:inherit;color:inherit;min-height:44px;border:1px solid 
 <label>開始番号<input id="scope-start" type="number" min="1" max="100000" step="1" value="1" required></label>
 <label>終了番号<input id="scope-end" type="number" min="1" max="100000" step="1" value="100" required></label>
 </div>
+<button id="scope-whole-box" class="quiet" type="button">検索条件なしの全ボックスを指定</button>
 <label class="check"><input id="scope-complete" type="checkbox">指定した範囲を最後まで確認した</label>
 <label class="check"><input id="scope-absence" type="checkbox" disabled>確認範囲内に該当個体が不在だった（個別レコードは書き換えません）</label>
 <div class="actions"><button id="scope-submit" class="quiet" data-action>確認範囲を記録</button></div>
@@ -1622,6 +1623,10 @@ async function loadInventory(append){
  if(!append&&Array.isArray(data.scopes))renderScopeRecords(data.scopes,Boolean(data.scopes_truncated));
  announce(!items.length&&data.has_more?'この範囲には該当個体がありませんでした。続きを読み込めます。':'手持ち一覧を読み込みました。');
 }
+$('scope-whole-box').onclick=()=>{
+ $('scope-search').value='';$('scope-start').value='1';$('scope-end').value='100000';
+ $('scope-complete').checked=false;$('scope-absence').checked=false;$('scope-absence').disabled=true;
+};
 async function submitScope(){
  if(inventoryLedgerRevision==null)throw Error('先に「手持ち一覧を読み込む」を押して最新の手持ち記録を確認してください。');
  const species=resolveSpecies($('scope-species').value);
