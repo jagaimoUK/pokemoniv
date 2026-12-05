@@ -28,12 +28,23 @@ from tools.rl_multi_env import (
     MultiOpponentNativeBattle, assert_disjoint_rosters, build_matchup_rosters,
     select_opponent_trio,
 )
+from tools.rl_mc_v3 import AbstractedMonteCarloPolicy, GuardedWaitV3Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
+
+MULTI_POLICY_VARIANTS = {
+    **POLICY_VARIANTS,
+    "v3": AbstractedMonteCarloPolicy,
+}
+GUARDED_VARIANTS = {
+    "v2": GuardedWaitMonteCarloPolicy,
+    "v3": GuardedWaitV3Policy,
+}
 
 SEEN_EVAL_OFFSET = 100000
 UNSEEN_EVAL_OFFSET = 200000
 EVAL_POLICY_SEED_OFFSET = 70000
+UNSEEN_POLICY_SEED_DELTA = 1000
 MAX_SEED = 2**32 - 500000
 
 
@@ -261,38 +272,67 @@ def evaluate_multi_one(policy, label, scenario, *, rosters, worker,
                 wait_reasons["charge_available_when_waiting"] += int(
                     any(a.startswith("charge_") for a in legal))
 
-        kind, key, _ = (policy.encode_state(view) if learned is not None
-                        else public_state(view))
-        if kind == "selection":
-            selection_action = action
-        if learned is not None:
-            actions_seen = learned[kind].get(key, {})
-            has_state = bool(actions_seen)
-            has_action = action in actions_seen
+        if policy is not None and hasattr(policy, "audit_decision"):
+            audit = policy.audit_decision(view, action)
+            kind = audit["kind"]
+            if kind == "selection":
+                selection_action = action
+                selection_seen = audit["has_state"]
+                selection_action_seen = audit["has_action"]
+            has_state = audit["has_state"]
+            has_action = audit["has_action"]
             state_hits += int(has_state)
             action_hits += int(has_action)
             if has_action:
-                learned_return = actions_seen[action][1]
+                learned_return = audit["learned_return"]
                 value_sign = ("positive" if learned_return > 0 else
                               "negative" if learned_return < 0 else "zero")
                 value_sign_counts[value_sign] += 1
             else:
+                value_sign = "unseen_action"
                 value_sign_counts["unseen_action"] += 1
-            if kind == "tactics" and len(view["legal_actions"]) > 1:
+            if audit["optional_tactical"]:
                 optional_tactical_counts["decisions"] += 1
-                sign = value_sign if has_action else "unseen_action"
-                optional_tactical_counts[sign] += 1
-                if has_action and learned_return < 0:
-                    optional_tactical_counts["negative_with_unseen_alternative"] += int(
-                        any(a not in actions_seen
-                            for a in view["legal_actions"] if a != action))
-                if not has_action:
-                    optional_tactical_counts["unseen_with_positive_alternative"] += int(
-                        any(actions_seen.get(a, (0, 0))[1] > 0
-                            for a in view["legal_actions"] if a != action))
+                optional_tactical_counts[value_sign] += 1
+                optional_tactical_counts["negative_with_unseen_alternative"] += int(
+                    audit["negative_with_unseen_alt"]
+                )
+                optional_tactical_counts["unseen_with_positive_alternative"] += int(
+                    audit["unseen_with_positive_alt"]
+                )
+        else:
+            kind, key, _ = (policy.encode_state(view) if learned is not None
+                            else public_state(view))
             if kind == "selection":
-                selection_seen = has_state
-                selection_action_seen = has_action
+                selection_action = action
+            if learned is not None:
+                actions_seen = learned[kind].get(key, {})
+                has_state = bool(actions_seen)
+                has_action = action in actions_seen
+                state_hits += int(has_state)
+                action_hits += int(has_action)
+                if has_action:
+                    learned_return = actions_seen[action][1]
+                    value_sign = ("positive" if learned_return > 0 else
+                                  "negative" if learned_return < 0 else "zero")
+                    value_sign_counts[value_sign] += 1
+                else:
+                    value_sign_counts["unseen_action"] += 1
+                if kind == "tactics" and len(view["legal_actions"]) > 1:
+                    optional_tactical_counts["decisions"] += 1
+                    sign = value_sign if has_action else "unseen_action"
+                    optional_tactical_counts[sign] += 1
+                    if has_action and learned_return < 0:
+                        optional_tactical_counts["negative_with_unseen_alternative"] += int(
+                            any(a not in actions_seen
+                                for a in view["legal_actions"] if a != action))
+                    if not has_action:
+                        optional_tactical_counts["unseen_with_positive_alternative"] += int(
+                            any(actions_seen.get(a, (0, 0))[1] > 0
+                                for a in view["legal_actions"] if a != action))
+                if kind == "selection":
+                    selection_seen = has_state
+                    selection_action_seen = has_action
 
         view, reward, terminated, truncated, info = env.step(action)
         if terminated or truncated:
@@ -457,14 +497,14 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
                    evaluate_seen=12, evaluate_unseen=12, seed=12,
                    epsilon=0.25, load_path=None, save_path=None,
                    guarded_ablation=False):
-    if policy_variant not in POLICY_VARIANTS:
+    if policy_variant not in MULTI_POLICY_VARIANTS:
         raise ValueError("Unknown policy variant")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ValueError("Invalid experiment seed")
     if not 0 <= epsilon <= 1:
         raise ValueError("epsilon must be in [0,1]")
-    if guarded_ablation and policy_variant != "v2":
-        raise ValueError("--guarded-ablation is v2-only")
+    if guarded_ablation and policy_variant not in GUARDED_VARIANTS:
+        raise ValueError("--guarded-ablation is supported for v2 and v3 only")
 
     assert_disjoint_rosters(TRAIN_ROSTERS, HELDOUT_UNSEEN_ROSTERS)
     train_schedule = build_training_schedule(train_episodes, seed)
@@ -478,7 +518,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
     if (train_seeds & seen_seeds) or (train_seeds & unseen_seeds) or (seen_seeds & unseen_seeds):
         raise RuntimeError("Train and evaluation seed windows must be disjoint")
 
-    policy_class = POLICY_VARIANTS[policy_variant]
+    policy_class = MULTI_POLICY_VARIANTS[policy_variant]
     learner = (read_checkpoint(load_path, seed, policy_class)
                if load_path is not None else policy_class(seed=seed))
 
@@ -490,26 +530,49 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         if save_path is not None:
             save_new_checkpoint(save_path, learner)
 
-        eval_policy_seed = seed + EVAL_POLICY_SEED_OFFSET
         snapshot = learner.snapshot()
-        trained_eval = policy_class.restore(snapshot, seed=eval_policy_seed)
-        untrained_eval = policy_class(seed=eval_policy_seed)
-        guarded_eval = (
-            GuardedWaitMonteCarloPolicy.restore(snapshot, seed=eval_policy_seed)
-            if guarded_ablation else None
+
+        def _make_eval_policies(split_policy_seed):
+            trained_p = policy_class.restore(snapshot, seed=split_policy_seed)
+            untrained_p = policy_class(seed=split_policy_seed)
+            guarded_p = (
+                GUARDED_VARIANTS[policy_variant].restore(snapshot, seed=split_policy_seed)
+                if guarded_ablation else None
+            )
+            return trained_p, untrained_p, guarded_p
+
+        seen_eval = None
+        if seen_scenarios:
+            t_seen, u_seen, g_seen = _make_eval_policies(seed + EVAL_POLICY_SEED_OFFSET)
+            seen_eval = evaluate_split(
+                trained=t_seen, untrained=u_seen,
+                scenarios=seen_scenarios, rosters=TRAIN_ROSTERS,
+                guarded=g_seen, worker=worker,
+            )
+
+        unseen_eval = None
+        if unseen_scenarios:
+            t_unseen, u_unseen, g_unseen = _make_eval_policies(
+                seed + EVAL_POLICY_SEED_OFFSET + UNSEEN_POLICY_SEED_DELTA
+            )
+            unseen_eval = evaluate_split(
+                trained=t_unseen, untrained=u_unseen,
+                scenarios=unseen_scenarios, rosters=HELDOUT_UNSEEN_ROSTERS,
+                guarded=g_unseen, worker=worker,
+            )
+
+    checkpoint_info = {
+        "loaded_from": str(load_path) if load_path else None,
+        "saved_to": str(save_path) if save_path else None,
+        "cumulative_completed_matches": learner.completed_matches,
+        "selection_states": len(snapshot["values"]["selection"]),
+        "tactical_states": len(snapshot["values"]["tactics"]),
+    }
+    if "selection_linear" in snapshot:
+        checkpoint_info["selection_linear_updates"] = snapshot["selection_linear"]["updates"]
+        checkpoint_info["selection_linear_weights"] = dict(
+            zip(snapshot["selection_linear"]["features"], snapshot["selection_linear"]["weights"])
         )
-
-        seen_eval = evaluate_split(
-            trained=trained_eval, untrained=untrained_eval,
-            scenarios=seen_scenarios, rosters=TRAIN_ROSTERS,
-            guarded=guarded_eval, worker=worker,
-        ) if seen_scenarios else None
-
-        unseen_eval = evaluate_split(
-            trained=trained_eval, untrained=untrained_eval,
-            scenarios=unseen_scenarios, rosters=HELDOUT_UNSEEN_ROSTERS,
-            guarded=guarded_eval, worker=worker,
-        ) if unseen_scenarios else None
 
     return {
         "mode": "local_multi_roster_multi_opponent_mc_v1",
@@ -517,16 +580,11 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         "model_schema": snapshot["schema"],
         "seed": seed,
         "epsilon": epsilon,
-        "checkpoint": {
-            "loaded_from": str(load_path) if load_path else None,
-            "saved_to": str(save_path) if save_path else None,
-            "cumulative_completed_matches": learner.completed_matches,
-            "selection_states": len(snapshot["values"]["selection"]),
-            "tactical_states": len(snapshot["values"]["tactics"]),
-        },
+        "checkpoint": checkpoint_info,
         "isolation_verified": {
             "disjoint_unseen_rosters": True,
             "disjoint_seed_windows": True,
+            "disjoint_split_eval_rng": True,
             "evaluation_learning_disabled": True,
             "public_only_observations": True,
         },
@@ -538,8 +596,9 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
         "limits": {
             "note": (
                 "Small-sample synthetic multi-roster diagnostic; not a live-meta "
-                "competitive win-rate guarantee. Exact tabular state keys may have "
-                "near-zero reuse on unseen species/movesets."
+                "competitive win-rate guarantee. v1/v2 exact keys do not transfer "
+                "to unseen species; v3 transfers via public type/move abstraction "
+                "and linear 6v3 selection features."
             ),
         },
     }
@@ -547,7 +606,7 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--policy", choices=tuple(POLICY_VARIANTS), default="v2")
+    p.add_argument("--policy", choices=tuple(MULTI_POLICY_VARIANTS), default="v2")
     p.add_argument("--train", type=int, default=24)
     p.add_argument("--evaluate-seen", type=int, default=12)
     p.add_argument("--evaluate-unseen", type=int, default=12)
