@@ -1,0 +1,702 @@
+{
+  "season": "Daydream Destinations",
+  "season_starts_at": "2026-12-01T21:00:00+00:00",
+  "season_ends_at": "2027-03-02T21:00:00+00:00",
+  "rules_source": "https://pokemongo.com/news/go-battle-league-daydream-destinations",
+  "current": {
+    "commit": "25cfce538f253dd0acbd01499be9782363546fbf",
+    "files": {
+      "gamemaster.json": [
+        "data/gamemaster.json",
+        "1891ff078e9affde57b528676508fc3586d4a992858382adba0a917f2585ae4e"
+      ],
+      "Pokemon.js": [
+        "js/pokemon/Pokemon.js",
+        "a3646035edfe30e8136e8121ed3981aec2bcf094dca582354234b79eca34321e"
+      ]
+    }
+  },
+  "previous": {
+    "commit": "797820327642f49deb8e9706492090ccac680bc7",
+    "files": {
+      "gamemaster.json": [
+        "data/gamemaster.json",
+        "d8e690f82c24d4037e3bb15ff664b63ff7a11005e8255e40c903e1b01712009b"
+      ],
+      "Pokemon.js": [
+        "js/pokemon/Pokemon.js",
+        "a3646035edfe30e8136e8121ed3981aec2bcf094dca582354234b79eca34321e"
+      ]
+    }
+  },
+  "leagues": {
+    "great": {
+      "name": "PvPoke Daydream Destinations GL",
+      "updated_at": "2026-12-03T16:12:46+00:00",
+      "source_url": "https://github.com/pvpoke/pvpoke/blob/25cfce538f253dd0acbd01499be9782363546fbf/src/data/groups/great.json",
+      "source_sha256": "6ffaf2b7633a309dff368b5f14c862875394fac7a8572e7cf094c45a373bcb88",
+      "opponents": [
+        {
+          "species": "altaria",
+          "fast": "DRAGON_BREATH",
+          "charged1": "MOONBLAST",
+          "charged2": "FLAMETHROWER"
+        },
+        {
+          "species": "annihilape_shadow",
+          "fast": "LOW_KICK",
+          "charged1": "RAGE_FIST",
+          "charged2": "ICE_PUNCH"
+        },
+        {
+          "species": "araquanid",
+          "fast": "INFESTATION",
+          "charged1": "WATER_PULSE",
+          "charged2": "MIRROR_COAT"
+        },
+        {
+          "species": "azumarill",
+          "fast": "BUBBLE",
+          "charged1": "ICE_BEAM",
+          "charged2": "PLAY_ROUGH"
+        },
+        {
+          "species": "charjabug",
+          "fast": "VOLT_SWITCH",
+          "charged1": "X_SCISSOR",
+          "charged2": "DISCHARGE"
+        },
+        {
+          "species": "clefable",
+          "fast": "FAIRY_WIND",
+          "charged1": "MYSTICAL_FIRE",
+          "charged2": "MOONBLAST"
+        },
+        {
+          "species": "clodsire",
+          "fast": "POISON_STING",
+          "charged1": "STONE_EDGE",
+          "charged2": "EARTHQUAKE"
+        },
+        {
+          "species": "corsola_galarian",
+          "fast": "ASTONISH",
+          "charged1": "NIGHT_SHADE",
+          "charged2": "POWER_GEM"
+        },
+        {
+          "species": "corviknight",
+          "fast": "SAND_ATTACK",
+          "charged1": "AIR_CUTTER",
+          "charged2": "IRON_HEAD"
+        },
+        {
+          "species": "cradily",
+          "fast": "INFESTATION",
+          "charged1": "ROCK_SLIDE",
+          "charged2": "GRASS_KNOT"
+        },
+        {
+          "species": "cramorant",
+          "fast": "PECK",
+          "charged1": "SURF",
+          "charged2": "FLY"
+        },
+        {
+          "species": "deoxys_defense",
+          "fast": "LOW_KICK",
+          "charged1": "PSYCHO_BOOST",
+          "charged2": "THUNDERBOLT"
+        },
+        {
+          "species": "dunsparce",
+          "fast": "ROLLOUT",
+          "charged1": "DRILL_RUN",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "dunsparce",
+          "fast": "ASTONISH",
+          "charged1": "DRILL_RUN",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "electrode_hisuian",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "WILD_CHARGE",
+          "charged2": "ENERGY_BALL"
+        },
+        {
+          "species": "empoleon",
+          "fast": "METAL_SOUND",
+          "charged1": "HYDRO_CANNON",
+          "charged2": "DRILL_PECK"
+        },
+        {
+          "species": "fearow",
+          "fast": "PECK",
+          "charged1": "DRILL_PECK",
+          "charged2": "DRILL_RUN"
+        },
+        {
+          "species": "feraligatr",
+          "fast": "SHADOW_CLAW",
+          "charged1": "HYDRO_CANNON",
+          "charged2": "ICE_BEAM"
+        },
+        {
+          "species": "florges",
+          "fast": "FAIRY_WIND",
+          "charged1": "MOONBLAST",
+          "charged2": "CHILLING_WATER"
+        },
+        {
+          "species": "forretress_shadow",
+          "fast": "VOLT_SWITCH",
+          "charged1": "SAND_TOMB",
+          "charged2": "ROCK_TOMB",
+          "atk": 5,
+          "def": 15,
+          "hp": 13,
+          "level_override": 24.5
+        },
+        {
+          "species": "furret",
+          "fast": "SUCKER_PUNCH",
+          "charged1": "SWIFT",
+          "charged2": "BRICK_BREAK"
+        },
+        {
+          "species": "guzzlord",
+          "fast": "DRAGON_TAIL",
+          "charged1": "BRUTAL_SWING",
+          "charged2": "SLUDGE_BOMB"
+        },
+        {
+          "species": "hydreigon_shadow",
+          "fast": "DRAGON_BREATH",
+          "charged1": "BRUTAL_SWING",
+          "charged2": "FLY"
+        },
+        {
+          "species": "jellicent",
+          "fast": "HEX",
+          "charged1": "SURF",
+          "charged2": "SHADOW_BALL"
+        },
+        {
+          "species": "jumpluff",
+          "fast": "FAIRY_WIND",
+          "charged1": "ENERGY_BALL",
+          "charged2": "ACROBATICS"
+        },
+        {
+          "species": "lopunny",
+          "fast": "LOW_KICK",
+          "charged1": "TRIPLE_AXEL",
+          "charged2": "THUNDER_PUNCH"
+        },
+        {
+          "species": "machamp_shadow",
+          "fast": "KARATE_CHOP",
+          "charged1": "CROSS_CHOP",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "malamar",
+          "fast": "PSYWAVE",
+          "charged1": "SUPER_POWER",
+          "charged2": "FOUL_PLAY"
+        },
+        {
+          "species": "marowak",
+          "fast": "MUD_SLAP",
+          "charged1": "BONE_CLUB",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "marowak_shadow",
+          "fast": "MUD_SLAP",
+          "charged1": "BONE_CLUB",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "medicham",
+          "fast": "PSYCHO_CUT",
+          "charged1": "ICE_PUNCH",
+          "charged2": "DYNAMIC_PUNCH"
+        },
+        {
+          "species": "melmetal",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "DOUBLE_IRON_BASH",
+          "charged2": "DYNAMIC_PUNCH"
+        },
+        {
+          "species": "mimikyu",
+          "fast": "SHADOW_CLAW",
+          "charged1": "SHADOW_SNEAK",
+          "charged2": "PLAY_ROUGH"
+        },
+        {
+          "species": "morpeko_full_belly",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "AURA_WHEEL_ELECTRIC",
+          "charged2": "PSYCHIC_FANGS"
+        },
+        {
+          "species": "ninetales_alolan_shadow",
+          "fast": "POWDER_SNOW",
+          "charged1": "WEATHER_BALL_ICE",
+          "charged2": "CHILLING_WATER"
+        },
+        {
+          "species": "ninetales_shadow",
+          "fast": "EMBER",
+          "charged1": "WEATHER_BALL_FIRE",
+          "charged2": "ENERGY_BALL"
+        },
+        {
+          "species": "quagsire_shadow",
+          "fast": "MUD_SHOT",
+          "charged1": "AQUA_TAIL",
+          "charged2": "STONE_EDGE"
+        },
+        {
+          "species": "rillaboom",
+          "fast": "SCRATCH",
+          "charged1": "DRUM_BEATING",
+          "charged2": "EARTH_POWER"
+        },
+        {
+          "species": "sableye_shadow",
+          "fast": "SHADOW_CLAW",
+          "charged1": "FOUL_PLAY",
+          "charged2": "DRAIN_PUNCH"
+        },
+        {
+          "species": "stunfisk",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "MUD_BOMB",
+          "charged2": "DISCHARGE"
+        },
+        {
+          "species": "stunfisk_galarian",
+          "fast": "MUD_SHOT",
+          "charged1": "ROCK_SLIDE",
+          "charged2": "EARTHQUAKE"
+        },
+        {
+          "species": "talonflame",
+          "fast": "INCINERATE",
+          "charged1": "FLY",
+          "charged2": "FLAME_CHARGE"
+        },
+        {
+          "species": "thievul",
+          "fast": "SUCKER_PUNCH",
+          "charged1": "NIGHT_SLASH",
+          "charged2": "ICY_WIND"
+        },
+        {
+          "species": "tinkaton",
+          "fast": "FAIRY_WIND",
+          "charged1": "GIGATON_HAMMER",
+          "charged2": "BULLDOZE"
+        },
+        {
+          "species": "umbreon",
+          "fast": "SNARL",
+          "charged1": "DARK_PULSE",
+          "charged2": "LAST_RESORT"
+        },
+        {
+          "species": "ursaluna_shadow",
+          "fast": "SCRATCH",
+          "charged1": "SWIFT",
+          "charged2": "FIRE_PUNCH"
+        },
+        {
+          "species": "vigoroth",
+          "fast": "SCRATCH",
+          "charged1": "BRICK_BREAK",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "clefable",
+          "fast": "FAIRY_WIND",
+          "charged1": "MYSTICAL_FIRE",
+          "charged2": "METEOR_MASH"
+        },
+        {
+          "species": "toxapex",
+          "fast": "BITE",
+          "charged1": "BRINE",
+          "charged2": "SLUDGE_WAVE"
+        }
+      ]
+    },
+    "great_mega": {
+      "name": "PvPoke Daydream Destinations Mega GL",
+      "updated_at": "2026-12-01T19:47:06+00:00",
+      "source_url": "https://github.com/pvpoke/pvpoke/blob/25cfce538f253dd0acbd01499be9782363546fbf/src/data/groups/megagreat.json",
+      "source_sha256": "d874ca3c1ca642c90b8a168196c924c4a7a6df3a1cb9dbf99492a55023448361",
+      "opponents": [
+        {
+          "species": "altaria",
+          "fast": "DRAGON_BREATH",
+          "charged1": "MOONBLAST",
+          "charged2": "FLAMETHROWER"
+        },
+        {
+          "species": "altaria_mega",
+          "fast": "DRAGON_BREATH",
+          "charged1": "MOONBLAST",
+          "charged2": "FLAMETHROWER"
+        },
+        {
+          "species": "annihilape_shadow",
+          "fast": "LOW_KICK",
+          "charged1": "RAGE_FIST",
+          "charged2": "ICE_PUNCH"
+        },
+        {
+          "species": "araquanid",
+          "fast": "INFESTATION",
+          "charged1": "WATER_PULSE",
+          "charged2": "MIRROR_COAT"
+        },
+        {
+          "species": "azumarill",
+          "fast": "BUBBLE",
+          "charged1": "ICE_BEAM",
+          "charged2": "PLAY_ROUGH"
+        },
+        {
+          "species": "charizard_mega_x",
+          "fast": "DRAGON_BREATH",
+          "charged1": "BLAST_BURN",
+          "charged2": "AIR_CUTTER"
+        },
+        {
+          "species": "charjabug",
+          "fast": "VOLT_SWITCH",
+          "charged1": "X_SCISSOR",
+          "charged2": "DISCHARGE"
+        },
+        {
+          "species": "chesnaught_mega",
+          "fast": "LOW_KICK",
+          "charged1": "THUNDER_PUNCH",
+          "charged2": "SUPER_POWER",
+          "charged3": "SEED_BOMB_PLUS"
+        },
+        {
+          "species": "clefable",
+          "fast": "FAIRY_WIND",
+          "charged1": "MYSTICAL_FIRE",
+          "charged2": "MOONBLAST"
+        },
+        {
+          "species": "clodsire",
+          "fast": "POISON_STING",
+          "charged1": "STONE_EDGE",
+          "charged2": "EARTHQUAKE"
+        },
+        {
+          "species": "corsola_galarian",
+          "fast": "ASTONISH",
+          "charged1": "NIGHT_SHADE",
+          "charged2": "POWER_GEM"
+        },
+        {
+          "species": "corviknight",
+          "fast": "SAND_ATTACK",
+          "charged1": "AIR_CUTTER",
+          "charged2": "IRON_HEAD"
+        },
+        {
+          "species": "cradily",
+          "fast": "INFESTATION",
+          "charged1": "ROCK_SLIDE",
+          "charged2": "GRASS_KNOT"
+        },
+        {
+          "species": "cramorant",
+          "fast": "PECK",
+          "charged1": "SURF",
+          "charged2": "FLY"
+        },
+        {
+          "species": "deoxys_defense",
+          "fast": "LOW_KICK",
+          "charged1": "PSYCHO_BOOST",
+          "charged2": "THUNDERBOLT"
+        },
+        {
+          "species": "dragonite_mega",
+          "fast": "DRAGON_BREATH",
+          "charged1": "SUPER_POWER",
+          "charged2": "THUNDER_PUNCH",
+          "charged3": "OUTRAGE_PLUS"
+        },
+        {
+          "species": "dunsparce",
+          "fast": "ROLLOUT",
+          "charged1": "DRILL_RUN",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "dunsparce",
+          "fast": "ASTONISH",
+          "charged1": "DRILL_RUN",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "electrode_hisuian",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "WILD_CHARGE",
+          "charged2": "ENERGY_BALL"
+        },
+        {
+          "species": "empoleon",
+          "fast": "METAL_SOUND",
+          "charged1": "HYDRO_CANNON",
+          "charged2": "DRILL_PECK"
+        },
+        {
+          "species": "fearow",
+          "fast": "PECK",
+          "charged1": "DRILL_PECK",
+          "charged2": "DRILL_RUN"
+        },
+        {
+          "species": "feraligatr",
+          "fast": "SHADOW_CLAW",
+          "charged1": "HYDRO_CANNON",
+          "charged2": "ICE_BEAM"
+        },
+        {
+          "species": "florges",
+          "fast": "FAIRY_WIND",
+          "charged1": "MOONBLAST",
+          "charged2": "CHILLING_WATER"
+        },
+        {
+          "species": "forretress_shadow",
+          "fast": "VOLT_SWITCH",
+          "charged1": "SAND_TOMB",
+          "charged2": "ROCK_TOMB",
+          "atk": 5,
+          "def": 15,
+          "hp": 13,
+          "level_override": 24.5
+        },
+        {
+          "species": "greninja_mega",
+          "fast": "WATER_SHURIKEN",
+          "charged1": "HYDRO_CANNON",
+          "charged2": "BRUTAL_SWING",
+          "charged3": "SURF_PLUS"
+        },
+        {
+          "species": "guzzlord",
+          "fast": "DRAGON_TAIL",
+          "charged1": "BRUTAL_SWING",
+          "charged2": "SLUDGE_BOMB"
+        },
+        {
+          "species": "houndoom_mega",
+          "fast": "INCINERATE",
+          "charged1": "FLAMETHROWER",
+          "charged2": "TRAILBLAZE",
+          "charged3": "DARK_PULSE_PLUS"
+        },
+        {
+          "species": "hydreigon_shadow",
+          "fast": "DRAGON_BREATH",
+          "charged1": "BRUTAL_SWING",
+          "charged2": "FLY"
+        },
+        {
+          "species": "jellicent",
+          "fast": "HEX",
+          "charged1": "SURF",
+          "charged2": "SHADOW_BALL"
+        },
+        {
+          "species": "jumpluff",
+          "fast": "FAIRY_WIND",
+          "charged1": "ENERGY_BALL",
+          "charged2": "ACROBATICS"
+        },
+        {
+          "species": "machamp_shadow",
+          "fast": "KARATE_CHOP",
+          "charged1": "CROSS_CHOP",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "malamar",
+          "fast": "PSYWAVE",
+          "charged1": "SUPER_POWER",
+          "charged2": "FOUL_PLAY"
+        },
+        {
+          "species": "malamar_mega",
+          "fast": "PSYWAVE",
+          "charged1": "FOUL_PLAY",
+          "charged2": "SUPER_POWER",
+          "charged3": "PSYBEAM_PLUS"
+        },
+        {
+          "species": "mantine",
+          "fast": "WING_ATTACK",
+          "charged1": "TWISTER",
+          "charged2": "WATER_PULSE"
+        },
+        {
+          "species": "marowak",
+          "fast": "MUD_SLAP",
+          "charged1": "BONE_CLUB",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "marowak_shadow",
+          "fast": "MUD_SLAP",
+          "charged1": "BONE_CLUB",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "medicham",
+          "fast": "PSYCHO_CUT",
+          "charged1": "ICE_PUNCH",
+          "charged2": "DYNAMIC_PUNCH"
+        },
+        {
+          "species": "melmetal",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "DOUBLE_IRON_BASH",
+          "charged2": "DYNAMIC_PUNCH"
+        },
+        {
+          "species": "mimikyu",
+          "fast": "SHADOW_CLAW",
+          "charged1": "SHADOW_SNEAK",
+          "charged2": "PLAY_ROUGH"
+        },
+        {
+          "species": "morpeko_full_belly",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "AURA_WHEEL_ELECTRIC",
+          "charged2": "PSYCHIC_FANGS"
+        },
+        {
+          "species": "ninetales_alolan_shadow",
+          "fast": "POWDER_SNOW",
+          "charged1": "WEATHER_BALL_ICE",
+          "charged2": "CHILLING_WATER"
+        },
+        {
+          "species": "ninetales_shadow",
+          "fast": "EMBER",
+          "charged1": "WEATHER_BALL_FIRE",
+          "charged2": "ENERGY_BALL"
+        },
+        {
+          "species": "quagsire_shadow",
+          "fast": "MUD_SHOT",
+          "charged1": "AQUA_TAIL",
+          "charged2": "STONE_EDGE"
+        },
+        {
+          "species": "rillaboom",
+          "fast": "SCRATCH",
+          "charged1": "DRUM_BEATING",
+          "charged2": "EARTH_POWER"
+        },
+        {
+          "species": "sableye_mega",
+          "fast": "SHADOW_CLAW",
+          "charged1": "FOUL_PLAY",
+          "charged2": "DAZZLING_GLEAM",
+          "charged3": "NIGHT_SHADE_PLUS"
+        },
+        {
+          "species": "sableye_mega",
+          "fast": "SHADOW_CLAW",
+          "charged1": "FOUL_PLAY",
+          "charged2": "DRAIN_PUNCH",
+          "charged3": "NIGHT_SHADE_PLUS"
+        },
+        {
+          "species": "sableye_shadow",
+          "fast": "SHADOW_CLAW",
+          "charged1": "FOUL_PLAY",
+          "charged2": "DRAIN_PUNCH"
+        },
+        {
+          "species": "stunfisk",
+          "fast": "THUNDER_SHOCK",
+          "charged1": "MUD_BOMB",
+          "charged2": "DISCHARGE"
+        },
+        {
+          "species": "stunfisk_galarian",
+          "fast": "MUD_SHOT",
+          "charged1": "ROCK_SLIDE",
+          "charged2": "EARTHQUAKE"
+        },
+        {
+          "species": "talonflame",
+          "fast": "INCINERATE",
+          "charged1": "FLY",
+          "charged2": "FLAME_CHARGE"
+        },
+        {
+          "species": "thievul",
+          "fast": "SUCKER_PUNCH",
+          "charged1": "NIGHT_SLASH",
+          "charged2": "ICY_WIND"
+        },
+        {
+          "species": "tinkaton",
+          "fast": "FAIRY_WIND",
+          "charged1": "GIGATON_HAMMER",
+          "charged2": "BULLDOZE"
+        },
+        {
+          "species": "umbreon",
+          "fast": "SNARL",
+          "charged1": "DARK_PULSE",
+          "charged2": "LAST_RESORT"
+        },
+        {
+          "species": "ursaluna_shadow",
+          "fast": "SCRATCH",
+          "charged1": "SWIFT",
+          "charged2": "FIRE_PUNCH"
+        },
+        {
+          "species": "vigoroth",
+          "fast": "SCRATCH",
+          "charged1": "BRICK_BREAK",
+          "charged2": "ROCK_SLIDE"
+        },
+        {
+          "species": "clefable_mega",
+          "fast": "FAIRY_WIND",
+          "charged1": "METEOR_MASH",
+          "charged2": "MYSTICAL_FIRE",
+          "charged3": "MOONBLAST_PLUS"
+        },
+        {
+          "species": "furret",
+          "fast": "SUCKER_PUNCH",
+          "charged1": "SWIFT",
+          "charged2": "BRICK_BREAK"
+        }
+      ]
+    }
+  }
+}
