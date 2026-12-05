@@ -37,6 +37,7 @@ COPY data/cp1500_role_scores_20261015.json /app/data/cp1500_role_scores_20261015
 COPY data/pvpoke_gl_overall_79782032.json /app/data/pvpoke_gl_overall_79782032.json
 COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evolutions_20261019.json
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
+COPY data/pvpoke_meta_investment_reference.json /app/data/pvpoke_meta_investment_reference.json
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
 RUN python -c "from pvpoke_meta_presets import bundled; assert any(p['id'] == 'pvpoke:fantasy' for p in bundled()['items'])"
 # Fail deployment at build time instead of returning 500 from /app-api/low-score.
