@@ -52,6 +52,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <form id="login-form"><label for="key">接続キー</label><input id="key" type="password" required>
 <button>接続</button></form></section>
 <section id="setup" hidden><h2>対戦パーティの準備</h2>
+<label for="practice-format">形式</label>
+<select id="practice-format"><option value="preview">6体見せ合いから3体選出</option><option value="quick">3体ですぐ対戦</option></select>
+<div id="six-setup">
 <label for="own-source">自分の編成方法</label>
 <select id="own-source">
 <option value="saved">保存パーティを使う</option>
@@ -90,7 +93,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="timer-seconds">選出タイマー（秒）</label>
 <input id="timer-seconds" type="number" min="1" max="300" value="90" required aria-describedby="timer-info">
 <p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
-<button id="start">見せ合いを始める</button></section>
+<button id="start">見せ合いを始める</button></div>
+<div id="three-setup" hidden>
+<p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
+<div id="quick-own-slots" class="builder-list"></div>
+<label for="quick-opponent">相手の3体</label>
+<select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
+<div id="quick-cpu-slots" class="builder-list" hidden></div>
+<button id="quick-start">3対3を始める</button>
+</div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
 <p id="roster-notice" role="note" hidden></p>
@@ -141,10 +152,11 @@ for(const action of visibleActions){
   $('actions').append(button);
   actionButtons.set(action,button);
 }
-const emptySlots = () => Array.from({length:6},()=>({species:'',fast:'',charged1:'',charged2:''}));
+const emptySlots = (length=6) => Array.from({length},()=>({species:'',fast:'',charged1:'',charged2:''}));
 const ownSlots = emptySlots();
 const cpuSlots = emptySlots();
 const fixedSlots = emptySlots();
+const quickOwnSlots=emptySlots(3), quickCpuSlots=emptySlots(3);
 let confirmedCpuFixed = new Set();
 const cpuDescriptions={
   manual:'保存済みまたは自由編成の相手6体を使い、CPUが3体を抽選します。',
@@ -343,10 +355,10 @@ function applyRowsToEditor(containerId, slots, rows, allowEmpty){
 }
 function validateCustomRoster(slots, {requireAll}){
   const filled=[], seenClauses=new Set();
-  for(let i=0;i<6;i++){
+  for(let i=0;i<slots.length;i++){
     const s=slots[i];
     if(!s.species){
-      if(requireAll) return {ok:false, reason:'6体すべて指定してください'};
+      if(requireAll) return {ok:false, reason:slots.length+'体すべて指定してください'};
       continue;
     }
     const c=clauseOf(s.species);
@@ -357,10 +369,19 @@ function validateCustomRoster(slots, {requireAll}){
     }
     filled.push({species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2});
   }
-  if(requireAll && filled.length!==6) return {ok:false, reason:'6体すべて指定してください'};
+  if(requireAll && filled.length!==slots.length) return {ok:false, reason:slots.length+'体すべて指定してください'};
   return {ok:true, members:filled};
 }
 function updateSetupControls(){
+  const quick=$('practice-format').value==='quick';
+  const mirror=$('quick-opponent').value==='mirror';
+  $('six-setup').hidden=quick;
+  $('three-setup').hidden=!quick;
+  $('quick-cpu-slots').hidden=mirror;
+  $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
+    (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
+  $('practice-format').disabled=busy;
+  $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
   const oppSrc=$('opponent-source').value;
   const mode=$('cpu-mode').value;
@@ -383,7 +404,7 @@ function updateSetupControls(){
   $('copy-own-saved').disabled=busy||!$('own').value;
   $('copy-cpu-saved').disabled=busy||(!$('opponent').value && !$('own').value);
 
-  for(const sel of document.querySelectorAll('#own-custom-slots select, #cpu-custom-slots select, #cpu-fixed-slots select')){
+  for(const sel of document.querySelectorAll('.builder-list select')){
     const card=sel.closest('.builder-slot');
     const hasSp=Boolean(card && resolveSpecies(card.querySelector('.slot-species').value));
     sel.disabled=busy||!hasSp;
@@ -628,6 +649,7 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
+  $('rematch').textContent=current?.mode==='quick_three'?'同じ3体ですぐ再戦':'同じ相手でもう一度（3体を選び直す）';
   $('review-wrap').hidden=current?.status!=='terminated';
   $('review').disabled=busy||stale;
   if(current&&!view){
@@ -672,6 +694,8 @@ async function loadParties(){
   buildSlotEditor('own-custom-slots', ownSlots, {allowEmpty:false, labelPrefix:'自分'});
   buildSlotEditor('cpu-custom-slots', cpuSlots, {allowEmpty:false, labelPrefix:'CPU'});
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
+  buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
+  buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
 }
 async function syncState(battle_id){
   stale=true;
@@ -733,6 +757,19 @@ $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
   applyRowsToEditor('cpu-custom-slots', cpuSlots, rows, false);
 }));
 updateSetupControls();
+$('practice-format').addEventListener('change',updateSetupControls);
+$('quick-opponent').addEventListener('change',updateSetupControls);
+$('quick-start').addEventListener('click',()=>perform(async()=>{
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  if(!own.ok) throw Error(own.reason);
+  const payload={quick_three:true,own_members:own.members};
+  if($('quick-opponent').value==='custom'){
+    const opponent=validateCustomRoster(quickCpuSlots,{requireAll:true});
+    if(!opponent.ok) throw Error(opponent.reason);
+    payload.opponent_members=opponent.members;
+  }
+  current=await api(route+'start',payload);
+}));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
   if(!timer.reportValidity()) return;
@@ -772,8 +809,9 @@ $('rematch').addEventListener('click',()=>perform(async()=>{
   try{current=await api(route+'rematch',{battle_id,revision});}
   catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
   if(current?.status==='select_three'){
-    picks.length=0;$('review-output').replaceChildren();resetSelectionTimer();
+    picks.length=0;resetSelectionTimer();
   }
+  if(current?.status==='select_three'||current?.status==='battle') $('review-output').replaceChildren();
 }));
 $('review').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current, output=$('review-output');

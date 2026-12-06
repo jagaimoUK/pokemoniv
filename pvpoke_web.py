@@ -880,14 +880,24 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         release_compute(token)
 
-                own, opponent, chosen, notice = team_battle.setup_rosters(
-                    payload, PARTY.get_party, rate_matchups=rate_matchups,
-                    simulate_matrix=simulate_matrix,
-                    catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
-                                            ordered_selection='cpu_mode' in payload,
-                                            roster_notice=notice)
-            elif operation in ('step', 'review'):
+                game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
+                if "quick_three" in payload:
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
+                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
+                    finally:
+                        release_compute(token)
+                else:
+                    own, opponent, chosen, notice = team_battle.setup_rosters(
+                        payload, PARTY.get_party, rate_matchups=rate_matchups,
+                        simulate_matrix=simulate_matrix, **game_data)
+                    result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
+                                                ordered_selection='cpu_mode' in payload,
+                                                roster_notice=notice)
+            elif operation in ('step', 'review', 'rematch'):
                 token = try_reserve_compute('team_battle')
                 if token is None:
                     return self.respond(409, {'error': 'Another calculation is running'})
