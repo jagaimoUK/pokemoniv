@@ -34,6 +34,7 @@ from tools.rl_td_v5 import EnergySwitchTDV5Policy, GuardedWaitV5Policy
 from tools.rl_td_v6 import TargetedTDV6Policy, GuardedWaitV6Policy
 from tools.rl_td_v7 import ResidualAdvantageTDV7Policy, GuardedWaitV7Policy
 from tools.rl_td_v8 import TargetedResidualTDV8Policy, GuardedWaitV8Policy
+from tools.rl_td_v9 import DisguiseAwareTDV9Policy, GuardedWaitV9Policy
 from tools.rl_wait_guard import GuardedWaitMonteCarloPolicy
 from tools.run_rl_mc import POLICY_VARIANTS, read_checkpoint, save_new_checkpoint
 
@@ -45,6 +46,7 @@ MULTI_POLICY_VARIANTS = {
     "v6": TargetedTDV6Policy,
     "v7": ResidualAdvantageTDV7Policy,
     "v8": TargetedResidualTDV8Policy,
+    "v9": DisguiseAwareTDV9Policy,
 }
 GUARDED_VARIANTS = {
     "v2": GuardedWaitMonteCarloPolicy,
@@ -54,6 +56,7 @@ GUARDED_VARIANTS = {
     "v6": GuardedWaitV6Policy,
     "v7": GuardedWaitV7Policy,
     "v8": GuardedWaitV8Policy,
+    "v9": GuardedWaitV9Policy,
 }
 
 STAGE1_SEED_OFFSET = 50000
@@ -573,8 +576,8 @@ def run_experiment(*, policy_variant="v2", train_episodes=24,
             raise ValueError("--lcb-coeff is supported for v5 and v6 only")
         if type(lcb_coeff) not in (int, float) or lcb_coeff < 0:
             raise ValueError("lcb_coeff must be non-negative")
-    if freeze_selection and policy_variant not in ("v7", "v8"):
-        raise ValueError("--freeze-selection is supported for v7 and v8 only")
+    if freeze_selection and policy_variant not in ("v7", "v8", "v9"):
+        raise ValueError("--freeze-selection is supported for v7, v8, and v9 only")
     if stage1_episodes is not None and (type(stage1_episodes) is not int or not 1 <= stage1_episodes <= 512):
         raise ValueError("stage1_episodes must be 1..512")
 
