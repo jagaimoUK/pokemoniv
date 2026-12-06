@@ -887,7 +887,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
                                             ordered_selection='cpu_mode' in payload,
                                             roster_notice=notice)
-            elif operation == 'step':
+            elif operation in ('step', 'review'):
                 token = try_reserve_compute('team_battle')
                 if token is None:
                     return self.respond(409, {'error': 'Another calculation is running'})

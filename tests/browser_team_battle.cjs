@@ -147,6 +147,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
         await route.fulfill({response: conflict});
       }, {times: 1});
     }
+    if (width === 390) await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+120000));
     let state = await clickAndRead('#select-three', width === 390 ? 'state' : 'step');
     assert.equal(state.revision, 1);
     assert.equal(state.status, 'battle');
@@ -155,22 +157,69 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#battle').waitFor();
     await viewportFits();
 
-    for (let i = 0; i < 250 && state.status === 'battle'; i++) {
+    const stepActions = [];
+    page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
+    async function advanceClock(ms) {
+      const response = page.waitForResponse(url => url.url().endsWith(prefix+'step'));
+      await page.clock.fastForward(ms);
+      const got = await response;
+      assert.equal(got.status(),200);
+      return got.json();
+    }
+    // The clock advances without a click, from the timer rather than a next-turn button.
+    const firstRevision=state.revision;
+    state=await advanceClock(510);
+    assert.equal(state.revision,firstRevision+1);
+    assert.equal(stepActions.at(-1),'fast');
+    assert.equal(await page.locator('#actions button[data-action=wait]').count(),0);
+    await page.locator('#autotap').uncheck();
+    state=await advanceClock(510);
+    assert.equal(stepActions.at(-1),'wait');
+    await page.locator('#autotap').check();
+
+    let sawPrompt=false, sawCharge=false;
+    for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
-      await page.locator('#actions button:not([disabled])').first().waitFor();
-      assert.deepEqual(await page.locator('#actions button').evaluateAll(nodes =>
-        nodes.map(node => node.dataset.action)), legal);
-      const action = ['shield_yes', 'charge_1', 'charge_0', 'fast'].find(a => legal.includes(a)) ?? legal[0];
       const revision = state.revision;
-      state = await clickAndRead('#actions button[data-action="' + action + '"]', 'step');
+      const action = legal.find(a => a==='shield_yes') || (state.observation.phase==='replace' && legal.find(a=>a.startsWith('switch_')));
+      if(action) {
+        await page.locator('#prompt').getByText(/残り/).waitFor();
+        sawPrompt=true;
+        state=await clickAndRead('#actions button[data-action="'+action+'"]','step');
+      } else {
+        const charge=legal.find(a=>a.startsWith('charge_'));
+        if(charge) {
+          const control=page.locator('#actions button[data-action="'+charge+'"]');
+          await control.click();
+          assert.equal(await control.getAttribute('data-queued'),'true');
+          sawCharge=true;
+        }
+        state=await advanceClock(510);
+        if(charge) assert.equal(stepActions.at(-1),charge);
+      }
       assert.equal(state.revision, revision + 1);
     }
+    assert(sawPrompt && sawCharge);
     assert.equal(state.status, 'terminated', JSON.stringify(state));
     const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
     await page.locator('#result').waitFor();
     assert.equal(await page.locator('#result').textContent(), labels[state.result.outcome]);
     assert(await page.locator('#actions').isHidden());
     await viewportFits();
+    const report=await clickAndRead('#review','review');
+    assert.equal(report.status,'complete');
+    assert.equal(report.actual.outcome,state.result.outcome);
+    assert(report.tested>0);
+    await page.locator('#review-output').getByText(/同じCPUと乱数/).waitFor();
+    assert(!Object.hasOwn(report,'handoff'));
+    const again=await clickAndRead('#rematch','rematch');
+    assert.equal(again.battle_id,state.battle_id);
+    assert.equal(again.revision,state.revision+1);
+    assert.equal(again.status,'select_three');
+    assert.equal(again.result,null);
+    assert.deepEqual(again.observation.opponent_public_six,initial.observation.opponent_public_six);
+    assert.equal(again.observation.opponent_selected_three_known,false);
+    assert.equal(await page.locator('#picks input:checked').count(),0);
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
     assert.deepEqual(errors, []);

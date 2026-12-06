@@ -365,6 +365,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(set(row), {"species", "known_moves", "roster_clause_id"})
             self.assertEqual(row["known_moves"], [])
         self.assertEqual(self.request("step", self.step_payload(state, "0,1,2|4"))[0], 422)
+        for operation in ("review", "rematch"):
+            payload = {**self.reference(state), "revision": state["revision"]}
+            self.assertEqual(self.request(operation, payload)[0], 409)
         self.assertEqual(self.request("state", self.reference(state)), (200, state))
 
         first = state
@@ -387,6 +390,26 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertIsNone(state["observation"])
         self.assertEqual(self.request("state", self.reference(state)), (200, state))
         self.assertEqual(self.request("step", self.step_payload(state, "wait"))[0], 409)
+        payload = {**self.reference(state), "revision": state["revision"]}
+        self.assertEqual(self.request("review", payload, {})[0], 401)
+        self.assertEqual(self.request("review", {**payload, "revision": True})[0], 400)
+        code, report = self.request("review", payload)
+        self.assertEqual(code, 200, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["actual"]["outcome"], state["result"]["outcome"])
+        self.assertGreater(report["tested"], 0)
+        self.assertLessEqual(report["proposed"], 10)
+        self.assertEqual(set(report), {"status", "actual", "tested", "proposed", "recommendation"})
+        self.assertNotIn("handoff", json.dumps(report))
+        with patch.object(battle.SixToThreeEnvironment, "practice_review", side_effect=AssertionError):
+            self.assertEqual(self.request("review", payload), (200, report))
+        code, restarted = self.request("rematch", payload)
+        self.assertEqual(code, 200, restarted)
+        self.assertEqual(restarted["status"], "select_three")
+        self.assertEqual(restarted["revision"], state["revision"] + 1)
+        self.assertEqual(restarted["observation"], first["observation"])
+        self.assertEqual(self.request("rematch", payload)[0], 409)
+        self.assertEqual(self.request("review", payload)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
