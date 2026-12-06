@@ -36,7 +36,13 @@ details.subbox summary{cursor:pointer;font-weight:bold;min-height:36px;display:f
 .pick input{width:20px;height:20px;flex:none;margin:2px}fieldset{min-width:0;border:0;padding:0;margin:8px 0}
 ul{padding-inline-start:20px}li{margin:4px 0}
 #status{min-height:1.5em;color:#cde9d9}#controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-#actions{margin:10px 0}#result{font-weight:bold;font-size:1.25rem}
+#actions{margin:10px 0}.arena{background:#15292d;padding:10px;border-radius:12px}
+#battle p,#battle h3{margin:5px 0}.arena meter{width:100%;height:16px;display:block}
+#prompt{min-height:1.2em;color:#ffe6a0}#actions button{min-height:49px;touch-action:manipulation}
+#actions button[data-queued=true]{outline:2px solid #f6df9a}#actions [data-action=fast]{grid-column:1/-1}
+#actions [data-action^=switch_]{font-size:.9rem}
+#autotap-wrap{display:flex;align-items:center;gap:7px;min-height:40px}
+#battle[data-prompt=true] #phase{color:#ffe6a0}#result{font-weight:bold;font-size:1.25rem}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <h1>練習対戦</h1>
@@ -96,11 +102,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden><h2 id="phase" aria-live="polite"></h2><p id="clock"></p>
-<div id="actions" class="grid" aria-label="この局面でできる操作"></div>
+<div class="grid">
+<div class="arena"><h3 id="active-own"></h3><meter id="own-hp" min="0" max="100" aria-label="自分のHP"></meter><p id="energy"></p><meter id="own-energy" min="0" max="100" aria-label="自分のゲージ"></meter><p id="switch-clock"></p></div>
+<div class="arena"><h3 id="active-enemy"></h3><meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter><p id="last-move"></p></div>
+</div>
+<p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
+<div id="actions" class="grid" aria-label="対戦操作"></div>
+<label id="autotap-wrap"><input type="checkbox" id="autotap" checked>通常技を自動で打つ</label>
+<details class="subbox"><summary>控え・公開された相手</summary>
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
-<div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div>
-<p id="last-move"></p></section>
-<section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p></section>
+<div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div></details>
+</section>
+<section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<div id="review-wrap" hidden>
+  <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
+  <div id="review-output" aria-live="polite"></div>
+</div>
+<div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
@@ -109,7 +127,20 @@ const $ = id => document.getElementById(id);
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 const picks = [];
-let selectionDeadline=0, selectionTimer=null;
+let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
+const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
+let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null;
+const actionButtons=new Map();
+const visibleActions=['fast','charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
+for(const action of visibleActions){
+  const button=document.createElement('button');
+  button.type='button';
+  button.dataset.action=action;
+  button.hidden=true;
+  button.addEventListener('click',()=>chooseBattleAction(action));
+  $('actions').append(button);
+  actionButtons.set(action,button);
+}
 const emptySlots = () => Array.from({length:6},()=>({species:'',fast:'',charged1:'',charged2:''}));
 const ownSlots = emptySlots();
 const cpuSlots = emptySlots();
@@ -452,35 +483,123 @@ function showSelectionTime(){
     stopSelectionTimer();
   }
 }
+function resetSelectionTimer(){
+  stopSelectionTimer();
+  $('selection-expired').textContent='';
+  selectionDeadline=Date.now()+selectionSeconds*1000;
+  selectionTimer=setInterval(showSelectionTime,250);
+  showSelectionTime();
+}
 function stopSelectionTimer(){
   clearInterval(selectionTimer);
   selectionTimer=null;
 }
+function activeKey(view){
+  return view?.own?.team?.[view.own.active_slot]?.combatant_id || view?.own?.team?.[view.own.active_slot]?.species;
+}
+function localPrompt(view){
+  if(view?.phase==='shield'&&view.legal_actions.includes('shield_no')) return 'shield';
+  if(view?.phase==='replace'&&view.legal_actions.some(action=>action.startsWith('switch_'))) return 'replace';
+  return '';
+}
+function chooseBattleAction(action){
+  const view=current?.observation;
+  if(current?.status!=='battle'||stale||document.hidden) return;
+  if(localPrompt(view)){
+    if(!busy&&view.legal_actions.includes(action)) step(action,true);
+    return;
+  }
+  if(view.phase!=='turn'||!(view.legal_actions.includes(action)||action==='fast')) return;
+  if(action==='fast'&&queuedInput&&queuedInput.action!=='fast'&&queuedInput.active===activeKey(view)) return;
+  queuedInput={action,active:activeKey(view)};
+  for(const [id,button] of actionButtons) button.dataset.queued=String(id===action);
+}
+function stopBattleClock({reset=false}={}){
+  clearTimeout(battleTimer);battleTimer=null;
+  clearInterval(promptTimer);promptTimer=null;
+  if(reset){promptUntil=0;promptKind='';nextTickAt=0;queuedInput=null;}
+}
+function drawPrompt(){
+  const area=$('prompt');
+  area.textContent=promptKind?'残り '+Math.max(0,Math.ceil((promptUntil-performance.now())/1000))+' 秒':'';
+}
+function scheduleBattle(){
+  stopBattleClock();
+  if(current?.status!=='battle'||stale||document.hidden){
+    stopBattleClock({reset:true});
+    drawPrompt();return;
+  }
+  if(busy) return;
+  const view=current.observation, legal=view.legal_actions, kind=localPrompt(view);
+  const now=performance.now();
+  if(kind){
+    queuedInput=null;
+    if(promptKind!==kind||!promptUntil) promptUntil=now+(kind==='shield'?SHIELD_PROMPT_MS:REPLACE_PROMPT_MS);
+    promptKind=kind;
+    nextTickAt=0;
+    drawPrompt();
+    promptTimer=setInterval(drawPrompt,250);
+    battleTimer=setTimeout(()=>{
+      const fallback=kind==='shield'?'shield_no':legal.find(action=>action.startsWith('switch_'));
+      if(fallback) step(fallback,true);
+    },Math.max(0,promptUntil-now));
+    return;
+  }
+  promptKind='';promptUntil=0;drawPrompt();
+  // Wait for the next 500 ms turn without ever batching catch-up requests.
+  // One request in flight preserves the authoritative revision under lag.
+  if(nextTickAt<now) nextTickAt=now+TURN_MS;
+  battleTimer=setTimeout(()=>{
+    if(busy||stale||document.hidden||current?.observation!==view) return;
+    const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
+    const action=legal.includes(requested)?requested
+      : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
+      : legal.includes('wait')?'wait':null;
+    // A fast tap during its cooldown is retained for the next legal window.
+    if(action===requested||requested!=='fast') queuedInput=null;
+    if(action) step(action,true);
+  },Math.max(0,nextTickAt-now));
+}
+document.addEventListener('visibilitychange',()=>{
+  stopBattleClock({reset:true});
+  scheduleBattle();
+});
 function renderBattle(view){
   const {own, opponent}=view;
   const active=own.team[own.active_slot];
-  $('phase').textContent=({turn:'戦術を選ぶ', shield:'シールド', replace:'交代'})[view.phase]||'対戦中';
+  const kind=localPrompt(view);
+  const phase=kind==='shield'?'相手のゲージ技！シールドは？':kind==='replace'?'次に出すポケモンを選ぶ':'対戦中';
+  if($('phase').textContent!==phase) $('phase').textContent=phase;
+  $('battle').dataset.prompt=String(Boolean(kind));
   $('clock').textContent='ターン '+view.turn+' · 経過 '+(view.elapsed_ms/1000)+'秒';
   $('own-heading').textContent='自分 · シールド '+own.shields;
   $('enemy-heading').textContent='CPU · シールド '+opponent.shields;
   const disguiseText=d=>d==='intact'?' · ばけのかわ未発動':d==='busted'?' · ばけのかわ発動済':'';
+  $('active-own').textContent=name(active.species)+' · 盾 '+own.shields+disguiseText(active.disguise);
+  $('active-enemy').textContent=name(opponent.active_species)+' · 盾 '+opponent.shields+disguiseText(opponent.active_disguise);
+  $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
+  const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
+  $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
+  $('own-energy').value=active.energy_points;
+  $('energy').textContent='HP '+active.hp+'/'+active.max_hp+' · ゲージ '+active.energy_points;
+  $('switch-clock').textContent=own.switch_timer_ms>500?'交代まで 約'+Math.ceil(own.switch_timer_ms/1000)+'秒':'交代可能';
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?'場：':'')+name(row.species)+
-    ' · HP '+row.hp+'/'+row.max_hp+(i===own.active_slot?' · ゲージ '+row.energy_points:'')+disguiseText(row.disguise)));
+    ' · HP '+row.hp+'/'+row.max_hp+' · ゲージ '+row.energy_points+disguiseText(row.disguise)));
   list('enemy-team',opponent.revealed.map(row=>(row.species===opponent.active_species?'場：':'')+
     name(row.species)+' · '+(row.fainted?'ひんし':'HP 約'+row.hp_bucket_5pct*5+'%')+disguiseText(row.disguise)));
-  const latest=[...view.recent_events].reverse().find(event=>event.move_id);
-  $('last-move').textContent=latest?'直前の技：'+name(latest.species)+'の'+move(latest.move_id):'';
-  const labels={wait:'待機', fast:move(active.fast_move), shield_yes:'シールドを使う', shield_no:'シールドを使わない'};
-  for(const [i,row] of own.team.entries()) labels['switch_'+i]=name(row.species)+'に交代';
-  for(const [i,charged] of active.charged_moves.entries()) labels['charge_'+i]=move(charged.move_id);
-  $('actions').replaceChildren(...view.legal_actions.map(action=>{
-    const button=document.createElement('button');
-    button.dataset.action=action;
-    button.textContent=labels[action]||action;
-    button.disabled=busy||stale;
-    button.addEventListener('click',()=>step(action));
-    return button;
-  }));
+  const latest=[...view.recent_events].reverse().find(event=>event.move_id && event.actor==='opponent');
+  $('last-move').textContent=latest?'直前：'+move(latest.move_id):'';
+  const labels={fast:move(active.fast_move),shield_yes:'シールドを使う',shield_no:'使わない'};
+  for(const [i,charged] of active.charged_moves.entries()) labels['charge_'+i]=move(charged.move_id)+' · '+charged.energy_cost;
+  for(const [i,row] of own.team.entries()) if(i!==own.active_slot&&row.hp>0) labels['switch_'+i]=name(row.species)+'に交代';
+  for(const [action,button] of actionButtons){
+    const isPromptAction=kind==='shield'?action.startsWith('shield_'):kind==='replace'?action.startsWith('switch_'):false;
+    button.hidden=!labels[action]||(kind?!isPromptAction:action.startsWith('shield_'));
+    button.disabled=stale||(kind?busy||!view.legal_actions.includes(action)
+      : action!=='fast'&&!view.legal_actions.includes(action));
+    if(button.textContent!==labels[action]) button.textContent=labels[action]||'';
+    button.dataset.queued=String(queuedInput?.action===action);
+  }
 }
 function render(){
   const view=current?.observation;
@@ -506,6 +625,11 @@ function render(){
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
+  scheduleBattle();
+  $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
+  $('rematch').disabled=busy||stale;
+  $('review-wrap').hidden=current?.status!=='terminated';
+  $('review').disabled=busy||stale;
   if(current&&!view){
     const labels={self_ko_win:'勝利',opponent_ko_win:'敗北',simultaneous_ko:'引き分け（同時KO）',
       timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
@@ -516,16 +640,17 @@ function render(){
 }
 function clearBattle(){
   current=null;
+  $('review-output').replaceChildren();
   confirmedCpuFixed=new Set();
   stale=false;
   picks.length=0;
   stopSelectionTimer();
 }
-async function perform(task){
+async function perform(task,{quiet=false}={}){
   if(busy) return;
   busy=true;
   render();
-  message('');
+  if(!quiet) message('');
   try{await task();}
   catch(error){message(error.message);}
   finally{busy=false;render();}
@@ -562,19 +687,26 @@ async function syncState(battle_id){
     throw Error('状態を取得できませんでした。「状態を取得し直す」を押してください。');
   }
 }
-function step(action){
+function step(action,paced=false){
+  if(paced){
+    if(busy||stale||document.hidden||current?.status!=='battle') return;
+    nextTickAt=performance.now()+TURN_MS;
+    if(localPrompt(current.observation)) {promptKind='';promptUntil=0;}
+  }
   perform(async()=>{
     const {battle_id,revision}=current;
     try{current=await api(route+'step',{battle_id,revision,action});}
     catch(error){
+      queuedInput=null;
       if(error.status!==409 && error.status && error.status<500) {
         if(error.status===404) clearBattle();
+        else if(paced) stale=true;
         throw error;
       }
       await syncState(battle_id);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
-  });
+  },{quiet:paced});
 }
 $('login-form').addEventListener('submit',event=>{
   event.preventDefault();
@@ -630,13 +762,50 @@ $('start').addEventListener('click',()=>{
     }
     current=await api(route+'start',payload);
     confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
-    $('selection-expired').textContent='';
-    selectionDeadline=Date.now()+seconds*1000;
-    selectionTimer=setInterval(showSelectionTime,250);
-    showSelectionTime();
+    selectionSeconds=seconds;
+    resetSelectionTimer();
   });
 });
 $('select-three').addEventListener('click',()=>step(selectionAction()));
+$('rematch').addEventListener('click',()=>perform(async()=>{
+  const {battle_id,revision}=current;
+  try{current=await api(route+'rematch',{battle_id,revision});}
+  catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
+  if(current?.status==='select_three'){
+    picks.length=0;$('review-output').replaceChildren();resetSelectionTimer();
+  }
+}));
+$('review').addEventListener('click',()=>perform(async()=>{
+  const {battle_id,revision}=current, output=$('review-output');
+  output.textContent='対戦を再現して、別の行動を試しています…';
+  let report;
+  try{report=await api(route+'review',{battle_id,revision});}
+  catch(error){output.textContent='試算できませんでした。';throw error;}
+  output.replaceChildren();
+  const paragraph=text=>{
+    const row=document.createElement('p');row.textContent=text;output.append(row);
+  };
+  if(report.status!=='complete'){
+    paragraph('同じ対戦を再現できなかったため、改善案は表示しません。');return;
+  }
+  const result=report.recommendation;
+  if(!result) paragraph('試した '+report.tested+' 通りでは、より良い結果を確認できませんでした。');
+  else{
+    const advice={
+      charge_now:()=>move(result.move_id)+'をこのカウントで打つ',
+      charge_later:()=> '通常技をもう1回使ってから'+move(result.move_id)+'を打つ',
+      other_charge:()=> '代わりに'+move(result.move_id)+'を打つ',
+      shield:()=> result.use_shield?'シールドを使う':'シールドを使わずに受ける',
+      switch:()=>name(result.target)+'に交代する',
+    };
+    paragraph(result.turn+'ターン目 · '+name(result.species)+'（場に出てから通常技 '+result.fast_count+' 回命中）: '+advice[result.type]());
+    const labels={self_ko_win:'勝利',opponent_ko_win:'敗北',simultaneous_ko:'引き分け'};
+    const summary=row=>labels[row.outcome]+'・チーム残HP '+row.hp_percent+'%・残り盾 '+row.shields+'枚・'+row.turns+'ターン';
+    paragraph('実際：'+summary(report.actual));
+    paragraph('別の手を選ぶと：'+summary(result.result));
+  }
+  paragraph('同じCPUと乱数で、その一手だけを変えて試算しました。その後はどちらも同じ自動操作です。対人戦での最適解ではありません。');
+}));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{
   const {battle_id}=current;

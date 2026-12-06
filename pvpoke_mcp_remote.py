@@ -1165,7 +1165,8 @@ class Handler(BaseHTTPRequestHandler):
                          (self.path == '/app-api/battles/simulate' and
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
-                         (self.path == team_battle.APP_PATH + 'start' and team_battle.enabled()))
+                         (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review')
+                          and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return
         if self.path in ('/app-api/session', '/app-api/visual-backup-token') and not self.rate_allowed('issue-owner', 12, 60):

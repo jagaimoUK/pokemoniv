@@ -6,7 +6,8 @@
  */
 const readline = require("node:readline");
 const {createStatefulSession} = require("./pvpoke_rl_stateful_native.js");
-const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
+const {createTeamSession} = require("./pvpoke_rl_team_native.js");
+const {advance, review} = require("./pvpoke_team_practice_review.js");
 const MAX_INPUT = 128 * 1024;
 const MAX_OUTPUT = 1024 * 1024;
 let session = null;
@@ -52,14 +53,12 @@ async function main() {
         if (!team || !exact(input, ["op", "action"]) || typeof input.action !== "string") {
           throw Error("Invalid team step");
         }
-        const cpuView = team.observe(1);
-        if (!cpuView) throw Error("No active team episode");
-        let result = team.step([input.action, chooseTeamCpu(cpuView)]);
-        while (result.observation?.phase === "shield" &&
-            result.observation.legal_actions[0] === "wait") {
-          result = team.step(["wait", chooseTeamCpu(team.observe(1))]);
-        }
-        respond({ok: true, result});
+        respond({ok: true, result: advance(team, input.action)});
+      } else if (input.op === "team_review") {
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected"]) ||
+            typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
+        respond({ok: true, review: review({handoff: input.handoff, gamemasterPath: input.gamemaster_path,
+          seed: input.seed, actions: input.actions, expected: input.expected})});
       } else if (input.op === "team_replay") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid team replay");
         respond({ok: true, replay: team.privateReplay()});
