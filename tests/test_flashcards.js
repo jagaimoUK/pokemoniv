@@ -89,3 +89,31 @@ const apeQuestions=C.deckCards({rows:[{species:'annihilape',fast:['COUNTER'],cha
 assert(apeQuestions.some(c=>c.sequence?.join('>')==='SHADOW_BALL>ICE_PUNCH>ICE_PUNCH>ICE_PUNCH'));
 assert(!apeQuestions.some(c=>c.sequence?.join('>')==='CLOSE_COMBAT>ICE_PUNCH>ICE_PUNCH>ICE_PUNCH'));
 console.log('Explicit four-move orders, '+scenarios+' cap/residual cases, independent history, restore/sync/exclusion, turns with carried remainder: PASS');
+// Session bookkeeping is immutable so the previous transaction can be undone.
+{
+ const assert=require('node:assert/strict'), C=require('../flashcards_core');
+ const cards=[{species:'one'},{species:'two'},{species:'three'}];
+ const initial={cards,index:0,grades:[]};
+ const a=C.gradeSession(initial,true), b=C.gradeSession(a,false), c=C.gradeSession(b,true);
+ assert.deepEqual(C.sessionResult(c),{correct:2,answered:3,missed:[cards[1]],percent:67});
+ assert.deepEqual(initial.grades,[]);
+ assert.deepEqual(b.grades,[true,false]);
+ const retry={cards:C.sessionResult(c).missed,index:0,grades:[]};
+ assert.deepEqual(C.sessionResult(C.gradeSession(retry,false)).missed,retry.cards);
+ assert.deepEqual(C.sessionResult(C.gradeSession(retry,true)),{correct:1,answered:1,missed:[],percent:100});
+ const legacy={cards,index:2};
+ assert.equal(C.sessionResult(legacy).percent,null);
+ assert.deepEqual(C.sessionResult(C.gradeSession(legacy,false)),{correct:0,answered:1,missed:[cards[2]],percent:0});
+}
+
+{
+ const due={...card,species:'a'}, hard={...card,species:'z'}, regular={...card,species:'b'};
+ const state={...start,seen:1,due:1000};
+ const order=(rows,saved,options)=>C.select(rows,saved,cat.moves,10,2000,options).map(c=>c.species);
+ assert.deepEqual(order([regular,hard,due],{[C.key(due)]:state},{weakSpecies:['z']}),['a','z','b']);
+ assert.deepEqual(order([regular,hard,due],{[C.key(due)]:state,[C.key(hard)]:state},{weakSpecies:['z']}),['z','a','b']);
+ assert.deepEqual(order([regular,hard,due],{[C.key(due)]:state},{weakSpecies:['z'],weakOnly:true}),['z']);
+ assert.deepEqual(order([regular,hard],{},{weakSpecies:['missing'],weakOnly:true}),[]);
+ assert.deepEqual(C.normalizeWeakSpecies(['a_shadow','a_shadow','a',{},'bad id','<img>']),['a_shadow','a']);
+ assert.equal(C.normalizeWeakSpecies(Array.from({length:300},(_,i)=>'a'+i)).length,C.MAX_WEAK_SPECIES);
+}

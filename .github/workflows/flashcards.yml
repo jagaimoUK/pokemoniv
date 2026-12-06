@@ -2,6 +2,15 @@ name: Flashcards and existing app regression
 on:
   push:
     branches: [feature/flashcards-20261029]
+  pull_request:
+    paths:
+      - 'flashcards.html'
+      - 'flashcards_core.js'
+      - 'flashcards_ui.js'
+      - 'pvpoke_flashcards.py'
+      - 'tests/flashcards_browser_smoke.cjs'
+      - 'tests/test_flashcards.*'
+      - '.github/workflows/flashcards.yml'
   workflow_dispatch:
 permissions:
   contents: read

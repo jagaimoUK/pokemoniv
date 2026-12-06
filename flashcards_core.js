@@ -115,14 +115,26 @@
     else{s.reps=0;s.interval=0;s.lapses++;s.due=now+600000;}
     return s;
   }
-  function select(items,stored,moves,limit,now=Date.now()){
+  const MAX_WEAK_SPECIES=256;
+  function normalizeWeakSpecies(values){
+    if(!Array.isArray(values))return [];
+    const ids=new Set();
+    for(const id of values){
+      if(typeof id==='string'&&/^[a-z0-9_-]{1,100}$/.test(id))ids.add(id);
+      if(ids.size===MAX_WEAK_SPECIES)break;
+    }
+    return [...ids];
+  }
+  function select(items,stored,moves,limit,now=Date.now(),{weakSpecies=[],weakOnly=false}={}){
+    const weak=new Set(normalizeWeakSpecies(weakSpecies));
+    const weakFirst=(a,b)=>Number(weak.has(b.c.species))-Number(weak.has(a.c.species));
     if(![10,30,50].includes(limit))throw Error('10・30・50問から選択してください');
     const buckets=[[],[],[]];
-    for(const c of items){const s=reviewState(c,stored,moves);const group=s.seen?(s.due<=now?0:2):1;buckets[group].push({c,s});}
-    // Overdue first; hard cards win ties. New cards have a stable order.
-    buckets[0].sort((a,b)=>b.s.lapses-a.s.lapses||a.s.due-b.s.due||key(a.c).localeCompare(key(b.c)));
-    buckets[1].sort((a,b)=>key(a.c).localeCompare(key(b.c)));
-    buckets[2].sort((a,b)=>b.s.lapses-a.s.lapses||a.s.due-b.s.due);
+    for(const c of items){if(weakOnly&&!weak.has(c.species))continue;const s=reviewState(c,stored,moves);const group=s.seen?(s.due<=now?0:2):1;buckets[group].push({c,s});}
+    // Keep due/new/future buckets. A manual flag takes precedence within each bucket.
+    buckets[0].sort((a,b)=>weakFirst(a,b)||b.s.lapses-a.s.lapses||a.s.due-b.s.due||key(a.c).localeCompare(key(b.c)));
+    buckets[1].sort((a,b)=>weakFirst(a,b)||key(a.c).localeCompare(key(b.c)));
+    buckets[2].sort((a,b)=>weakFirst(a,b)||b.s.lapses-a.s.lapses||a.s.due-b.s.due);
     return buckets.flat().slice(0,limit).map(x=>x.c);
   }
   function dueInfo(decks,catalog,stored,now=Date.now()){
@@ -138,5 +150,21 @@
     for(const d of existing.values())result.push(d);
     return result;
   }
-  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks};
+  function gradeSession(session,correct){
+    const grades=Array.isArray(session.grades)?session.grades.slice():[];
+    // Earlier answers in a legacy session are unknown, not incorrect.
+    while(grades.length<session.index)grades.push(null);
+    grades[session.index]=correct;
+    return {...session,index:session.index+1,grades};
+  }
+  function sessionResult(session){
+    let correct=0,answered=0;const missed=[];
+    for(let i=0;i<Math.min(session.index,session.cards.length);i++){
+      const grade=session.grades?.[i];
+      if(grade===true){correct++;answered++;}
+      else if(grade===false){missed.push(session.cards[i]);answered++;}
+    }
+    return {correct,answered,missed,percent:answered?Math.round(100*correct/answered):null};
+  }
+  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks,gradeSession,sessionResult,normalizeWeakSpecies,MAX_WEAK_SPECIES};
 });
