@@ -175,6 +175,20 @@ class SixToThreeEnvironment:
             info = {**info, "selection_reward": reward}
         return observation, reward, terminated, truncated, info
 
+    def practice_review(self, selection, actions, result, seed):
+        # The caller supplies only a server-recorded transcript. The replay's
+        # opponent team and RNG seed never leave the authenticated worker.
+        replay = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id,
+                                     ordered_selection=self._ordered_selection)
+        replay.choose(selection)
+        with ThreeVThreeEnvironment(self._battle._gamemaster, source=self._battle._source,
+                                    timeout=7.0) as worker:
+            return worker._rpc({
+                "op": "team_review", "gamemaster_path": str(worker._gamemaster),
+                "handoff": replay._private_engine_input(), "seed": seed,
+                "actions": actions, "expected": result,
+            })["review"]
+
     def private_replay(self):
         if self._chosen_action is None:
             raise NativeStepError("No committed selection to replay")

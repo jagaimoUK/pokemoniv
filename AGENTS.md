@@ -147,6 +147,8 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 
 ### 進行中の開発指示書
 
+- **練習対戦（操作→振り返り・再戦→強化学習→練習メニュー）**：[開発順と受け入れ条件](docs/team-practice-training-roadmap.md)。現段階は `release/ce-practice-live-rematch-20261206`。本番配備の承認と Draft #123 の保護を維持する。
+
 - **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
   - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
   - 関連ブランチ（いずれも `main` 未統合）：

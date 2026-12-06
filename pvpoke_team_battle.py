@@ -23,7 +23,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "close")
+OPERATIONS = ("start", "state", "step", "review", "rematch", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1023,6 +1023,10 @@ class BattleSession:
     expires_at: float
     disguise_model: str | None
     roster_notice: str | None = None
+    seed: int = 0
+    selection: str | None = None
+    review_actions: list = field(default_factory=list)
+    review_result: dict | None = None
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
@@ -1056,8 +1060,9 @@ class BattleSessions:
             environment = SixToThreeEnvironment(
                 gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                 ordered_selection=ordered_selection)
+            seed = secrets.randbits(32)
             try:
-                view, _ = environment.reset(seed=secrets.randbits(32))
+                view, _ = environment.reset(seed=seed)
                 observation = public_observation(view)
             except Exception:
                 environment.close()
@@ -1068,7 +1073,7 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
-                                    roster_notice=roster_notice)
+                                    roster_notice=roster_notice, seed=seed)
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
@@ -1103,6 +1108,8 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
+        if operation in ("rematch", "review"):
+            fields = {"battle_id", "revision"}
         battle_id = payload.get("battle_id")
         if (payload.keys() != fields or type(battle_id) is not str or
                 not SESSION_ID.fullmatch(battle_id)):
@@ -1125,6 +1132,32 @@ class BattleSessions:
             try:
                 if operation == "step":
                     self._step(session, payload["revision"], payload["action"])
+                elif operation == "review":
+                    if type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Invalid battle revision")
+                    if payload["revision"] != session.revision or session.status != "terminated":
+                        raise BattleRequestError(409, "Review requires the current KO result")
+                    if session.review_result is None:
+                        session.review_result = (
+                            session.environment.practice_review(session.selection, session.review_actions,
+                                                                session.result, session.seed)
+                            if session.selection and 0 < len(session.review_actions) <= 900
+                            else {"status": "unverified"}
+                        )
+                    return deepcopy(session.review_result)
+                elif operation == "rematch":
+                    if type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Invalid battle revision")
+                    if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
+                        raise BattleRequestError(409, "Rematch requires the current finished match")
+                    view, _ = session.environment.reset(seed=session.seed)
+                    session.observation = public_observation(view)
+                    session.revision += 1
+                    session.status = "select_three"
+                    session.result = None
+                    session.selection = None
+                    session.review_actions.clear()
+                    session.review_result = None
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)
@@ -1139,6 +1172,10 @@ class BattleSessions:
             raise BattleRequestError(409, "Battle revision has changed or battle has ended")
         if action not in session.observation["legal_actions"]:
             raise BattleRequestError(422, "Action is not legal for the current decision")
+        if session.status == "select_three":
+            session.selection = action
+        elif len(session.review_actions) <= 900:
+            session.review_actions.append(action)
         session.revision += 1
         try:
             view, _, terminated, truncated, info = session.environment.step(action)
