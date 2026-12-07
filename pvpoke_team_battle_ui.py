@@ -289,6 +289,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
+<button id="audio-resume" type="button" class="ghost" hidden>音を再開</button>
 <button id="hint-open" type="button" aria-haspopup="dialog">技のカウント</button>
 </div>
 <details class="subbox"><summary>控え・公開された相手</summary>
@@ -779,20 +780,59 @@ function showFighterEffect(side,kind,rev){
   const timer=setTimeout(()=>{node.dataset.cueVisible='false';fighterEffects.delete(side);},duration);
   fighterEffects.set(side,{animation,timer});
 }
-let battleAudio=null;
-const impacts=new Map();
-function unlockBattleAudio(){
-  if(!$('battle-sound').checked&&!$('enemy-sound').checked) return;
+let battleAudio=null, pendingResume=null;
+const impacts=new Map(), pendingSounds=new Map();
+const audioEnabled=()=>$('battle-sound').checked||$('enemy-sound').checked;
+const soundEnabled=who=>$(who==='self'?'battle-sound':'enemy-sound').checked;
+function showAudioState(){
+  const button=$('audio-resume');
+  button.hidden=!audioEnabled()||!(window.AudioContext||window.webkitAudioContext)||
+    !battleAudio||battleAudio.state==='running';
+  button.textContent=t('音を再開','Resume sound');
+}
+function playRecentSounds(){
+  if(battleAudio?.state!=='running') return;
+  for(const [who,hit] of pendingSounds){
+    pendingSounds.delete(who);
+    if(document.hidden||pausedAt!==null||current?.status!=='battle'||
+       current.battle_id!==hit.battle||performance.now()-hit.at>240||!soundEnabled(who)) continue;
+    emitAttackSound(who,hit.turns,hit.charged);
+  }
+}
+function audioStateChanged(){
+  showAudioState();playRecentSounds();
+}
+function unlockBattleAudio({create=true,retry=false}={}){
   const Audio=window.AudioContext||window.webkitAudioContext;
-  if(!Audio) return;
+  if(!audioEnabled()||!Audio||document.hidden) return;
   try{
-    battleAudio??=new Audio();
-    if(battleAudio.state==='suspended') battleAudio.resume().catch(()=>{});
-  }catch{} // Audio is optional and must never interrupt a turn.
+    if(!battleAudio||battleAudio.state==='closed'){
+      if(!create) return;
+      battleAudio=new Audio();pendingResume=null;
+      battleAudio.addEventListener('statechange',audioStateChanged);
+    }
+    const context=battleAudio;
+    if(context.state==='running'){audioStateChanged();return;}
+    showAudioState();
+    if(pendingResume?.context===context&&!retry) return;
+    const attempt={context};
+    pendingResume=attempt;
+    context.resume().catch(()=>{}).finally(()=>{
+      if(pendingResume===attempt) pendingResume=null;
+      if(context===battleAudio) audioStateChanged();
+    });
+  }catch{pendingResume=null;showAudioState();} // Audio never blocks battle.
 }
 function playAttack(who, turns, charged){
+  if(!soundEnabled(who)||document.hidden||pausedAt!==null) return;
+  if(battleAudio?.state==='running'){emitAttackSound(who,turns,charged);return;}
+  // Preserve only a very recent hit during an in-flight resume, never replay a silent backlog.
+  if(pendingResume?.context===battleAudio&&battleAudio)
+    pendingSounds.set(who,{turns,charged,at:performance.now(),battle:current?.battle_id});
+  showAudioState();
+}
+function emitAttackSound(who, turns, charged){
   const own=who==='self';
-  if(!$(own?'battle-sound':'enemy-sound').checked||battleAudio?.state!=='running') return;
   try{
     const now=battleAudio.currentTime;
     const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
@@ -814,7 +854,7 @@ function clearImpact(id){
   if(effect){clearTimeout(effect.timer);effect.animation?.cancel();impacts.delete(id);}
   $(id).dataset.visible='false';
 }
-function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');}
+function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
 function drawAttackImpact(event,revision){
   const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
   clearImpact(id);
@@ -961,6 +1001,8 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){clearFastImpact();pendingResume=null;}
+  else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
 });
@@ -1006,11 +1048,17 @@ function updateHint(view,active){
     const item=document.createElement('li');item.textContent=label;return item;
   }));
 }
-$('battle-tap').addEventListener('click',()=>{
-  if(!$('autotap').checked){unlockBattleAudio();chooseBattleAction('fast');}
+// Use the user's actual activation before the asynchronous game request returns.
+document.addEventListener('click',event=>{
+  if(event.isTrusted&&event.target.closest('button,input,select')&&
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
+    unlockBattleAudio({retry:true});
+},true);
+$('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
+for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',()=>{
+  if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
+  unlockBattleAudio();showAudioState();
 });
-$('battle-sound').addEventListener('change',unlockBattleAudio);
-$('enemy-sound').addEventListener('change',unlockBattleAudio);
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
@@ -1038,7 +1086,7 @@ function closeBattleHint(){
 $('hint-close').addEventListener('click',closeBattleHint);
 $('battle-hint').addEventListener('cancel',event=>{event.preventDefault();closeBattleHint();});
 $('battle-hint').addEventListener('close',()=>{if(!$('battle-hint').open) resumeBattleFromHint();});
-const translation={"画面・操作の確認用 v5": "Battle controls demo v5", "合成データで動くデモです。本番・対戦計算・保存には接続しません。": "Uses mock data only. No live engine or saved data.", "最初から": "Restart demo", "シールド場面を試す": "Try a shield decision", "練習対戦": "Practice Battle", "⚙ 設定": "⚙ Settings", "対戦設定": "Battle Settings", "表示言語 / Language": "Language / 表示言語", "自分の技の音": "Your attack sounds", "相手の技の音": "Opponent attack sounds", "表示する情報": "Training overlays", "HPの数値": "HP numbers", "スペシャル技のゲージ数値": "Charged attack energy", "技1の回数・あと何回": "Fast attack counts and attacks to go", "相手が最後に使った技": "Last opponent attack", "閉じる": "Close", "技1を自動で打つ": "Auto fast attacks", "技1：手動": "Fast attacks: manual", "1ターン待つ": "Wait one turn", "技のカウント": "Move counts", "控え・公開された相手": "Bench and revealed opponents", "Ⅱ　対戦を一時停止中": "Ⅱ Battle paused", "この場面の技カウント": "Move counts for this position", "閉じて対戦を再開": "Close and resume", "今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。": "Based on current energy. No opponent prediction or best-move calculation.", "← パーティ作成": "← Party Builder", "ログイン": "Log in", "接続キー": "Access key", "接続": "Connect", "対戦パーティの準備": "Prepare your team", "形式": "Format", "6体見せ合いから3体選出": "Bring six, pick three", "3体ですぐ対戦": "Quick 3v3", "自分の編成方法": "Your team source", "保存パーティを使う": "Use a saved party", "自由編成（6体・保存不要）": "Build an unsaved team of six", "自分": "You", "選択中の保存パーティをコピー": "Copy selected saved party", "CPUの編成モード": "Opponent lineup", "手動": "Manual", "ランダム": "Random", "苦手な相手": "Counters", "環境重視": "Meta", "ミラーマッチ": "Mirror", "CPUの指定方法": "Opponent team source", "CPUの保存パーティ": "Opponent saved party", "保存した相手をコピー": "Copy saved opponent", "CPUの固定枠（0〜6体・任意）": "Pin 0–6 opponent slots (optional)", "選出タイマー（秒）": "Selection timer (seconds)", "1〜300秒。時間切れは通知のみです。": "1–300 seconds. Expiration only shows a notice.", "見せ合いを始める": "Start team preview", "1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。": "The first slot leads. Great League, with no team preview.", "相手の3体": "Opponent lineup", "同じ種族と技（ミラーマッチ）": "Same species and moves (mirror)", "指定する": "Custom lineup", "3対3を始める": "Start 3v3", "3体を選ぶ": "Pick three", "チェック順が先発・2番手・3番手になります。": "Selection order determines lead, second, and third.", "CPUの6体": "Opponent roster", "対戦開始": "Start battle", "タップで技1": "Tap to fast attack", "対戦の振り返り": "Battle review", "修正後も同じ対戦": "Rematch", "状態を取得し直す": "Refresh battle state"};
+const translation={"画面・操作の確認用 v6": "Battle controls demo v6", "合成データで動くデモです。本番・対戦計算・保存には接続しません。": "Uses mock data only. No live engine or saved data.", "最初から": "Restart demo", "シールド場面を試す": "Try a shield decision", "練習対戦": "Practice Battle", "⚙ 設定": "⚙ Settings", "対戦設定": "Battle Settings", "表示言語 / Language": "Language / 表示言語", "自分の技の音": "Your attack sounds", "相手の技の音": "Opponent attack sounds", "表示する情報": "Training overlays", "HPの数値": "HP numbers", "スペシャル技のゲージ数値": "Charged attack energy", "技1の回数・あと何回": "Fast attack counts and attacks to go", "相手が最後に使った技": "Last opponent attack", "閉じる": "Close", "技1を自動で打つ": "Auto fast attacks", "技1：手動": "Fast attacks: manual", "1ターン待つ": "Wait one turn", "技のカウント": "Move counts", "控え・公開された相手": "Bench and revealed opponents", "Ⅱ　対戦を一時停止中": "Ⅱ Battle paused", "この場面の技カウント": "Move counts for this position", "閉じて対戦を再開": "Close and resume", "今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。": "Based on current energy. No opponent prediction or best-move calculation.", "← パーティ作成": "← Party Builder", "ログイン": "Log in", "接続キー": "Access key", "接続": "Connect", "対戦パーティの準備": "Prepare your team", "形式": "Format", "6体見せ合いから3体選出": "Bring six, pick three", "3体ですぐ対戦": "Quick 3v3", "自分の編成方法": "Your team source", "保存パーティを使う": "Use a saved party", "自由編成（6体・保存不要）": "Build an unsaved team of six", "自分": "You", "選択中の保存パーティをコピー": "Copy selected saved party", "CPUの編成モード": "Opponent lineup", "手動": "Manual", "ランダム": "Random", "苦手な相手": "Counters", "環境重視": "Meta", "ミラーマッチ": "Mirror", "CPUの指定方法": "Opponent team source", "CPUの保存パーティ": "Opponent saved party", "保存した相手をコピー": "Copy saved opponent", "CPUの固定枠（0〜6体・任意）": "Pin 0–6 opponent slots (optional)", "選出タイマー（秒）": "Selection timer (seconds)", "1〜300秒。時間切れは通知のみです。": "1–300 seconds. Expiration only shows a notice.", "見せ合いを始める": "Start team preview", "1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。": "The first slot leads. Great League, with no team preview.", "相手の3体": "Opponent lineup", "同じ種族と技（ミラーマッチ）": "Same species and moves (mirror)", "指定する": "Custom lineup", "3対3を始める": "Start 3v3", "3体を選ぶ": "Pick three", "チェック順が先発・2番手・3番手になります。": "Selection order determines lead, second, and third.", "CPUの6体": "Opponent roster", "対戦開始": "Start battle", "タップで技1": "Tap to fast attack", "対戦の振り返り": "Battle review", "修正後も同じ対戦": "Rematch", "状態を取得し直す": "Refresh battle state"};
 const translatedNodes=[];
 {
   const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
@@ -1118,6 +1166,7 @@ function renderBattle(view){
   const fastQueued=queuedInput?.action==='fast'&&queuedInput.active===activeKey(view);
   $('battle-tap').dataset.queued=String(fastQueued);
   $('tap-caption').textContent=$('autotap').checked?t('自動で技1','Auto fast attacks'):fastQueued?t('技1を入力済み','Fast attack queued'):t('タップで技1','Tap to fast attack');
+  showAudioState();
   $('fast-mode').textContent=$('autotap').checked?t('技1：自動','Fast attacks: auto'):t('技1：手動','Fast attacks: manual');
   $('battle-tap').disabled=stale||Boolean(kind)||$('autotap').checked;
   $('wait-once').hidden=Boolean(kind);

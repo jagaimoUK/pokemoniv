@@ -37,6 +37,11 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
     window.hitAudio=0;
+    window.attackAudioContexts=[];
+    const Audio=window.AudioContext;
+    window.AudioContext=class extends Audio {
+      constructor(){super();window.attackAudioContexts.push(this);}
+    };
     const start=OscillatorNode.prototype.start;
     OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
     Element.prototype.animate=function(...args){
@@ -277,6 +282,16 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#autotap').check();
     for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
     await page.waitForFunction(()=>window.hitAudio===1);
+    assert.equal(await page.evaluate(()=>window.attackAudioContexts.length),1);
+    if(width===390){
+      await page.evaluate(async()=>{await window.attackAudioContexts[0].suspend();});
+      const resume=page.locator('#audio-resume');
+      await resume.waitFor({state:'visible'});
+      await resume.tap();
+      await resume.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>window.attackAudioContexts[0].state),'running');
+      assert.equal(await page.evaluate(()=>window.hitAudio),1,'old attacks must not replay after audio recovery');
+    }
     const requestCount=stepActions.length, clock=await page.locator('#clock').textContent();
     await page.getByRole('button',{name:'技のカウント',exact:true}).click();
     await page.getByRole('dialog').waitFor();
