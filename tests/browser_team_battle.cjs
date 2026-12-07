@@ -190,7 +190,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
     if(width===390) assert((await motion()).some(row=>row[0]==='fighter-own'&&row[1]==='enter'));
     else assert.deepEqual(await motion(),[]);
     assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
-    assert(await page.getByRole('group',{name:'交代',exact:true}).isVisible());
+    const switchRail=page.getByRole('group',{name:'交代',exact:true});
+    assert(await switchRail.isVisible());
+    const switchBox=await switchRail.boundingBox();
+    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    assert.equal(await switchRail.locator('button:visible').count(),2);
+    assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
@@ -214,15 +219,28 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
     await page.locator('.battle-info summary').click();
+    const hpOpt=page.locator('[data-show=hp]'), energyOpt=page.locator('[data-show=energy]');
+    const charge=page.locator('[data-action=charge_0]');
+    assert(await page.locator('#own-hp-number').isHidden());
+    assert(await page.locator('#enemy-count').isHidden());
+    assert(await charge.locator('.move-energy').isHidden());
+    assert(await charge.locator('.move-remaining').isHidden());
+    assert(await charge.locator('.move-gauge').isVisible());
     await countsOpt.check();
+    await hpOpt.check();
+    await energyOpt.check();
     assert.match(await page.locator('#enemy-count').textContent(),/直近に見えた通常技/);
     assert(await page.locator('#enemy-count').isVisible());
-    assert(await page.locator('#energy').isVisible());
-    await page.locator('[data-show=energy]').uncheck();
-    assert(await page.locator('#energy').isHidden());
+    assert(await page.locator('#own-hp-number').isVisible());
+    assert(await page.locator('#enemy-hp-number').isVisible());
+    assert(await charge.locator('.move-energy').isVisible());
+    assert(await charge.locator('.move-remaining').isVisible());
+    await hpOpt.uncheck();
+    assert(await page.locator('#own-hp-number').isHidden());
     assert(await page.locator('#enemy-count').isVisible());
-    await page.locator('[data-show=energy]').check();
+    await energyOpt.uncheck();
     await countsOpt.uncheck();
+    assert(await charge.locator('.move-energy').isHidden());
     await page.locator('.battle-info summary').click();
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
@@ -287,7 +305,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
           await page.locator('#hint-close').click();
           await page.getByRole('dialog').waitFor({state:'hidden'});
         }
-        state=await clickAndRead('#actions button[data-action="'+action+'"]','step');
+        state=await clickAndRead('button[data-action="'+action+'"]','step');
       } else {
         const charge=legal.find(a=>a.startsWith('charge_'));
         if(charge) {
@@ -348,6 +366,24 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
+      const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
+      assert(next);
+      const target=page.locator('#field-switch button[data-action="'+next+'"]');
+      await target.click();
+      const switched=await advanceClock(510);
+      assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
+      const previous=page.locator('#field-switch button[data-action="switch_0"]');
+      await previous.and(page.locator('[data-switch-state=cooldown]')).waitFor({state:'visible'});
+      assert(await previous.isDisabled());
+      const fill=()=>previous.evaluate(btn=>parseFloat(btn.style.getPropertyValue('--switch-fill')));
+      const justSwitched=await fill();
+      await advanceClock(510);
+      await page.waitForFunction(last=>parseFloat(document.querySelector('#field-switch [data-action="switch_0"]').style.getPropertyValue('--switch-fill'))>last,justSwitched);
+      await page.locator('#hint-open').click();
+      const pausedFill=await fill();
+      await page.clock.fastForward(3000);
+      assert.equal(await fill(),pausedFill,'pause freezes the switch ring');
+      await page.locator('#hint-close').click();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
     }
