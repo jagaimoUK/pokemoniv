@@ -18,6 +18,8 @@ try:
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
         test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
+    import pvpoke_web as web
+    web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
@@ -34,6 +36,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
   await page.addInitScript(() => {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
+    window.hitAudio=0;
+    window.attackAudioContexts=[];
+    const Audio=window.AudioContext;
+    window.AudioContext=class extends Audio {
+      constructor(){super();window.attackAudioContexts.push(this);}
+    };
+    const start=OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
     Element.prototype.animate=function(...args){
       if(this.classList.contains('fighter-body')){
         const {motionKind,motionRevision}=this.parentElement.dataset;
@@ -185,7 +195,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
     if(width===390) assert((await motion()).some(row=>row[0]==='fighter-own'&&row[1]==='enter'));
     else assert.deepEqual(await motion(),[]);
     assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
-    assert(await page.getByRole('group',{name:'交代',exact:true}).isVisible());
+    const switchRail=page.getByRole('group',{name:'交代',exact:true});
+    assert(await switchRail.isVisible());
+    const switchBox=await switchRail.boundingBox();
+    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    assert.equal(await switchRail.locator('button:visible').count(),2);
+    assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
@@ -200,27 +215,54 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const firstRevision=state.revision;
     state=await advanceClock(510);
     assert.equal(state.revision,firstRevision+1);
-    assert.equal(stepActions.at(-1),'fast');
+    assert.equal(stepActions.at(-1),'wait');
+    assert.equal(await page.locator('#autotap').isChecked(),false);
     assert.equal(await page.locator('#actions button[data-action=wait]').count(),0);
-    await page.locator('#autotap').uncheck();
+    await page.locator('#settings-open').click();
+    await page.locator('#battle-sound').uncheck();
+    await page.locator('#settings-close').click();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
     const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
-    await page.locator('.battle-info summary').click();
+    await page.locator('#settings-open').click();
+    const beforeLanguage=stepActions.length;
+    await page.locator('#practice-language').selectOption('en');
+    assert.match(await page.locator('#settings-title').textContent(),/Battle Settings/);
+    assert.equal(await page.locator('html').getAttribute('lang'),'en');
+    await page.clock.fastForward(1000);
+    assert.equal(stepActions.length,beforeLanguage,'settings must pause the battle');
+    await page.locator('#practice-language').selectOption('ja');
+    assert.equal(await page.locator('html').getAttribute('lang'),'ja');
+    const hpOpt=page.locator('[data-show=hp]'), energyOpt=page.locator('[data-show=energy]');
+    const charge=page.locator('[data-action=charge_0]');
+    assert(await page.locator('#own-hp-number').isHidden());
+    assert(await page.locator('#enemy-count').isHidden());
+    assert(await charge.locator('.move-energy').isHidden());
+    assert(await charge.locator('.move-remaining').isHidden());
+    assert(await charge.locator('.move-gauge').isVisible());
     await countsOpt.check();
+    await hpOpt.check();
+    await energyOpt.check();
     assert.match(await page.locator('#enemy-count').textContent(),/直近に見えた通常技/);
     assert(await page.locator('#enemy-count').isVisible());
-    assert(await page.locator('#energy').isVisible());
-    await page.locator('[data-show=energy]').uncheck();
-    assert(await page.locator('#energy').isHidden());
+    assert(await page.locator('#own-hp-number').isVisible());
+    assert(await page.locator('#enemy-hp-number').isVisible());
+    assert(await charge.locator('.move-energy').isVisible());
+    assert(await charge.locator('.move-remaining').isVisible());
+    await hpOpt.uncheck();
+    assert(await page.locator('#own-hp-number').isHidden());
     assert(await page.locator('#enemy-count').isVisible());
-    await page.locator('[data-show=energy]').check();
+    await energyOpt.uncheck();
     await countsOpt.uncheck();
-    await page.locator('.battle-info summary').click();
+    assert(await charge.locator('.move-energy').isHidden());
+    await page.locator('#settings-close').click();
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
+    const gauge=page.locator('[data-action=charge_0] .move-energy');
+    const initialGauge=await gauge.textContent();
     await tap.tap();
+    assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
     // Preserve the queued manual tap if a fast move is still on cooldown.
     for(let i=0;i<6;i++){
       if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
@@ -228,16 +270,39 @@ async function checkWidth(browser, origin, party, opponent, width) {
       if(stepActions.at(-1)==='fast') break;
     }
     assert.equal(stepActions.at(-1),'fast');
+    for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
+    assert(await page.locator("#hit-spark").getAttribute("data-revision"),"confirmed fast move displays impact");
+    assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
+    assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
+    assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
+    await page.locator('#settings-open').click();
+    await page.locator('#battle-sound').check();
+    assert.equal(await page.locator('#enemy-sound').isChecked(),false);
+    await page.locator('#settings-close').click();
     await page.locator('#autotap').check();
+    for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
+    await page.waitForFunction(()=>window.hitAudio===1);
+    assert.equal(await page.evaluate(()=>window.attackAudioContexts.length),1);
+    if(width===390){
+      await page.evaluate(async()=>{await window.attackAudioContexts[0].suspend();});
+      const resume=page.locator('#audio-resume');
+      await resume.waitFor({state:'visible'});
+      await resume.tap();
+      await resume.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>window.attackAudioContexts[0].state),'running');
+      assert.equal(await page.evaluate(()=>window.hitAudio),1,'old attacks must not replay after audio recovery');
+    }
     const requestCount=stepActions.length, clock=await page.locator('#clock').textContent();
-    await page.getByRole('button',{name:'おすすめ',exact:true}).click();
+    await page.getByRole('button',{name:'技のカウント',exact:true}).click();
     await page.getByRole('dialog').waitFor();
     assert((await page.locator('#hint-choice').textContent()).length>0);
     assert(await page.locator('#hint-steps li').count()>=2);
+    assert.match(await page.locator('#hint-steps li').first().textContent(),/技1 ×|今押せる|次に動けるとき/);
     await page.getByText(/最善手や勝敗は計算していません/).waitFor();
     const beforeHint=(await motion()).length;
     await page.clock.fastForward(20000);
     assert.equal(stepActions.length,requestCount);
+    assert.equal(await page.evaluate(()=>window.hitAudio),1,'pausing does not replay hit audio');
     assert.equal((await motion()).length,beforeHint,'pause must not replay motion');
     assert.equal(await page.locator('#clock').textContent(),clock);
     const paused=await context.request.post(origin+prefix+'state',{
@@ -248,11 +313,26 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.getByRole('button',{name:'閉じて対戦を再開'}).click();
     await page.getByRole('dialog').waitFor({state:'hidden'});
     state=await advanceClock(510);
+    if(width===390){
+      await page.locator('#settings-open').click();
+      await page.locator('#battle-sound').uncheck();
+      await page.locator('#enemy-sound').check();
+      await page.locator('#settings-close').click();
+      const beforeEnemySound=await page.evaluate(()=>window.hitAudio);
+      for(let i=0;i<8&&state.observation.phase==='turn'&&(await page.evaluate(()=>window.hitAudio))===beforeEnemySound;i++){
+        state=await advanceClock(510);
+      }
+      assert((await page.evaluate(()=>window.hitAudio))>beforeEnemySound,'opponent-only audio plays on confirmed opponent attack');
+    }
 
-    let sawPrompt=false, sawCharge=false, pausedPrompt=false;
+    const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
+    let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
+    let sawOwnTempo=false, sawEnemyTempo=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
       const revision = state.revision;
+      const prior=state;
+      const maxSeq=Math.max(-1,...prior.observation.recent_events.map(e=>e.seq));
       const action = legal.find(a => a==='shield_yes') || (state.observation.phase==='replace' && legal.find(a=>a.startsWith('switch_')));
       if(action) {
         await page.locator('#prompt').getByText(/残り/).waitFor();
@@ -268,7 +348,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
           await page.locator('#hint-close').click();
           await page.getByRole('dialog').waitFor({state:'hidden'});
         }
-        state=await clickAndRead('#actions button[data-action="'+action+'"]','step');
+        state=await clickAndRead('button[data-action="'+action+'"]','step');
       } else {
         const charge=legal.find(a=>a.startsWith('charge_'));
         if(charge) {
@@ -281,8 +361,22 @@ async function checkWidth(browser, origin, party, opponent, width) {
         if(charge) assert.equal(stepActions.at(-1),charge);
       }
       assert.equal(state.revision, revision + 1);
+      for(const timing of state.observation?.fast_timing??[]){
+        assert.deepEqual(Object.keys(timing).sort(),['actor','left','started_turn','turns']);
+        assert(timing.turns>=1&&timing.turns<=5&&timing.left>=1&&timing.left<=timing.turns);
+        if(timing.actor==='self') sawOwnTempo=true;
+        if(timing.actor==='opponent') sawEnemyTempo=true;
+      }
+      const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
+      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
+        await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
+        sawFastDamage||=events.some(e=>e.kind==='fast');
+        sawChargedDamage||=events.some(e=>e.kind==='charged');
+      }
     }
     assert(sawPrompt && sawCharge && pausedPrompt);
+    assert(sawFastDamage&&sawChargedDamage,'engine logs both attack types reducing opponent HP');
+    assert(sawOwnTempo&&sawEnemyTempo,'ongoing attacks expose both sides without moveset data');
     assert.equal(state.status, 'terminated', JSON.stringify(state));
     const observations=await motion();
     if(width===390){
@@ -329,6 +423,24 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
+      const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
+      assert(next);
+      const target=page.locator('#field-switch button[data-action="'+next+'"]');
+      await target.click();
+      const switched=await advanceClock(510);
+      assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
+      const previous=page.locator('#field-switch button[data-action="switch_0"]');
+      await previous.and(page.locator('[data-switch-state=cooldown]')).waitFor({state:'visible'});
+      assert(await previous.isDisabled());
+      const fill=()=>previous.evaluate(btn=>parseFloat(btn.style.getPropertyValue('--switch-fill')));
+      const justSwitched=await fill();
+      await advanceClock(510);
+      await page.waitForFunction(last=>parseFloat(document.querySelector('#field-switch [data-action="switch_0"]').style.getPropertyValue('--switch-fill'))>last,justSwitched);
+      await page.locator('#hint-open').click();
+      const pausedFill=await fill();
+      await page.clock.fastForward(3000);
+      assert.equal(await fill(),pausedFill,'pause freezes the switch ring');
+      await page.locator('#hint-close').click();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
     }
