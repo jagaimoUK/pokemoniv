@@ -23,7 +23,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1048,6 +1048,7 @@ class BattleSession:
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
+    scenario_result: dict | None = None
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
@@ -1135,8 +1136,10 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review"):
+        if operation in ("rematch", "review", "scenario-review"):
             fields = {"battle_id", "revision"}
+        if operation == "scenario-review":
+            fields |= {"include_hypothetical"}
         battle_id = payload.get("battle_id")
         if (payload.keys() != fields or type(battle_id) is not str or
                 not SESSION_ID.fullmatch(battle_id)):
@@ -1172,6 +1175,19 @@ class BattleSessions:
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.review_result)
+                elif operation == "scenario-review":
+                    if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Explicit hypothetical review consent required")
+                    if payload["revision"] != session.revision or session.status != "terminated":
+                        raise BattleRequestError(409, "Scenario review requires the current KO result")
+                    if session.scenario_result is None:
+                        session.scenario_result = (
+                            session.environment.practice_scenarios(session.selection, session.review_actions,
+                                                                  session.result, session.seed)
+                            if session.selection and 0 < len(session.review_actions) <= 900
+                            else {"status": "unverified"}
+                        )
+                    return deepcopy(session.scenario_result)
                 elif operation == "rematch":
                     if type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Invalid battle revision")
@@ -1185,6 +1201,7 @@ class BattleSessions:
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
+                    session.scenario_result = None
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pvpoke_rl_step_client import ROOT, NativeStepError, _NativeWorkerTransport
 from pvpoke_rl_team_preview import SixToThreeSelection
+from pvpoke_team_battle_scenario_plan import analyze_practice_scenarios
 
 SCHEMA = "rl-native-3v3-v1"
 ACTIONS = frozenset(("wait", "fast", "charge_0", "charge_1",
@@ -121,6 +122,15 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                 "actions": actions, "expected": result,
             })["review"]
 
+    def evaluate_practice_scenarios(self, handoff, actions, result, seed):
+        # Keep the counterfactual anchored at a decision with an observable choice.
+        index = next((i for i, action in enumerate(actions)
+                      if action.startswith(("charge_", "shield_", "switch_"))), 0)
+        return analyze_practice_scenarios(
+            handoff, self._gamemaster, seed=seed, own_actions=actions, expected=result,
+            decision_index=index, include_had_full_setup=True,
+        )
+
     def private_replay(self):
         """Trusted two-sided history, RNG draws and native resource snapshots."""
         if self._proc is None:
@@ -203,6 +213,13 @@ class SixToThreeEnvironment:
         replay.choose(selection)
         return self._battle.evaluate_practice_transcript(replay._private_engine_input(), actions, result, seed)
 
+    def practice_scenarios(self, selection, actions, result, seed):
+        replay = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id,
+                                     ordered_selection=self._ordered_selection)
+        replay.choose(selection)
+        return self._battle.evaluate_practice_scenarios(
+            replay._private_engine_input(), actions, result, seed)
+
     def private_replay(self):
         if self._chosen_action is None:
             raise NativeStepError("No committed selection to replay")
@@ -222,3 +239,7 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
 
     def practice_review(self, selection, actions, result, seed):
         return self.evaluate_practice_transcript(self._handoff, actions, result, seed)
+
+
+    def practice_scenarios(self, selection, actions, result, seed):
+        return self.evaluate_practice_scenarios(self._handoff, actions, result, seed)

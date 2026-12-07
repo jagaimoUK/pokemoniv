@@ -152,6 +152,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hint-steps .hint-step-index{font-weight:700;color:#cce8ab;margin-right:4px}
 #hint-reason{font-size:.85rem;line-height:1.42}
 #battle-hint .hint-limits{font-size:.75rem;color:#cce4e0;line-height:1.35}
+.scenario-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;margin:8px 0}
+.scenario-card{padding:9px;background:#142d37;border:1px solid #82b3ad;border-radius:12px}
+.scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
+.scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
+#scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
@@ -309,6 +314,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
+  <button id="scenario-review" type="button">相手の方針別に比較する</button>
+  <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
+  <div id="scenario-output" aria-live="polite"></div>
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
@@ -1107,6 +1115,8 @@ const translatedAttributes={
 function applyLanguage(){
   document.documentElement.lang=language;
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
+  $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
+  $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
@@ -1272,6 +1282,7 @@ function render(){
   $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
   $('review').disabled=busy||stale;
+  $('scenario-review').disabled=busy||stale;
   if(current&&!view){
     const labels={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け（同時KO）','Draw (double KO)'),
       timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
@@ -1283,6 +1294,7 @@ function render(){
 function clearBattle(){
   current=null;
   $('review-output').replaceChildren();
+  $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
   stale=false;
   picks.length=0;
@@ -1431,7 +1443,9 @@ $('rematch').addEventListener('click',()=>perform(async()=>{
   if(current?.status==='select_three'){
     picks.length=0;resetSelectionTimer();
   }
-  if(current?.status==='select_three'||current?.status==='battle') $('review-output').replaceChildren();
+  if(current?.status==='select_three'||current?.status==='battle'){
+    $('review-output').replaceChildren();$('scenario-output').replaceChildren();
+  }
 }));
 $('review').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current, output=$('review-output');
@@ -1463,6 +1477,51 @@ $('review').addEventListener('click',()=>perform(async()=>{
     paragraph('別の手を選ぶと：'+summary(result.result));
   }
   paragraph('同じCPUと乱数で、その一手だけを変えて試算しました。その後はどちらも同じ自動操作です。対人戦での最適解ではありません。');
+}));
+function renderScenarioReport(report,output){
+  const add=(tag,value,root=output)=>{
+    const node=document.createElement(tag);node.textContent=value;root.append(node);return node;
+  };
+  output.replaceChildren();
+  if(!Array.isArray(report.patterns)||!report.patterns.length){
+    add('p',report.status==='budget_exhausted'?t('時間内に比較できませんでした。','No comparison finished in time.')
+      :report.status==='no_choice'?t('この局面には別の操作がありませんでした。','There was no alternative at this point.')
+      :t('実際の対戦を再現できず、比較は表示しません。','No comparison: replay could not be verified.'));
+    return;
+  }
+  add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
+  const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
+  const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
+  if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
+  const grid=add('div','');grid.className='scenario-grid';
+  for(const pattern of report.patterns){
+    const box=add('article','',grid);box.className='scenario-card';
+    add('h3',pattern.id==='shield_conserving'?t('相手が盾を温存','Opponent saves shields'):t('今のCPU','Current CPU'),box);
+    add('p',t('決着まで試せた候補：','Completed simulations: ')+pattern.evaluated,box);
+    const best=pattern.best_tested;
+    if(!best){add('p',t('結果まで確認できた手順なし','No verified result'),box);continue;}
+    add('p',t('試した中で良かった手：','Best tested: ')+summary(best.result),box).className='scenario-metrics';
+    if(pattern.same_policy_reference)add('p',t('最初を実戦と同じ手にした場合：','Keeping your original first action: ')+summary(pattern.same_policy_reference),box);
+    const list=add('ol','',box);
+    for(const step of best.timeline){
+      const action=step.action==='fast'?t('技1：','Fast: ')+move(step.move_id)
+        :step.action.startsWith('charge_')?t('スペシャル技：','Charged: ')+move(step.move_id)
+        :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
+        :step.action==='shield_yes'?t('盾を使う','Shield')
+        :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
+      add('li',t(step.turn+'T · ','Turn '+step.turn+' · ')+action,list);
+    }
+    if(best.total_inputs>best.shown_inputs)add('small',t('冒頭の操作だけ表示','Showing first inputs only'),box);
+  }
+  add('p',t('相手の方針を仮定した試算です。すべての手順を調べた最善手ではありません。','These are conditional simulations, not an exhaustive search or a guaranteed best play.'));
+  if(report.status==='budget_exhausted')add('p',t('時間内に終わった試行だけ表示しています。','Showing only trials that finished in time.'));
+}
+$('scenario-review').addEventListener('click',()=>perform(async()=>{
+  if(current?.status!=='terminated') return;
+  const {battle_id,revision}=current, output=$('scenario-output');
+  output.textContent=t('相手の方針ごとに試算しています…','Comparing opponent styles…');
+  try{renderScenarioReport(await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true}),output);}
+  catch(error){output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
 }));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{

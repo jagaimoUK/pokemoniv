@@ -396,6 +396,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(report.tested>0);
     await page.locator('#review-output').getByText(/同じCPUと乱数/).waitFor();
     assert(!Object.hasOwn(report,'handoff'));
+    const scenario=await clickAndRead('#scenario-review','scenario-review');
+    assert.equal(scenario.actual.outcome,state.result.outcome);
+    assert.equal(scenario.patterns.length,2);
+    await page.locator('#scenario-output').getByRole('heading',{name:'相手が盾を温存'}).waitFor();
+    assert.equal(await page.locator('#scenario-output .scenario-card').count(),2);
+    assert(await page.locator('#scenario-output .scenario-card li').count()>0);
+    await viewportFits();
     const again=await clickAndRead('#rematch','rematch');
     assert.equal(again.battle_id,state.battle_id);
     assert.equal(again.revision,state.revision+1);
