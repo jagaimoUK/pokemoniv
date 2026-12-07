@@ -426,6 +426,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
+      assert(await page.locator('#recall-wrap').isHidden());
       assert(await page.locator('#preview').isHidden());
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
@@ -450,6 +451,52 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.locator('#hint-close').click();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      await page.evaluate(() => {
+        // Synthetic public snapshots. Private opponent energy/HP is never supplied.
+        const a='quagsire', b='lanturn';
+        const localMoves={demo_fast:{energyGain:8},demo_charge:{energy:20}};
+        const hit=(seq,kind,move_id)=>({seq,kind,move_id,actor:'opponent',species:a});
+        const events=[hit(1,'fast','demo_fast'),hit(2,'fast','demo_fast'),hit(3,'fast','demo_fast'),
+          hit(4,'charged','demo_charge'),hit(5,'fast','demo_fast'),
+          {seq:6,turn:8,kind:'switch',actor:'opponent',species:b,previous_species:a,forced:false}];
+        function sample(tracker, revision, active, recent, revealed){
+          recordRecall({mode:'quick_three',status:'battle',revision,
+            observation:{recent_events:recent,opponent:{active_species:active,revealed}}},localMoves,tracker);
+        }
+        const visible=[{species:a,seen_moves:['demo_fast','demo_charge'],hp_bucket_5pct:9,fainted:false}];
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,2,b,events,visible);
+        const question=recall.question;
+        if(question?.energy!==1||question.hp!==9||question.moves.includes('unknown')) throw Error('wrong public recall');
+        for(const [sequence,shown] of [
+          [events.slice(1),visible],
+          [[...events.slice(0,3),hit(4,'charged','unknown'),...events.slice(4)],visible],
+          [events,[]],
+        ]){
+          resetRecall();
+          sample(recall,0,a,[],[]);
+          sample(recall,1,b,sequence,shown);
+          if(recall.question) throw Error('unknown information must not produce a question');
+        }
+        recall.question=question;
+        current={mode:'quick_three',status:'terminated',result:{outcome:'self_ko_win',turns:9,elapsed_ms:4500}};
+        render();
+      });
+      const drill=page.locator('#recall-wrap');
+      await drill.locator('summary').click();
+      assert.match(await page.locator('#recall-pokemon').textContent(), /8ターン目/);
+      await page.locator('#recall-energy').fill('1');
+      await page.locator('#recall-hp').selectOption('2');
+      await page.locator('#recall-submit').click();
+      assert.match(await page.locator('#recall-feedback').textContent(), /正解.*1回分.*45%/);
+      assert.equal(await page.locator('#recall-hp-bar').getAttribute('value'), '45');
+      assert(await page.locator('#review').isVisible());
+      assert(await page.locator('#rematch').isVisible());
+      await page.locator('#recall-skip').click();
+      assert.equal(await drill.getAttribute('open'),null);
     }
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
