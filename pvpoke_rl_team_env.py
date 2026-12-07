@@ -104,6 +104,14 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
             raise ValueError("Illegal action for the current team decision")
         return self._read_result(self._rpc({"op": "team_step", "action": action}))
 
+    def evaluate_practice_transcript(self, handoff, actions, result, seed):
+        with ThreeVThreeEnvironment(self._gamemaster, source=self._source, timeout=7.0) as worker:
+            return worker._rpc({
+                "op": "team_review", "gamemaster_path": str(worker._gamemaster),
+                "handoff": handoff, "seed": seed,
+                "actions": actions, "expected": result,
+            })["review"]
+
     def private_replay(self):
         """Trusted two-sided history, RNG draws and native resource snapshots."""
         if self._proc is None:
@@ -181,15 +189,24 @@ class SixToThreeEnvironment:
         replay = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id,
                                      ordered_selection=self._ordered_selection)
         replay.choose(selection)
-        with ThreeVThreeEnvironment(self._battle._gamemaster, source=self._battle._source,
-                                    timeout=7.0) as worker:
-            return worker._rpc({
-                "op": "team_review", "gamemaster_path": str(worker._gamemaster),
-                "handoff": replay._private_engine_input(), "seed": seed,
-                "actions": actions, "expected": result,
-            })["review"]
+        return self._battle.evaluate_practice_transcript(replay._private_engine_input(), actions, result, seed)
 
     def private_replay(self):
         if self._chosen_action is None:
             raise NativeStepError("No committed selection to replay")
         return {"selection": self._chosen_action, "battle": self._battle.private_replay()}
+
+
+class QuickPracticeEnvironment(ThreeVThreeEnvironment):
+    """A lead-first 3v3 that doesn't invent a six-member preview."""
+
+    def __init__(self, gamemaster, own, opponent, *, ruleset_id):
+        super().__init__(gamemaster)
+        self._handoff = {"schema": "rl-private-3v3-handoff-v1", "ruleset_id": ruleset_id,
+                         "own_team": deepcopy(own), "opponent_team": deepcopy(opponent)}
+
+    def reset(self, *, seed):
+        return super().reset(self._handoff, seed=seed)
+
+    def practice_review(self, selection, actions, result, seed):
+        return self.evaluate_practice_transcript(self._handoff, actions, result, seed)
