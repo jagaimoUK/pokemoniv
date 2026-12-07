@@ -71,6 +71,7 @@ def durable_batch_runner():
 RATE_BUDGET = RateBudget()
 BACKUP_SLOTS = threading.BoundedSemaphore(1)
 APP_REQUEST_SLOTS = threading.BoundedSemaphore(4)
+MATCH_RECORD_PATH = '/app-api/match-record'
 MCP_COMPUTE_TOOLS = frozenset({'start_battle', 'start_24_conditions', 'run_iv_selection'})
 
 HOST, PORT = os.environ.get('PVP_BIND_HOST', '0.0.0.0'), int(os.environ.get('PORT', '8787'))
@@ -754,7 +755,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(status, {'error': messages[status]})
         return self.respond(200, result)
 
-    def app_request(self, reader_instance=None, *, battle_scope=None):
+    def match_record_request(self, args, owner):
+        from pvpoke_match_record_store import MatchRecordConflict, MatchRecordError, MatchRecordStore
+
+        if not (os.environ.get('PVP_ARCHIVE_DIR') or os.environ.get('RAILWAY_VOLUME_MOUNT_PATH')):
+            return self.respond(503, {'error': '対戦記録の保存先がありません'})
+        root = archive_dir(Path('.'))
+        store = MatchRecordStore(root / 'match_records.sqlite3')
+        try:
+            if args.keys() == {'record'}:
+                root.mkdir(parents=True, exist_ok=True)
+                inserted = store.save(owner, args['record'])
+                return self.respond(201 if inserted else 200, {'created': inserted})
+            if args.keys() == {'battle_id'}:
+                stored = store.get(owner, args['battle_id'])
+                if stored is None:
+                    return self.respond(404, {'error': '対戦記録が見つかりません'})
+                return self.respond(200, {'record': stored})
+        except MatchRecordConflict:
+            return self.respond(409, {'error': '同じIDに異なる対戦記録があります'})
+        except MatchRecordError:
+            pass
+        except (OSError, sqlite3.Error):
+            return self.respond(503, {'error': '対戦記録の保存先を利用できません'})
+        return self.respond(400, {'error': '対戦記録の入力を確認してください'})
+
+    def app_request(self, reader_instance=None, *, battle_scope=None, match_record_owner=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
         if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
@@ -765,7 +791,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                              '/app-api/selection-diff',
                              '/app-api/battles/simulate', MISSING_APP_PATH, SANDBOX_APP_PATH,
-                             WEB_SYNC_PATH, READER_SYNC_PATH) and self.path not in BATCH_PATHS:
+                             WEB_SYNC_PATH, READER_SYNC_PATH, MATCH_RECORD_PATH) and self.path not in BATCH_PATHS:
             return self.respond(404, {'error': 'Not found'})
         is_team_battle = self.path in team_battle.APP_ROUTES
         origin = self.headers.get('Origin')
@@ -793,6 +819,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if self.path in (WEB_SYNC_PATH, READER_SYNC_PATH):
                 return self.individual_sync_request(args, reader_instance)
+            if self.path == MATCH_RECORD_PATH:
+                if match_record_owner is None:
+                    return self.unauthorized()
+                return self.match_record_request(args, match_record_owner)
             if is_team_battle:
                 if not team_battle.enabled():
                     return self.respond(503, {'error': 'Team battle API is disabled'})
@@ -1120,9 +1150,10 @@ class Handler(BaseHTTPRequestHandler):
                 APP_REQUEST_SLOTS.release()
         is_api_key = safe_equal(token, 'Bearer ' + API_KEY)
         is_app = self.path.startswith('/app-api/')
-        app_session = is_app and APP_ACCESS.valid(token)
+        is_match_record = self.path == MATCH_RECORD_PATH
+        app_session = is_app and not is_match_record and APP_ACCESS.valid(token)
         cookie_ok = False
-        if is_app:
+        if is_app and not is_match_record:
             try:
                 cookie_ok = BROWSER_LOGIN.valid(self.headers.get('Cookie', ''))
             except (sqlite3.Error, OSError):
@@ -1159,6 +1190,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.unauthorized()
         if self.path == WEB_SYNC_PATH and not (strong_auth or cookie_ok):
             return self.unauthorized()
+        if is_match_record:
+            if not strong_auth:
+                return self.unauthorized()
+            if os.environ.get('PVP_MATCH_RECORD_ENABLED') != '1':
+                return self.respond(404, {'error': 'Not found'})
         compute_route = (self.path in ('/app-api/run', '/app-api/selection-diff', '/app-api/party/start',
                                         '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                                         '/app-api/batch-start', '/app-api/batch-resume') or
@@ -1187,7 +1223,15 @@ class Handler(BaseHTTPRequestHandler):
             if not APP_REQUEST_SLOTS.acquire(blocking=False):
                 return self.respond(503, {'error': '処理中です。少し待って再試行してください'})
             try:
-                if battle_scope is None:
+                if is_match_record:
+                    # The access-key principal is instance-wide. OAuth uses the
+                    # configured subject already checked by token verification.
+                    owner = 'instance'
+                    if oauth_ok:
+                        principal = json.dumps([AUTH0_ISSUER, AUTH0_ALLOWED_SUB])
+                        owner = 'oauth:' + hashlib.sha256(principal.encode()).hexdigest()
+                    self.app_request(match_record_owner=owner)
+                elif battle_scope is None:
                     self.app_request()
                 else:
                     self.app_request(battle_scope=battle_scope)

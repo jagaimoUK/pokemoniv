@@ -95,7 +95,7 @@ def _roster(value, field):
     return result
 
 
-def _record(record):
+def normalize_record(record):
     if type(record) is not dict or record.keys() - set(FIELDS):
         raise MatchRecordError("unsupported record fields")
     raw = {field: record.get(field) for field in FIELDS}
@@ -139,7 +139,7 @@ def _deduplicate(records):
         if index > MAX_ROWS:
             raise MatchRecordError("too many records")
         try:
-            record = _record(record)
+            record = normalize_record(record)
         except MatchRecordError as exc:
             raise MatchRecordError(f"record {index}: {exc}") from None
         key = record["battle_id"]
