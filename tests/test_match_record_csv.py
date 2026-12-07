@@ -141,4 +141,3 @@ class RecordCSVTest(unittest.TestCase):
             result = run(command, data)
             self.assertEqual((result.returncode, result.stdout), (2, b""))
             self.assertIn(b"match-record:", result.stderr)
-
