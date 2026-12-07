@@ -403,6 +403,20 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("handoff", json.dumps(report))
         with patch.object(battle.SixToThreeEnvironment, "practice_review", side_effect=AssertionError):
             self.assertEqual(self.request("review", payload), (200, report))
+        consent = {**payload, "include_hypothetical": True}
+        self.assertEqual(self.request("scenario-review", payload)[0], 400)
+        self.assertEqual(self.request("scenario-review", {**payload, "include_hypothetical": False})[0], 400)
+        self.assertEqual(self.request("scenario-review", consent, {})[0], 401)
+        code, scenario = self.request("scenario-review", consent)
+        self.assertEqual(code, 200, scenario)
+        self.assertIn(scenario["status"], ("sampled", "budget_exhausted"), scenario)
+        self.assertEqual(scenario["actual"]["outcome"], state["result"]["outcome"])
+        self.assertEqual([row["id"] for row in scenario["patterns"]],
+                         ["current_cpu", "shield_conserving"])
+        for private_key in ("handoff", "seed", "opponent_team", "own_team", "energy_points"):
+            self.assertNotIn(f'"{private_key}":', json.dumps(scenario))
+        with patch.object(battle.SixToThreeEnvironment, "practice_scenarios", side_effect=AssertionError):
+            self.assertEqual(self.request("scenario-review", consent), (200, scenario))
         code, restarted = self.request("rematch", payload)
         self.assertEqual(code, 200, restarted)
         self.assertEqual(restarted["status"], "select_three")
@@ -410,6 +424,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(restarted["observation"], first["observation"])
         self.assertEqual(self.request("rematch", payload)[0], 409)
         self.assertEqual(self.request("review", payload)[0], 409)
+        self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
@@ -476,6 +491,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("state", reference, forged_headers)[0], 404)
         self.assertEqual(self.request("step", self.step_payload(state, "0,1,2|0"), forged_headers)[0], 404)
         self.assertEqual(self.request("close", reference, forged_headers)[0], 404)
+        scenario = {**reference, "revision": state["revision"], "include_hypothetical": True}
+        self.assertEqual(self.request("scenario-review", scenario, forged_headers)[0], 404)
+        self.assertEqual(self.request("scenario-review", scenario, first)[0], 409)
         self.assertEqual(self.request("state", reference, self.root)[0], 404)
         self.assertEqual(self.request("state", reference, {**first, "Cookie": first["Cookie"] + "; test=one"}), (200, state))
         other = self.start(second)

@@ -12,6 +12,10 @@ const MAX_INPUT = 128 * 1024;
 const MAX_OUTPUT = 1024 * 1024;
 let session = null;
 let team = null;
+let webUi = false;
+function teamResult(result) {
+  return webUi&&result.observation ? {...result, ui_fast_timing: team.fastTiming()} : result;
+}
 
 function exact(value, allowed) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -42,18 +46,20 @@ async function main() {
         }
         respond({ok: true, result: session.step(input.action)});
       } else if (input.op === "team_reset") {
-        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "horizon"]) ||
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "horizon", "web_ui"]) ||
+            (input.web_ui !== undefined && typeof input.web_ui !== "boolean") ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid team reset");
         session = null;
+        webUi = input.web_ui === true;
         team = createTeamSession(input.handoff, {
           gamemasterPath: input.gamemaster_path, seed: input.seed, horizon: input.horizon,
         });
-        respond({ok: true, result: team.response()});
+        respond({ok: true, result: teamResult(team.response())});
       } else if (input.op === "team_step") {
         if (!team || !exact(input, ["op", "action"]) || typeof input.action !== "string") {
           throw Error("Invalid team step");
         }
-        respond({ok: true, result: advance(team, input.action)});
+        respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_review") {
         if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected"]) ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
