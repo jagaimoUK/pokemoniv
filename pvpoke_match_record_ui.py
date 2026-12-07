@@ -17,6 +17,10 @@ input, select, textarea, button { box-sizing: border-box; width: 100%; min-heigh
 button { cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .actions button { flex: 1 1 8rem; }
+details { background: white; padding: 1rem; margin: 1rem 0; border-radius: .8rem; overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+.period { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+.period label { flex: 1 1 9rem; min-width: 0; }
 dd { margin: 0 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
@@ -40,6 +44,23 @@ dd { margin: 0 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   <dt>結果</dt><dd id="stored-outcome"></dd>
   <dt>メモ</dt><dd id="stored-notes"></dd>
 </dl>
+<details>
+  <summary>期間・セット別集計</summary>
+  <p>自分の保存記録のみ。日付は日本時間。実際のマッチングの仕組みを示すものではありません。</p>
+  <div class="period">
+    <label>開始日（含む）<input id="statistics-start" type="date"></label>
+    <label>終了日（含まない）<input id="statistics-end" type="date"></label>
+  </div>
+  <button id="statistics-load" type="button">集計する</button>
+  <div id="statistics-result" hidden>
+    <section aria-labelledby="observed-title">
+      <h2 id="observed-title">観測・手入力</h2><div id="statistics-observed"></div>
+    </section>
+    <section aria-labelledby="simulated-title">
+      <h2 id="simulated-title">試算</h2><div id="statistics-simulated"></div>
+    </section>
+  </div>
+</details>
 </main><script>
 const field = id => document.getElementById(id);
 const form = field('record-form');
@@ -47,9 +68,33 @@ const key = field('record-key');
 const id = field('record-id');
 const result = field('result');
 const stored = field('stored-record');
+const statistics = field('statistics-result');
+const statisticButton = field('statistics-load');
 let credential = '';
 let busy = false;
 if (globalThis.crypto?.randomUUID) id.value = crypto.randomUUID();
+
+function renderStatistics(target, group) {
+  const rate = value => value === null ? 'データなし' : new Intl.NumberFormat('ja-JP',
+    {style: 'percent', maximumFractionDigits: 1}).format(value);
+  const appendLine = (parent, tag, text) => {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    parent.append(element);
+  };
+  target.replaceChildren();
+  const summary = group.in_period;
+  appendLine(target, 'p', `期間内：${summary.records}件（${summary.wins}勝・${summary.losses}敗・${summary.draws}分）。勝率：${rate(summary.win_rate)}（分母 ${summary.completed_denominator}件）`);
+  appendLine(target, 'p', `日付不明：${group.undated_records}件。期間内の中断：${summary.interrupted}件、結果不明：${summary.unknown_outcome}件。`);
+  if (!group.sets.length) return;
+  const statuses = {complete: '完了', incomplete: '未完', unknown: '完了不明'};
+  const list = document.createElement('ul');
+  for (const set of group.sets.slice(0, 12)) {
+    appendLine(list, 'li', `${set.set_id}：${statuses[set.status] || '完了不明'}${set.partial_window ? '（期間内の一部のみ）' : ''}、${set.outcomes.records}件、勝率 ${rate(set.outcomes.win_rate)}`);
+  }
+  target.append(list);
+  if (group.sets.length > 12) appendLine(target, 'p', `全${group.sets.length}セットのうち12セットを表示。期間を絞ると確認できます。`);
+}
 
 async function recordRequest(payload) {
   if (busy) return;
@@ -57,13 +102,14 @@ async function recordRequest(payload) {
   if (nextKey) credential = nextKey;
   key.value = '';
   stored.hidden = true;
+  statistics.hidden = true;
   if (!credential) {
     result.textContent = '接続キーまたは認証トークンを入力してください。';
     key.focus();
     return;
   }
   busy = true;
-  field('save').disabled = field('load').disabled = true;
+  field('save').disabled = field('load').disabled = statisticButton.disabled = true;
   result.textContent = '';
   try {
     const response = await fetch('/app-api/match-record', {
@@ -84,6 +130,11 @@ async function recordRequest(payload) {
       field('stored-outcome').textContent = outcomes[data.record.outcome] || '未入力';
       field('stored-notes').textContent = data.record.notes || '未入力';
       stored.hidden = false;
+    } else if (data.statistics) {
+      renderStatistics(field('statistics-observed'), data.statistics.observed);
+      renderStatistics(field('statistics-simulated'), data.statistics.simulated);
+      statistics.hidden = false;
+      result.textContent = '集計しました。';
     } else {
       result.textContent = data.created ? '保存しました。' : '同じ内容が保存済みです。';
     }
@@ -91,7 +142,7 @@ async function recordRequest(payload) {
     result.textContent = error.message;
   } finally {
     busy = false;
-    field('save').disabled = field('load').disabled = false;
+    field('save').disabled = field('load').disabled = statisticButton.disabled = false;
   }
 }
 form.addEventListener('submit', event => {
@@ -105,5 +156,16 @@ form.addEventListener('submit', event => {
 });
 field('load').addEventListener('click', () => {
   if (id.reportValidity()) recordRequest({battle_id: id.value});
+});
+statisticButton.addEventListener('click', () => {
+  const start = field('statistics-start');
+  const end = field('statistics-end');
+  if (!start.reportValidity() || !end.reportValidity()) return;
+  if (start.value && end.value && start.value >= end.value) {
+    statistics.hidden = true;
+    result.textContent = '終了日は開始日より後にしてください。';
+    return;
+  }
+  recordRequest({statistics: {time_zone: 'Asia/Tokyo', start: start.value || null, end: end.value || null}});
 });
 </script></body></html>"""

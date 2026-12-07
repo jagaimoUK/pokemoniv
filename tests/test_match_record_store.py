@@ -88,3 +88,56 @@ class MatchRecordGatewayTests(ServerFixture):
         with closing(sqlite3.connect(self.store)) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             self.assertEqual(db.execute("SELECT count(*) FROM match_records_v1").fetchone(), (1,))
+
+    def test_statistics_selects_authenticated_owner_and_is_read_only(self):
+        query = {"statistics": {"time_zone": "Asia/Tokyo", "start": "2026-12-08", "end": "2026-12-09"}}
+        self.assertEqual(self.send(query)[0], 401)
+        status, empty = self.send(query, self.key)
+        self.assertEqual(status, 200)
+        self.assertIsNone(empty["statistics"]["observed"]["in_period"]["win_rate"])
+        self.assertFalse(self.store.exists())
+
+        first = {"battle_id": "same-id", "source": "manual",
+                 "played_at": "2026-12-07T14:59:00Z", "outcome": "loss",
+                 "set_id": "same-set", "set_position": 1}
+        inside = dict(first, battle_id="inside", played_at="2026-12-07T15:00:00Z",
+                      outcome="win", set_position=2, set_status="complete", notes="not in summary")
+        undated = {"battle_id": "undated", "source": "manual", "outcome": "win"}
+        other = dict(first, played_at="2026-12-08", outcome="loss")
+        for record in (first, inside, undated):
+            self.assertEqual(self.send({"record": record}, self.key)[0], 201)
+        self.assertEqual(self.send({"record": other}, self.oauth)[0], 201)
+        before = hashlib.sha256(self.store.read_bytes()).digest()
+
+        status, data = self.send(query, self.key)
+        self.assertEqual(status, 200)
+        result = data["statistics"]
+        observed = result["observed"]
+        self.assertEqual(observed["in_period"]["completed_denominator"], 1)
+        self.assertEqual(observed["in_period"]["win_rate"], 1)
+        self.assertEqual(observed["undated_records"], 1)
+        self.assertEqual(observed["sets"][0]["status"], "incomplete")
+        self.assertTrue(observed["sets"][0]["partial_window"])
+        self.assertEqual(result["simulated"]["in_period"]["completed_denominator"], 0)
+        self.assertNotIn("not in summary", json.dumps(result))
+
+        status, data = self.send(query, self.oauth)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["statistics"]["observed"]["in_period"]["win_rate"], 0)
+        self.assertEqual(data["statistics"]["observed"]["undated_records"], 0)
+        self.assertEqual(self.send(dict(query, owner="instance"), self.oauth)[0], 400)
+        self.assertEqual(self.send({"statistics": {"time_zone": "invalid-zone"}}, self.oauth)[0], 400)
+        self.assertEqual(hashlib.sha256(self.store.read_bytes()).digest(), before)
+        self.assertEqual(hashlib.sha256(self.existing.read_bytes()).digest(), self.digest)
+
+    def test_statistics_limit_fails_without_returning_partial_totals(self):
+        from pvpoke_match_record_store import MatchRecordStore
+
+        for i in range(2):
+            self.assertEqual(self.send({"record": dict(self.record, battle_id=f"match-{i}")}, self.key)[0], 201)
+        original = MatchRecordStore.statistics_entries
+        with patch.object(MatchRecordStore, "statistics_entries",
+                          lambda store, owner: original(store, owner, limit=1)):
+            status, result = self.send({"statistics": {"time_zone": "UTC"}}, self.key)
+        self.assertEqual(status, 422)
+        self.assertNotIn("statistics", result)

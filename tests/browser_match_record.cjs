@@ -72,6 +72,43 @@ async function main() {
     assert.equal(await page.locator('#stored-notes').textContent(), sample);
     assert.equal(await page.locator('#stored-record img').count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    const seed = async (record) => {
+      const response = await page.request.post(origin + '/app-api/match-record', {
+        headers: {Authorization: 'Bearer ' + key},
+        data: {record: {source: 'manual', ...record}},
+      });
+      assert.equal(response.status(), 201);
+    };
+    await seed({battle_id: 'undated-test', outcome: 'loss'});
+    await seed({battle_id: 'before-test', played_at: '2026-12-07', outcome: 'loss',
+      set_id: 'fixture-set', set_position: 1});
+    await seed({battle_id: 'inside-test', played_at: '2026-12-08', outcome: 'draw',
+      set_id: 'fixture-set', set_position: 2, set_status: 'complete'});
+    await page.getByText('期間・セット別集計', {exact: true}).tap();
+    const current = page.locator('#statistics-result');
+    const collect = page.getByRole('button', {name: '集計する', exact: true});
+    const start = page.getByLabel('開始日（含む）');
+    const end = page.getByLabel('終了日（含まない）');
+    await start.fill('2026-12-08');
+    await end.fill('2026-12-08');
+    await collect.tap();
+    await result('終了日は開始日より後にしてください。');
+    assert.equal(await current.isVisible(), false);
+    await end.fill('2026-12-09');
+    await collect.tap();
+    await result('集計しました。');
+    assert.match(await page.locator('#statistics-observed').innerText(), /2件（1勝・0敗・1分）。勝率：50%/);
+    assert.match(await page.locator('#statistics-observed').innerText(), /日付不明：1件/);
+    assert.match(await page.locator('#statistics-observed').innerText(), /fixture-set：未完（期間内の一部のみ）/);
+    assert.match(await page.locator('#statistics-simulated').innerText(), /データなし（分母 0件）/);
+    assert.doesNotMatch(await current.innerText(), /合成メモ/);
+    await page.setViewportSize({width: 320, height: 800});
+    await start.fill('2026-12-09');
+    await end.fill('2026-12-10');
+    await collect.tap();
+    await result('集計しました。');
+    assert.match(await page.locator('#statistics-observed').innerText(), /期間内：0件.*データなし/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
     assert.equal(await page.evaluate(value =>
       [localStorage, sessionStorage].some(storage => JSON.stringify(storage).includes(value)), key), false);
     assert.deepEqual(errors, []);
