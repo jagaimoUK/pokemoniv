@@ -426,12 +426,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
-      assert(await page.locator('#recall-wrap').isHidden());
       assert(await page.locator('#preview').isHidden());
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
       const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
+      assert(await page.locator('#recall-wrap').isHidden());
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
       await target.click();
