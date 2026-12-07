@@ -17,7 +17,7 @@ from pvpoke_app_input import load_gl_import_rankings
 import pvpoke_meta_presets as meta_presets
 from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
-from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, SixToThreeEnvironment
+from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 
 PAGE_PATH = "/app/team-battle"
@@ -212,10 +212,10 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
     return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
 
 
-def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成"):
-    """Validate and normalize a 6-member custom roster without mutating moves."""
-    if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
-        raise BattleRequestError(400, "6体の編成を指定してください")
+def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成", size=6):
+    """Validate and normalize a custom roster without mutating moves."""
+    if type(rows) is not list or len(rows) != size or any(type(row) is not dict for row in rows):
+        raise BattleRequestError(400, f"{size}体の編成を指定してください")
     allowed = {"species", *MOVE_FIELDS, "atk", "def", "hp", "level_override"}
     for row in rows:
         if not row.keys() <= allowed:
@@ -229,7 +229,14 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
     try:
         _validate_level_overrides(rows)
         normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, label)
-        return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+        cards = [prepared_card(row) for row in normalized]
+        if size == 6:
+            return six(cards, prepared, with_ids=True)
+        result = [prepared(card) for card in cards]
+        if any(len({row[key] for row in result}) != size
+               for key in ("species", "combatant_id", "roster_clause_id")):
+            raise ValueError("同じ種族（図鑑番号）は重複指定できません")
+        return result
     except ValueError as error:
         raise BattleRequestError(422, str(error)) from error
 
@@ -942,6 +949,17 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
+def setup_quick_rosters(payload, **game_data):
+    if payload.get("quick_three") is not True or not (
+            {"quick_three", "own_members"} <= payload.keys() <=
+            {"quick_three", "own_members", "opponent_members"}):
+        raise BattleRequestError(400, "Invalid quick battle setup")
+    own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
+    opposing = payload.get("opponent_members", public_cards(own))
+    cpu = prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
+    return own, cpu
+
+
 def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=None, **game_data):
     mode = cpu_mode(payload)
     own = saved_party(get_party, payload["party_id"]) if "party_id" in payload else None
@@ -1018,12 +1036,13 @@ def public_observation(view):
 @dataclass
 class BattleSession:
     scope: str
-    environment: SixToThreeEnvironment
+    environment: SixToThreeEnvironment | QuickPracticeEnvironment
     observation: dict | None
     expires_at: float
     disguise_model: str | None
     roster_notice: str | None = None
     seed: int = 0
+    quick: bool = False
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1038,6 +1057,7 @@ class BattleSession:
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
+                **({"mode": "quick_three"} if self.quick else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1049,7 +1069,7 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None):
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False):
         with self._lock:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
@@ -1057,12 +1077,15 @@ class BattleSessions:
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            environment = SixToThreeEnvironment(
-                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
-                ordered_selection=ordered_selection)
+            environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+                           if quick else SixToThreeEnvironment(
+                               gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
+                               ordered_selection=ordered_selection))
             seed = secrets.randbits(32)
             try:
                 view, _ = environment.reset(seed=seed)
+                if view is None:
+                    raise BattleRequestError(422, "Quick battle roster is unsupported")
                 observation = public_observation(view)
             except Exception:
                 environment.close()
@@ -1073,7 +1096,9 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
-                                    roster_notice=roster_notice, seed=seed)
+                                    roster_notice=roster_notice, seed=seed, quick=quick,
+                                    status="battle" if quick else "select_three",
+                                    selection="quick" if quick else None)
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
@@ -1153,9 +1178,9 @@ class BattleSessions:
                     view, _ = session.environment.reset(seed=session.seed)
                     session.observation = public_observation(view)
                     session.revision += 1
-                    session.status = "select_three"
+                    session.status = "battle" if session.quick else "select_three"
                     session.result = None
-                    session.selection = None
+                    session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
             finally:

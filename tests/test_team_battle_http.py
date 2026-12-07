@@ -412,6 +412,24 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("review", payload)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
+        payload = {"quick_three": True, "own_members": self.rows[:3],
+                   "opponent_members": self.enemy[:3]}
+        self.assertEqual(self.request("start", {**payload, "own_members": self.rows})[0], 400)
+        self.assertEqual(self.request("start", {**payload, "own_members": [self.rows[0]] * 3})[0], 422)
+        self.assertEqual(self.request("start", {**payload, "party_id": self.party["id"]})[0], 400)
+        code, state = self.request("start", payload)
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        self.assertEqual((state["status"], state["mode"], state["revision"]), ("battle", "quick_three", 0))
+        view = state["observation"]
+        self.assertEqual([row["species"] for row in view["own"]["team"]],
+                         [row["species"] for row in self.rows[:3]])
+        self.assertEqual(view["opponent"]["active_species"], self.enemy[0]["species"])
+        self.assertEqual(len(view["opponent"]["revealed"]), 1)
+        self.assertNotIn("opponent_public_six", view)
+        self.assertEqual(self.step(state, "fast")["revision"], 1)
+
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
         own[0].update(atk=None, hp=None, **{"def": None})

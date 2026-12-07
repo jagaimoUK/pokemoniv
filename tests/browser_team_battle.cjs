@@ -222,6 +222,25 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(await page.locator('#picks input:checked').count(),0);
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
+    if (width === 390) {
+      await page.locator('#practice-format').selectOption('quick');
+      assert(await page.locator('#six-setup').isHidden());
+      assert(await page.locator('#quick-start').isDisabled());
+      const quick = page.locator('#quick-own-slots .slot-species');
+      assert.equal(await quick.count(),3);
+      for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+        await quick.nth(i).fill(row.species);
+        await quick.nth(i).dispatchEvent('change');
+      }
+      const started = await clickAndRead('#quick-start','start');
+      assert.equal(started.mode,'quick_three');
+      assert.equal(started.status,'battle');
+      assert(await page.locator('#preview').isHidden());
+      await page.locator('#active-own').getByText(/盾/).waitFor({state:'visible'});
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+    }
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
