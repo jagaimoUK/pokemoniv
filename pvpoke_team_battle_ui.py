@@ -306,6 +306,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="hint-card"><span id="hint-icon" class="hint-icon" aria-hidden="true"></span><p id="hint-choice"></p></div>
 <ol id="hint-steps" class="hint-steps" aria-label="行動と確認の順序"></ol>
 <p id="hint-reason"></p>
+<p id="hint-matchup" hidden></p>
 <p class="hint-limits">今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。</p>
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
@@ -314,6 +315,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
+  <p id="review-matchup" hidden></p>
   <button id="scenario-review" type="button">相手の方針別に比較する</button>
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
@@ -347,8 +349,9 @@ const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 let recall;
 
-function resetRecall(){
-  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
+function resetRecall(startRevision=null){
+  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null,
+    startRevision,matchups:new Map(),currentMatchup:null,latestMatchup:null};
   $('recall-wrap').open=false;
   $('recall-form').reset();
   $('recall-feedback').textContent='';
@@ -403,6 +406,79 @@ function recordRecall(state, catalogMoves, tracker){
       }
     }
   }
+}
+
+function matchupSnapshot(view,catalogMoves,tracker){
+  const opponent=view.opponent, species=opponent.active_species;
+  const unsupported=/^minior(?:$|[_-])/.test(species);
+  if(species!=='cramorant'&&species!=='mimikyu'&&!unsupported) return null;
+  const visible=opponent.revealed.find(row=>row.species===species);
+  if(!visible) return null;
+  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,charges:[],actions:[]};
+  if(unsupported) return snapshot;
+  if(species==='mimikyu'&&['intact','busted'].includes(opponent.active_disguise)){
+    snapshot.disguise=opponent.active_disguise;
+  }
+  const member=tracker.opponents.get(species);
+  if(view.phase==='turn'&&!visible.fainted&&tracker.complete&&member?.known&&visible.seen_moves.includes(member.fast)){
+    snapshot.fast=member.fast;
+    const cooldown=catalogMoves[member.fast]?.cooldown;
+    if(Number.isInteger(cooldown/500)&&cooldown>=500) snapshot.turnsPerHit=cooldown/500;
+    snapshot.charges=visible.seen_moves.flatMap(id=>{
+      const cost=catalogMoves[id]?.energy;
+      if(!Number.isInteger(cost)||cost<=0) return [];
+      return [{id,hits:Math.ceil(Math.max(0,cost-member.points)/member.gain)}];
+    });
+  }
+  const active=view.own.team[view.own.active_slot];
+  snapshot.actions=view.legal_actions.map(action=>{
+    const [kind,slot]=action.split('_');
+    const target=kind==='switch'?view.own.team[slot]?.species
+      :kind==='charge'?active.charged_moves[slot]?.move_id:null;
+    return {action,target};
+  });
+  return snapshot;
+}
+
+function recordPracticeObservation(state,catalogMoves,tracker){
+  const previous=tracker.revision;
+  recordRecall(state,catalogMoves,tracker);
+  if(tracker.revision===previous||tracker.startRevision===null) return;
+  const snapshot=tracker.currentMatchup=matchupSnapshot(state.observation,catalogMoves,tracker);
+  if(!snapshot) return;
+  tracker.latestMatchup=snapshot;
+  // Each step advances the public revision once. The replay reports the
+  // zero-based index of the player's action, before that step.
+  const index=state.revision-tracker.startRevision;
+  if(index>=0&&index<900) tracker.matchups.set(index,snapshot);
+}
+
+function showMatchup(node,snapshot){
+  node.hidden=!snapshot;
+  node.textContent='';
+  if(!snapshot) return;
+  const {species,turn,unsupported,disguise,fast,turnsPerHit,charges,actions}=snapshot;
+  const lines=[t(turn+'ターン目','Turn '+turn)+' · '+name(species)];
+  if(unsupported){
+    lines.push(t('このフォームは3対3の練習対戦に未対応です。','This form is unsupported in 3 vs 3 practice.'));
+  }else{
+    if(disguise) lines.push(disguise==='intact'
+      ?t('ばけのかわあり（暫定モデル）','Disguise intact (provisional model)')
+      :t('ばけのかわ解除済み（暫定モデル）','Disguise broken (provisional model)'));
+    if(charges.length){
+      const fastLabel=move(fast)+(turnsPerHit?t('（'+turnsPerHit+'ターン技）',' ('+turnsPerHit+'-turn move)'):'');
+      lines.push(...charges.map(({id,hits})=>t(
+        move(id)+'まで '+fastLabel+'をあと '+hits+' 回命中',
+        move(id)+' in '+hits+' more hits with '+fastLabel)));
+      lines.push(t('未使用の技は不明','Unseen attacks are unknown'));
+    }else lines.push(t('相手のスペシャル技までの回数は不明','Hits until the opponent’s next charged attack are unknown'));
+    const labels={fast:t('技1','Fast attack'),wait:t('待つ','Wait'),shield_yes:t('盾を使う','Shield'),
+      shield_no:t('盾を温存','Save shield')};
+    const choices=actions.map(({action,target})=>action.startsWith('charge_')?move(target)
+      :action.startsWith('switch_')?t(name(target)+'に交代','Switch to '+name(target)):labels[action]);
+    lines.push(t('選べる操作 ','Available actions ')+choices.join(' / '));
+  }
+  node.textContent=lines.join(' · ');
 }
 
 function showRecallQuestion(){
@@ -1161,6 +1237,7 @@ function updateHint(view,active){
   $('hint-steps').replaceChildren(...sequence.map(label=>{
     const item=document.createElement('li');item.textContent=label;return item;
   }));
+  showMatchup($('hint-matchup'),recall.currentMatchup);
 }
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
@@ -1359,7 +1436,7 @@ function renderBattle(view){
 }
 function render(){
   const view=current?.observation;
-  recordRecall(current,moves,recall);
+  recordPracticeObservation(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
   $('login').hidden=loaded;
@@ -1395,6 +1472,7 @@ function render(){
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
+  showMatchup($('review-matchup'),current?.status==='terminated'?recall.latestMatchup:null);
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1516,6 +1594,7 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     payload.opponent_members=opponent.members;
   }
   current=await api(route+'start',payload);
+  resetRecall(current.revision);
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
@@ -1553,8 +1632,14 @@ $('start').addEventListener('click',()=>{
 $('select-three').addEventListener('click',()=>step(selectionAction()));
 $('rematch').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current;
-  try{current=await api(route+'rematch',{battle_id,revision});resetRecall();}
-  catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
+  try{
+    current=await api(route+'rematch',{battle_id,revision});
+    resetRecall(current.mode==='quick_three'?current.revision:null);
+  }catch(error){
+    if(error.status!==409) throw error;
+    await syncState(battle_id);
+    if(current?.status==='battle'&&current.mode==='quick_three') resetRecall(revision+1);
+  }
   if(current?.status==='select_three'){
     picks.length=0;resetSelectionTimer();
   }
@@ -1605,6 +1690,10 @@ function renderScenarioReport(report,output){
     return;
   }
   add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
+  const snapshot=recall.matchups.get(report.decision.index);
+  if(snapshot?.turn===report.decision.turn&&snapshot.phase===report.decision.phase){
+    showMatchup(add('p',''),snapshot);
+  }
   const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
   const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
   if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));

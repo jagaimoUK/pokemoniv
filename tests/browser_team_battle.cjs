@@ -498,6 +498,65 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert(await page.locator('#rematch').isVisible());
       await page.locator('#recall-skip').click();
       assert.equal(await drill.getAttribute('open'),null);
+      await page.evaluate(() => {
+        const localMoves={PECK:{energyGain:8,cooldown:1000},SURF:{energy:40},
+          SHADOW_CLAW:{energyGain:7,cooldown:1500},SHADOW_SNEAK:{energy:35},secret:{energy:15}};
+        const ally={species:'lanturn',fast_move:'PECK',
+          charged_moves:[{move_id:'SURF',energy_cost:40}],energy_points:40,hp:20,max_hp:30};
+        const bench={species:'quagsire'};
+        const event=(seq,species,kind,move_id)=>({seq,species,kind,move_id,actor:'opponent'});
+        function record(index,turn,species,revealed,events,{phase='turn',disguise,legal=['fast','wait','switch_1']}={}){
+          const observation={turn,phase,recent_events:events,legal_actions:legal,
+            own:{team:[ally,bench],active_slot:0,shields:1},
+            opponent:{active_species:species,active_disguise:disguise,energy_points:100,revealed}};
+          recordPracticeObservation({mode:'quick_three',status:'battle',revision:12+index,observation},localMoves,recall);
+          return observation;
+        }
+        const visible=(species,...seen_moves)=>({species,seen_moves,hidden_moves:['secret'],fainted:false});
+        const require=(value,message)=>{if(!value) throw Error(message);};
+        const bird='cramorant', ghost='mimikyu';
+        const birdMoves=visible(bird,'PECK','SURF');
+        resetRecall(12);
+        record(0,1,bird,[visible(bird)],[]);
+        require(recall.currentMatchup.charges.length===0,'the opening move count must be unknown');
+        const birdEvents=Array.from({length:5},(_,i)=>event(i+1,bird,'fast','PECK'));
+        birdEvents.push(event(6,bird,'charged','SURF'),event(7,bird,'fast','PECK'));
+        const birdView=record(1,8,bird,[birdMoves],birdEvents);
+        updateHint(birdView,ally);
+        const during=document.getElementById('hint-matchup').textContent;
+        require(/2ターン技.*あと 4 回命中/.test(during)&&!during.includes('secret'),'only public Cramorant events can produce counts');
+        require(during.includes(name('quagsire')+'に交代')&&!during.includes(' / '+move('SURF')),'show only available actions');
+
+        const ghostEvents=Array.from({length:5},(_,i)=>event(i+8,ghost,'fast','SHADOW_CLAW'));
+        ghostEvents.push(event(13,ghost,'charged','SHADOW_SNEAK'));
+        const ghostMoves=visible(ghost,'SHADOW_CLAW','SHADOW_SNEAK');
+        record(2,16,ghost,[birdMoves,ghostMoves],[...birdEvents,...ghostEvents],{disguise:'intact'});
+        require(recall.currentMatchup.turnsPerHit===3&&recall.currentMatchup.charges[0].hits===5,'three-turn fast attack and energy debt');
+        record(3,17,ghost,[ghostMoves],ghostEvents,{phase:'shield',disguise:'busted',legal:['shield_yes','shield_no']});
+        require(recall.currentMatchup.disguise==='busted'&&recall.currentMatchup.charges.length===0&&
+          recall.currentMatchup.actions.length===2,'shield decision shows only shield choices and public disguise');
+        const recharge=Array.from({length:5},(_,i)=>event(i+14,ghost,'fast','SHADOW_CLAW'));
+        record(4,33,ghost,[ghostMoves],recharge,{disguise:'busted',legal:['wait']});
+        require(recall.currentMatchup.charges[0].hits===0,'zero further hits at the charge threshold');
+        record(5,34,bird,[birdMoves],recharge);
+        require(recall.currentMatchup.charges[0].hits===4,'switching back preserves tracked energy');
+        record(6,35,bird,[birdMoves],[event(20,bird,'fast','PECK')]);
+        require(recall.currentMatchup.charges.length===0,'lost event makes remaining hits unknown');
+        record(7,36,'minior_meteor',[],[],{phase:'replace',legal:['switch_1']});
+        require(recall.currentMatchup===null,'unseen Minior must stay hidden');
+        record(8,37,'minior_meteor',[visible('minior_meteor','secret')],[]);
+        require(recall.currentMatchup.unsupported&&recall.currentMatchup.charges.length===0,'no estimates for unsupported Minior');
+
+        const output=document.getElementById('scenario-output');
+        const pattern={id:'current',evaluated:0};
+        const decision={index:1,turn:8,phase:'turn'};
+        renderScenarioReport({decision,patterns:[pattern]},output);
+        require([...output.querySelectorAll('p')].some(row=>row.textContent===during),'review must show the exact in-battle explanation');
+        renderScenarioReport({decision:{...decision,index:0},patterns:[pattern]},output);
+        require(!output.textContent.includes(name(bird)),'review cannot attach a count from another decision');
+        resetRecall();
+        require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
+      });
     }
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');

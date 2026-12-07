@@ -95,7 +95,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   if (!actual || ["outcome", "turns", "elapsed_ms"].some(key => actual[key] !== expected[key])) {
     return {...head, status: "unverified"};
   }
-  const decision = {turn: view.turn, phase: view.phase};
+  const decision = {turn: view.turn, phase: view.phase, index: decisionIndex};
   const initial = ownActions[decisionIndex];
   const choices = [initial, ...view.legal_actions.filter(a => a !== initial)];
   if (choices.length < 2) return {...head, status: "no_choice", decision, actual};

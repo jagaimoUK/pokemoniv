@@ -66,6 +66,7 @@ test("shield response analysis starts at the historical prompt with legal own in
   assert(decisionIndex > 0);
   const r = analyzePracticeScenarios({...settings, decisionIndex});
   assert.equal(r.decision.phase, "shield");
+  assert.equal(r.decision.index, decisionIndex);
   for (const m of r.patterns) {
     assert(views[decisionIndex].legal_actions.includes(m.best_tested.timeline[0].action));
     assert.equal(m.best_tested.timeline[0].turn, views[decisionIndex].turn);
