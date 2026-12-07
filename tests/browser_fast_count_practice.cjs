@@ -1,6 +1,9 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { readFile } = require("node:fs/promises");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const { createInterface } = require("node:readline");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium } = require("playwright");
@@ -37,9 +40,9 @@ async function fixture(context) {
   return { browser, url: "http://127.0.0.1:" + server.address().port + entry };
 }
 
-async function testPage(fx, screen) {
+async function testPage(fx, screen, url = fx.url) {
   const page = await fx.browser.newPage({
-    viewport: { width: screen, height: 780 }, reducedMotion: "reduce",
+    viewport: { width: screen, height: 780 }, reducedMotion: "reduce", isMobile: true, hasTouch: true,
   });
   await page.addInitScript(() => {
     Math.random = () => .4; // Seven pulses, not part of the app API.
@@ -65,7 +68,7 @@ async function testPage(fx, screen) {
     window.AudioContext = TestAudioContext;
   });
   await page.clock.install();
-  await page.goto(fx.url);
+  await page.goto(url);
   return page;
 }
 
@@ -123,6 +126,62 @@ test("narrow mobile layout, actual move catalog, pulse cadence and error/score",
   assert.ok(slow.slice(1).every((ms, n) => ms - slow[n] === 800));
   assert.equal(soundCount, 7); // Web Audio API calls; speaker output is an on-device check.
   assert.equal(animations, 0);
+});
+
+test("real app navigation and direct access work at both mobile widths", async (t) => {
+  const server = spawn(process.env.PYTHON_BIN || "python", ["-B", "-c", `
+import sys
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from pvpoke_mcp_remote import Handler
+with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    print(server.server_port, flush=True)
+    sys.stdin.read()
+    server.shutdown()
+`], { cwd: root, env: { ...process.env, PVP_API_KEY: "test-" + "x".repeat(40), AUTH0_DOMAIN: "" } });
+  let serverLog = "";
+  server.stderr.on("data", chunk => { serverLog = (serverLog + chunk).slice(-4000); });
+  const output = createInterface({ input: server.stdout });
+  t.after(async () => {
+    output.close();
+    if (server.exitCode === null && server.signalCode === null) {
+      const closed = once(server, "close");
+      server.stdin.end();
+      await closed;
+    }
+  });
+  const result = await output[Symbol.asyncIterator]().next();
+  assert.match(result.value ?? serverLog, /^\d+$/);
+  const origin = "http://127.0.0.1:" + result.value;
+  const browser = await chromium.launch({
+    executablePath: process.env.BROWSER_BIN || undefined, args: ["--no-sandbox"],
+  });
+  t.after(() => browser.close());
+  for (const width of [320, 390]) {
+    const page = await testPage({ browser }, width, origin + (width === 320 ? "/flashcards" : entry));
+    try {
+      if (width === 320) {
+        await Promise.all([
+          page.waitForURL(origin + entry),
+          page.getByRole("link", { name: "1ターン技を実際に数える練習" }).tap(),
+        ]);
+      }
+      assert.equal(new URL(page.url()).pathname, entry);
+      const start = page.locator("#start");
+      await page.waitForFunction(() => !document.querySelector("#start").disabled);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.locator("#sound").check();
+      await start.tap();
+      await page.clock.runFor(4700);
+      await page.locator("#answer").fill("7");
+      await page.getByRole("button", { name: "答え合わせ" }).tap();
+      assert.match(await page.locator("#result").textContent(), /正解：7回/);
+      assert.equal(await page.evaluate(() => practiceSounds), 7);
+    } finally {
+      await page.close();
+    }
+  }
 });
 
 test("interrupted rounds do not reveal or count; missing catalog fails visibly", async (t) => {

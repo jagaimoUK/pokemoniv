@@ -124,7 +124,7 @@ form.addEventListener("submit", (event) => {
 
 async function loadMoves() {
   try {
-    const response = await fetch("../../data/flashcard_catalog.json");
+    const response = await fetch(document.documentElement.dataset.catalog);
     if (!response.ok) throw Error("catalog unavailable");
     const { moves } = await response.json();
     const oneTurn = Object.entries(moves).filter(([, entry]) =>
@@ -136,7 +136,7 @@ async function loadMoves() {
     setPhase("ready");
   } catch {
     move.replaceChildren(new Option("通常技データを取得できません"));
-    status.textContent = "通常技データを読み込めませんでした。リポジトリのルートからHTTPで開き直してください。";
+    status.textContent = "通常技データを読み込めませんでした。ページを開き直してください。";
     setPhase("error");
   }
 }
