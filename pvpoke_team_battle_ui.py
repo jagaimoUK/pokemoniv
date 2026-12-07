@@ -39,10 +39,40 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions{margin:10px 0}.arena{background:#15292d;padding:10px;border-radius:12px}
 #battle p,#battle h3{margin:5px 0}.arena meter{width:100%;height:16px;display:block}
 #prompt{min-height:1.2em;color:#ffe6a0}#actions button{min-height:49px;touch-action:manipulation}
-#actions button[data-queued=true]{outline:2px solid #f6df9a}#actions [data-action=fast]{grid-column:1/-1}
+#actions button[data-queued=true]{outline:2px solid #f6df9a}
 #actions [data-action^=switch_]{font-size:.9rem}
 #autotap-wrap{display:flex;align-items:center;gap:7px;min-height:40px}
 #battle[data-prompt=true] #phase{color:#ffe6a0}#result{font-weight:bold;font-size:1.25rem}
+/* The playing field is one tap surface, with separate controls above it. */
+#battle{padding:10px;background:#193234}#battle h2{margin:0}
+.battle-top,.arena-heading,.battle-options{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.battle-top #clock,.arena-heading small,.battle-options{font-size:.82rem}
+.arena-stage{position:relative;isolation:isolate;min-height:236px;display:flex;flex-direction:column;justify-content:space-between;
+  gap:36px;padding:10px;border:1px solid #79a18c;border-radius:18px;overflow:hidden;
+  background:radial-gradient(ellipse at 73% 43%,#96c0ad 0 12%,transparent 13%),radial-gradient(ellipse at 28% 67%,#b2c9a2 0 17%,transparent 18%),
+  linear-gradient(#4d8184 0 42%,#77966d 42% 100%)}
+.arena-stage .arena{position:relative;z-index:1;width:min(86%,330px);padding:7px 9px;background:#14282bf5;pointer-events:none}
+.arena-stage .enemy{align-self:flex-end}
+.arena-stage .arena h3{font-size:.98rem;line-height:1.2}
+.arena-stage meter{height:13px}.arena-stage #own-energy{height:9px}
+.arena-heading small{white-space:nowrap;color:#d1ebe4}.arena-extra{font-size:.8rem;color:#d5eadb}
+#battle-tap{min-height:44px;z-index:0;position:absolute;inset:0;width:100%;border:0;background:transparent;padding:0;
+  touch-action:manipulation;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
+#battle-tap span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:5px 9px;border-radius:20px;
+  background:#14282be8;white-space:nowrap;font-size:.8rem}
+#battle[data-prompt=true] #battle-tap{pointer-events:none}#wait-once[data-queued=true]{outline:2px solid #f6df9a}
+#battle #prompt:empty{display:none}#actions button[data-action^=charge_]{border-radius:22px;background:linear-gradient(90deg,#236f65 var(--readiness,0%),#213d44 var(--readiness,0%))}
+#actions button[data-action^=switch_]{background:#203f48}
+#actions:has([data-action^=charge_]:not([hidden])){grid-template-columns:repeat(6,minmax(0,1fr))}
+#actions:has([data-action^=charge_]:not([hidden])) button{grid-column:span 3}
+#actions:has([data-action=charge_2]:not([hidden])) [data-action^=charge_]{grid-column:span 2}
+.battle-options{flex-wrap:wrap;justify-content:flex-start}.battle-options button{min-height:44px}
+#autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+.battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
+#battle-hint{color:inherit;background:#20363a;border:1px solid #91bba8;border-radius:18px;
+  width:min(400px,calc(100% - 24px));max-height:80dvh;padding:16px;overflow:auto}
+#battle-hint::backdrop{background:#081713ab}#battle-hint h3{margin-top:0}#battle-hint button{width:100%}
+#hint-choice{font-size:1.16rem;font-weight:700;color:#d0f9dc}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <h1>練習対戦</h1>
@@ -112,17 +142,46 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div><h3>CPUの6体</h3><ul id="preview-enemy"></ul></div>
 </div>
 <button id="select-three">対戦開始</button></section>
-<section id="battle" hidden><h2 id="phase" aria-live="polite"></h2><p id="clock"></p>
-<div class="grid">
-<div class="arena"><h3 id="active-own"></h3><meter id="own-hp" min="0" max="100" aria-label="自分のHP"></meter><p id="energy"></p><meter id="own-energy" min="0" max="100" aria-label="自分のゲージ"></meter><p id="switch-clock"></p></div>
-<div class="arena"><h3 id="active-enemy"></h3><meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter><p id="last-move"></p></div>
+<section id="battle" hidden>
+<div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
+<div class="arena-stage">
+<button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">自動で通常技</span></button>
+<div class="arena enemy">
+<div class="arena-heading"><h3 id="active-enemy"></h3><small id="enemy-remaining"></small></div>
+<meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
+<p id="last-move" class="arena-extra" data-info="lastmove"></p>
+<p id="enemy-count" class="arena-extra" data-info="counts" hidden></p>
 </div>
+<div class="arena own">
+<div class="arena-heading"><h3 id="active-own"></h3><small id="own-remaining"></small></div>
+<meter id="own-hp" min="0" max="100" aria-label="自分のHP"></meter>
+<div data-info="energy"><p id="energy" class="arena-extra"></p><meter id="own-energy" min="0" max="100" aria-label="自分のゲージ"></meter></div>
+<p id="own-count" class="arena-extra" data-info="counts" hidden></p>
+<p id="switch-clock" class="arena-extra" data-info="switch"></p>
+</div></div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div id="actions" class="grid" aria-label="対戦操作"></div>
+<div class="battle-options">
 <label id="autotap-wrap"><input type="checkbox" id="autotap" checked>通常技を自動で打つ</label>
+<button id="wait-once" type="button" class="ghost">1ターン待つ</button>
+<button id="hint-open" type="button" aria-haspopup="dialog">おすすめ</button>
+</div>
+<details class="battle-info"><summary>表示する情報</summary>
+<label><input type="checkbox" data-show="energy" checked>自分のHP・ゲージ数値</label>
+<label><input type="checkbox" data-show="counts">通常技の回数（直近ログ）</label>
+<label><input type="checkbox" data-show="needs">ゲージ技まであと何回（目安）</label>
+<label><input type="checkbox" data-show="lastmove" checked>相手が最後に使った技</label>
+<label><input type="checkbox" data-show="switch" checked>交代の残り時間</label>
+</details>
 <details class="subbox"><summary>控え・公開された相手</summary>
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
 <div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div></details>
+<dialog id="battle-hint" aria-labelledby="hint-title">
+<h3 id="hint-title">おすすめ · 対戦を一時停止中</h3>
+<p id="hint-choice"></p><p id="hint-reason"></p>
+<p class="arena-extra">いま画面に見えている情報からの目安です。相手の未公開の技・控えは使いません。</p>
+<button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
+</dialog>
 </section>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
 <div id="review-wrap" hidden>
@@ -140,9 +199,9 @@ let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false,
 const picks = [];
 let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
 const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
-let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null;
+let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
-const visibleActions=['fast','charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
+const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
 for(const action of visibleActions){
   const button=document.createElement('button');
   button.type='button';
@@ -525,7 +584,7 @@ function localPrompt(view){
 }
 function chooseBattleAction(action){
   const view=current?.observation;
-  if(current?.status!=='battle'||stale||document.hidden) return;
+  if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null) return;
   if(localPrompt(view)){
     if(!busy&&view.legal_actions.includes(action)) step(action,true);
     return;
@@ -534,6 +593,7 @@ function chooseBattleAction(action){
   if(action==='fast'&&queuedInput&&queuedInput.action!=='fast'&&queuedInput.active===activeKey(view)) return;
   queuedInput={action,active:activeKey(view)};
   for(const [id,button] of actionButtons) button.dataset.queued=String(id===action);
+  $('wait-once').dataset.queued=String(action==='wait');
 }
 function stopBattleClock({reset=false}={}){
   clearTimeout(battleTimer);battleTimer=null;
@@ -542,7 +602,7 @@ function stopBattleClock({reset=false}={}){
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?'残り '+Math.max(0,Math.ceil((promptUntil-performance.now())/1000))+' 秒':'';
+  area.textContent=promptKind?'残り '+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+' 秒':'';
 }
 function scheduleBattle(){
   stopBattleClock();
@@ -550,6 +610,7 @@ function scheduleBattle(){
     stopBattleClock({reset:true});
     drawPrompt();return;
   }
+  if(pausedAt!==null){drawPrompt();return;}
   if(busy) return;
   const view=current.observation, legal=view.legal_actions, kind=localPrompt(view);
   const now=performance.now();
@@ -571,7 +632,7 @@ function scheduleBattle(){
   // One request in flight preserves the authoritative revision under lag.
   if(nextTickAt<now) nextTickAt=now+TURN_MS;
   battleTimer=setTimeout(()=>{
-    if(busy||stale||document.hidden||current?.observation!==view) return;
+    if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
     const action=legal.includes(requested)?requested
       : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
@@ -582,9 +643,72 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  stopBattleClock({reset:true});
+  stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
 });
+function displayOptions(){
+  for(const box of document.querySelectorAll('[data-show]'))
+    for(const field of document.querySelectorAll('[data-info="'+box.dataset.show+'"]')) field.hidden=!box.checked;
+}
+for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
+  if(current?.status==='battle') renderBattle(current.observation);
+});
+function updateHint(view,active){
+  const legal=view.legal_actions, kind=localPrompt(view);
+  const charge=active.charged_moves.find((_,i)=>legal.includes('charge_'+i));
+  let choice, reason;
+  if(kind==='shield'){
+    if(legal.includes('shield_yes')&&active.hp*3<=active.max_hp){
+      choice='シールドで場を守る候補';
+      reason='自分のHPが3分の1以下です。今のポケモンを残したいなら盾が候補です。ダメージや生き残りは確定していません。';
+    }else{
+      choice='受けるか、シールドを使うか';
+      reason='相手の技で倒されそうなら盾を検討。今のポケモンを残さなくてもよければ、後続に盾を温存する手もあります。';
+    }
+  }else if(kind==='replace'){
+    const options=view.own.team.filter((_,i)=>legal.includes('switch_'+i));
+    choice='次に出せるポケモン';
+    reason=options.map(row=>name(row.species)+'（HP '+row.hp+'/'+row.max_hp+'）').join('、')+'。役割と相性を見て選びます。';
+  }else if(charge){
+    choice=move(charge.move_id)+'を今使う候補';
+    reason='ゲージ '+active.energy_points+'／必要 '+charge.energy_cost+'。相手の盾や交代次第では温存する手もあります。';
+  }else if(legal.includes('fast')){
+    choice=move(active.fast_move)+'でゲージをためる';
+    reason='いま押せるゲージ技はありません。交代可能なら、控えとの相性も見て判断できます。';
+  }else{
+    choice='次の操作可能なタイミングまで待つ';
+    reason='技の硬直中など、いま行動できないタイミングがあります。';
+  }
+  $('hint-choice').textContent=choice;
+  $('hint-reason').textContent=reason;
+}
+$('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
+$('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
+$('autotap').addEventListener('change',()=>{if(current?.status==='battle') renderBattle(current.observation);});
+$('hint-open').addEventListener('click',()=>{
+  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
+  pausedAt=performance.now();
+  stopBattleClock();
+  drawPrompt();
+  const view=current.observation;
+  updateHint(view,view.own.team[view.own.active_slot]);
+  $('battle-hint').showModal();
+});
+function resumeBattleFromHint(){
+  if(pausedAt===null) return;
+  const duration=performance.now()-pausedAt;
+  pausedAt=null;
+  if(promptUntil) promptUntil+=duration;
+  if(nextTickAt) nextTickAt+=duration;
+  render();
+}
+function closeBattleHint(){
+  $('battle-hint').close();
+  resumeBattleFromHint();
+}
+$('hint-close').addEventListener('click',closeBattleHint);
+$('battle-hint').addEventListener('cancel',event=>{event.preventDefault();closeBattleHint();});
+$('battle-hint').addEventListener('close',()=>{if(!$('battle-hint').open) resumeBattleFromHint();});
 function renderBattle(view){
   const {own, opponent}=view;
   const active=own.team[own.active_slot];
@@ -602,6 +726,18 @@ function renderBattle(view){
   const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
   $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
   $('own-energy').value=active.energy_points;
+  $('own-remaining').textContent='残り '+own.team.filter(row=>row.hp>0).length+'体';
+  $('enemy-remaining').textContent='残り '+Math.max(0,3-opponent.revealed.filter(row=>row.fainted).length)+'体';
+  $('own-count').textContent='直近の通常技：'+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+'回';
+  $('enemy-count').textContent='直近に見えた通常技：'+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+'回';
+  $('tap-caption').textContent=$('autotap').checked?'自動で通常技':'フィールドをタップ';
+  $('battle-tap').disabled=stale||Boolean(kind)||$('autotap').checked;
+  $('wait-once').hidden=Boolean(kind);
+  $('wait-once').disabled=stale||!view.legal_actions.includes('wait');
+  $('wait-once').dataset.queued=String(queuedInput?.action==='wait');
+  $('hint-open').disabled=stale;
+  if(pausedAt!==null) updateHint(view,active);
+  displayOptions();
   $('energy').textContent='HP '+active.hp+'/'+active.max_hp+' · ゲージ '+active.energy_points;
   $('switch-clock').textContent=own.switch_timer_ms>500?'交代まで 約'+Math.ceil(own.switch_timer_ms/1000)+'秒':'交代可能';
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?'場：':'')+name(row.species)+
@@ -610,8 +746,16 @@ function renderBattle(view){
     name(row.species)+' · '+(row.fainted?'ひんし':'HP 約'+row.hp_bucket_5pct*5+'%')+disguiseText(row.disguise)));
   const latest=[...view.recent_events].reverse().find(event=>event.move_id && event.actor==='opponent');
   $('last-move').textContent=latest?'直前：'+move(latest.move_id):'';
-  const labels={fast:move(active.fast_move),shield_yes:'シールドを使う',shield_no:'使わない'};
-  for(const [i,charged] of active.charged_moves.entries()) labels['charge_'+i]=move(charged.move_id)+' · '+charged.energy_cost;
+  const labels={shield_yes:'シールドを使う',shield_no:'使わない'};
+  const showNeeds=document.querySelector('[data-show="needs"]').checked;
+  for(const [i,charged] of active.charged_moves.entries()){
+    const gain=moves[active.fast_move]?.energyGain;
+    const left=Math.max(0,charged.energy_cost-active.energy_points);
+    const estimate=Number.isFinite(gain)&&gain>0?' · あと約'+Math.ceil(left/gain)+'回':' · 回数不明';
+    labels['charge_'+i]=move(charged.move_id)+' · '+charged.energy_cost+(showNeeds?estimate:'');
+    actionButtons.get('charge_'+i)?.style.setProperty('--readiness',
+      (charged.energy_cost>0?Math.min(100,100*active.energy_points/charged.energy_cost):0)+'%');
+  }
   for(const [i,row] of own.team.entries()) if(i!==own.active_slot&&row.hp>0) labels['switch_'+i]=name(row.species)+'に交代';
   for(const [action,button] of actionButtons){
     const isPromptAction=kind==='shield'?action.startsWith('shield_'):kind==='replace'?action.startsWith('switch_'):false;
@@ -646,6 +790,10 @@ function render(){
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
+  else if(pausedAt!==null){
+    pausedAt=null;
+    if($('battle-hint').open) $('battle-hint').close();
+  }
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
@@ -713,7 +861,7 @@ async function syncState(battle_id){
 }
 function step(action,paced=false){
   if(paced){
-    if(busy||stale||document.hidden||current?.status!=='battle') return;
+    if(busy||stale||document.hidden||pausedAt!==null||current?.status!=='battle') return;
     nextTickAt=performance.now()+TURN_MS;
     if(localPrompt(current.observation)) {promptKind='';promptUntil=0;}
   }
