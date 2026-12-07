@@ -18,6 +18,8 @@ try:
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
         test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
+    import pvpoke_web as web
+    web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
@@ -34,6 +36,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
   await page.addInitScript(() => {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
+    window.hitAudio=0;
+    const start=OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
     Element.prototype.animate=function(...args){
       if(this.classList.contains('fighter-body')){
         const {motionKind,motionRevision}=this.parentElement.dataset;
@@ -200,9 +205,10 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const firstRevision=state.revision;
     state=await advanceClock(510);
     assert.equal(state.revision,firstRevision+1);
-    assert.equal(stepActions.at(-1),'fast');
+    assert.equal(stepActions.at(-1),'wait');
+    assert.equal(await page.locator('#autotap').isChecked(),false);
     assert.equal(await page.locator('#actions button[data-action=wait]').count(),0);
-    await page.locator('#autotap').uncheck();
+    await page.locator('#battle-sound').uncheck();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
     const beforeInfo=(await motion()).length;
@@ -220,7 +226,10 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('.battle-info summary').click();
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
+    const gauge=page.locator('[data-action=charge_0] .move-energy');
+    const initialGauge=await gauge.textContent();
     await tap.tap();
+    assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
     // Preserve the queued manual tap if a fast move is still on cooldown.
     for(let i=0;i<6;i++){
       if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
@@ -228,16 +237,26 @@ async function checkWidth(browser, origin, party, opponent, width) {
       if(stepActions.at(-1)==='fast') break;
     }
     assert.equal(stepActions.at(-1),'fast');
+    for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
+    assert(await page.locator("#hit-spark").getAttribute("data-revision"),"confirmed fast move displays impact");
+    assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
+    assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
+    assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
+    await page.locator('#battle-sound').check();
     await page.locator('#autotap').check();
+    for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
+    await page.waitForFunction(()=>window.hitAudio===1);
     const requestCount=stepActions.length, clock=await page.locator('#clock').textContent();
-    await page.getByRole('button',{name:'おすすめ',exact:true}).click();
+    await page.getByRole('button',{name:'技のカウント',exact:true}).click();
     await page.getByRole('dialog').waitFor();
     assert((await page.locator('#hint-choice').textContent()).length>0);
     assert(await page.locator('#hint-steps li').count()>=2);
+    assert.match(await page.locator('#hint-steps li').first().textContent(),/技1 ×|今押せる|次に動けるとき/);
     await page.getByText(/最善手や勝敗は計算していません/).waitFor();
     const beforeHint=(await motion()).length;
     await page.clock.fastForward(20000);
     assert.equal(stepActions.length,requestCount);
+    assert.equal(await page.evaluate(()=>window.hitAudio),1,'pausing does not replay hit audio');
     assert.equal((await motion()).length,beforeHint,'pause must not replay motion');
     assert.equal(await page.locator('#clock').textContent(),clock);
     const paused=await context.request.post(origin+prefix+'state',{
