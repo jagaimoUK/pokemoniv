@@ -996,7 +996,7 @@ def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=Non
     return own_six, opponent_six, choose_cpu_three(scores, rng), notice
 
 
-def public_observation(view):
+def public_observation(view, fast_timing=()):
     """Keep the HTTP response on the engine's public observation contract."""
     def pick(row, keys):
         return {key: row[key] for key in keys.split()}
@@ -1030,7 +1030,7 @@ def public_observation(view):
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
             "fast_timing": [pick(row, "actor turns left started_turn")
-                            for row in view.get("fast_timing", [])],
+                            for row in fast_timing],
             "recent_events": [{key: row[key] for key in event_fields if key in row}
                               for row in view["recent_events"]]}
 
@@ -1082,13 +1082,13 @@ class BattleSessions:
             environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
-                               ordered_selection=ordered_selection))
+                               ordered_selection=ordered_selection, web_ui=True))
             seed = secrets.randbits(32)
             try:
                 view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
-                observation = public_observation(view)
+                observation = public_observation(view, environment.ui_fast_timing())
             except Exception:
                 environment.close()
                 raise
@@ -1178,7 +1178,7 @@ class BattleSessions:
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
                     view, _ = session.environment.reset(seed=session.seed)
-                    session.observation = public_observation(view)
+                    session.observation = public_observation(view, session.environment.ui_fast_timing())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
@@ -1217,7 +1217,7 @@ class BattleSessions:
                 session.observation = None
                 session.environment.close()
             else:
-                session.observation = public_observation(view)
+                session.observation = public_observation(view, session.environment.ui_fast_timing())
                 session.status = "battle"
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the

@@ -332,18 +332,20 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       opponent: {active_species: pokemon[1 - index].speciesId,
         ...(activeEnemyDisguise !== undefined ? {active_disguise: activeEnemyDisguise} : {}),
         shields: enemy.shields, revealed: observed},
-      // Report only an attack already queued by the simulator, not the CPU's next choice.
-      fast_timing: phase() === "turn" ? battle.getQueuedActions().flatMap(action => {
-        if (action.type !== "fast") return [];
-        const poke = pokemon[action.actor], total = poke.fastMove.cooldown / TURN_MS;
-        if (!Number.isInteger(total) || total < 1 || total > 5) return [];
-        return [{actor: action.actor === index ? "self" : "opponent",
-          turns: total, left: Math.min(total, Math.max(1, total - (battle.getTurns() - action.turn))),
-          started_turn: action.turn}];
-      }) : [],
       legal_actions: legalActions(index),
       recent_events: events.slice(-RECENT_EVENTS).map(event =>
         ({...event, actor: event.actor === index ? "self" : "opponent"}))};
+  }
+  // Web UI telemetry stays outside the exact versioned policy/replay observation.
+  function fastTiming() {
+    return phase() === "turn" ? battle.getQueuedActions().flatMap(action => {
+        if (action.type !== "fast") return [];
+        const poke = pokemon[action.actor], total = poke.fastMove.cooldown / TURN_MS;
+        if (!Number.isInteger(total) || total < 1 || total > 5) return [];
+        return [{actor: action.actor === 0 ? "self" : "opponent",
+          turns: total, left: Math.min(total, Math.max(1, total - (battle.getTurns() - action.turn))),
+          started_turn: action.turn}];
+      }) : [];
   }
   function response() {
     return {observation: observe(), reward: result?.reward ?? null,
@@ -423,7 +425,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       ...(hasMimikyu ? {disguise_model: "provisional-v1", disguise_events: disguiseEvents} : {}),
       ...(entryStudy === null ? {} : {studied_entry: studiedEntry})});
   }
-  return Object.freeze({observe, step, response, privateReplay});
+  return Object.freeze({observe, step, response, privateReplay, fastTiming});
 }
 
 function chooseTeamCpu(view) {

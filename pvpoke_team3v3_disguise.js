@@ -431,15 +431,6 @@ function createTeam3v3Session(handoff, {
         shields: enemy.shields,
         revealed: observed,
       },
-      // Report only an attack already queued by the simulator, not the CPU's next choice.
-      fast_timing: phase() === "turn" ? runtime.battle.getQueuedActions().flatMap(action => {
-        if (action.type !== "fast") return [];
-        const poke = runtime.pokemon[action.actor], total = poke.fastMove.cooldown / TURN_MS;
-        if (!Number.isInteger(total) || total < 1 || total > 5) return [];
-        return [{actor: action.actor === index ? "self" : "opponent",
-          turns: total, left: Math.min(total, Math.max(1, total - (runtime.battle.getTurns() - action.turn))),
-          started_turn: action.turn}];
-      }) : [],
       legal_actions: legalActions(index),
       recent_events: visibleEvents.slice(-RECENT_EVENTS).map(event =>
         ({...event, actor: event.actor === index ? "self" : "opponent"})),
