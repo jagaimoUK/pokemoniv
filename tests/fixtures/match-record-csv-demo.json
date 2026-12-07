@@ -1,0 +1,33 @@
+[
+  {
+    "battle_id": "demo-001",
+    "source": "manual",
+    "played_at": "2026-12-07T20:15:00+09:00",
+    "league": "スーパーリーグ",
+    "set_id": "demo-set",
+    "set_position": 1,
+    "set_status": "incomplete",
+    "outcome": "win",
+    "own_lead": "marill",
+    "own_roster": [
+      {
+        "species_id": "marill",
+        "cp": 1448,
+        "fast_move": "BUBBLE"
+      }
+    ],
+    "notes": "合成入力。相手の技・残り2体は未確認。"
+  },
+  {
+    "battle_id": "demo-002",
+    "source": "simulation",
+    "played_at": "2026-12-07",
+    "outcome": "interrupted",
+    "opponent_roster": [
+      {
+        "species_id": "lanturn"
+      },
+      null
+    ]
+  }
+]
