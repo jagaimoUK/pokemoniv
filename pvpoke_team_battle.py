@@ -1029,6 +1029,8 @@ def public_observation(view):
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
+            "fast_timing": [pick(row, "actor turns left started_turn")
+                            for row in view.get("fast_timing", [])],
             "recent_events": [{key: row[key] for key in event_fields if key in row}
                               for row in view["recent_events"]]}
 

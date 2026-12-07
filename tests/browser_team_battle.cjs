@@ -213,12 +213,22 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
     assert.equal(await page.locator('#actions button[data-action=wait]').count(),0);
+    await page.locator('#settings-open').click();
     await page.locator('#battle-sound').uncheck();
+    await page.locator('#settings-close').click();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
     const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
-    await page.locator('.battle-info summary').click();
+    await page.locator('#settings-open').click();
+    const beforeLanguage=stepActions.length;
+    await page.locator('#practice-language').selectOption('en');
+    assert.match(await page.locator('#settings-title').textContent(),/Battle Settings/);
+    assert.equal(await page.locator('html').getAttribute('lang'),'en');
+    await page.clock.fastForward(1000);
+    assert.equal(stepActions.length,beforeLanguage,'settings must pause the battle');
+    await page.locator('#practice-language').selectOption('ja');
+    assert.equal(await page.locator('html').getAttribute('lang'),'ja');
     const hpOpt=page.locator('[data-show=hp]'), energyOpt=page.locator('[data-show=energy]');
     const charge=page.locator('[data-action=charge_0]');
     assert(await page.locator('#own-hp-number').isHidden());
@@ -241,7 +251,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await energyOpt.uncheck();
     await countsOpt.uncheck();
     assert(await charge.locator('.move-energy').isHidden());
-    await page.locator('.battle-info summary').click();
+    await page.locator('#settings-close').click();
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
     const gauge=page.locator('[data-action=charge_0] .move-energy');
@@ -260,7 +270,10 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
     assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
     assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
+    await page.locator('#settings-open').click();
     await page.locator('#battle-sound').check();
+    assert.equal(await page.locator('#enemy-sound').isChecked(),false);
+    await page.locator('#settings-close').click();
     await page.locator('#autotap').check();
     for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
     await page.waitForFunction(()=>window.hitAudio===1);
@@ -285,11 +298,26 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.getByRole('button',{name:'閉じて対戦を再開'}).click();
     await page.getByRole('dialog').waitFor({state:'hidden'});
     state=await advanceClock(510);
+    if(width===390){
+      await page.locator('#settings-open').click();
+      await page.locator('#battle-sound').uncheck();
+      await page.locator('#enemy-sound').check();
+      await page.locator('#settings-close').click();
+      const beforeEnemySound=await page.evaluate(()=>window.hitAudio);
+      for(let i=0;i<8&&state.observation.phase==='turn'&&(await page.evaluate(()=>window.hitAudio))===beforeEnemySound;i++){
+        state=await advanceClock(510);
+      }
+      assert((await page.evaluate(()=>window.hitAudio))>beforeEnemySound,'opponent-only audio plays on confirmed opponent attack');
+    }
 
-    let sawPrompt=false, sawCharge=false, pausedPrompt=false;
+    const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
+    let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
+    let sawOwnTempo=false, sawEnemyTempo=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
       const revision = state.revision;
+      const prior=state;
+      const maxSeq=Math.max(-1,...prior.observation.recent_events.map(e=>e.seq));
       const action = legal.find(a => a==='shield_yes') || (state.observation.phase==='replace' && legal.find(a=>a.startsWith('switch_')));
       if(action) {
         await page.locator('#prompt').getByText(/残り/).waitFor();
@@ -318,8 +346,22 @@ async function checkWidth(browser, origin, party, opponent, width) {
         if(charge) assert.equal(stepActions.at(-1),charge);
       }
       assert.equal(state.revision, revision + 1);
+      for(const timing of state.observation?.fast_timing??[]){
+        assert.deepEqual(Object.keys(timing).sort(),['actor','left','started_turn','turns']);
+        assert(timing.turns>=1&&timing.turns<=5&&timing.left>=1&&timing.left<=timing.turns);
+        if(timing.actor==='self') sawOwnTempo=true;
+        if(timing.actor==='opponent') sawEnemyTempo=true;
+      }
+      const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
+      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
+        await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
+        sawFastDamage||=events.some(e=>e.kind==='fast');
+        sawChargedDamage||=events.some(e=>e.kind==='charged');
+      }
     }
     assert(sawPrompt && sawCharge && pausedPrompt);
+    assert(sawFastDamage&&sawChargedDamage,'engine logs both attack types reducing opponent HP');
+    assert(sawOwnTempo&&sawEnemyTempo,'ongoing attacks expose both sides without moveset data');
     assert.equal(state.status, 'terminated', JSON.stringify(state));
     const observations=await motion();
     if(width===390){
