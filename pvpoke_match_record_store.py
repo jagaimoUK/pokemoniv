@@ -12,6 +12,10 @@ class MatchRecordConflict(MatchRecordError):
     """The owner already saved a different record under this ID."""
 
 
+class MatchRecordStatisticsLimit(Exception):
+    """The owner has too many records for one synchronous summary."""
+
+
 class MatchRecordStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -56,3 +60,21 @@ class MatchRecordStore:
                 return None
             payload = self._get(db, owner, battle_id)
             return None if payload is None else json.loads(payload)
+
+    def statistics_entries(self, owner, *, limit=5000):
+        """Read one owner snapshot, or fail rather than report partial totals."""
+        if not self.path.is_file():
+            return []
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db, db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'match_records_v1'").fetchone():
+                return []
+            rows = db.execute(
+                """SELECT record_json FROM match_records_v1
+                   WHERE owner = ? ORDER BY battle_id LIMIT ?""",
+                (owner, limit + 1),
+            ).fetchall()
+            if len(rows) > limit:
+                raise MatchRecordStatisticsLimit()
+            return [{"record": json.loads(row[0])} for row in rows]

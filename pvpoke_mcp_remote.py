@@ -763,7 +763,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(200, result)
 
     def match_record_request(self, args, owner):
-        from pvpoke_match_record_store import MatchRecordConflict, MatchRecordError, MatchRecordStore
+        from pvpoke_match_record_store import (
+            MatchRecordConflict, MatchRecordError, MatchRecordStatisticsLimit, MatchRecordStore,
+        )
+        from pvpoke_match_statistics import summarize_matches
 
         if not (os.environ.get('PVP_ARCHIVE_DIR') or os.environ.get('RAILWAY_VOLUME_MOUNT_PATH')):
             return self.respond(503, {'error': '対戦記録の保存先がありません'})
@@ -774,11 +777,21 @@ class Handler(BaseHTTPRequestHandler):
                 root.mkdir(parents=True, exist_ok=True)
                 inserted = store.save(owner, args['record'])
                 return self.respond(201 if inserted else 200, {'created': inserted})
+            if args.keys() == {'statistics'}:
+                options = args['statistics']
+                if (type(options) is not dict or not {'time_zone'} <= options.keys() <= {'time_zone', 'start', 'end'}
+                        or type(options['time_zone']) is not str or not 1 <= len(options['time_zone']) <= 64):
+                    raise MatchRecordError('invalid statistics options')
+                if not self.rate_allowed('match-record-statistics', 12, 60):
+                    return
+                return self.respond(200, {'statistics': summarize_matches(store.statistics_entries(owner), **options)})
             if args.keys() == {'battle_id'}:
                 stored = store.get(owner, args['battle_id'])
                 if stored is None:
                     return self.respond(404, {'error': '対戦記録が見つかりません'})
                 return self.respond(200, {'record': stored})
+        except MatchRecordStatisticsLimit:
+            return self.respond(422, {'error': '対戦記録が集計可能な件数を超えています'})
         except MatchRecordConflict:
             return self.respond(409, {'error': '同じIDに異なる対戦記録があります'})
         except MatchRecordError:
