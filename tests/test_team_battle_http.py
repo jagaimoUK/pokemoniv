@@ -445,6 +445,29 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("opponent_public_six", view)
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
+    def test_quick_three_uses_saved_party_read_only_and_keeps_the_bench_hidden(self):
+        members = [{**row, "label": "synthetic"} for row in self.enemy[:3]]
+        saved = self.store.save_party({"name": "private-rival", "members": members})
+        illegal = self.store.save_party({"name": "bad", "members": [members[0]] * 3})
+        before = self.store.path.read_bytes()
+        items = {row["id"]: row["member_count"] for row in self.store.list_parties()["items"]}
+        self.assertEqual((items[saved["id"]], items[self.party["id"]]), (3, 6))
+        payload = {"quick_three": True, "own_members": self.rows[:3], "opponent_party_id": saved["id"]}
+        self.assertEqual(self.request("start", {**payload, "opponent_members": members})[0], 400)
+        self.assertEqual(self.request("start", {**payload, "opponent_party_id": "missing"})[0], 404)
+        self.assertEqual(self.request("start", {**payload, "opponent_party_id": self.party["id"]})[0], 422)
+        self.assertEqual(self.request("start", {**payload, "opponent_party_id": illegal["id"]})[0], 422)
+        code, state = self.request("start", payload)
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        view = state["observation"]
+        self.assertEqual(view["opponent"]["active_species"], members[0]["species"])
+        self.assertEqual(len(view["opponent"]["revealed"]), 1)
+        self.assertNotIn("opponent_public_six", view)
+        self.assertNotIn("private-rival", json.dumps(state))
+        self.assertEqual(self.step(state, "fast")["revision"], 1)
+        self.assertEqual(self.store.path.read_bytes(), before)
+
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
         own[0].update(atk=None, hp=None, **{"def": None})

@@ -14,6 +14,7 @@ test = TeamBattleHTTPTests()
 try:
     test.setUp()
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
+    trio = test.store.save_party({"name": "Opponent three", "members": test.enemy[:3]})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
@@ -21,13 +22,13 @@ try:
     import pvpoke_web as web
     web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
-        print(origin, test.party["id"], opponent["id"], flush=True)
+        print(origin, test.party["id"], opponent["id"], trio["id"], flush=True)
         sys.stdin.read()
 finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, width) {
+async function checkWidth(browser, origin, party, opponent, trio, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -423,9 +424,15 @@ async function checkWidth(browser, origin, party, opponent, width) {
         await quick.nth(i).fill(row.species);
         await quick.nth(i).dispatchEvent('change');
       }
+      await page.locator('#quick-opponent').selectOption('saved');
+      assert(await page.locator('#quick-start').isDisabled());
+      assert.deepEqual(await page.locator('#quick-saved option').evaluateAll(options=>options.map(o=>o.value)), ['',trio]);
+      await page.locator('#quick-saved').selectOption(trio);
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
+      assert.equal(started.observation.opponent.revealed.length,1);
+      assert.equal(started.observation.opponent_public_six,undefined);
       assert(await page.locator('#preview').isHidden());
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
@@ -470,9 +477,9 @@ async function main() {
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
-    const [origin, party, opponent] = ready.value.split(' ');
+    const [origin, party, opponent, trio] = ready.value.split(' ');
     browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, width);
+    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, trio, width);
   } catch (error) {
     console.error(log);
     throw error;

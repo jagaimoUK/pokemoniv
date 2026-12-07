@@ -82,9 +82,10 @@ class PartyBuilder:
 
     def list_parties(self):
         with self._db() as db:
-            return {"items": [{"id": x[0], "revision": x[1], "name": x[2]}
+            return {"items": [{"id": x[0], "revision": x[1], "name": x[2], "member_count": x[3]}
                               for x in db.execute(
-                                  "SELECT id,revision,name FROM parties ORDER BY updated DESC LIMIT ?",
+                                  """SELECT id,revision,name,json_array_length(content, '$.members')
+                                     FROM parties ORDER BY updated DESC LIMIT ?""",
                                   (MAX_PARTIES,))]}
 
     def get_party(self, pid):

@@ -949,13 +949,25 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
-def setup_quick_rosters(payload, **game_data):
+def setup_quick_rosters(payload, get_party, **game_data):
     if payload.get("quick_three") is not True or not (
             {"quick_three", "own_members"} <= payload.keys() <=
-            {"quick_three", "own_members", "opponent_members"}):
+            {"quick_three", "own_members", "opponent_members", "opponent_party_id"}):
         raise BattleRequestError(400, "Invalid quick battle setup")
+    if "opponent_party_id" in payload and "opponent_members" in payload:
+        raise BattleRequestError(400, "相手の編成方法を1つ選んでください")
     own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
-    opposing = payload.get("opponent_members", public_cards(own))
+    if "opponent_party_id" in payload:
+        party_id = payload["opponent_party_id"]
+        if not isinstance(party_id, str) or not party_id or len(party_id) > 64:
+            raise BattleRequestError(400, "保存パーティIDが不正です")
+        rows = saved_party(get_party, party_id).get("members")
+        if not isinstance(rows, list) or len(rows) != 3 or any(not isinstance(row, dict) for row in rows):
+            raise BattleRequestError(422, "保存した相手の編成は3体必要です")
+        fields = ("species", *MOVE_FIELDS, "atk", "def", "hp", "level_override")
+        opposing = [{key: row[key] for key in fields if key in row} for row in rows]
+    else:
+        opposing = payload.get("opponent_members", public_cards(own))
     cpu = prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
     return own, cpu
 
