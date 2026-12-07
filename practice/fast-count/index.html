@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>1ターン技を数える練習</title>
+  <link rel="stylesheet" href="./practice.css">
+  <script src="./practice.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">練習対戦 / 基礎ドリル</p>
+      <h1>1ターン技を数える</h1>
+      <p>光った回数を自分で数え、終わってから答えます。音は任意です。</p>
+    </header>
+    <section class="panel" aria-label="練習設定">
+      <div class="settings">
+        <label>通常技<select id="move" disabled><option>読み込み中…</option></select></label>
+        <label>テンポ<select id="speed"><option value="500">標準（0.5秒）</option><option value="800">ゆっくり（0.8秒）</option></select></label>
+      </div>
+      <label class="sound"><input type="checkbox" id="sound"> 攻撃音を鳴らす</label>
+    </section>
+    <section class="panel" aria-label="回数を数える練習">
+      <div class="arena" aria-hidden="true"><span id="signal">打撃の合図</span></div>
+      <p id="status" role="status">通常技のデータを読み込んでいます。</p>
+      <button id="start" type="button" disabled>練習を始める</button>
+      <form id="answer-form" hidden novalidate>
+        <label for="answer">何回光りましたか？</label>
+        <div class="answer-row">
+          <input id="answer" type="number" inputmode="numeric" min="0" max="30" step="1" required aria-describedby="result">
+          <button type="submit">答え合わせ</button>
+        </div>
+      </form>
+      <p id="result" role="status"></p>
+      <p id="score">このセッション：まだ回答はありません。</p>
+    </section>
+    <p class="muted">練習用の光と音です。Pokémon GOの技の映像・音は再現していません。</p>
+  </main>
+</body>
+</html>
