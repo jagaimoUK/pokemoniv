@@ -71,6 +71,10 @@ class MatchRecordGatewayTests(ServerFixture):
             cookie.assert_not_called()
         session = self.access.issue("http://127.0.0.1")["url"].split("#access=")[1]
         self.assertEqual(self.send(payload, "Bearer " + session)[0], 401)
+        self.assertEqual(post(self.server, self.url, payload, token=self.key,
+                              origin="https://cross-site.example.invalid")[0], 403)
+        self.assertEqual(post(self.server, self.url, payload, token=self.key,
+                              content_type="text/plain")[0], 415)
         self.assertEqual(self.send(dict(payload, owner="instance"), self.oauth)[0], 400)
         self.assertEqual(self.send({"record": dict(self.record, source="simulation")}, self.key)[0], 400)
         with patch.dict(os.environ, {"PVP_MATCH_RECORD_ENABLED": "0"}):

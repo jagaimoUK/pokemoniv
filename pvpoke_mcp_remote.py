@@ -51,6 +51,7 @@ from pvpoke_app_input import parse_import
 from pvpoke_score_search import search_low_scores
 from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
+from pvpoke_match_record_ui import HTML as MATCH_RECORD_HTML, MATCH_RECORD_PAGE
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 
@@ -679,6 +680,10 @@ class Handler(BaseHTTPRequestHandler):
             page = browser_migration.page()
         elif self.path == '/flashcards':
             page = flashcards.page()
+        elif self.path == MATCH_RECORD_PAGE:
+            if os.environ.get('PVP_MATCH_RECORD_ENABLED') != '1':
+                return self.respond(404, {'error': 'Not found'})
+            page = MATCH_RECORD_HTML
         elif self.path == team_battle.PAGE_PATH:
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
@@ -686,6 +691,8 @@ class Handler(BaseHTTPRequestHandler):
             page = battle_html
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
+            if os.environ.get('PVP_MATCH_RECORD_ENABLED') == '1':
+                link += f'<a href="{MATCH_RECORD_PAGE}">対戦記録</a>'
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
         else:
             tools = ('<a href="/app/missing">不足分析</a>' if missing_enabled() else '')
@@ -1060,7 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ('/flashcards', '/app/party', '/app/migration', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
+        if self.path in ('/flashcards', '/app/party', '/app/migration', MATCH_RECORD_PAGE, MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
                          SANDBOX_PAGE_PATH + '?observed=1'):
             return self.app_page()
         # This one read-only route contains only global, fixed PvP rankings
