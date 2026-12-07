@@ -31,7 +31,10 @@ def summarize_matches(entries, *, time_zone, start=None, end=None):
         sets = []
         for summary in group["sets"]:
             rows = [records[battle_id] for battle_id in summary["battle_ids"]]
-            sets.append({**summary, "outcomes": _outcomes(rows)})
+            recorded_status = summary["status"]
+            status = "incomplete" if summary["partial_window"] and recorded_status == "complete" else recorded_status
+            sets.append({**summary, "status": status, "recorded_status": recorded_status,
+                         "outcomes": _outcomes(rows)})
         result[kind] = {
             "in_period": _outcomes(records.values()),
             "undated_records": len(group["undated"]),

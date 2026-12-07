@@ -57,3 +57,13 @@ class MatchOutcomeStatisticsTests(unittest.TestCase):
         for kind in ("observed", "simulated"):
             self.assertEqual(result[kind]["in_period"]["completed_denominator"], 0)
             self.assertIsNone(result[kind]["in_period"]["win_rate"])
+
+    def test_completed_set_is_incomplete_inside_a_partial_window(self):
+        rows = [
+            entry("first", "2026-12-07", "loss", set_id="s", set_position=1),
+            entry("second", "2026-12-08", "win", set_id="s", set_position=2, set_status="complete"),
+        ]
+        group = summarize_matches(rows, time_zone="UTC", start="2026-12-08")["observed"]["sets"][0]
+        self.assertEqual((group["status"], group["recorded_status"]), ("incomplete", "complete"))
+        self.assertTrue(group["partial_window"])
+        self.assertEqual(group["outcomes"]["completed_denominator"], 1)
