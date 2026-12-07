@@ -487,7 +487,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
       });
       const drill=page.locator('#recall-wrap');
       await drill.locator('summary').click();
-      assert.match(await page.locator('#recall-pokemon').textContent(), /8ターン目/);
+      // The browser dispatches the details toggle after updating its open state.
+      await page.locator('#recall-pokemon').filter({hasText:/8ターン目/}).waitFor({state:'visible'});
       await page.locator('#recall-energy').fill('1');
       await page.locator('#recall-hp').selectOption('2');
       await page.locator('#recall-submit').click();
