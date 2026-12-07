@@ -175,9 +175,45 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#autotap').uncheck();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
+    const countsOpt=page.locator('[data-show=counts]');
+    await page.locator('.battle-info summary').click();
+    await countsOpt.check();
+    assert.match(await page.locator('#enemy-count').textContent(),/直近に見えた通常技/);
+    assert(await page.locator('#enemy-count').isVisible());
+    assert(await page.locator('#energy').isVisible());
+    await page.locator('[data-show=energy]').uncheck();
+    assert(await page.locator('#energy').isHidden());
+    assert(await page.locator('#enemy-count').isVisible());
+    await page.locator('[data-show=energy]').check();
+    await countsOpt.uncheck();
+    await page.locator('.battle-info summary').click();
+    const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
+    await tap.tap();
+    // Preserve the queued manual tap if a fast move is still on cooldown.
+    for(let i=0;i<6;i++){
+      if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
+      state=await advanceClock(510);
+      if(stepActions.at(-1)==='fast') break;
+    }
+    assert.equal(stepActions.at(-1),'fast');
     await page.locator('#autotap').check();
+    const requestCount=stepActions.length, clock=await page.locator('#clock').textContent();
+    await page.getByRole('button',{name:'おすすめ',exact:true}).click();
+    await page.getByRole('dialog').waitFor();
+    assert((await page.locator('#hint-choice').textContent()).length>0);
+    await page.clock.fastForward(20000);
+    assert.equal(stepActions.length,requestCount);
+    assert.equal(await page.locator('#clock').textContent(),clock);
+    const paused=await context.request.post(origin+prefix+'state',{
+      headers: width===390?{Authorization:'Bearer '+key}:{}, data:{battle_id:state.battle_id},
+    });
+    assert.equal(paused.status(),200);
+    assert.equal((await paused.json()).revision,state.revision);
+    await page.getByRole('button',{name:'閉じて対戦を再開'}).click();
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    state=await advanceClock(510);
 
-    let sawPrompt=false, sawCharge=false;
+    let sawPrompt=false, sawCharge=false, pausedPrompt=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
       const revision = state.revision;
@@ -185,6 +221,17 @@ async function checkWidth(browser, origin, party, opponent, width) {
       if(action) {
         await page.locator('#prompt').getByText(/残り/).waitFor();
         sawPrompt=true;
+        if(!pausedPrompt){
+          pausedPrompt=true;
+          const countdown=await page.locator('#prompt').textContent();
+          const beforePrompt=stepActions.length;
+          await page.locator('#hint-open').click();
+          await page.clock.fastForward(12000);
+          assert.equal(await page.locator('#prompt').textContent(),countdown);
+          assert.equal(stepActions.length,beforePrompt);
+          await page.locator('#hint-close').click();
+          await page.getByRole('dialog').waitFor({state:'hidden'});
+        }
         state=await clickAndRead('#actions button[data-action="'+action+'"]','step');
       } else {
         const charge=legal.find(a=>a.startsWith('charge_'));
@@ -199,7 +246,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
       }
       assert.equal(state.revision, revision + 1);
     }
-    assert(sawPrompt && sawCharge);
+    assert(sawPrompt && sawCharge && pausedPrompt);
     assert.equal(state.status, 'terminated', JSON.stringify(state));
     const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
     await page.locator('#result').waitFor();
