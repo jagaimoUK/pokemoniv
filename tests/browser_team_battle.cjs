@@ -554,6 +554,45 @@ async function checkWidth(browser, origin, party, opponent, width) {
         require([...output.querySelectorAll('p')].some(row=>row.textContent===during),'review must show the exact in-battle explanation');
         renderScenarioReport({decision:{...decision,index:0},patterns:[pattern]},output);
         require(!output.textContent.includes(name(bird)),'review cannot attach a count from another decision');
+        const meteor='minior_meteor', core='minior_core';
+        const miniorMoves={ROLLOUT:{energyGain:8,cooldown:1500},POWER_GEM:{energy:40},secret:{energy:12}};
+        const model='experimental-after-turn-v1';
+        const hits=Array.from({length:5},(_,i)=>event(i+1,meteor,'fast','ROLLOUT'));
+        hits.push(event(6,meteor,'charged','POWER_GEM'));
+        const second=Array.from({length:5},(_,i)=>event(i+7,meteor,'fast','ROLLOUT'));
+        function minior(index,form,{flag=model,visibleForm=form,hide=false,events=[],phase='turn'}={}){
+          const observation={turn:20+index,phase,recent_events:events,
+            legal_actions:phase==='turn'?['fast','charge_0','switch_1']:['shield_yes','shield_no'],
+            own:{team:[ally,bench],active_slot:0,shields:1},
+            opponent:{active_species:meteor,form,hidden_energy:100,
+              revealed:hide?[]:[{...visible(meteor,'ROLLOUT','POWER_GEM'),form:visibleForm}]}};
+          recordPracticeObservation({mode:'quick_three',status:'battle',revision:30+index,
+            info:{minior_model:flag},observation},miniorMoves,recall);
+          return observation;
+        }
+        resetRecall(30);
+        minior(0,meteor,{hide:true});
+        require(!recall.currentMatchup,'do not display a hidden Minior');
+        minior(1,meteor,{flag:null,events:hits});
+        require(recall.currentMatchup.unsupported,'ordinary battles remain unsupported');
+        const meteorView=minior(2,meteor,{events:hits});
+        updateHint(meteorView,ally);
+        const meteorText=document.getElementById('hint-matchup').textContent;
+        require(/流星フォルム（試験モデル）.*変身をまたいで.*あと 5 回命中/.test(meteorText)
+          &&!meteorText.includes('secret'),'use only public move counts in Meteor Form');
+        renderScenarioReport({decision:{index:2,turn:22,phase:'turn'},patterns:[pattern]},output);
+        require([...output.querySelectorAll('p')].some(row=>row.textContent===meteorText),
+          'use the identical experimental card in review');
+        const coreView=minior(3,core,{events:second});
+        updateHint(coreView,ally);
+        const coreText=document.getElementById('hint-matchup').textContent;
+        require(/コアフォルム（試験モデル）.*観測済みのゲージ技.*あと 0 回命中/.test(coreText)
+          &&!coreText.includes('secret'),'carry banked energy into the observed Core Form');
+        minior(4,core,{visibleForm:meteor});
+        require(recall.currentMatchup.unsupported,'disagreeing public form fields fail closed');
+        minior(5,core,{phase:'shield'});
+        require(recall.currentMatchup.charges.length===0,'do not infer extra moves during the shield decision');
+
         resetRecall();
         require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
       });
