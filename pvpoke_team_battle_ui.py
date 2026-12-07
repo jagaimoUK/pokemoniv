@@ -43,36 +43,77 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions [data-action^=switch_]{font-size:.9rem}
 #autotap-wrap{display:flex;align-items:center;gap:7px;min-height:40px}
 #battle[data-prompt=true] #phase{color:#ffe6a0}#result{font-weight:bold;font-size:1.25rem}
-/* The playing field is one tap surface, with separate controls above it. */
-#battle{padding:10px;background:#193234}#battle h2{margin:0}
-.battle-top,.arena-heading,.battle-options{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.battle-top #clock,.arena-heading small,.battle-options{font-size:.82rem}
-.arena-stage{position:relative;isolation:isolate;min-height:236px;display:flex;flex-direction:column;justify-content:space-between;
-  gap:36px;padding:10px;border:1px solid #79a18c;border-radius:18px;overflow:hidden;
-  background:radial-gradient(ellipse at 73% 43%,#96c0ad 0 12%,transparent 13%),radial-gradient(ellipse at 28% 67%,#b2c9a2 0 17%,transparent 18%),
-  linear-gradient(#4d8184 0 42%,#77966d 42% 100%)}
-.arena-stage .arena{position:relative;z-index:1;width:min(86%,330px);padding:7px 9px;background:#14282bf5;pointer-events:none}
-.arena-stage .enemy{align-self:flex-end}
-.arena-stage .arena h3{font-size:.98rem;line-height:1.2}
-.arena-stage meter{height:13px}.arena-stage #own-energy{height:9px}
-.arena-heading small{white-space:nowrap;color:#d1ebe4}.arena-extra{font-size:.8rem;color:#d5eadb}
+/* A thumb-operated field with a fixed top scoreboard and foreground/back sprites. */
+#battle{padding:8px;background:#142d32;container-type:inline-size}#battle h2{margin:0}
+.battle-top,.battle-options{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.battle-top{padding:0 2px 5px}
+.battle-top #clock,.battle-options{font-size:.82rem}
+.battle-hud{position:relative;z-index:2;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.battle-hud .arena{min-width:0;padding:6px;background:#10232bef;border:1px solid #8ab0a88c;border-radius:9px}
+.arena-heading h3{font-size:.85rem;line-height:1.22;overflow-wrap:anywhere}
+#battle .arena-heading h3{margin:0 0 4px}
+.arena meter{display:block;width:100%;height:12px}
+#battle .arena-extra{font-size:.7rem;color:#e0efea;line-height:1.25;margin:3px 0 0}
+.side-indicators{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 4px;min-height:14px}
+.pips{display:flex;gap:3px}
+.pips i{width:9px;height:9px;border:1px solid #e5f5eccc;border-radius:50%;background:#142631}
+.pips i[data-live=true]{background:#e2f4eb}
+.pips.shields i{border-radius:2px 2px 4px 4px;border-color:#b8e0fa88}
+.pips.shields i[data-live=true]{background:#a0d9f2;border-color:#edfbff}
+.arena-stage{position:relative;isolation:isolate;border:1px solid #789b8b;border-radius:16px;overflow:hidden;padding:6px;
+  background:radial-gradient(ellipse 43% 18% at 72% 54%,#9bc79da0 66%,#ced7a77b 68%,transparent 72%),
+  radial-gradient(ellipse 46% 24% at 28% 89%,#83ad7dad 66%,#c4d28b67 68%,transparent 72%),
+  linear-gradient(#364f75 0,#6691a0 44%,#7e9c76 46%,#364f42 100%)}
+.field-plane{position:relative;isolation:isolate;min-height:185px}
+@supports(min-height:1cqw){.field-plane{min-height:clamp(185px,60cqw,305px)}}
+.fighter{position:absolute;z-index:1;display:grid;place-items:center;transform:translateX(-50%);pointer-events:none}
+.fighter--enemy{bottom:40%;left:72%;width:clamp(68px,23%,125px)}
+.fighter--own{bottom:4%;left:29%;width:clamp(91px,31%,160px)}
+.fighter-body{position:relative;width:100%;color:var(--skin,#b9ebbd);transform-origin:50% 90%}
+.fighter-body svg{width:100%;height:auto;display:block;filter:drop-shadow(0 5px 2px #18313088)}
+.fighter-body .shape{display:none;fill:currentColor;stroke:#132a32;stroke-width:2.5}
+.fighter[data-form=round] .round,.fighter[data-form=wing] .wing,
+.fighter[data-form=horn] .horn,.fighter[data-form=tail] .tail{display:block}
+.fighter-body .eye{fill:#102c39}.fighter-body .glint{fill:#ecf8ea;opacity:.65}
+.fighter--enemy .fighter-body svg{transform:scaleX(-1)}
+.fighter-caption{max-width:110%;padding:2px 6px;background:#132831eb;border-radius:8px;
+  color:#f2fbef;font-size:.69rem;line-height:1.2;text-align:center;overflow-wrap:anywhere}
+.fighter-cue{position:absolute;top:-4px;right:-5px;z-index:2;border-radius:50%;width:22px;height:22px;
+  display:grid;place-items:center;background:#142931e8;color:#fff5c7;border:1px solid #fcdfa3;opacity:0;font-weight:800}
+.fighter[data-cue-visible=true] .fighter-cue{opacity:1}
 #battle-tap{min-height:44px;z-index:0;position:absolute;inset:0;width:100%;border:0;background:transparent;padding:0;
   touch-action:manipulation;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
-#battle-tap span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:5px 9px;border-radius:20px;
-  background:#14282be8;white-space:nowrap;font-size:.8rem}
-#battle[data-prompt=true] #battle-tap{pointer-events:none}#wait-once[data-queued=true]{outline:2px solid #f6df9a}
-#battle #prompt:empty{display:none}#actions button[data-action^=charge_]{border-radius:22px;background:linear-gradient(90deg,#236f65 var(--readiness,0%),#213d44 var(--readiness,0%))}
-#actions button[data-action^=switch_]{background:#203f48}
-#actions:has([data-action^=charge_]:not([hidden])){grid-template-columns:repeat(6,minmax(0,1fr))}
-#actions:has([data-action^=charge_]:not([hidden])) button{grid-column:span 3}
-#actions:has([data-action=charge_2]:not([hidden])) [data-action^=charge_]{grid-column:span 2}
-.battle-options{flex-wrap:wrap;justify-content:flex-start}.battle-options button{min-height:44px}
+#battle-tap span{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);
+  padding:3px 7px;border-radius:20px;background:#14282bea;white-space:nowrap;font-size:.7rem;pointer-events:none}
+#battle[data-prompt=true] #battle-tap{pointer-events:none}
+#wait-once[data-queued=true]{outline:2px solid #f6df9a}
+#battle #prompt:empty{display:none}
+#actions{display:grid;gap:5px;margin:6px 0 0}
+.action-lane{min-width:0;display:flex;justify-content:center;gap:5px}
+.action-lane button{min-width:0;max-width:100%;min-height:44px;flex:0 1 10rem}
+#actions button[data-action^=charge_]{border-radius:40px;border-width:2px;min-height:52px;line-height:1.18;font-size:.77rem;
+  background:linear-gradient(0deg,#2b8c72 var(--readiness,0%),#263f50 var(--readiness,0%))}
+#actions button[data-action^=charge_]:disabled{opacity:1;color:#bfced6;border-color:#87a0ac}
+#actions button[data-action^=switch_]{background:#283f54;line-height:1.15;font-size:.73rem}
+#actions .action-lane[data-lane=switch]{justify-content:flex-end}
+#actions .action-lane[data-lane=switch] button{flex-basis:8rem}
+#actions .action-lane[data-lane=shield] button{background:#365a6f}
+.battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
 #autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
 #battle-hint{color:inherit;background:#20363a;border:1px solid #91bba8;border-radius:18px;
-  width:min(400px,calc(100% - 24px));max-height:80dvh;padding:16px;overflow:auto}
-#battle-hint::backdrop{background:#081713ab}#battle-hint h3{margin-top:0}#battle-hint button{width:100%}
-#hint-choice{font-size:1.16rem;font-weight:700;color:#d0f9dc}
+  width:min(400px,calc(100% - 24px));max-height:80dvh;padding:14px;overflow:auto}
+#battle-hint::backdrop{background:#081713c9}#battle-hint h3{margin-top:0}#battle-hint button{width:100%;margin-top:8px}
+.hint-state{font-size:.77rem;color:#c6e8dc;font-weight:700;margin:0 0 5px}
+.hint-card{display:grid;grid-template-columns:35px minmax(0,1fr);gap:8px;align-items:center;
+  border:1px solid #8fb8ac;border-radius:12px;background:#182c37;padding:9px}
+.hint-icon{width:33px;height:33px;display:grid;place-items:center;border-radius:50%;color:#102b30;background:#c2ead7;font-weight:bold}
+#hint-choice{font-size:1.02rem;font-weight:700;color:#e0f6eb}
+#battle .hint-steps{display:flex;flex-wrap:wrap;gap:4px;list-style:none;padding:0;margin:7px 0}
+.hint-steps li{border-radius:8px;background:#28484e;padding:5px 7px;font-size:.78rem;margin:0}
+.hint-steps .hint-step-index{font-weight:700;color:#cce8ab;margin-right:4px}
+#hint-reason{font-size:.85rem;line-height:1.42}
+#battle-hint .hint-limits{font-size:.75rem;color:#cce4e0;line-height:1.35}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <h1>練習対戦</h1>
@@ -145,22 +186,52 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <section id="battle" hidden>
 <div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
 <div class="arena-stage">
-<button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">自動で通常技</span></button>
-<div class="arena enemy">
-<div class="arena-heading"><h3 id="active-enemy"></h3><small id="enemy-remaining"></small></div>
-<meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
-<p id="last-move" class="arena-extra" data-info="lastmove"></p>
-<p id="enemy-count" class="arena-extra" data-info="counts" hidden></p>
-</div>
+<div class="battle-hud">
 <div class="arena own">
-<div class="arena-heading"><h3 id="active-own"></h3><small id="own-remaining"></small></div>
+<div class="arena-heading"><h3 id="active-own"></h3></div>
 <meter id="own-hp" min="0" max="100" aria-label="自分のHP"></meter>
+<div class="side-indicators"><span id="own-remaining" class="pips" role="img"></span>
+<span id="own-shields" class="pips shields" role="img"></span></div>
 <div data-info="energy"><p id="energy" class="arena-extra"></p><meter id="own-energy" min="0" max="100" aria-label="自分のゲージ"></meter></div>
 <p id="own-count" class="arena-extra" data-info="counts" hidden></p>
-<p id="switch-clock" class="arena-extra" data-info="switch"></p>
+<p id="switch-clock" class="arena-extra" data-info="switch"></p></div>
+<div class="arena enemy">
+<div class="arena-heading"><h3 id="active-enemy"></h3></div>
+<meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
+<div class="side-indicators"><span id="enemy-remaining" class="pips" role="img"></span>
+<span id="enemy-shields" class="pips shields" role="img"></span></div>
+<p id="last-move" class="arena-extra" data-info="lastmove"></p>
+<p id="enemy-count" class="arena-extra" data-info="counts" hidden></p></div>
+</div>
+<div class="field-plane">
+<button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">自動で通常技</span></button>
+<div class="fighter fighter--enemy" id="fighter-enemy" data-form="round" aria-hidden="true">
+<div class="fighter-body">
+<svg viewBox="0 0 120 93" focusable="false">
+<ellipse cx="59" cy="82" rx="39" ry="7" fill="#253c45" opacity=".5"/>
+<path class="shape round" d="M19 67Q13 53 24 48L31 32Q38 20 51 28Q61 17 75 25Q91 23 92 42Q103 50 96 66Q102 78 86 79H36Q12 78 19 67Z"/>
+<path class="shape wing" d="M16 70L9 23Q27 37 43 49Q43 31 58 24Q74 19 85 36L103 27L98 44L109 55L84 52Q93 64 87 76L48 80Z"/>
+<path class="shape horn" d="M26 77L31 61L24 50L27 19L48 33Q65 22 79 30L97 13L93 46Q105 56 94 69L99 76L81 79L70 71L53 78Z"/>
+<path class="shape tail" d="M11 71Q40 74 47 54Q39 37 58 26Q77 18 93 33L105 34L100 49L88 53Q99 72 82 79Q55 87 26 79Z"/>
+<path class="glint" d="M47 58Q65 63 85 58Q77 70 59 67Z"/><ellipse class="eye" cx="75" cy="40" rx="3.5" ry="4.5"/><circle class="glint" cx="76" cy="38" r="1.25"/>
+</svg></div><span class="fighter-cue"></span><span class="fighter-caption" id="fighter-enemy-name"></span></div>
+<div class="fighter fighter--own" id="fighter-own" data-form="round" aria-hidden="true">
+<div class="fighter-body">
+<svg viewBox="0 0 120 93" focusable="false">
+<ellipse cx="59" cy="82" rx="39" ry="7" fill="#253c45" opacity=".5"/>
+<path class="shape round" d="M19 67Q13 53 24 48L31 32Q38 20 51 28Q61 17 75 25Q91 23 92 42Q103 50 96 66Q102 78 86 79H36Q12 78 19 67Z"/>
+<path class="shape wing" d="M16 70L9 23Q27 37 43 49Q43 31 58 24Q74 19 85 36L103 27L98 44L109 55L84 52Q93 64 87 76L48 80Z"/>
+<path class="shape horn" d="M26 77L31 61L24 50L27 19L48 33Q65 22 79 30L97 13L93 46Q105 56 94 69L99 76L81 79L70 71L53 78Z"/>
+<path class="shape tail" d="M11 71Q40 74 47 54Q39 37 58 26Q77 18 93 33L105 34L100 49L88 53Q99 72 82 79Q55 87 26 79Z"/>
+<path class="glint" d="M47 58Q65 63 85 58Q77 70 59 67Z"/><ellipse class="eye" cx="75" cy="40" rx="3.5" ry="4.5"/><circle class="glint" cx="76" cy="38" r="1.25"/>
+</svg></div><span class="fighter-cue"></span><span class="fighter-caption" id="fighter-own-name"></span></div>
 </div></div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
-<div id="actions" class="grid" aria-label="対戦操作"></div>
+<div id="actions" aria-label="対戦操作" role="group">
+<div class="action-lane" data-lane="charge" role="group" aria-label="ゲージ技" hidden></div>
+<div class="action-lane" data-lane="shield" role="group" aria-label="シールド" hidden></div>
+<div class="action-lane" data-lane="switch" role="group" aria-label="交代" hidden></div>
+</div>
 <div class="battle-options">
 <label id="autotap-wrap"><input type="checkbox" id="autotap" checked>通常技を自動で打つ</label>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
@@ -177,9 +248,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
 <div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div></details>
 <dialog id="battle-hint" aria-labelledby="hint-title">
-<h3 id="hint-title">おすすめ · 対戦を一時停止中</h3>
-<p id="hint-choice"></p><p id="hint-reason"></p>
-<p class="arena-extra">いま画面に見えている情報からの目安です。相手の未公開の技・控えは使いません。</p>
+<p class="hint-state">Ⅱ　対戦を一時停止中</p>
+<h3 id="hint-title">この場面のおすすめ</h3>
+<div class="hint-card"><span id="hint-icon" class="hint-icon" aria-hidden="true"></span><p id="hint-choice"></p></div>
+<ol id="hint-steps" class="hint-steps" aria-label="行動と確認の順序"></ol>
+<p id="hint-reason"></p>
+<p class="hint-limits">公開情報からのその場の目安です。相手の未公開の技・控えは使わず、最善手や勝敗は計算していません。</p>
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
 </section>
@@ -208,7 +282,7 @@ for(const action of visibleActions){
   button.dataset.action=action;
   button.hidden=true;
   button.addEventListener('click',()=>chooseBattleAction(action));
-  $('actions').append(button);
+  document.querySelector('.action-lane[data-lane="'+action.split('_')[0]+'"]').append(button);
   actionButtons.set(action,button);
 }
 const emptySlots = (length=6) => Array.from({length},()=>({species:'',fast:'',charged1:'',charged2:''}));
@@ -577,6 +651,95 @@ function stopSelectionTimer(){
 function activeKey(view){
   return view?.own?.team?.[view.own.active_slot]?.combatant_id || view?.own?.team?.[view.own.active_slot]?.species;
 }
+// Animation is driven only by a new public observation, never by tap or rerender.
+let lastVisual=null;
+const fighterEffects=new Map();
+const fighterShapes=['round','wing','horn','tail'];
+function shownShape(species){
+  let hash=0;
+  for(const letter of species||'') hash=(Math.imul(hash,31)+letter.codePointAt(0))>>>0;
+  return {shape:fighterShapes[(hash>>>2)%fighterShapes.length],hue:hash%360};
+}
+function fighterIdentity(side,species){
+  const fighter=$('fighter-'+side);
+  if(fighter.dataset.species===species) return;
+  fighter.dataset.species=species;
+  const look=shownShape(species);
+  fighter.dataset.form=look.shape;
+  fighter.style.setProperty('--skin','hsl('+look.hue+' 57% 71%)');
+  $('fighter-'+side+'-name').textContent=name(species);
+}
+function drawPips(id,number,slots,label){
+  const n=Math.max(0,Math.min(slots,number));
+  const box=$(id), marker=n+'/'+slots;
+  if(box.dataset.count===marker) return;
+  box.dataset.count=marker;
+  box.setAttribute('aria-label',label+' '+n+' / '+slots);
+  box.replaceChildren(...Array.from({length:slots},(_,i)=>{
+    const dot=document.createElement('i');
+    dot.dataset.live=String(i<n);
+    return dot;
+  }));
+}
+function cancelFighterEffect(side){
+  const effect=fighterEffects.get(side);
+  if(effect){effect.animation?.cancel();clearTimeout(effect.timer);fighterEffects.delete(side);}
+  $('fighter-'+side).dataset.cueVisible='false';
+}
+function showFighterEffect(side,kind,rev){
+  cancelFighterEffect(side);
+  const node=$('fighter-'+side), body=node.querySelector('.fighter-body');
+  node.dataset.motionKind=kind;
+  node.dataset.motionRevision=String(rev);
+  node.querySelector('.fighter-cue').textContent={enter:'↻',charge:'◆',fast:'✦',hit:'!'}[kind];
+  node.dataset.cueVisible='true';
+  const own=side==='own', reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const at=(factor)=>'translate('+(own?factor:-factor)+'px,'+(own?-factor/2:factor/2)+'px)';
+  let frames;
+  if(kind==='enter') frames=[{opacity:0,transform:'scale(.6)'},{opacity:1,transform:'scale(1.03)',offset:.65},{opacity:1,transform:'none'}];
+  else if(kind==='hit') frames=[{transform:'none'},{transform:at(-8),opacity:.66,offset:.3},{transform:'none',opacity:1}];
+  else frames=[{transform:'none'},{transform:at(kind==='charge'?22:12),offset:.42},{transform:'none'}];
+  const duration=kind==='charge'||kind==='enter'?265:190;
+  const animation=!reduced&&typeof body.animate==='function'
+    ?body.animate(frames,{duration,easing:'ease-out'}):null;
+  const timer=setTimeout(()=>{node.dataset.cueVisible='false';fighterEffects.delete(side);},duration);
+  fighterEffects.set(side,{animation,timer});
+}
+function resetVisual(){
+  if(lastVisual===null) return;
+  for(const side of ['own','enemy']){
+    cancelFighterEffect(side);
+    const actor=$('fighter-'+side);
+    delete actor.dataset.motionKind;delete actor.dataset.motionRevision;
+  }
+  lastVisual=null;
+}
+function updateFighters(view,active,seen){
+  const snapshot={
+    battle:current.battle_id,revision:current.revision,turn:view.turn,
+    ownKey:active.combatant_id||active.species,
+    enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
+    maxSeq:view.recent_events.reduce((max,e)=>Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1)
+  };
+  const previous=lastVisual;
+  fighterIdentity('own',active.species);
+  fighterIdentity('enemy',view.opponent.active_species);
+  if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
+  lastVisual=snapshot;
+  if(document.hidden||pausedAt!==null) return;
+  if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
+    showFighterEffect('own','enter',snapshot.revision);
+    showFighterEffect('enemy','enter',snapshot.revision);
+    return;
+  }
+  const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq);
+  for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
+    const attacks=fresh.filter(e=>e.actor===who);
+    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>e.kind==='charge')?'charge'
+      :attacks.some(e=>e.kind==='fast')?'fast':Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
+    if(kind) showFighterEffect(side,kind,snapshot.revision);
+  }
+}
 function localPrompt(view){
   if(view?.phase==='shield'&&view.legal_actions.includes('shield_no')) return 'shield';
   if(view?.phase==='replace'&&view.legal_actions.some(action=>action.startsWith('switch_'))) return 'replace';
@@ -681,6 +844,28 @@ function updateHint(view,active){
   }
   $('hint-choice').textContent=choice;
   $('hint-reason').textContent=reason;
+  let sequence,icon;
+  if(kind==='shield'){
+    icon='⬟';sequence=['相手のゲージ技','自分のHPと盾を確認','受ける／使う'];
+  }else if(kind==='replace'){
+    icon='↻';sequence=['倒れた','残った味方とHPを確認','次の1体を出す'];
+  }else if(charge){
+    icon='◆';sequence=['ゲージ '+active.energy_points+' / '+charge.energy_cost,move(charge.move_id)+'が選べる','相手の盾・交代を見る'];
+  }else if(legal.includes('fast')){
+    icon='✦';
+    const gain=moves[active.fast_move]?.energyGain;
+    const costs=active.charged_moves.map(m=>m.energy_cost).filter(n=>n>active.energy_points);
+    const left=costs.length&&Number.isFinite(gain)&&gain>0?Math.ceil((Math.min(...costs)-active.energy_points)/gain):null;
+    sequence=[move(active.fast_move)+'でためる',left===null?'ゲージを確認':'次のゲージ技まで約'+left+'回','使うか温存か判断'];
+  }else{
+    icon='Ⅱ';sequence=['操作可能になるまで待つ','合法な手を再確認'];
+  }
+  $('hint-icon').textContent=icon;
+  $('hint-steps').replaceChildren(...sequence.map((label,i)=>{
+    const item=document.createElement('li'), count=document.createElement('span');
+    count.className='hint-step-index';count.textContent=(i+1)+'.';
+    item.append(count,document.createTextNode(label));return item;
+  }));
 }
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
@@ -689,6 +874,7 @@ $('hint-open').addEventListener('click',()=>{
   if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
   pausedAt=performance.now();
   stopBattleClock();
+  cancelFighterEffect('own'); cancelFighterEffect('enemy');
   drawPrompt();
   const view=current.observation;
   updateHint(view,view.own.team[view.own.active_slot]);
@@ -720,14 +906,17 @@ function renderBattle(view){
   $('own-heading').textContent='自分 · シールド '+own.shields;
   $('enemy-heading').textContent='CPU · シールド '+opponent.shields;
   const disguiseText=d=>d==='intact'?' · ばけのかわ未発動':d==='busted'?' · ばけのかわ発動済':'';
-  $('active-own').textContent=name(active.species)+' · 盾 '+own.shields+disguiseText(active.disguise);
-  $('active-enemy').textContent=name(opponent.active_species)+' · 盾 '+opponent.shields+disguiseText(opponent.active_disguise);
+  $('active-own').textContent=name(active.species)+disguiseText(active.disguise);
+  $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise);
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
   const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
   $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
   $('own-energy').value=active.energy_points;
-  $('own-remaining').textContent='残り '+own.team.filter(row=>row.hp>0).length+'体';
-  $('enemy-remaining').textContent='残り '+Math.max(0,3-opponent.revealed.filter(row=>row.fainted).length)+'体';
+  drawPips('own-remaining',own.team.filter(row=>row.hp>0).length,3,'自分の残りポケモン');
+  drawPips('enemy-remaining',3-opponent.revealed.filter(row=>row.fainted).length,3,'相手の残りポケモン');
+  drawPips('own-shields',own.shields,2,'自分の残りシールド');
+  drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
+  updateFighters(view,active,seen);
   $('own-count').textContent='直近の通常技：'+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+'回';
   $('enemy-count').textContent='直近に見えた通常技：'+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+'回';
   $('tap-caption').textContent=$('autotap').checked?'自動で通常技':'フィールドをタップ';
@@ -765,6 +954,9 @@ function renderBattle(view){
     if(button.textContent!==labels[action]) button.textContent=labels[action]||'';
     button.dataset.queued=String(queuedInput?.action===action);
   }
+  for(const lane of document.querySelectorAll('.action-lane')){
+    lane.hidden=![...lane.children].some(button=>!button.hidden);
+  }
 }
 function render(){
   const view=current?.observation;
@@ -790,9 +982,12 @@ function render(){
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
-  else if(pausedAt!==null){
-    pausedAt=null;
-    if($('battle-hint').open) $('battle-hint').close();
+  else{
+    resetVisual();
+    if(pausedAt!==null){
+      pausedAt=null;
+      if($('battle-hint').open) $('battle-hint').close();
+    }
   }
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);

@@ -26,10 +26,22 @@ finally:
 `;
 
 async function checkWidth(browser, origin, party, opponent, width) {
-  const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true});
+  const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
+    reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    const animate=Element.prototype.animate;
+    window.fighterMotion=[];
+    Element.prototype.animate=function(...args){
+      if(this.classList.contains('fighter-body')){
+        const {motionKind,motionRevision}=this.parentElement.dataset;
+        window.fighterMotion.push([this.parentElement.id,motionKind,Number(motionRevision)]);
+      }
+      return animate.apply(this,args);
+    };
+  });
   const prefix = '/app-api/team-battle/';
   const viewportFits = async () => assert(await page.evaluate(
     () => document.documentElement.scrollWidth <= innerWidth));
@@ -156,6 +168,24 @@ async function checkWidth(browser, origin, party, opponent, width) {
       [4, 1, 0].map(i => initial.observation.own_six[i].species));
     await page.locator('#battle').waitFor();
     await viewportFits();
+    const ownFighter=page.locator('#fighter-own'), enemyFighter=page.locator('#fighter-enemy');
+    const [ownBox,enemyBox,hudBox,actionsBox]=await Promise.all([
+      ownFighter.boundingBox(),enemyFighter.boundingBox(),
+      page.locator('.battle-hud').boundingBox(),page.locator('#actions').boundingBox(),
+    ]);
+    assert(ownBox.y>enemyBox.y && ownBox.x<enemyBox.x && ownBox.width>enemyBox.width);
+    assert(hudBox.y+hudBox.height<=enemyBox.y+4);
+    assert(actionsBox.y>ownBox.y);
+    assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
+    assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
+    assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
+    assert.equal(await page.locator('#enemy-shields i[data-live=true]').count(),2);
+    await page.locator('#fighter-own[data-motion-kind=enter]').waitFor();
+    const motion = () => page.evaluate(() => window.fighterMotion);
+    if(width===390) assert((await motion()).some(row=>row[0]==='fighter-own'&&row[1]==='enter'));
+    else assert.deepEqual(await motion(),[]);
+    assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
+    assert(await page.getByRole('group',{name:'交代',exact:true}).isVisible());
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
@@ -175,6 +205,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#autotap').uncheck();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
+    const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
     await page.locator('.battle-info summary').click();
     await countsOpt.check();
@@ -187,6 +218,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('[data-show=energy]').check();
     await countsOpt.uncheck();
     await page.locator('.battle-info summary').click();
+    assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
     await tap.tap();
     // Preserve the queued manual tap if a fast move is still on cooldown.
@@ -201,8 +233,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.getByRole('button',{name:'おすすめ',exact:true}).click();
     await page.getByRole('dialog').waitFor();
     assert((await page.locator('#hint-choice').textContent()).length>0);
+    assert(await page.locator('#hint-steps li').count()>=2);
+    await page.getByText(/最善手や勝敗は計算していません/).waitFor();
+    const beforeHint=(await motion()).length;
     await page.clock.fastForward(20000);
     assert.equal(stepActions.length,requestCount);
+    assert.equal((await motion()).length,beforeHint,'pause must not replay motion');
     assert.equal(await page.locator('#clock').textContent(),clock);
     const paused=await context.request.post(origin+prefix+'state',{
       headers: width===390?{Authorization:'Bearer '+key}:{}, data:{battle_id:state.battle_id},
@@ -248,6 +284,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     assert(sawPrompt && sawCharge && pausedPrompt);
     assert.equal(state.status, 'terminated', JSON.stringify(state));
+    const observations=await motion();
+    if(width===390){
+      assert(observations.some(row=>row[1]==='fast'),'new attack from public events animates');
+      assert(observations.some(row=>row[1]==='charge'||row[1]==='hit'),'charge or damage animates');
+      const keys=observations.map(row=>row.join(':'));
+      assert.equal(new Set(keys).size,keys.length,'do not repeat effects for a rendered revision');
+    }else assert.deepEqual(observations,[],'reduced motion keeps static cues');
     const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
     await page.locator('#result').waitFor();
     assert.equal(await page.locator('#result').textContent(), labels[state.result.outcome]);
@@ -283,7 +326,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
       assert(await page.locator('#preview').isHidden());
-      await page.locator('#active-own').getByText(/盾/).waitFor({state:'visible'});
+      await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
+      assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
