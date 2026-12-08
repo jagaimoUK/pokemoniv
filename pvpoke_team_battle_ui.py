@@ -164,6 +164,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
+.scenario-option{display:grid;gap:5px;padding:8px;margin:6px 0;background:#193740;border:1px solid #729a9a;border-radius:8px;overflow-wrap:anywhere}
+.scenario-option[data-picked=true]{border:2px solid #baf4c9;padding:7px}
+.scenario-option h4,.scenario-option p{margin:0}
+.scenario-option-axis{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;font-variant-numeric:tabular-nums}
+.scenario-option-axis meter{grid-column:1/-1;width:100%;height:11px}
+.scenario-option .option-outcome{font-weight:bold;color:#ffe6a0}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
@@ -1657,23 +1663,55 @@ function renderScenarioReport(report,output){
     :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
     :step.action==='shield_yes'?t('盾を使う','Shield')
     :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
-  if(report.tactical_opening&&report.decision.played){
-    add('p',t('選んだ最初の手：','Your first choice: ')+inputLabel(report.decision.played));
-    add('p',t('開始前の手順は固定。最初の一手だけを変え、その後は自動操作で比較します。','The path to this position is fixed. Each trial changes only the first choice and then plays automatically.'));
+  const played=report.tactical_opening?report.decision.played:null;
+  function outcomeCard(root,heading,result,picked=false){
+    const card=add('section','',root);
+    card.className='scenario-option';
+    card.dataset.picked=String(picked);
+    add('h4',heading,card);
+    if(!result||!Object.hasOwn(label,result.outcome)){
+      add('p',t('決着まで確認できた結果なし','No completed result'),card);
+      return;
+    }
+    const outcome=add('p',label[result.outcome],card);
+    outcome.className='option-outcome';
+    const axis=add('div','',card);
+    axis.className='scenario-option-axis';
+    const hpLabel=t('終局の自分のHP','Your HP remaining at finish');
+    add('span',hpLabel,axis);
+    add('span',result.hp_percent+'%',axis);
+    const hp=add('meter','',axis);
+    hp.min=0;hp.max=100;hp.value=result.hp_percent;
+    hp.setAttribute('aria-label',hpLabel);
+    add('p',t('残りシールド：','Shields left: ')+result.shields,card);
   }
-  if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
+  if(played){
+    add('p',t('選んだ最初の手：','Your first choice: ')+inputLabel(played));
+    add('p',t('開始前の手順は固定。最初の一手だけを変え、その後は自動操作で比較します。各手の結果は1条件の試算で、勝率ではありません。',
+      'The path to this position is fixed. Each trial changes only the first choice, then plays automatically. A single trial is not a win rate.'));
+  }
+  if(report.actual){
+    if(report.tactical_opening)outcomeCard(output,t('実際にプレイした試合','Match you played'),report.actual);
+    else add('p',t('実際：','Actual: ')+summary(report.actual));
+  }
   const grid=add('div','');grid.className='scenario-grid';
   for(const pattern of report.patterns){
     const box=add('article','',grid);box.className='scenario-card';
     add('h3',pattern.id==='shield_conserving'?t('相手が盾を温存','Opponent saves shields'):t('今のCPU','Current CPU'),box);
-    add('p',t('決着まで試せた候補：','Completed simulations: ')+pattern.evaluated,box);
     if(report.tactical_opening){
-      for(const row of pattern.first_choices||[]){
-        add('p',inputLabel(row.choice)+'：'+summary(row.result),box);
+      const unavailable=(pattern.unresolved??0)+(pattern.not_completed??0)+(pattern.not_evaluated??0);
+      add('p',t('決着 ','Finished ')+pattern.evaluated+' / '+pattern.attempted+t('試行 · 時間切れ ',' trials · timed out ')+(pattern.timed_out??0)
+        +t(' · 未確認 ',' · not verified ')+unavailable,box);
+      const rows=(pattern.first_choices||[]);
+      const picked=played?rows.find(row=>row.choice.action===played.action):null;
+      if(played)outcomeCard(box,t('選んだ手：','Chosen: ')+inputLabel(played),picked?.result,true);
+      for(const row of rows){
+        if(row!==picked)outcomeCard(box,t('別の手：','Alternative: ')+inputLabel(row.choice),row.result);
       }
-      if(!pattern.first_choices?.length)add('p',t('決着まで確認できた手なし','No completed first choices'),box);
+      if(!rows.length&&!played)add('p',t('決着まで確認できた手なし','No completed first choices'),box);
       continue;
     }
+    add('p',t('決着まで試せた候補：','Completed simulations: ')+pattern.evaluated,box);
     const best=pattern.best_tested;
     if(!best){add('p',t('結果まで確認できた手順なし','No verified result'),box);continue;}
     add('p',t('試した中で良かった手：','Best tested: ')+summary(best.result),box).className='scenario-metrics';

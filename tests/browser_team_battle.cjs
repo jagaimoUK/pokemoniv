@@ -93,17 +93,6 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       assert.equal(tactical.observation.turn,19);
       assert(tactical.observation.legal_actions.includes('switch_1'));
       assert.equal(tactical.observation.opponent.revealed.length,1);
-      await page.evaluate(()=>{
-        const output=document.getElementById('scenario-output');
-        const result={outcome:'self_ko_win',hp_percent:17,shields:0};
-        renderScenarioReport({status:'sampled',tactical_opening:true,decision:{turn:19,phase:'turn',
-          played:{action:'wait'}},actual:result,patterns:[{id:'current_cpu',evaluated:1,
-          first_choices:[{choice:{action:'switch_1',target:'clodsire'},result}]}]},output);
-        if(!output.textContent.includes('選んだ最初の手：待つ')||
-           !output.textContent.includes('に交代：勝利')||
-           !output.textContent.includes('開始前の手順は固定'))throw Error('missing tactical opening comparison');
-        output.replaceChildren();
-      });
       await viewportFits();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
@@ -195,6 +184,37 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       },blind);
       assert(['terminated','truncated'].includes(terminal.status));
       await page.locator('#tactical-answer-open').waitFor({state:'visible'});
+      await page.evaluate(()=>{
+        const output=document.getElementById('scenario-output');
+        document.getElementById('review-wrap').hidden=false;
+        const loss={outcome:'opponent_ko_win',hp_percent:0,shields:0};
+        const win={outcome:'self_ko_win',hp_percent:17,shields:1};
+        renderScenarioReport({status:'budget_exhausted',tactical_opening:true,
+          decision:{turn:19,phase:'turn',played:{action:'wait'}},actual:loss,patterns:[
+          {id:'current_cpu',evaluated:2,attempted:2,timed_out:0,
+            first_choices:[{choice:{action:'switch_1',target:'clodsire'},result:win},
+                           {choice:{action:'wait'},result:loss}]},
+          {id:'shield_conserving',evaluated:1,attempted:2,timed_out:1,not_evaluated:1,
+            first_choices:[{choice:{action:'switch_1',target:'clodsire'},result:win}]}
+        ]},output);
+      });
+      const review=page.locator('#scenario-output');
+      const models=review.locator('.scenario-card');
+      assert.equal(await models.count(),2);
+      assert((await models.nth(0).textContent()).includes('今のCPU'));
+      assert((await models.nth(1).textContent()).includes('相手が盾を温存'));
+      const choice=models.nth(0).locator('[data-picked=true]');
+      assert((await choice.textContent()).includes('選んだ手：待つ敗北'));
+      const alternate=models.nth(0).locator('[data-picked=false]');
+      assert.equal(await alternate.locator('meter').evaluate(m=>m.value),17);
+      assert((await alternate.textContent()).includes('残りシールド：1'));
+      const unknown=models.nth(1).locator('[data-picked=true]');
+      assert((await unknown.textContent()).includes('決着まで確認できた結果なし'));
+      assert(!(await unknown.textContent()).includes('敗北'));
+      assert((await models.nth(1).textContent()).includes('時間切れ 1 · 未確認 1'));
+      assert((await review.textContent()).includes('勝率ではありません'));
+      await viewportFits();
+      await page.evaluate(()=>document.getElementById('scenario-output').replaceChildren());
       assert(await page.locator('#tactical-answer').isHidden());
       const answer=await clickAndRead('#tactical-answer-open','tactical-lesson');
       await page.locator('#tactical-answer').waitFor({state:'visible'});
