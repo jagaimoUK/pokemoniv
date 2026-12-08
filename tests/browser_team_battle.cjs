@@ -146,6 +146,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
+    const leadTrial=await clickAndRead('#tactical-hold-lead','start');
+    assert.equal(leadTrial.observation.turn,87);
+    assert(leadTrial.observation.legal_actions.includes('switch_0'));
+    assert(leadTrial.observation.legal_actions.includes('switch_2'));
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
@@ -269,7 +276,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const switchBox=await switchRail.boundingBox();
     assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
     assert.equal(await switchRail.locator('button:visible').count(),2);
-    assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
+    assert.equal(await switchRail.locator('button[data-switch-state=ready]:visible').count(),2);
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});

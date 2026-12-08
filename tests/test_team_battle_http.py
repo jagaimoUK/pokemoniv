@@ -550,6 +550,49 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_tactical_hold_lead_preserves_the_uninjured_reserve_until_later(self):
+        payload = {"tactical_problem": "hold-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            opening = None
+            for first, winner in (("switch_0", "self_ko_win"), ("switch_2", "opponent_ko_win")):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                view = state["observation"]
+                if opening is not None:
+                    self.assertEqual(view, opening)
+                opening = view
+                self.assertEqual((view["turn"], view["elapsed_ms"]), (87, 129000))
+                self.assertEqual([p["hp"] for p in view["own"]["team"]], [53, 63, 164])
+                self.assertEqual(sum(not p["fainted"] for p in view["opponent"]["revealed"]), 2)
+                self.assertTrue({"switch_0", "switch_2"}.issubset(view["legal_actions"]))
+                state = self.step(state, first)
+                self.assertEqual(state["observation"]["own"]["active_slot"], int(first[-1]))
+                if first == "switch_0":
+                    self.assertEqual(state["observation"]["own"]["team"][2]["hp"], 164)
+                for _ in range(65):
+                    if state["status"] != "battle":
+                        break
+                    v = state["observation"]
+                    legal = v["legal_actions"]
+                    active = v["own"]["team"][v["own"]["active_slot"]]
+                    switches = [a for a in legal if a.startswith("switch_")]
+                    if "shield_yes" in legal:
+                        action = "shield_yes" if active["hp"] * 4 >= active["max_hp"] else "shield_no"
+                    elif v["phase"] == "replace":
+                        action = switches[0] if switches else "wait"
+                    else:
+                        charge = next((a for a in legal if a.startswith("charge_")), None)
+                        action = charge or (switches[0] if switches and active["hp"] * 4 < active["max_hp"]
+                                            else "fast" if "fast" in legal else "wait")
+                    state = self.step(state, action)
+                self.assertEqual(state["status"], "terminated", state)
+                self.assertEqual(state["result"]["outcome"], winner)
+                self.assertLess(state["result"]["elapsed_ms"], 240000)
+
     def test_tactical_comeback_branches_reach_a_win_and_loss_not_a_timeout(self):
         payload = {"tactical_problem": "comeback-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):

@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const {createTeamSession, chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
-const {handoff, prefix, seed, gamemasterPath} = JSON.parse(fs.readFileSync(0, "utf8"));
+const {case: fixture, handoff, prefix, seed, gamemasterPath} = JSON.parse(fs.readFileSync(0, "utf8"));
 
 function run(first, declineSwitch) {
   const team = createTeamSession(handoff, {gamemasterPath, seed});
@@ -18,6 +18,13 @@ function run(first, declineSwitch) {
         reply = "fast";
         changed++;
       }
+      if (alternate && fixture === "hold-lead" && enemy.phase === "replace") {
+        const reserves = enemy.legal_actions.filter(x => x.startsWith("switch_"));
+        if (reserves.length > 1) {
+          reply = reserves.at(-1);
+          changed++;
+        }
+      }
       return team.step([input, reply]);
     }
     let out = step(action);
@@ -30,7 +37,7 @@ function run(first, declineSwitch) {
 
   let out = team.response();
   for (const action of prefix) out = advance(action, false);
-  assert.equal(out.observation.turn, 117);
+  assert.equal(out.observation.turn, fixture === "hold-lead" ? 87 : 117);
   out = advance(first, declineSwitch);
   for (let i = 0; i < 64 && out.observation; i++) {
     out = advance(chooseTeamCpu(out.observation), declineSwitch);
@@ -40,7 +47,15 @@ function run(first, declineSwitch) {
   return [out.info.outcome, changed];
 }
 
-assert.deepEqual(run("wait", false), ["self_ko_win", 0]);
-assert.deepEqual(run("fast", false), ["opponent_ko_win", 0]);
-assert.deepEqual(run("wait", true), ["self_ko_win", 0]);
-assert.deepEqual(run("fast", true), ["self_ko_win", 1]);
+if (fixture === "hold-lead") {
+  assert.deepEqual(run("switch_0", false), ["self_ko_win", 0]);
+  assert.deepEqual(run("switch_2", false), ["opponent_ko_win", 0]);
+  assert.deepEqual(run("fast", false), ["self_ko_win", 0]);
+  assert.deepEqual(run("switch_0", true), ["self_ko_win", 0]);
+  assert.deepEqual(run("switch_2", true), ["self_ko_win", 4]);
+} else {
+  assert.deepEqual(run("wait", false), ["self_ko_win", 0]);
+  assert.deepEqual(run("fast", false), ["opponent_ko_win", 0]);
+  assert.deepEqual(run("wait", true), ["self_ko_win", 0]);
+  assert.deepEqual(run("fast", true), ["self_ko_win", 1]);
+}

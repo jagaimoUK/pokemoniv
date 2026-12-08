@@ -26,6 +26,7 @@ class TacticalFrontier:
     switch_window_slot: int | None = None
     faint_replacement_slot: int | None = None
     verify_comeback: bool = False
+    verify_hold_lead: bool = False
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -74,6 +75,10 @@ class TacticalFrontier:
                 (self.phase != "turn" or set(self.choices) != {"wait", "fast"})):
             raise ValueError("Invalid tactical comeback requirement")
 
+        if type(self.verify_hold_lead) is not bool or (self.verify_hold_lead and
+                (self.phase != "turn" or set(self.choices) != {"switch_0", "switch_2"})):
+            raise ValueError("Invalid tactical hold-lead requirement")
+
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
@@ -97,6 +102,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.verify_comeback:
             self._prove_comeback(environment, view)
+            view = self._replay(environment)
+        if self.verify_hold_lead:
+            self._prove_hold_lead(environment, view)
             view = self._replay(environment)
         return view
 
@@ -358,18 +366,50 @@ class TacticalFrontier:
         seen_alive = sum(not row["fainted"] for row in view["opponent"]["revealed"])
         if remaining != 1 or seen_alive != 2 or view["own"]["shields"] > view["opponent"]["shields"]:
             raise FrontierUnavailable("Tactical comeback no longer has a public disadvantage")
-        for sequence, expected, reward in (
+        self._prove_ko_lines(environment, view, "comeback", (
                 (("wait", "fast", "wait", "wait", "fast", "wait", "wait", "charge_0",
                   "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait"), "self_ko_win", 1),
                 (("fast", "wait", "wait", "fast", "wait", "wait", "charge_0", "wait", "wait",
                   "fast", "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait", "fast"),
-                 "opponent_ko_win", -1)):
+                 "opponent_ko_win", -1)))
+
+    def _prove_hold_lead(self, environment, view):
+        own, enemy = view["own"], view["opponent"]
+        active, reserve = own["team"][1], own["team"][2]
+        live = sum(row["hp"] > 0 for row in own["team"])
+        seen_alive = sum(not row["fainted"] for row in enemy["revealed"])
+        if (live != 3 or len(enemy["revealed"]) != 3 or seen_alive != 2 or
+                own["active_slot"] != 1 or reserve["hp"] != reserve["max_hp"] or
+                active["hp"] * 2 >= active["max_hp"] or own["shields"] < enemy["shields"]):
+            raise FrontierUnavailable("Tactical hold-lead no longer has a public advantage")
+        self._prove_ko_lines(environment, view, "hold-lead", (
+            ((
+                "switch_0", "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait",
+                "charge_0", "wait", "fast", "switch_1", "wait", "fast", "wait", "wait", "fast",
+                "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait", "charge_0",
+                "switch_2", "wait", "fast", "wait", "fast", "wait", "fast", "wait", "fast",
+                "wait", "charge_0", "wait", "wait", "fast", "wait", "fast", "wait", "fast",
+                "wait", "fast", "wait", "charge_0",
+            ), "self_ko_win", 1),
+            ((
+                "switch_2", "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait",
+                "charge_0", "wait", "fast", "wait", "fast", "wait", "fast", "wait", "fast",
+                "wait", "charge_0", "wait", "fast", "wait", "fast", "wait", "switch_0", "switch_1",
+                "fast", "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait",
+                "switch_0", "wait", "fast", "wait", "fast", "wait", "fast", "wait", "fast",
+                "wait", "charge_0", "wait", "wait", "fast", "wait", "fast", "wait", "fast",
+                "wait", "fast", "wait", "fast", "wait", "fast", "wait", "charge_0",
+            ), "opponent_ko_win", -1),
+        ))
+
+    def _prove_ko_lines(self, environment, view, label, lines):
+        for sequence, expected, reward in lines:
             for index, action in enumerate(sequence):
                 if not view or action not in view["legal_actions"]:
-                    raise FrontierUnavailable("Tactical comeback line is no longer legal")
+                    raise FrontierUnavailable(f"Tactical {label} line is no longer legal")
                 view, score, ended, stopped, info = environment.step(action)
                 last = index == len(sequence) - 1
                 if (stopped or ended != last or (last and
                         (score != reward or info.get("outcome") != expected or not info.get("training_eligible")))):
-                    raise FrontierUnavailable("Tactical comeback line no longer returns the expected KO")
+                    raise FrontierUnavailable(f"Tactical {label} line no longer returns the expected KO")
             view = self._replay(environment)

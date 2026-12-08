@@ -98,10 +98,9 @@ class TacticalFrontierTests(unittest.TestCase):
                 with self.assertRaisesRegex(FrontierUnavailable, "no longer reachable"):
                     early.restore(env)
 
-    def test_comeback_held_out_seeds_and_actual_opponent_switch_counterexample(self):
+    def _ko_scenario(self, problem_id):
         import os
         import re
-        import subprocess
         from unittest.mock import patch
 
         from pvpoke_team_battle import setup_tactical_trial
@@ -114,8 +113,12 @@ class TacticalFrontierTests(unittest.TestCase):
         pokemon_js = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text()
         cpms = [float(x) for x in re.search(r"var cpms = \[([^\]]+)\]", pokemon_js)[1].split(",")]
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
-            own, enemy, template = setup_tactical_trial({"tactical_problem": "comeback-v1"},
+            own, enemy, template = setup_tactical_trial({"tactical_problem": problem_id},
                 species=species, catalog=catalog, cpms=cpms, engine=web.engine)
+        return own, enemy, template
+
+    def test_comeback_held_out_seeds_and_actual_opponent_switch_counterexample(self):
+        own, enemy, template = self._ko_scenario("comeback-v1")
         with QuickPracticeEnvironment(GAME_DATA, own, enemy, ruleset_id=RULESET) as env:
             for seed in (89, 197, 373):
                 with self.subTest(seed=seed):
@@ -137,8 +140,38 @@ class TacticalFrontierTests(unittest.TestCase):
             with self.assertRaisesRegex(FrontierUnavailable, "expected KO"):
                 template.restore(TimeoutOnContinuation())
 
+        self._check_opponent_counterexample("comeback", own, enemy, template)
+
+    def test_hold_lead_requires_public_advantage_and_reproduces_at_held_out_seeds(self):
+        own, enemy, template = self._ko_scenario("hold-lead-v1")
+        with QuickPracticeEnvironment(GAME_DATA, own, enemy, ruleset_id=RULESET) as env:
+            for seed in (67, 179, 397):
+                with self.subTest(seed=seed):
+                    frontier = replace(template, seed=seed)
+                    view = frontier.restore(env)
+                    self.assertEqual(view, frontier.restore(env))
+                    self.assertEqual(view["own"]["team"][2]["hp"], 164)
+
+            class FewerPublicOpponentsFainted:
+                def reset(self, **kwargs):
+                    return env.reset(**kwargs)
+
+                def step(self, action):
+                    observation, *rest = env.step(action)
+                    if observation and observation["turn"] == 87:
+                        observation = {**observation, "opponent": {**observation["opponent"],
+                            "revealed": [{**p, "fainted": False} for p in observation["opponent"]["revealed"]]}}
+                    return observation, *rest
+
+            with self.assertRaisesRegex(FrontierUnavailable, "no longer has a public advantage"):
+                template.restore(FewerPublicOpponentsFainted())
+        self._check_opponent_counterexample("hold-lead", own, enemy, template)
+
+    def _check_opponent_counterexample(self, case, own, enemy, template):
+        import os
+        import subprocess
         result = subprocess.run(["node", "tests/tactical_comeback_counterexample.cjs"],
-            input=json.dumps({"seed": template.seed, "prefix": template.prefix, "gamemasterPath": str(GAME_DATA),
+            input=json.dumps({"case": case, "seed": template.seed, "prefix": template.prefix, "gamemasterPath": str(GAME_DATA),
                 "handoff": {"schema": "rl-private-3v3-handoff-v1", "ruleset_id": RULESET,
                             "own_team": own, "opponent_team": enemy}}),
             text=True, capture_output=True, timeout=10,
