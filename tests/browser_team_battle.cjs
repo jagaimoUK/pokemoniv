@@ -13,6 +13,29 @@ from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 test = TeamBattleHTTPTests()
 try:
     test.setUp()
+    # Synthetic species and loadouts; exercise the real gateway/native path
+    # without asserting the live GO stats, movesets or timing of either species.
+    import json
+    for sid, dex, fast, charge1, charge2 in [
+        ("cramorant", 845, "PECK", "SURF", "DRILL_PECK"),
+        ("mimikyu", 778, "SHADOW_CLAW", "SHADOW_SNEAK", "PLAY_ROUGH"),
+    ]:
+        row = {**test.species["azumarill"], "speciesId": sid, "speciesName": sid,
+               "dex": dex, "fastMoves": [fast], "chargedMoves": [charge1, charge2],
+               "family": {"id": sid}}
+        test.gm["pokemon"].append(row)
+        if sid == "mimikyu":
+            row.update(originalFormId=sid, formChange={
+                "type": "set", "trigger": "charged_move_damage", "effect": "protect",
+                "moveId": "ANY", "alternativeFormId": "mimikyu_busted", "resetOnSwitch": False,
+            })
+            test.gm["pokemon"].append({**row, "speciesId": "mimikyu_busted",
+                "released": False, "nativeStatBuffs": [0, -1],
+                "formChange": {"type": "set", "trigger": "none", "resetOnSwitch": False}})
+        test.species[sid] = row
+        test.catalog[sid] = {"name": sid, "fastMoves": [fast], "chargedMoves": [charge1, charge2],
+                             "default_moves": {"fast": fast, "charged1": charge1, "charged2": charge2}}
+    test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
@@ -413,8 +436,51 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(await page.locator('#picks input:checked').count(),0);
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
+    await page.locator('#practice-format').selectOption('quick');
+    const lead = width === 320 ? 'mimikyu' : 'cramorant';
+    const slots = page.locator('#quick-own-slots .slot-species');
+    for(const [i,species] of [lead, 'azumarill', 'clodsire'].entries()){
+      await slots.nth(i).fill(species);
+      await slots.nth(i).dispatchEvent('change');
+    }
+    const cramorantNote=page.locator('#quick-cramorant-note');
+    assert.equal(await cramorantNote.isVisible(),lead==='cramorant');
+    if(lead==='cramorant') assert.match(await cramorantNote.textContent(),/フォルム変化は練習3対3に未対応/);
+    const targetStart=await clickAndRead('#quick-start','start');
+    assert.equal(targetStart.status,'battle');
+    assert.equal(targetStart.observation.opponent.active_species,lead);
+    const targetCard=page.locator('#hint-matchup');
+    await page.locator('#hint-open').click();
+    await targetCard.waitFor({state:'visible'});
+    assert.match(await targetCard.textContent(),/技1：0 回命中.*残り回数は不明/s);
+    if(lead==='mimikyu') assert.match(await targetCard.textContent(),/ばけのかわあり（暫定モデル）/);
+    assert.match(await targetCard.textContent(),/技1でためる.*まであと [1-9] 回命中.*待つ.*交代/s);
+    await viewportFits();
+    assert(await targetCard.evaluate(el=>el.closest('dialog').scrollWidth<=el.closest('dialog').clientWidth+1));
+    await page.locator('#hint-close').click();
+    let sampled=targetStart;
+    for(let i=0;i<8&&!sampled.observation.recent_events.some(e=>e.kind==='fast'&&e.actor==='opponent');i++)
+      sampled=await advanceClock(510);
+    assert(sampled.observation.recent_events.some(e=>e.kind==='fast'&&e.actor==='opponent'));
+    await page.locator('#hint-open').click();
+    assert.match(await targetCard.textContent(),/技1：[1-9] 回命中.*残り回数は不明/s);
+    await page.locator('#hint-close').click();
+    for(let i=0;i<24&&sampled.status==='battle'&&sampled.observation.phase==='turn';i++)
+      sampled=await advanceClock(510);
+    assert.equal(sampled.observation.phase,'shield');
+    await page.locator('#hint-open').click();
+    assert.match(await targetCard.textContent(),/処理中.*回数は不明.*盾を使う.*盾を温存/s);
+    await page.locator('#hint-close').click();
+    sampled=await clickAndRead('#actions button[data-action="shield_yes"]','step');
+    assert(sampled.observation.recent_events.some(e=>e.kind==='charged'&&e.actor==='opponent'));
+    await page.locator('#hint-open').click();
+    assert.match(await targetCard.textContent(),/ターン技.*あと [1-9] 回命中.*未使用の技/s);
+    await page.locator('#hint-close').click();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state: 'visible'});
     if (width === 390) {
-      await page.locator('#practice-format').selectOption('quick');
+      for(const clear of await page.locator('#quick-own-slots .slot-clear').all()) await clear.click();
+      assert(await cramorantNote.isHidden());
       assert(await page.locator('#six-setup').isHidden());
       assert(await page.locator('#quick-start').isDisabled());
       const quick = page.locator('#quick-own-slots .slot-species');
@@ -498,66 +564,88 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert(await page.locator('#rematch').isVisible());
       await page.locator('#recall-skip').click();
       assert.equal(await drill.getAttribute('open'),null);
-      await page.evaluate(() => {
-        const localMoves={PECK:{energyGain:8,cooldown:1000},SURF:{energy:40},
-          SHADOW_CLAW:{energyGain:7,cooldown:1500},SHADOW_SNEAK:{energy:35},secret:{energy:15}};
-        const ally={species:'lanturn',fast_move:'PECK',
-          charged_moves:[{move_id:'SURF',energy_cost:40}],energy_points:40,hp:20,max_hp:30};
-        const bench={species:'quagsire'};
-        const event=(seq,species,kind,move_id)=>({seq,species,kind,move_id,actor:'opponent'});
-        function record(index,turn,species,revealed,events,{phase='turn',disguise,legal=['fast','wait','switch_1']}={}){
-          const observation={turn,phase,recent_events:events,legal_actions:legal,
-            own:{team:[ally,bench],active_slot:0,shields:1},
-            opponent:{active_species:species,active_disguise:disguise,energy_points:100,revealed}};
-          recordPracticeObservation({mode:'quick_three',status:'battle',revision:12+index,observation},localMoves,recall);
-          return observation;
-        }
-        const visible=(species,...seen_moves)=>({species,seen_moves,hidden_moves:['secret'],fainted:false});
-        const require=(value,message)=>{if(!value) throw Error(message);};
-        const bird='cramorant', ghost='mimikyu';
-        const birdMoves=visible(bird,'PECK','SURF');
-        resetRecall(12);
-        record(0,1,bird,[visible(bird)],[]);
-        require(recall.currentMatchup.charges.length===0,'the opening move count must be unknown');
-        const birdEvents=Array.from({length:5},(_,i)=>event(i+1,bird,'fast','PECK'));
-        birdEvents.push(event(6,bird,'charged','SURF'),event(7,bird,'fast','PECK'));
-        const birdView=record(1,8,bird,[birdMoves],birdEvents);
-        updateHint(birdView,ally);
-        const during=document.getElementById('hint-matchup').textContent;
-        require(/2ターン技.*あと 4 回命中/.test(during)&&!during.includes('secret'),'only public Cramorant events can produce counts');
-        require(during.includes(name('quagsire')+'に交代')&&!during.includes(' / '+move('SURF')),'show only available actions');
-
-        const ghostEvents=Array.from({length:5},(_,i)=>event(i+8,ghost,'fast','SHADOW_CLAW'));
-        ghostEvents.push(event(13,ghost,'charged','SHADOW_SNEAK'));
-        const ghostMoves=visible(ghost,'SHADOW_CLAW','SHADOW_SNEAK');
-        record(2,16,ghost,[birdMoves,ghostMoves],[...birdEvents,...ghostEvents],{disguise:'intact'});
-        require(recall.currentMatchup.turnsPerHit===3&&recall.currentMatchup.charges[0].hits===5,'three-turn fast attack and energy debt');
-        record(3,17,ghost,[ghostMoves],ghostEvents,{phase:'shield',disguise:'busted',legal:['shield_yes','shield_no']});
-        require(recall.currentMatchup.disguise==='busted'&&recall.currentMatchup.charges.length===0&&
-          recall.currentMatchup.actions.length===2,'shield decision shows only shield choices and public disguise');
-        const recharge=Array.from({length:5},(_,i)=>event(i+14,ghost,'fast','SHADOW_CLAW'));
-        record(4,33,ghost,[ghostMoves],recharge,{disguise:'busted',legal:['wait']});
-        require(recall.currentMatchup.charges[0].hits===0,'zero further hits at the charge threshold');
-        record(5,34,bird,[birdMoves],recharge);
-        require(recall.currentMatchup.charges[0].hits===4,'switching back preserves tracked energy');
-        record(6,35,bird,[birdMoves],[event(20,bird,'fast','PECK')]);
-        require(recall.currentMatchup.charges.length===0,'lost event makes remaining hits unknown');
-        record(7,36,'minior_meteor',[],[],{phase:'replace',legal:['switch_1']});
-        require(recall.currentMatchup===null,'unseen Minior must stay hidden');
-        record(8,37,'minior_meteor',[visible('minior_meteor','secret')],[]);
-        require(recall.currentMatchup.unsupported&&recall.currentMatchup.charges.length===0,'no estimates for unsupported Minior');
-
-        const output=document.getElementById('scenario-output');
-        const pattern={id:'current',evaluated:0};
-        const decision={index:1,turn:8,phase:'turn'};
-        renderScenarioReport({decision,patterns:[pattern]},output);
-        require([...output.querySelectorAll('p')].some(row=>row.textContent===during),'review must show the exact in-battle explanation');
-        renderScenarioReport({decision:{...decision,index:0},patterns:[pattern]},output);
-        require(!output.textContent.includes(name(bird)),'review cannot attach a count from another decision');
-        resetRecall();
-        require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
-      });
     }
+    await page.evaluate(() => {
+      const localMoves={PECK:{energyGain:8,cooldown:1000},SURF:{energy:40},
+        SHADOW_CLAW:{energyGain:7,cooldown:1500},SHADOW_SNEAK:{energy:35},secret:{energy:15}};
+      const ally={species:'lanturn',fast_move:'PECK',
+        charged_moves:[{move_id:'SURF',energy_cost:40},{move_id:'ICE_BEAM',energy_cost:56}],energy_points:40,hp:20,max_hp:30};
+      const bench={species:'quagsire'};
+      const event=(seq,species,kind,move_id)=>({seq,species,kind,move_id,actor:'opponent'});
+      function record(index,turn,species,revealed,events,{phase='turn',disguise,legal=['fast','wait','switch_1']}={}){
+        const observation={turn,phase,recent_events:events,legal_actions:legal,
+          own:{team:[ally,bench],active_slot:0,shields:1},
+          opponent:{active_species:species,active_disguise:disguise,energy_points:100,revealed}};
+        recordPracticeObservation({mode:'quick_three',status:'battle',revision:12+index,observation},localMoves,recall);
+        return observation;
+      }
+      const visible=(species,...seen_moves)=>({species,seen_moves,hidden_moves:['secret'],fainted:false});
+      const require=(value,message)=>{if(!value) throw Error(message);};
+      const bird='cramorant', ghost='mimikyu';
+      const birdMoves=visible(bird,'PECK','SURF');
+      resetRecall(12);
+      record(0,1,bird,[visible(bird)],[]);
+      require(recall.currentMatchup.charges.length===0,'the opening move count must be unknown');
+      const birdEvents=Array.from({length:5},(_,i)=>event(i+1,bird,'fast','PECK'));
+      birdEvents.push(event(6,bird,'charged','SURF'),event(7,bird,'fast','PECK'));
+      const birdView=record(1,8,bird,[birdMoves],birdEvents);
+      updateHint(birdView,ally);
+      const hint=document.getElementById('hint-matchup');
+      const during=hint.innerHTML;
+      const cards=()=>[...hint.querySelectorAll('.matchup-choices b')].map(el=>el.textContent);
+      const show=()=>showMatchup(hint,recall.currentMatchup);
+      require(/技1：6 回命中.*2ターン技.*あと 4 回命中/s.test(hint.textContent)&&!hint.textContent.includes('secret'),
+        'observation differs from hits to known charge; do not guess private Cramorant moves');
+      require(cards().join('/')==='技1でためる/待つ/交代'&&hint.textContent.includes(move('ICE_BEAM')+'まであと 2 回'),
+        'show only legal timing options and how many of your own attacks are needed');
+      record(1,8,bird,[birdMoves],birdEvents);
+      require(recall.currentMatchup.observedHits===6,'redraw must not count the same events twice');
+
+      const ghostEvents=Array.from({length:5},(_,i)=>event(i+8,ghost,'fast','SHADOW_CLAW'));
+      ghostEvents.push(event(13,ghost,'charged','SHADOW_SNEAK'));
+      const ghostMoves=visible(ghost,'SHADOW_CLAW','SHADOW_SNEAK');
+      record(2,16,ghost,[birdMoves,ghostMoves],[...birdEvents,...ghostEvents],{
+        disguise:'intact',legal:['fast','wait','charge_0','switch_1']});
+      require(recall.currentMatchup.turnsPerHit===3&&recall.currentMatchup.charges[0].hits===5,'three-turn fast attack and energy debt');
+      show();
+      require(cards().includes('今撃つ')&&/暫定モデル.*相手が盾を使うとばけのかわは残る/s.test(hint.textContent),
+        'compare an available charge against waiting under the provisional Disguise model');
+      const ghostDuring=hint.innerHTML;
+      record(3,17,ghost,[ghostMoves],ghostEvents,{phase:'shield',disguise:'busted',legal:['shield_yes','shield_no']});
+      show();
+      require(recall.currentMatchup.disguise==='busted'&&recall.currentMatchup.charges.length===0&&
+        cards().join('/')==='盾を使う/盾を温存','shield decision shows only actual shield choices and public disguise');
+      const recharge=Array.from({length:5},(_,i)=>event(i+14,ghost,'fast','SHADOW_CLAW'));
+      record(4,33,ghost,[ghostMoves],recharge,{disguise:'busted',legal:['wait']});
+      show();
+      require(recall.currentMatchup.charges[0].hits===0&&cards().join('/')==='待つ'&&
+        /追加の命中なしで届く目安.*相手が届くかもしれない/s.test(hint.textContent),
+        'zero further hits is not a claim that the opponent will/must move next');
+      record(5,34,bird,[birdMoves],recharge);
+      require(recall.currentMatchup.charges[0].hits===4,'switching back preserves tracked energy');
+      record(6,35,bird,[birdMoves],[event(20,bird,'fast','PECK')]);
+      show();
+      require(recall.currentMatchup.charges.length===0&&/技1：7 回命中.*観測に抜け.*不明/s.test(hint.textContent),
+        'lost event makes remaining hits unknown without hiding known hits');
+      record(7,36,'minior_meteor',[],[],{phase:'replace',legal:['switch_1']});
+      require(recall.currentMatchup===null,'unseen Minior must stay hidden');
+      record(8,37,'minior_meteor',[visible('minior_meteor','secret')],[]);
+      require(recall.currentMatchup.unsupported&&recall.currentMatchup.charges.length===0,'no estimates for unsupported Minior');
+
+      const output=document.getElementById('scenario-output');
+      const pattern={id:'current',evaluated:0};
+      const decision={index:1,turn:8,phase:'turn'};
+      renderScenarioReport({decision,patterns:[pattern]},output);
+      require(output.querySelector('.matchup-card')?.innerHTML===during,'review must show the exact Cramorant in-battle card');
+      renderScenarioReport({decision:{index:2,turn:16,phase:'turn'},patterns:[pattern]},output);
+      require(output.querySelector('.matchup-card')?.innerHTML===ghostDuring,'review must show the exact Mimikyu in-battle card');
+      for(const mismatched of [{...decision,index:0},{...decision,phase:'shield'},{...decision,turn:9}]){
+        renderScenarioReport({decision:mismatched,patterns:[pattern]},output);
+        require(!output.querySelector('.matchup-card'),'different action, turn or phase must not attach a card');
+      }
+      resetRecall();
+      require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
+    });
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
