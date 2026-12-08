@@ -424,9 +424,17 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
       await quick.nth(i).fill(row.species);
       await quick.nth(i).dispatchEvent('change');
     }
+    const sourceNote = page.locator('#quick-source-note');
+    assert(await sourceNote.isHidden(),'mirror mode needs no saved-source note');
+    await page.locator('#quick-opponent').selectOption('custom');
+    assert(await sourceNote.isVisible());
+    assert.match(await sourceNote.textContent(),/この画面で手入力する編成/);
+    await page.locator('#quick-opponent').selectOption('saved');
+    assert(await sourceNote.isVisible());
+    assert.match(await sourceNote.textContent(),/自分で指定した保存パーティ/);
+    assert.equal(await sourceNote.locator('strong').textContent(),'実戦の遭遇率：不明');
+    assert(await page.locator('#quick-start').isDisabled());
     if (width === 390) {
-      await page.locator('#quick-opponent').selectOption('saved');
-      assert(await page.locator('#quick-start').isDisabled());
       assert.deepEqual(await page.locator('#quick-saved option').evaluateAll(options=>options.map(o=>o.value).sort()), ['',another,trio].sort());
       await page.locator('#quick-saved').selectOption(trio);
       const started = await clickAndRead('#quick-start','start');
@@ -462,7 +470,16 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     await page.locator('#quick-opponent').selectOption('saved-random');
     assert(await page.locator('#quick-start').isDisabled());
     const draw = page.locator('#quick-draw');
-    assert.match(await draw.textContent(),/実戦の遭遇率ではありません/);
+    assert.match(await sourceNote.textContent(),/選んだ保存パーティから均等に抽選/);
+    assert.equal(await sourceNote.locator('strong').textContent(),'実戦の遭遇率：不明');
+    await page.locator('#settings-open').click();
+    await page.locator('#practice-language').selectOption('en');
+    await page.locator('#settings-close').click();
+    assert.match(await sourceNote.textContent(),/equal-weight draw from your selected saved teams/);
+    assert.equal(await sourceNote.locator('strong').textContent(),'Live encounter rate: unknown');
+    await page.locator('#settings-open').click();
+    await page.locator('#practice-language').selectOption('ja');
+    await page.locator('#settings-close').click();
     await draw.getByLabel('Opponent three',{exact:true}).check();
     await draw.getByLabel('Another three',{exact:true}).check();
     await draw.getByLabel('抽選番号').fill('');
@@ -474,6 +491,7 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     assert.equal(firstDraw.observation.opponent.revealed.length,1);
     assert.equal(firstDraw.observation.opponent_public_six,undefined);
     assert(await draw.isHidden(),'candidate names do not appear during battle');
+    assert(await sourceNote.isHidden(),'source note is setup only');
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
     assert.equal(await draw.getByLabel('抽選番号').inputValue(),'12345');

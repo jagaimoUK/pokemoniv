@@ -9,6 +9,8 @@ a{color:#bbebd4}h1{font-size:1.6rem;margin:12px 0}h2{font-size:1.15rem;margin:0 
 h3,p,ul{margin:8px 0}h3{font-size:1rem}p,li{overflow-wrap:anywhere}
 section{margin:12px 0;padding:14px;border:1px solid #47645d;border-radius:16px;background:#203138}
 label{display:block}select,input[type=password],input[type=number],input[type=search]{display:block;width:100%;margin:5px 0 12px}
+.quick-source-note{margin:8px 0 12px;padding:8px 10px;border-inline-start:3px solid #76a797;background:#172c33;font-size:.875rem;line-height:1.45}
+.quick-source-note p{margin:0}.quick-source-note p+p{margin-top:4px}
 button,select,input[type=password],input[type=number],input[type=search]{min-height:44px;border:1px solid #76a797;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:#12252b;max-width:100%}
 button{background:#385c50;cursor:pointer;overflow-wrap:anywhere}button:disabled{opacity:.48;cursor:default}
 button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem}
@@ -228,12 +230,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option><option value="saved">保存済みの3体を使う</option><option value="saved-random">保存済みの編成から抽選</option></select>
 <label id="quick-saved-wrap" hidden>保存パーティ<select id="quick-saved"></select><small>保存順の1体目が先発です。</small></label>
 <fieldset id="quick-draw" hidden><legend>抽選する保存編成</legend>
-<small>候補を選んでください。保存パーティだけを使う練習用の抽選で、実戦の遭遇率ではありません。</small>
+<small>抽選する保存編成を選んでください。</small>
 <div id="quick-draw-parties"></div><label for="quick-draw-seed">抽選番号</label>
 <input id="quick-draw-seed" type="number" min="0" max="4294967295" step="1" required inputmode="numeric">
 <small>候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。</small>
 </fieldset>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
+<div id="quick-source-note" class="quick-source-note" role="status" hidden>
+<p id="quick-source-method"></p>
+<p><strong>実戦の遭遇率：不明</strong><br><span>この画面には確認済みの対戦記録を接続していません。</span></p>
+</div>
 <button id="quick-start">3対3を始める</button>
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
@@ -600,6 +606,16 @@ function quickDrawSelection(){
   const party_ids=[...$('quick-draw-parties').querySelectorAll('input:checked')].map(input=>input.value);
   return Number.isInteger(seed)&&seed>=0&&seed<=4294967295&&party_ids.length ? {seed,party_ids}:null;
 }
+function updateQuickSourceNote(){
+  const note=$('quick-source-note'), method=$('quick-source-method');
+  const choice=$('quick-opponent').value;
+  const text=choice==='saved' ? t('練習相手：自分で指定した保存パーティ','Practice opponent: a saved team you select')
+    : choice==='saved-random' ? t('練習相手：選んだ保存パーティから均等に抽選','Practice opponent: an equal-weight draw from your selected saved teams')
+    : choice==='custom' ? t('練習相手：この画面で手入力する編成','Practice opponent: a lineup you enter here')
+    : '';
+  note.hidden=!text||!loaded||$('practice-format').value!=='quick';
+  if(method.textContent!==text) method.textContent=text;
+}
 function updateSetupControls(){
   const quick=$('practice-format').value==='quick';
   const quickOpponent=$('quick-opponent').value;
@@ -609,6 +625,7 @@ function updateSetupControls(){
   $('quick-saved-wrap').hidden=quickOpponent!=='saved';
   $('quick-draw').hidden=quickOpponent!=='saved-random';
   $('quick-draw').disabled=busy;
+  updateQuickSourceNote();
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (quickOpponent==='custom'&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok)||
     (quickOpponent==='saved'&&!$('quick-saved').value)||
@@ -1119,7 +1136,9 @@ Object.assign(translation,{
   '保存順の1体目が先発です。':'The first saved member leads.',
   '保存済みの編成から抽選':'Draw from saved teams',
   '抽選する保存編成':'Saved teams to draw from',
-  '候補を選んでください。保存パーティだけを使う練習用の抽選で、実戦の遭遇率ではありません。':'Select the teams to draw from. This is a practice draw from saved teams, not live encounter rates.',
+  '抽選する保存編成を選んでください。':'Select the saved teams to draw from.',
+  '実戦の遭遇率：不明':'Live encounter rate: unknown',
+  'この画面には確認済みの対戦記録を接続していません。':'Verified battle records are not connected to this screen.',
   '抽選番号':'Draw number',
   '候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。':'The same teams and draw number pick the same lineup. The first saved member leads.',
 });
@@ -1143,6 +1162,7 @@ const translatedAttributes={
 function applyLanguage(){
   document.documentElement.lang=language;
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
+  updateQuickSourceNote();
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
