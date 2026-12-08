@@ -1286,7 +1286,10 @@ function render(){
   $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
   $('review').disabled=busy||stale||!!current?.tactical_practice;
-  $('scenario-review').disabled=busy||stale||!!current?.tactical_practice;
+  $('scenario-review').disabled=busy||stale;
+  $('scenario-review').textContent=current?.tactical_practice?
+    t('この局面の最初の手を比較する','Compare first choices from this position'):
+    t('相手の方針別に比較する','Compare opponent styles');
   if(current&&!view){
     const labels={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け（同時KO）','Draw (double KO)'),
       timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
@@ -1499,24 +1502,35 @@ function renderScenarioReport(report,output){
   add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
   const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
   const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
+  const inputLabel=step=>step.action==='fast'?t('技1：','Fast: ')+move(step.move_id)
+    :step.action.startsWith('charge_')?t('スペシャル技：','Charged: ')+move(step.move_id)
+    :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
+    :step.action==='shield_yes'?t('盾を使う','Shield')
+    :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
+  if(report.tactical_opening&&report.decision.played){
+    add('p',t('選んだ最初の手：','Your first choice: ')+inputLabel(report.decision.played));
+    add('p',t('開始前の手順は固定。最初の一手だけを変え、その後は自動操作で比較します。','The path to this position is fixed. Each trial changes only the first choice and then plays automatically.'));
+  }
   if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
   const grid=add('div','');grid.className='scenario-grid';
   for(const pattern of report.patterns){
     const box=add('article','',grid);box.className='scenario-card';
     add('h3',pattern.id==='shield_conserving'?t('相手が盾を温存','Opponent saves shields'):t('今のCPU','Current CPU'),box);
     add('p',t('決着まで試せた候補：','Completed simulations: ')+pattern.evaluated,box);
+    if(report.tactical_opening){
+      for(const row of pattern.first_choices||[]){
+        add('p',inputLabel(row.choice)+'：'+summary(row.result),box);
+      }
+      if(!pattern.first_choices?.length)add('p',t('決着まで確認できた手なし','No completed first choices'),box);
+      continue;
+    }
     const best=pattern.best_tested;
     if(!best){add('p',t('結果まで確認できた手順なし','No verified result'),box);continue;}
     add('p',t('試した中で良かった手：','Best tested: ')+summary(best.result),box).className='scenario-metrics';
     if(pattern.same_policy_reference)add('p',t('最初を実戦と同じ手にした場合：','Keeping your original first action: ')+summary(pattern.same_policy_reference),box);
     const list=add('ol','',box);
     for(const step of best.timeline){
-      const action=step.action==='fast'?t('技1：','Fast: ')+move(step.move_id)
-        :step.action.startsWith('charge_')?t('スペシャル技：','Charged: ')+move(step.move_id)
-        :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
-        :step.action==='shield_yes'?t('盾を使う','Shield')
-        :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
-      add('li',t(step.turn+'T · ','Turn '+step.turn+' · ')+action,list);
+      add('li',t(step.turn+'T · ','Turn '+step.turn+' · ')+inputLabel(step),list);
     }
     if(best.total_inputs>best.shown_inputs)add('small',t('冒頭の操作だけ表示','Showing first inputs only'),box);
   }

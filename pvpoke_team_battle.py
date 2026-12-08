@@ -1227,12 +1227,21 @@ class BattleSessions:
                     if payload["revision"] != session.revision or session.status != "terminated":
                         raise BattleRequestError(409, "Scenario review requires the current KO result")
                     if session.scenario_result is None:
-                        session.scenario_result = (
-                            session.environment.practice_scenarios(session.selection, session.review_actions,
-                                                                  session.result, session.seed)
-                            if session.selection and not session.tactical_frontier and 0 < len(session.review_actions) <= 900
-                            else {"status": "unverified"}
-                        )
+                        if session.tactical_frontier:
+                            action_count = len(session.review_actions)
+                            session.scenario_result = (
+                                session.environment.practice_tactical_opening(
+                                    session.tactical_frontier, session.review_actions, session.result)
+                                if 0 < action_count <= 900 - len(session.tactical_frontier.prefix)
+                                else {"status": "unverified"}
+                            )
+                        else:
+                            session.scenario_result = (
+                                session.environment.practice_scenarios(session.selection, session.review_actions,
+                                                                      session.result, session.seed)
+                                if session.selection and 0 < len(session.review_actions) <= 900
+                                else {"status": "unverified"}
+                            )
                     return deepcopy(session.scenario_result)
                 elif operation == "rematch":
                     if type(payload["revision"]) is not int:

@@ -448,6 +448,24 @@ class TeamBattleHTTPTests(unittest.TestCase):
             code, switched = self.request("step", data)
             self.assertEqual(code, 200, switched)
             self.assertEqual(switched["observation"]["own"]["active_slot"], 1)
+            current = switched
+            for _ in range(550):
+                if current["status"] != "battle":
+                    break
+                code, current = self.request("step", {
+                    "battle_id": first["battle_id"], "revision": current["revision"],
+                    "action": action_for(current["observation"]),
+                })
+                self.assertEqual(code, 200, current)
+            self.assertEqual(current["status"], "terminated", current)
+            review = {"battle_id": first["battle_id"], "revision": current["revision"],
+                      "include_hypothetical": True}
+            self.assertEqual(self.request("scenario-review", {**review, "decision_index": 0})[0], 400)
+            code, report = self.request("scenario-review", review)
+            self.assertEqual(code, 200, report)
+            self.assertTrue(report["tactical_opening"], report)
+            self.assertEqual(report["decision"]["turn"], 19)
+            self.assertEqual(report["decision"]["played"]["action"], "switch_1")
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],

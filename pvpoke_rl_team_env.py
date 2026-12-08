@@ -243,3 +243,12 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
 
     def practice_scenarios(self, selection, actions, result, seed):
         return self.evaluate_practice_scenarios(self._handoff, actions, result, seed)
+
+    def practice_tactical_opening(self, frontier, actions, result):
+        # Both the contested decision and the immutable prefix are server-owned.
+        return analyze_practice_scenarios(
+            self._handoff, self._gamemaster, seed=frontier.seed,
+            own_actions=[*frontier.prefix, *actions], expected=result,
+            decision_index=len(frontier.prefix), include_had_full_setup=True,
+            tactical_opening=True,
+        )

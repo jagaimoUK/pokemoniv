@@ -1,5 +1,6 @@
 """Isolated fixed scenarios exercised against the ordinary native 3v3 worker."""
 from dataclasses import replace
+import json
 import unittest
 
 from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier
@@ -77,6 +78,21 @@ class TacticalFrontierTests(unittest.TestCase):
         # The current review assumes a full, unseeded frontier. Don't give
         # invented tactical comparisons until its baseline accepts a prefix.
         self.assertEqual(battle.operate(SCOPE, "review", revision), {"status": "unverified"})
+        report = battle.operate(SCOPE, "scenario-review", {**revision, "include_hypothetical": True})
+        self.assertTrue(report["tactical_opening"], report)
+        self.assertEqual(report["decision"]["turn"], start["observation"]["turn"])
+        self.assertEqual(report["decision"]["phase"], "turn")
+        self.assertEqual(report["decision"]["played"]["action"], "fast")
+        for pattern in report["patterns"]:
+            choices = pattern["first_choices"]
+            self.assertTrue({"wait", "switch_1"} <= {x["choice"]["action"] for x in choices}, report)
+            for row in choices:
+                self.assertEqual(row["choice"]["turn"], start["observation"]["turn"])
+                self.assertEqual(set(row["result"]), {"outcome", "turns", "elapsed_ms", "hp_percent", "shields"})
+        serialized = json.dumps(report)
+        for forbidden in ("handoff", "seed", "prefix", "opponent_team", "combatant_id", "energy_points",
+                          "fearow", "skarmory", "wigglytuff"):
+            self.assertNotIn('"'+forbidden+'"', serialized)
         again = battle.operate(SCOPE, "rematch", revision)
         self.assertEqual(again["observation"], start["observation"])
         self.assertGreater(again["revision"], current["revision"])

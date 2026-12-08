@@ -83,6 +83,17 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(tactical.observation.turn,19);
     assert(tactical.observation.legal_actions.includes('switch_1'));
     assert.equal(tactical.observation.opponent.revealed.length,1);
+    await page.evaluate(()=>{
+      const output=document.getElementById('scenario-output');
+      const result={outcome:'self_ko_win',hp_percent:17,shields:0};
+      renderScenarioReport({status:'sampled',tactical_opening:true,decision:{turn:19,phase:'turn',
+        played:{action:'wait'}},actual:result,patterns:[{id:'current_cpu',evaluated:1,
+        first_choices:[{choice:{action:'switch_1',target:'clodsire'},result}]}]},output);
+      if(!output.textContent.includes('選んだ最初の手：待つ')||
+         !output.textContent.includes('に交代：勝利')||
+         !output.textContent.includes('開始前の手順は固定'))throw Error('missing tactical opening comparison');
+      output.replaceChildren();
+    });
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
