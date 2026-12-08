@@ -2,7 +2,6 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from hashlib import sha256
 import csv
 import io
 import json
@@ -17,6 +16,7 @@ from time import monotonic
 from pvpoke_app_input import load_gl_import_rankings
 import pvpoke_meta_presets as meta_presets
 from pvpoke_party_backend import MAX_PARTIES, PartyBuilder
+from pvpoke_practice_pool_provenance import SAVED_PRACTICE_PROVENANCE, pick_saved_practice_id
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
@@ -982,12 +982,10 @@ def _quick_saved_draw(draw, get_party, **game_data):
                 raise
             raise BattleRequestError(422, "抽選候補に使えない編成があります。保存編成を確認してください") from error
 
-    # A stable, uniform pseudorandom order per seed across input order and
-    # server restarts. This is a practice draw, not an observed encounter rate.
-    chosen = min(rosters, key=lambda pid: (sha256(
-        json.dumps(["saved-3v3-v1", seed, pid], separators=(",", ":")).encode("ascii")
-    ).digest(), pid))
-    return rosters[chosen]
+    # This marks inclusion by explicit selection for practice, not whether
+    # someone originally built, observed, or generated any saved lineup.
+    candidate_sources = dict.fromkeys(rosters, SAVED_PRACTICE_PROVENANCE)
+    return rosters[pick_saved_practice_id(candidate_sources, seed)]
 
 
 def setup_quick_rosters(payload, get_party, **game_data):
