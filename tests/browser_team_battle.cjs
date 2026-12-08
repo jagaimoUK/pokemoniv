@@ -560,10 +560,10 @@ async function checkWidth(browser, origin, party, opponent, width) {
         const hits=Array.from({length:5},(_,i)=>event(i+1,meteor,'fast','ROLLOUT'));
         hits.push(event(6,meteor,'charged','POWER_GEM'));
         const second=Array.from({length:5},(_,i)=>event(i+7,meteor,'fast','ROLLOUT'));
-        function minior(index,form,{flag=model,visibleForm=form,hide=false,events=[],phase='turn'}={}){
+        function minior(index,form,{flag=model,visibleForm=form,hide=false,events=[],phase='turn',legal,shields=1}={}){
           const observation={turn:20+index,phase,recent_events:events,
-            legal_actions:phase==='turn'?['fast','charge_0','switch_1']:['shield_yes','shield_no'],
-            own:{team:[ally,bench],active_slot:0,shields:1},
+            legal_actions:legal??(phase==='turn'?['fast','charge_0','switch_1']:['shield_yes','shield_no']),
+            own:{team:[ally,bench],active_slot:0,shields},
             opponent:{active_species:meteor,form,hidden_energy:100,
               revealed:hide?[]:[{...visible(meteor,'ROLLOUT','POWER_GEM'),form:visibleForm}]}};
           recordPracticeObservation({mode:'quick_three',status:'battle',revision:30+index,
@@ -588,10 +588,33 @@ async function checkWidth(browser, origin, party, opponent, width) {
         const coreText=document.getElementById('hint-matchup').textContent;
         require(/コアフォルム（試験モデル）.*観測済みのゲージ技.*あと 0 回命中/.test(coreText)
           &&!coreText.includes('secret'),'carry banked energy into the observed Core Form');
-        minior(4,core,{visibleForm:meteor});
+        require(coreText.includes('交代で受ける')&&coreText.includes('盾の判断が出たら'),
+          'only present legal switching now and distinguish a future shield choice');
+        const limited=minior(4,core,{legal:['fast'],shields:0});
+        updateHint(limited,ally);
+        const limitedText=document.getElementById('hint-matchup').textContent;
+        require(limitedText.includes('撃てる見込み')&&!/交代で受ける|盾の判断が出たら/.test(limitedText),
+          'keep the known threat, but do not recommend unavailable switching or shielding');
+        renderScenarioReport({decision:{index:4,turn:24,phase:'turn'},patterns:[pattern]},output);
+        require([...output.querySelectorAll('p')].some(row=>row.textContent===limitedText),
+          'review uses the original shield and switch availability');
+        renderScenarioReport({decision:{index:4,turn:24,phase:'shield'},patterns:[pattern]},output);
+        require(!output.textContent.includes('試験モデル'),'do not reuse a card from another phase');
+        minior(5,core,{visibleForm:meteor});
         require(recall.currentMatchup.unsupported,'disagreeing public form fields fail closed');
-        minior(5,core,{phase:'shield'});
+        renderScenarioReport({decision:{index:5,turn:25,phase:'turn'},patterns:[pattern]},output);
+        require(output.textContent.includes('未対応')&&!/コアフォルム|撃てる見込み/.test(output.textContent),
+          'review must not borrow a valid form or threat from adjacent public observations');
+        minior(6,core,{phase:'shield'});
         require(recall.currentMatchup.charges.length===0,'do not infer extra moves during the shield decision');
+        renderScenarioReport({decision:{index:6,turn:26,phase:'shield'},patterns:[pattern]},output);
+        require(output.textContent.includes('コアフォルム')&&!/撃てる見込み|交代で受ける/.test(output.textContent),
+          'review uses observations from the shield decision without turn-only advice');
+        resetRecall(37);
+        const lockedMeteor=minior(7,meteor,{legal:['charge_0']});
+        updateHint(lockedMeteor,ally);
+        require(!document.getElementById('hint-matchup').textContent.includes('変身をまたいで'),
+          'do not compare with a fast attack if that input is unavailable');
 
         resetRecall();
         require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');

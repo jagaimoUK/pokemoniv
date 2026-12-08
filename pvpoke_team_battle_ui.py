@@ -419,7 +419,8 @@ function matchupSnapshot(view,catalogMoves,tracker,miniorStudy=false){
   const miniorForm=isMinior&&miniorStudy&&species==='minior_meteor'&&opponent.form===visible.form&&
     ['minior_meteor','minior_core'].includes(opponent.form)?opponent.form:null;
   const unsupported=isMinior&&!miniorForm;
-  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,miniorForm,charges:[],actions:[]};
+  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,miniorForm,
+    canShieldLater:Number.isInteger(view.own.shields)&&view.own.shields>0,charges:[],actions:[]};
   if(unsupported) return snapshot;
   if(species==='mimikyu'&&['intact','busted'].includes(opponent.active_disguise)){
     snapshot.disguise=opponent.active_disguise;
@@ -463,7 +464,7 @@ function showMatchup(node,snapshot){
   node.hidden=!snapshot;
   node.textContent='';
   if(!snapshot) return;
-  const {species,turn,phase,unsupported,miniorForm,disguise,fast,turnsPerHit,charges,actions}=snapshot;
+  const {species,turn,phase,unsupported,miniorForm,canShieldLater,disguise,fast,turnsPerHit,charges,actions}=snapshot;
   const lines=[t(turn+'ターン目','Turn '+turn)+' · '+name(species)];
   if(unsupported){
     lines.push(t('このフォームは3対3の練習対戦に未対応です。','This form is unsupported in 3 vs 3 practice.'));
@@ -473,12 +474,16 @@ function showMatchup(node,snapshot){
         :t('コアフォルム（試験モデル）','Core Form (experimental model)'));
       if(phase==='turn'){
         const canCharge=actions.some(({action})=>action.startsWith('charge_'));
-        if(canCharge&&miniorForm==='minior_meteor') lines.push(t(
+        if(canCharge&&actions.some(({action})=>action==='fast')&&miniorForm==='minior_meteor') lines.push(t(
           '今撃つ場合と、技1で変身をまたいでから撃つ場合を比較。変身では相手のゲージは消えません。',
           'Compare charging now with using fast attacks to cross the form change first. Its energy does not reset.'));
-        if(miniorForm==='minior_core'&&charges.some(({hits})=>hits===0)) lines.push(t(
-          '観測済みのゲージ技が撃てる見込みです。技1で待つ前に、シールドや交代も比較。',
-          'A seen charged attack may be ready. Compare shielding or switching before waiting to use a fast attack.'));
+        if(miniorForm==='minior_core'&&charges.some(({hits})=>hits===0)){
+          lines.push(t('観測済みのゲージ技が撃てる見込みです。','A seen charged attack may be ready.'));
+          if(actions.some(({action})=>action.startsWith('switch_'))) lines.push(t(
+            '今は交代で受ける手も選べます。','Switching to take the attack is an option now.'));
+          if(canShieldLater) lines.push(t(
+            '盾の判断が出たら、使う手と温存する手を比較。','If prompted to shield, compare using it with saving it.'));
+        }
       }
       lines.push(t('GO実戦の処理順・ダメージは未検証','Live GO timing and damage are unverified'));
     }
