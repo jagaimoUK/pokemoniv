@@ -19,6 +19,7 @@ from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
+from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1045,6 +1046,7 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
+    tactical_frontier: TacticalFrontier | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1061,6 +1063,7 @@ class BattleSession:
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
+                **({"tactical_practice": True} if self.tactical_frontier else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1072,7 +1075,10 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False):
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
+              roster_notice=None, quick=False, tactical_frontier=None):
+        if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
+            raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
         with self._lock:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
@@ -1084,12 +1090,18 @@ class BattleSessions:
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                                ordered_selection=ordered_selection, web_ui=True))
-            seed = secrets.randbits(32)
+            seed = tactical_frontier.seed if tactical_frontier else secrets.randbits(32)
             try:
-                view, _ = environment.reset(seed=seed)
+                if tactical_frontier:
+                    view = tactical_frontier.restore(environment)
+                else:
+                    view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
                 observation = public_observation(view, environment.ui_fast_timing())
+            except FrontierUnavailable as error:
+                environment.close()
+                raise BattleRequestError(422, "Tactical practice is unavailable") from error
             except Exception:
                 environment.close()
                 raise
@@ -1100,6 +1112,7 @@ class BattleSessions:
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
+                                    tactical_frontier=tactical_frontier,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:
@@ -1171,7 +1184,7 @@ class BattleSessions:
                         session.review_result = (
                             session.environment.practice_review(session.selection, session.review_actions,
                                                                 session.result, session.seed)
-                            if session.selection and 0 < len(session.review_actions) <= 900
+                            if session.selection and not session.tactical_frontier and 0 < len(session.review_actions) <= 900
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.review_result)
@@ -1184,7 +1197,7 @@ class BattleSessions:
                         session.scenario_result = (
                             session.environment.practice_scenarios(session.selection, session.review_actions,
                                                                   session.result, session.seed)
-                            if session.selection and 0 < len(session.review_actions) <= 900
+                            if session.selection and not session.tactical_frontier and 0 < len(session.review_actions) <= 900
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.scenario_result)
@@ -1193,7 +1206,14 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
-                    view, _ = session.environment.reset(seed=session.seed)
+                    if session.tactical_frontier:
+                        try:
+                            view = session.tactical_frontier.restore(session.environment)
+                        except FrontierUnavailable as error:
+                            session.environment.close()
+                            raise BattleRequestError(422, "Tactical practice is unavailable") from error
+                    else:
+                        view, _ = session.environment.reset(seed=session.seed)
                     session.observation = public_observation(view, session.environment.ui_fast_timing())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
