@@ -955,6 +955,7 @@ SHIELD_CHOICE_PROBLEM_ID = "shield-choice-v1"
 SWITCH_CATCH_PROBLEM_ID = "switch-catch-v1"
 BANKED_CHARGE_PROBLEM_ID = "banked-charge-v1"
 SWITCH_WINDOW_PROBLEM_ID = "switch-window-v1"
+FAINT_REPLACEMENT_PROBLEM_ID = "faint-replacement-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
@@ -979,7 +980,7 @@ def setup_tactical_trial(payload, **game_data):
     problem_id = payload["tactical_problem"]
     if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID,
                           SHIELD_CHOICE_PROBLEM_ID, SWITCH_CATCH_PROBLEM_ID, BANKED_CHARGE_PROBLEM_ID,
-                          SWITCH_WINDOW_PROBLEM_ID):
+                          SWITCH_WINDOW_PROBLEM_ID, FAINT_REPLACEMENT_PROBLEM_ID):
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -1028,6 +1029,11 @@ def setup_tactical_trial(payload, **game_data):
         )
         frontier = TacticalFrontier(131, prefix, "turn", ("wait", "fast"),
                                    expected_turn=40, switch_window_slot=0)
+    if problem_id == FAINT_REPLACEMENT_PROBLEM_ID:
+        frontier = TacticalFrontier(
+            211, ("wait",) * 11 + ("shield_no",) + ("wait",) * 11,
+            "turn", ("wait", "switch_1"), 33, expected_turn=23, faint_replacement_slot=1,
+        )
     return own, opponent, frontier
 
 

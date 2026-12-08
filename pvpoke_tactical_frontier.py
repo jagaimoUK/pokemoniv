@@ -24,6 +24,7 @@ class TacticalFrontier:
     switch_catch_slot: int | None = None
     banked_charge_slot: int | None = None
     switch_window_slot: int | None = None
+    faint_replacement_slot: int | None = None
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -63,6 +64,11 @@ class TacticalFrontier:
                 self.phase != "turn" or set(self.choices) != {"wait", "fast"}):
             raise ValueError("Invalid tactical switch-window requirement")
 
+        if self.faint_replacement_slot is not None and (
+                type(self.faint_replacement_slot) is not int or self.faint_replacement_slot not in (0, 1, 2) or
+                self.phase != "turn" or set(self.choices) != {"wait", f"switch_{self.faint_replacement_slot}"}):
+            raise ValueError("Invalid tactical faint-replacement requirement")
+
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
@@ -80,6 +86,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.switch_window_slot is not None:
             self._prove_switch_window(environment, view)
+            view = self._replay(environment)
+        if self.faint_replacement_slot is not None:
+            self._prove_faint_replacement(environment, view)
             view = self._replay(environment)
         return view
 
@@ -272,3 +281,64 @@ class TacticalFrontier:
         attacking = branch("fast")
         if action in attacking["legal_actions"] or attacking["legal_actions"] != ["wait"]:
             raise FrontierUnavailable("The fast move no longer delays the tactical switch")
+
+    def _prove_faint_replacement(self, environment, view):
+        # Benchmark the same incoming charge without shielding in either
+        # branch. This proves damage routing and the clock, not a winning line.
+        own = view["own"]
+        lead, reserve = own["active_slot"], self.faint_replacement_slot
+        action = f"switch_{reserve}"
+        turn = view["turn"]
+        start_hp = [row["hp"] for row in own["team"]]
+        species = [row["species"] for row in own["team"]]
+        last_seq = max((event["seq"] for event in view["recent_events"]), default=-1)
+        if lead == reserve or min(start_hp[lead], start_hp[reserve]) <= 0 or own["switch_timer_ms"] != 0:
+            raise FrontierUnavailable("Tactical faint replacement cannot start")
+
+        def resolve(first, receiver):
+            out, _, ended, stopped, _ = environment.step(first)
+            if (not out or ended or stopped or out["phase"] != "shield" or out["turn"] != turn or
+                    "shield_no" not in out["legal_actions"] or out["own"]["active_slot"] != receiver):
+                raise FrontierUnavailable("No same-turn charge for tactical faint replacement")
+            out, _, ended, stopped, _ = environment.step("shield_no")
+            if not out or ended or stopped or out["own"]["shields"] != own["shields"]:
+                raise FrontierUnavailable("Tactical faint-replacement charge did not resolve")
+            hits = [event for event in out["recent_events"] if event["seq"] > last_seq and
+                    event["kind"] == "charged" and event["actor"] == "opponent" and
+                    event["turn"] == turn and not event["shielded"]]
+            if len(hits) != 1:
+                raise FrontierUnavailable("Tactical faint-replacement charge changed")
+            return out, hits[0]
+
+        replaced, hit = resolve("wait", lead)
+        faint_events = [e for e in replaced["recent_events"] if e["seq"] > hit["seq"] and
+                        e["kind"] == "faint" and e["actor"] == "self" and e["species"] == species[lead]]
+        saved_hp = [0 if slot == lead else hp for slot, hp in enumerate(start_hp)]
+        if (replaced["phase"] != "replace" or replaced["own"]["active_slot"] != lead or
+                replaced["own"]["switch_timer_ms"] != 0 or len(faint_events) != 1 or
+                action not in replaced["legal_actions"] or
+                [p["hp"] for p in replaced["own"]["team"]] != saved_hp):
+            raise FrontierUnavailable("Waiting no longer causes an eligible forced replacement")
+        incoming, _, ended, stopped, _ = environment.step(action)
+        if (not incoming or ended or stopped or incoming["phase"] != "turn" or
+                incoming["turn"] != replaced["turn"] or incoming["elapsed_ms"] != replaced["elapsed_ms"] or
+                incoming["own"]["active_slot"] != reserve or incoming["own"]["switch_timer_ms"] != 0 or
+                [p["hp"] for p in incoming["own"]["team"]] != saved_hp or
+                not any(e["seq"] > faint_events[0]["seq"] and e["kind"] == "switch" and
+                        e["actor"] == "self" and e["species"] == species[reserve] and e.get("forced") is True
+                        for e in incoming["recent_events"])):
+            raise FrontierUnavailable("Tactical forced replacement did not preserve the reserve and clock")
+
+        self._replay(environment)
+        voluntary, other_hit = resolve(action, reserve)
+        hp = [p["hp"] for p in voluntary["own"]["team"]]
+        if (voluntary["phase"] != "turn" or voluntary["own"]["active_slot"] != reserve or
+                voluntary["turn"] != replaced["turn"] or voluntary["elapsed_ms"] != replaced["elapsed_ms"] or
+                (hit["species"], hit["move_id"]) != (other_hit["species"], other_hit["move_id"]) or
+                voluntary["own"]["switch_timer_ms"] <= 0 or
+                not 0 < hp[reserve] < start_hp[reserve] or
+                any(hp[i] != initial for i, initial in enumerate(start_hp) if i != reserve) or
+                not any(last_seq < e["seq"] < other_hit["seq"] and e["kind"] == "switch" and
+                        e["actor"] == "self" and e["species"] == species[reserve] and e.get("forced") is False
+                        for e in voluntary["recent_events"])):
+            raise FrontierUnavailable("Tactical voluntary switch did not preserve the lead at a cost")

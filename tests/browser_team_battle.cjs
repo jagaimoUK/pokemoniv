@@ -133,6 +133,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
+    const faintTrial=await clickAndRead('#tactical-faint-replacement','start');
+    assert.equal(faintTrial.observation.turn,23);
+    assert.equal(faintTrial.observation.own.team[0].hp,41);
+    assert(faintTrial.observation.legal_actions.includes('switch_1'));
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);

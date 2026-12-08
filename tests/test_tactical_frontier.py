@@ -98,6 +98,34 @@ class TacticalFrontierTests(unittest.TestCase):
                 with self.assertRaisesRegex(FrontierUnavailable, "no longer reachable"):
                     early.restore(env)
 
+    def test_faint_replacement_requires_the_same_charge_and_a_forced_switch(self):
+        for seed in (83, 179, 359):
+            scene = replace(SCENE, seed=seed, prefix=SCENE.prefix + ("wait",) * 4,
+                            expected_turn=23, faint_replacement_slot=1)
+            with self.subTest(seed=seed), self.worker() as env:
+                decision = scene.restore(env)
+                self.assertEqual(decision["own"]["team"][0]["hp"], 41)
+                self.assertEqual(scene.restore(env), decision)
+                early = replace(scene, prefix=SCENE.prefix, expected_turn=19)
+                with self.assertRaisesRegex(FrontierUnavailable, "No same-turn charge"):
+                    early.restore(env)
+
+                class ChangedReplacement:
+                    def reset(self, **kwargs):
+                        return env.reset(**kwargs)
+
+                    def step(self, action):
+                        observation, *rest = env.step(action)
+                        if observation and action == "switch_1":
+                            observation = {**observation, "recent_events": [
+                                {**e, "forced": False} if e["kind"] == "switch" and e["actor"] == "self" else e
+                                for e in observation["recent_events"]
+                            ]}
+                        return observation, *rest
+
+                with self.assertRaisesRegex(FrontierUnavailable, "forced replacement did not preserve"):
+                    scene.restore(ChangedReplacement())
+
     def test_switch_window_rejects_early_or_unavailable_targets_and_changed_fast_move(self):
         from test_battle_api import web
         from pvpoke_team_battle import setup_tactical_trial

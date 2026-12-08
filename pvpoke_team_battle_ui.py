@@ -1061,7 +1061,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1265,7 +1265,7 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
-  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window']){
+  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement']){
     const trial=$(id);
     if(trial) trial.disabled=busy;
   }
@@ -1428,6 +1428,9 @@ $('tactical-banked-charge')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('tactical-switch-window')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'switch-window-v1'});
+}));
+$('tactical-faint-replacement')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'faint-replacement-v1'});
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
