@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 import csv
+from hashlib import sha256
 import io
 import json
 import logging
@@ -25,7 +26,7 @@ from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier, gene
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "tactical-lesson", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "tactical-lesson", "tactical-points", "tactical-fork", "rematch", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1283,6 +1284,40 @@ def public_observation(view, fast_timing=()):
                               for row in view["recent_events"]]}
 
 
+def _decision_signature(public_view):
+    canonical = json.dumps(public_view, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return sha256(canonical.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class TacticalReplayPoint:
+    base: TacticalFrontier
+    actions: tuple[str, ...]
+    signature: str
+    masked: bool
+
+    @property
+    def seed(self):
+        return self.base.seed
+
+    @property
+    def prefix(self):
+        return self.base.prefix + self.actions
+
+    def restore(self, environment):
+        view = self.base.restore(environment)
+        for action in self.actions:
+            if not view or action not in view["legal_actions"]:
+                raise FrontierUnavailable("The tactical replay action is no longer legal")
+            view, _, ended, stopped, _ = environment.step(action)
+            if ended or stopped:
+                raise FrontierUnavailable("The tactical replay ended before its decision")
+        if (not view or _decision_signature(public_observation(view, environment.ui_fast_timing()))
+                != self.signature):
+            raise FrontierUnavailable("The tactical replay does not match the recorded public decision")
+        return view
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1293,7 +1328,9 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    tactical_frontier: TacticalFrontier | None = None
+    tactical_frontier: TacticalFrontier | TacticalReplayPoint | None = None
+    replay_rosters: tuple | None = None
+    replay_points: dict = field(default_factory=dict)
     tactical_lesson_id: str | None = None
     generated_tactical: bool = False
     tactical_meta_provenance: dict | None = None
@@ -1314,7 +1351,9 @@ class BattleSession:
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
                 **({"tactical_practice": True} if self.tactical_frontier else {}),
-                **({"masked_tactical": True} if self.tactical_lesson_id else {}),
+                **({"masked_tactical": True} if self.tactical_lesson_id or
+                   (isinstance(self.tactical_frontier, TacticalReplayPoint) and self.tactical_frontier.masked) else {}),
+                **({"tactical_replay": True} if isinstance(self.tactical_frontier, TacticalReplayPoint) else {}),
                 **({"tactical_source": "synthetic_meta_snapshot", "tactical_meta": deepcopy(self.tactical_meta_provenance)}
                    if self.tactical_meta_provenance else
                    {"tactical_source": "synthetic_custom"} if self.generated_tactical else {}),
@@ -1377,11 +1416,13 @@ class BattleSessions:
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
               roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
               generated_tactical=False, tactical_meta_provenance=None):
-        if generated_tactical and (not quick or tactical_frontier is not None or not tactical_trial_enabled()):
+        forked = isinstance(tactical_frontier, TacticalReplayPoint)
+        if generated_tactical and (not quick or (tactical_frontier is not None and not forked)
+                                   or not tactical_trial_enabled()):
             raise BattleRequestError(400, "Invalid generated tactical session")
         if tactical_meta_provenance is not None and not generated_tactical:
             raise BattleRequestError(400, "Meta provenance requires a generated exercise")
-        if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
+        if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, (TacticalFrontier, TacticalReplayPoint))):
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
         if tactical_lesson_id is not None and (not tactical_frontier or tactical_lesson_id not in TACTICAL_LESSONS):
             raise BattleRequestError(400, "Masked practice requires a tactical exercise")
@@ -1398,7 +1439,7 @@ class BattleSessions:
                                ordered_selection=ordered_selection, web_ui=True))
             seed = tactical_frontier.seed if tactical_frontier else secrets.randbits(32)
             try:
-                if generated_tactical:
+                if generated_tactical and not forked:
                     tactical_frontier, view = generate_shield_frontier(environment, seed)
                 elif tactical_frontier:
                     view = tactical_frontier.restore(environment)
@@ -1410,7 +1451,7 @@ class BattleSessions:
             except FrontierUnavailable as error:
                 environment.close()
                 raise BattleRequestError(422, "指定した編成ではシールド練習の局面を作れませんでした"
-                                         if generated_tactical else "Tactical practice is unavailable") from error
+                                         if generated_tactical and not forked else "Tactical practice is unavailable") from error
             except Exception:
                 environment.close()
                 raise
@@ -1422,6 +1463,8 @@ class BattleSessions:
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
                                     tactical_frontier=tactical_frontier, tactical_lesson_id=tactical_lesson_id,
+                                    replay_rosters=(gamemaster, deepcopy(own), deepcopy(opponent))
+                                    if isinstance(tactical_frontier, TacticalFrontier) else None,
                                     generated_tactical=generated_tactical,
                                     tactical_meta_provenance=deepcopy(tactical_meta_provenance),
                                     status="battle" if quick else "select_three",
@@ -1460,10 +1503,12 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review", "scenario-review", "tactical-lesson"):
+        if operation in ("rematch", "review", "scenario-review", "tactical-lesson", "tactical-points", "tactical-fork"):
             fields = {"battle_id", "revision"}
         if operation == "scenario-review":
             fields |= {"include_hypothetical"}
+        if operation == "tactical-fork":
+            fields |= {"decision"}
         battle_id = payload.get("battle_id")
         if (payload.keys() != fields or type(battle_id) is not str or
                 not SESSION_ID.fullmatch(battle_id)):
@@ -1510,6 +1555,28 @@ class BattleSessions:
                         raise BattleRequestError(409, "Tactical lesson requires the current finished match")
                     return {lang: {"title": copy[0], "note": copy[1]} for lang, copy in
                             zip(("ja", "en"), TACTICAL_LESSONS[session.tactical_lesson_id], strict=True)}
+                elif operation in ("tactical-points", "tactical-fork"):
+                    if type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Invalid battle revision")
+                    if not tactical_trial_enabled() or not session.replay_rosters:
+                        raise BattleRequestError(404, "No tactical replay for this battle")
+                    finished = session.status == "terminated" or (
+                        session.status == "truncated" and session.result.get("outcome") == "timeout")
+                    if payload["revision"] != session.revision or not finished:
+                        raise BattleRequestError(409, "Tactical replay requires the current finished match")
+                    if operation == "tactical-points":
+                        return {"points": [{"decision": index, **data}
+                                           for index, (data, _) in session.replay_points.items()]}
+                    requested = payload["decision"]
+                    if type(requested) is not int or requested not in session.replay_points:
+                        raise BattleRequestError(422, "That tactical decision is unavailable")
+                    _, signature = session.replay_points[requested]
+                    replay = TacticalReplayPoint(session.tactical_frontier, tuple(session.review_actions[:requested]),
+                                                 signature, bool(session.tactical_lesson_id))
+                    gamemaster, own, opponent = session.replay_rosters
+                    return self.start(scope, gamemaster, own, opponent, None, quick=True, tactical_frontier=replay,
+                                      generated_tactical=session.generated_tactical,
+                                      tactical_meta_provenance=session.tactical_meta_provenance)
                 elif operation == "scenario-review":
                     if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Explicit hypothetical review consent required")
@@ -1551,6 +1618,7 @@ class BattleSessions:
                     session.result = None
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
+                    session.replay_points.clear()
                     session.review_result = None
                     session.scenario_result = None
             finally:
@@ -1570,6 +1638,11 @@ class BattleSessions:
         if session.status == "select_three":
             session.selection = action
         elif len(session.review_actions) <= 900:
+            if session.replay_rosters and len(session.observation["legal_actions"]) >= 2:
+                state = session.observation
+                session.replay_points[len(session.review_actions)] = (
+                    {key: state[key] for key in ("turn", "elapsed_ms", "phase")}, _decision_signature(state),
+                )
             session.review_actions.append(action)
         session.revision += 1
         try:

@@ -324,14 +324,21 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <button id="tactical-answer-open" type="button" hidden aria-controls="tactical-answer" aria-expanded="false">戦術名とポイントを見る</button>
 <p id="tactical-answer" hidden aria-live="polite"></p>
+<div id="tactical-fork-controls" hidden>
+<button id="tactical-load-points" type="button">再挑戦できる局面を見る</button>
+<label id="tactical-point-label" for="tactical-point" hidden>再挑戦する局面</label>
+<select id="tactical-point" hidden></select>
+<button id="tactical-fork" type="button" hidden>この局面から別の手を試す</button>
+</div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
-<div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
+<div id="controls" hidden><button id="tactical-back" type="button" hidden>元の対戦結果に戻る</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
 'use strict';
 const $ = id => document.getElementById(id);
 let language='ja';
 let tacticalAnswer=null, tacticalAnswerOpen=false;
+let forkPointsRevision=null, forkOrigin=null;
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
 
@@ -1078,7 +1085,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1301,7 +1308,7 @@ function render(){
     }
   }
   scheduleBattle();
-  const showAnswer=!!current?.masked_tactical &&
+  const showAnswer=!!current?.masked_tactical && !current.tactical_replay &&
     (current.status==='terminated'||(current.status==='truncated'&&current.result?.outcome==='timeout'));
   const answerCurrent=tacticalAnswer?.battleId===current?.battle_id&&tacticalAnswer?.revision===current?.revision;
   if(!answerCurrent){tacticalAnswer=null;tacticalAnswerOpen=false;}
@@ -1320,6 +1327,18 @@ function render(){
     'Source: bundled PvPoke Great League snapshot (retrieved '+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not the live meta or observed encounter rates.'):generated?t(
     '出典：指定した3対3の編成から合成した練習。実戦記録や実戦出現率ではありません。',
     'Source: synthetic exercise from the two selected teams. Not a real match or observed encounter rate.'):'';
+  const canFork=!!current?.tactical_practice&&!current.tactical_replay&&(current.status==='terminated'||
+    (current.status==='truncated'&&current.result?.outcome==='timeout'));
+  const havePoints=canFork&&forkPointsRevision===current.battle_id+':'+current.revision;
+  $('tactical-fork-controls').hidden=!canFork;
+  $('tactical-load-points').textContent=t('再挑戦できる局面を見る','Show decisions to replay');
+  $('tactical-load-points').disabled=busy||stale;
+  for(const id of ['tactical-point-label','tactical-point','tactical-fork']) $(id).hidden=!havePoints;
+  $('tactical-fork').textContent=t('この局面から別の手を試す','Try another action from this decision');
+  $('tactical-fork').disabled=busy||stale||!$('tactical-point').options.length;
+  $('tactical-back').hidden=!current?.tactical_replay||!forkOrigin;
+  $('tactical-back').disabled=busy||stale;
+  $('tactical-back').textContent=t('元の対戦結果に戻る','Back to the original result');
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
@@ -1339,6 +1358,8 @@ function render(){
 }
 function clearBattle(){
   current=null;
+  forkOrigin=null;
+  forkPointsRevision=null;
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
@@ -1641,6 +1662,31 @@ $('tactical-answer-open').addEventListener('click',()=>perform(async()=>{
   if(current?.battle_id!==battle_id||current?.revision!==revision)return;
   tacticalAnswer={battleId:battle_id,revision,lesson};
   tacticalAnswerOpen=true;
+}));
+$('tactical-load-points').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-fork-controls').hidden) return;
+  const {battle_id,revision}=current;
+  const {points}=await api(route+'tactical-points',{battle_id,revision});
+  const phase={turn:t('通常の操作','Battle action'),shield:t('シールド判断','Shield decision'),replace:t('ひんし後の交代','Forced switch')};
+  $('tactical-point').replaceChildren(...points.map(p=>new Option(
+    t(p.turn+'ターン目','Turn '+p.turn)+' · '+phase[p.phase]+' · '+(p.elapsed_ms/1000)+'s',String(p.decision))));
+  forkPointsRevision=battle_id+':'+revision;
+  if(!points.length) message(t('再挑戦できる局面はありません。','There are no recorded decisions to replay.'));
+}));
+$('tactical-fork').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-fork').hidden||!$('tactical-point').options.length) return;
+  const {battle_id,revision}=current;
+  current=await api(route+'tactical-fork',{battle_id,revision,decision:Number($('tactical-point').value)});
+  forkOrigin=battle_id;
+  $('review-output').replaceChildren();
+  $('scenario-output').replaceChildren();
+}));
+$('tactical-back').addEventListener('click',()=>perform(async()=>{
+  if(!forkOrigin||!current?.tactical_replay) return;
+  await api(route+'close',{battle_id:current.battle_id});
+  const original=forkOrigin;
+  forkOrigin=null;
+  await syncState(original);
 }));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{

@@ -632,6 +632,65 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertNotIn("battle_id", unavailable)
             self.assertFalse(self.sessions._sessions)
 
+    def test_forked_tactical_choices_match_the_original_and_leave_it_intact(self):
+        payload = {"tactical_problem": "low-hp-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            code, source = self.request("start", payload)
+            self.assertEqual(code, 200, source)
+            self.battles.append((source["battle_id"], None))
+            ref = {**self.reference(source), "revision": source["revision"]}
+            self.assertEqual(self.request("tactical-points", ref)[0], 409)
+            state, choices = source, {}
+            for index in range(400):
+                if state["status"] != "battle":
+                    break
+                view = state["observation"]
+                if len(view["legal_actions"]) >= 2:
+                    choices[index] = view
+                action = "wait" if index < 5 else action_for(view)
+                state = self.step(state, action)
+            self.assertIn(state["status"], ("terminated", "truncated"), state)
+            ref = {**self.reference(state), "revision": state["revision"]}
+            other_name = self.browser_login.COOKIE_NAME
+            other_cookie = SimpleCookie(self.browser_login.issue(secure=False))[other_name].value
+            other = {"Cookie": f"{other_name}={other_cookie}"}
+            self.assertEqual(self.request("tactical-points", ref, other)[0], 404)
+            self.assertEqual(self.request("tactical-points", ref, {})[0], 401)
+            self.assertEqual(self.request("tactical-points", {**ref, "revision": -1})[0], 409)
+            code, result = self.request("tactical-points", ref)
+            self.assertEqual(code, 200, result)
+            points = result["points"]
+            self.assertEqual([p["decision"] for p in points], list(choices))
+            self.assertTrue(all(set(p) == {"decision", "turn", "elapsed_ms", "phase"} for p in points))
+            same_turn = [p for p in points if p["turn"] == 23]
+            self.assertEqual([p["phase"] for p in same_turn], ["turn", "shield"])
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": "5"})[0], 422)
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": -1})[0], 422)
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": same_turn[0]["decision"]}, other)[0], 404)
+            for point in same_turn:
+                body = {**ref, "decision": point["decision"]}
+                code, fork = self.request("tactical-fork", body)
+                self.assertEqual(code, 200, fork)
+                self.battles.append((fork["battle_id"], None))
+                self.assertNotEqual(fork["battle_id"], state["battle_id"])
+                self.assertEqual(fork["observation"], choices[point["decision"]])
+                self.assertEqual(fork["revision"], 0)
+                self.assertIs(fork["tactical_replay"], True)
+                self.assertEqual(self.request("state", self.reference(state)), (200, state))
+                self.assertEqual(self.request("close", self.reference(fork))[0], 200)
+            session = self.sessions._sessions[state["battle_id"]]
+            index = same_turn[1]["decision"]
+            original = session.replay_points[index]
+            session.replay_points[index] = (original[0], "0" * 64)
+            try:
+                self.assertEqual(self.request("tactical-fork", {**ref, "decision": index})[0], 422)
+                self.assertEqual(list(self.sessions._sessions), [state["battle_id"]])
+                self.assertEqual(self.request("state", self.reference(state)), (200, state))
+            finally:
+                session.replay_points[index] = original
+            with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+                self.assertEqual(self.request("tactical-points", ref)[0], 404)
+
     def test_masked_random_draw_keeps_rematch_and_excludes_last_success_for_each_owner(self):
         payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
         ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)

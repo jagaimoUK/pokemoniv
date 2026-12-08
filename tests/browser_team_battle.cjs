@@ -183,15 +183,17 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       assert(await page.locator('#tactical-answer-open').isHidden());
       const terminal=await page.evaluate(async(initial)=>{
         let state=initial;
+        const checkpoints={};
         for(let i=0;i<380&&state.status==='battle';i++){
           const legal=state.observation.legal_actions;
+          if(legal.length>=2) checkpoints[i]=state.observation;
           const action=['shield_yes','charge_0','charge_1','fast'].find(a=>legal.includes(a))??legal[0];
           state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
         }
         await perform(()=>syncState(state.battle_id));
-        return state.status;
+        return {status:state.status,revision:state.revision,checkpoints};
       },blind);
-      assert(['terminated','truncated'].includes(terminal));
+      assert(['terminated','truncated'].includes(terminal.status));
       await page.locator('#tactical-answer-open').waitFor({state:'visible'});
       assert(await page.locator('#tactical-answer').isHidden());
       const answer=await clickAndRead('#tactical-answer-open','tactical-lesson');
@@ -201,6 +203,19 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       await page.locator('#tactical-answer').waitFor({state:'hidden'});
       await page.locator('#tactical-answer-open').click();
       await page.locator('#tactical-answer').waitFor({state:'visible'});
+      const decisions=await clickAndRead('#tactical-load-points','tactical-points');
+      const later=decisions.points.find(p=>p.decision>0);
+      assert(later);
+      await page.locator('#tactical-point').selectOption(String(later.decision));
+      const fork=await clickAndRead('#tactical-fork','tactical-fork');
+      assert.equal(fork.tactical_replay,true);
+      assert.notEqual(fork.battle_id,blind.battle_id);
+      assert.deepEqual(fork.observation,terminal.checkpoints[later.decision]);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#tactical-answer').isHidden());
+      const original=await clickAndRead('#tactical-back','state');
+      assert.equal(original.battle_id,blind.battle_id);
+      assert.equal(original.revision,terminal.revision);
       const retry=await clickAndRead('#rematch','rematch');
       assert.deepEqual(retry.observation,blind.observation);
       await page.locator('#battle').waitFor({state:'visible'});
