@@ -85,6 +85,20 @@ class TacticalFrontierTests(unittest.TestCase):
             with self.assertRaisesRegex(FrontierUnavailable, "fast finish"):
                 bad.restore(env)
 
+    def test_switch_catch_requires_opponent_to_throw_on_the_same_turn(self):
+        for seed in (59, 191, 307):
+            catch = TacticalFrontier(seed, ("fast", "wait") * 5, "turn", ("wait", "switch_2"),
+                                     expected_turn=11, switch_catch_slot=2)
+            early = replace(catch, prefix=("fast", "wait") * 4, expected_turn=9)
+            with self.subTest(seed=seed), self.worker() as env:
+                first = catch.restore(env)
+                self.assertEqual(first["elapsed_ms"], 5000)
+                self.assertEqual(first["own"]["active_slot"], 0)
+                self.assertEqual(first["own"]["switch_timer_ms"], 0)
+                self.assertEqual(catch.restore(env), first)
+                with self.assertRaisesRegex(FrontierUnavailable, "No same-turn charge"):
+                    early.restore(env)
+
     def test_shield_tradeoff_rejects_stale_damage_in_three_held_out_fixtures(self):
         changed = json.loads(GAME_DATA.read_text())
         for move in changed["moves"]:

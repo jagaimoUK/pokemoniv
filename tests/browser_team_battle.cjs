@@ -112,6 +112,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
+    const catchTrial=await clickAndRead('#tactical-switch-catch','start');
+    assert.equal(catchTrial.observation.phase,'turn');
+    assert.equal(catchTrial.observation.turn,11);
+    assert(catchTrial.observation.legal_actions.includes('switch_2'));
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
@@ -493,7 +500,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
   }
 }
 
-async function main() {
+async function testWidth(browser, width) {
+  // Each independent width starts with the normal, unconsumed rate budget.
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', PVP_TACTICAL_TRIAL_ENABLED: '1'},
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -501,20 +509,26 @@ async function main() {
   let log = '';
   server.stderr.on('data', chunk => { log = (log + chunk).slice(-8000); });
   const lines = createInterface({input: server.stdout});
-  let browser;
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
     const [origin, party, opponent] = ready.value.split(' ');
-    browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, width);
+    await checkWidth(browser, origin, party, opponent, width);
   } catch (error) {
     console.error(log);
     throw error;
   } finally {
-    if (browser) await browser.close();
     server.stdin.end();
     lines.close();
+  }
+}
+
+async function main() {
+  const browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
+  try {
+    for (const width of [390, 320]) await testWidth(browser, width);
+  } finally {
+    await browser.close();
   }
 }
 

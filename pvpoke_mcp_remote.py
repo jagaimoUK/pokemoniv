@@ -688,7 +688,9 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-fast-finish" type="button">'
                 '戦術練習（試験）：通常技で倒してゲージを貯める</button> '
                 '<button id="tactical-shield-choice" type="button">'
-                '戦術練習（試験）：ここでシールドを使うか温存するか</button></section>'
+                '戦術練習（試験）：ここでシールドを使うか温存するか</button> '
+                '<button id="tactical-switch-catch" type="button">'
+                '戦術練習（試験）：交代してスペシャル技を受ける</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
         elif self.path == '/app/party':

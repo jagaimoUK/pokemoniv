@@ -21,6 +21,7 @@ class TacticalFrontier:
     expected_turn: int | None = None
     verify_fast_finish: bool = False
     verify_shield_tradeoff: bool = False
+    switch_catch_slot: int | None = None
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -46,6 +47,10 @@ class TacticalFrontier:
         if type(self.verify_shield_tradeoff) is not bool or (self.verify_shield_tradeoff and
                 (self.phase != "shield" or set(self.choices) != {"shield_yes", "shield_no"})):
             raise ValueError("Invalid tactical shield requirement")
+        if self.switch_catch_slot is not None and (
+                type(self.switch_catch_slot) is not int or self.switch_catch_slot not in (0, 1, 2) or
+                self.phase != "turn" or not {"wait", f"switch_{self.switch_catch_slot}"}.issubset(self.choices)):
+            raise ValueError("Invalid tactical switch-catch requirement")
 
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
@@ -55,6 +60,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.verify_shield_tradeoff:
             self._prove_shield_tradeoff(environment, view)
+            view = self._replay(environment)
+        if self.switch_catch_slot is not None:
+            self._prove_switch_catch(environment, view)
             view = self._replay(environment)
         return view
 
@@ -121,3 +129,44 @@ class TacticalFrontier:
                 self._replay(environment)
         if (hp[0] - hp[1]) * 10 < max_hp:
             raise FrontierUnavailable("Tactical shield choice no longer has a meaningful HP trade-off")
+
+    def _prove_switch_catch(self, environment, view):
+        # Prove two outcomes of the same existing-CPU response. Hide the
+        # response until the player reaches it; do not expose enemy energy.
+        own = view["own"]
+        lead, target = own["active_slot"], self.switch_catch_slot
+        last_seq = max((e["seq"] for e in view["recent_events"]), default=-1)
+        turn, elapsed = view["turn"], view["elapsed_ms"]
+        initial_hp = [p["hp"] for p in own["team"]]
+        if lead == target or own["switch_timer_ms"] != 0:
+            raise FrontierUnavailable("Tactical switch catch cannot start")
+        effects = []
+        for action, receiver in (("wait", lead), (f"switch_{target}", target)):
+            out, _, ended, stopped, _ = environment.step(action)
+            if (not out or ended or stopped or out["phase"] != "shield" or
+                    out["turn"] != turn or out["own"]["active_slot"] != receiver or
+                    "shield_no" not in out["legal_actions"]):
+                raise FrontierUnavailable("No same-turn charge to catch")
+            out, _, ended, stopped, _ = environment.step("shield_no")
+            if not out or ended or stopped:
+                raise FrontierUnavailable("Tactical switch-catch could not resolve")
+            state = out["own"]
+            events = [e for e in out["recent_events"] if e["seq"] > last_seq]
+            hits = [e for e in events if e["kind"] == "charged" and e["actor"] == "opponent"
+                    and e["turn"] == turn and not e["shielded"]]
+            switches = [e for e in events if e["kind"] == "switch" and e["actor"] == "self"]
+            expected_clock = state["switch_timer_ms"] > 0 if receiver == target else state["switch_timer_ms"] == 0
+            if (len(hits) != 1 or state["active_slot"] != receiver or not expected_clock or
+                    out["turn"] <= turn or out["elapsed_ms"] <= elapsed or
+                    state["shields"] != own["shields"] or
+                    not all(0 < row["hp"] < initial_hp[i] if i == receiver else row["hp"] == initial_hp[i]
+                            for i, row in enumerate(state["team"])) or
+                    (receiver == target and (len(switches) != 1 or switches[0]["seq"] >= hits[0]["seq"] or
+                                            switches[0]["turn"] != turn)) or
+                    (receiver == lead and switches)):
+                raise FrontierUnavailable("Tactical switch catch did not move the charge damage")
+            effects.append((hits[0]["species"], hits[0]["move_id"], out["turn"], out["elapsed_ms"]))
+            if receiver == lead:
+                self._replay(environment)
+        if effects[0] != effects[1]:
+            raise FrontierUnavailable("Tactical switch catch response is not comparable")

@@ -511,6 +511,37 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(code, 200, restored)
             self.assertEqual(restored["observation"], view)
 
+    def test_switch_catch_moves_same_damage_event_to_reserve_and_starts_clock(self):
+        payload = {"tactical_problem": "switch-catch-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            for action, slot, hp in (("wait", 0, [71, 213, 196]), ("switch_2", 2, [134, 213, 144])):
+                code, start = self.request("start", payload)
+                self.assertEqual(code, 200, start)
+                self.battles.append((start["battle_id"], None))
+                view = start["observation"]
+                self.assertEqual((view["turn"], view["elapsed_ms"], view["phase"]), (11, 5000, "turn"))
+                self.assertTrue({"wait", "switch_2"}.issubset(view["legal_actions"]))
+                self.assertNotIn("DRILL_PECK", view["opponent"]["revealed"][0]["seen_moves"])
+                self.assertEqual(len(view["opponent"]["revealed"]), 1)
+                prompt = self.step(start, action)
+                self.assertEqual(prompt["observation"]["phase"], "shield")
+                after = self.step(prompt, "shield_no")["observation"]
+                self.assertEqual(after["own"]["active_slot"], slot)
+                self.assertEqual([r["hp"] for r in after["own"]["team"]], hp)
+                self.assertEqual(after["own"]["switch_timer_ms"], 35500 if slot == 2 else 0)
+                self.assertEqual((after["turn"], after["elapsed_ms"]), (12, 15000))
+                events = after["recent_events"]
+                charge = next(e for e in events if e["kind"] == "charged" and e["actor"] == "opponent")
+                self.assertEqual((charge["turn"], charge["move_id"]), (11, "DRILL_PECK"))
+                if slot == 2:
+                    switch = next(e for e in events if e["kind"] == "switch" and e["actor"] == "self")
+                    self.assertLess(switch["seq"], charge["seq"])
+                self.assertEqual(self.request("close", self.reference(start))[0], 200)
+                self.battles.remove((start["battle_id"], None))
+
     def test_shield_trial_compares_real_hp_and_shield_cost_over_same_position(self):
         payload = {"tactical_problem": "shield-choice-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
