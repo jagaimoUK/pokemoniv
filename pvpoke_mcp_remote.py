@@ -53,6 +53,7 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_trial_snapshot as tactical_candidate
 
 APP_ACCESS = AppAccess()
 
@@ -690,6 +691,10 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-meta-banked" type="button" hidden>'
                 '同梱メタでゲージを残す交代を練習（試験）</button>'
                 if team_battle.tactical_trial_enabled() else ""
+            )).replace("<!--TACTICAL_CANDIDATE_START-->", (
+                '<button id="tactical-candidate-shield" type="button" hidden>12/3試験データで盾を練習</button> '
+                '<button id="tactical-candidate-banked" type="button" hidden>12/3試験データでゲージ温存交代</button>'
+                if tactical_candidate.candidate_session_enabled() else ""
             )).replace("<!--TACTICAL_TRIAL_START-->", (
                 '<section><button id="tactical-trial-start" type="button">'
                 '戦術練習（試験）：低HPの先発を残すか交代するか</button> '
@@ -783,6 +788,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
+            if (operation == 'start' and args.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE
+                    and status in (404, 422)):
+                return self.respond(status, {'error': '12/3試験を開始できませんでした。10/27同梱版は別に選べます。'})
             return self.respond(status, {'error': messages[status]})
         return self.respond(200, result)
 

@@ -248,6 +248,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
 <button id="quick-start">3対3を始める</button>
 <!--TACTICAL_GENERATED_START-->
+<!--TACTICAL_CANDIDATE_START-->
 </div>
 <!--TACTICAL_TRIAL_START-->
 </section>
@@ -658,6 +659,16 @@ function updateSetupControls(){
     banked.hidden=generateMeta.hidden;
     banked.disabled=generateMeta.disabled;
     banked.textContent=t('同梱メタでゲージを残す交代を練習（試験）','Practice saving a charged attack with a bundled meta opponent (trial)');
+  }
+  const candidateShield=$('tactical-candidate-shield');
+  const candidateBanked=$('tactical-candidate-banked');
+  if(candidateShield&&candidateBanked){
+    for(const button of [candidateShield,candidateBanked]){
+      button.hidden=!quick;
+      button.disabled=!generateMeta||generateMeta.disabled;
+    }
+    candidateShield.textContent=t('12/3通常GLの試験データで盾を練習','Practice shielding with Dec 3 standard GL trial data');
+    candidateBanked.textContent=t('12/3通常GLの試験データでゲージ温存交代','Practice saving a charge with Dec 3 standard GL trial data');
   }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
@@ -1122,7 +1133,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-meta-banked,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-meta-banked,#tactical-candidate-shield,#tactical-candidate-banked,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1421,7 +1432,9 @@ function render(){
   const generated=current?.tactical_source==='synthetic_custom';
   const meta=current?.tactical_source==='synthetic_meta_snapshot'?current.tactical_meta:null;
   $('tactical-source').hidden=!generated&&!meta;
-  $('tactical-source').textContent=meta?t(
+  $('tactical-source').textContent=meta?.dataset==='pinned_candidate'?t(
+    '出典：PvPoke通常スーパーリーグの試験データ（'+meta.retrieved+'、版 '+meta.revision.slice(0,12)+'）。合成練習で、実戦出現率やMega版ではありません。',
+    'Source: PvPoke standard Great League trial data ('+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not observed encounter rates or the Mega edition.'):meta?t(
     '出典：同梱PvPokeスーパーリーグメタ（取得日 '+meta.retrieved+'、版 '+meta.revision.slice(0,12)+'）。合成練習で、最新環境・実戦出現率ではありません。',
     'Source: bundled PvPoke Great League snapshot (retrieved '+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not the live meta or observed encounter rates.'):generated?t(
     '出典：指定した3対3の編成から合成した練習。実戦記録や実戦出現率ではありません。',
@@ -1596,6 +1609,16 @@ $('tactical-meta-banked')?.addEventListener('click',()=>perform(async()=>{
     tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',tactical_goal:'banked_charge',
   });
 }));
+for(const [id, extra] of [['tactical-candidate-shield',{}],['tactical-candidate-banked',{tactical_goal:'banked_charge'}]]){
+  $(id)?.addEventListener('click',()=>perform(async()=>{
+    if($('practice-format').value!=='quick') return;
+    const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+    if(!own.ok) throw Error(own.reason);
+    current=await api(route+'start',{
+      tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_candidate',...extra,
+    });
+  }));
+}
 $('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'low-hp-lead-v1'});
 }));

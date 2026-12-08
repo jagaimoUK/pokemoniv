@@ -6,15 +6,15 @@ import argparse
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 
 import pvpoke_batch_v2 as engine
 import pvpoke_team_battle as battle
 from pvpoke_rl_team_env import QuickPracticeEnvironment
 from pvpoke_tactical_frontier import (
-    FrontierUnavailable, generate_banked_charge_frontier, generate_shield_frontier,
+    FrontierUnavailable, PinnedTrialMaster, generate_banked_charge_frontier, generate_shield_frontier,
 )
 
 UPSTREAM_COMMIT = "25cfce538f253dd0acbd01499be9782363546fbf"
@@ -25,6 +25,9 @@ PINS = {
     "Pokemon.js": "a3646035edfe30e8136e8121ed3981aec2bcf094dca582354234b79eca34321e",
 }
 MAX_FILE_BYTES = 5 * 1024 * 1024
+CANDIDATE_OPPONENT_SOURCE = "pvpoke_gl_candidate"
+SERVER_SNAPSHOT_DIRECTORY = 'PVP_TACTICAL_CANDIDATE_DIR'
+NATIVE_POKEMON_SOURCE = Path(__file__).resolve().parent / "vendor/pvpoke/src/js/pokemon/Pokemon.js"
 TRIAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE"),
     ("clodsire", "POISON_STING", "STONE_EDGE", "EARTHQUAKE"),
@@ -85,18 +88,30 @@ def _prepare_cpu(ranking, ineligible, game_data):
     raise TrialSnapshotError("No three legal and distinct opponent entries in the trial snapshot")
 
 
-@contextmanager
-def _snapshot_environment(directory, lead):
+def _cp_multipliers(source):
+    match = re.search(r"\bvar\s+cpms\s*=\s*\[([^\]]+)\]", source)
+    if match is None:
+        raise TrialSnapshotError("No CP multiplier table found")
+    try:
+        cpms = [float(value.strip()) for value in match[1].split(",") if value.strip()]
+    except ValueError as error:
+        raise TrialSnapshotError("Invalid CP multiplier table") from error
+    if not 90 <= len(cpms) <= 200:
+        raise TrialSnapshotError("Invalid CP multiplier table length")
+    return cpms
+
+
+def _prepare_snapshot(directory, own_members):
     raw = _load_files(directory)
     master = json.loads(raw["gamemaster.json"])
     ranking = json.loads(raw["rankings-1500.json"])
-    source = raw["Pokemon.js"].decode("utf-8")
-    match = re.search(r"\bvar\s+cpms\s*=\s*\[([^\]]+)\]", source)
-    if match is None:
-        raise TrialSnapshotError("Pinned Pokémon.js has no CP multiplier table")
-    cpms = [float(value.strip()) for value in match[1].split(",") if value.strip()]
-    if not 90 <= len(cpms) <= 200:
-        raise TrialSnapshotError("Pinned Pokémon.js has an invalid CP multiplier table")
+    cpms = _cp_multipliers(raw["Pokemon.js"].decode("utf-8"))
+    try:
+        native_cpms = _cp_multipliers(NATIVE_POKEMON_SOURCE.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise TrialSnapshotError("Could not verify the native CP multiplier table") from error
+    if cpms != native_cpms:
+        raise TrialSnapshotError("Candidate CP multiplier table differs from the native worker")
     species = {row["speciesId"]: row for row in master["pokemon"]}
     by_move = {move["moveId"] for move in master["moves"]}
     catalog = {sid: {"fastMoves": [move for move in row["fastMoves"] if move in by_move],
@@ -106,20 +121,57 @@ def _snapshot_environment(directory, lead):
     for sid in ineligible:
         catalog.pop(sid, None)
     game_data = {"catalog": catalog, "species": species, "cpms": cpms, "engine": engine}
-    rows = [_member(sid, moves) for sid, *moves in TRIAL_ROSTER]
-    own = battle.prepare_free_roster(rows[lead:] + rows[:lead], size=3, label="合成練習", **game_data)
+    own = battle.prepare_free_roster(own_members, size=3, label="合成練習", **game_data)
     cpu = _prepare_cpu(ranking, ineligible, game_data)
-    # Stage exactly the verified bytes in a private directory. The worker
-    # reopens this file on replay; changes to the input folder cannot mix versions.
-    with TemporaryDirectory(prefix="pokemoniv-task86-") as temp:
-        master_path = Path(temp) / "gamemaster.json"
-        master_path.write_bytes(raw["gamemaster.json"])
+    return PinnedTrialMaster(raw["gamemaster.json"], PINS["gamemaster.json"]), own, cpu
+
+
+def candidate_session_enabled():
+    return battle.tactical_trial_enabled() and bool(os.environ.get(SERVER_SNAPSHOT_DIRECTORY))
+
+
+def start_candidate_request(sessions, scope, payload):
+    """Validate only fixed trial selectors; clients cannot specify files or seeds."""
+    required = {"tactical_generated", "opponent_source", "own_members"}
+    if (not required <= payload.keys() <= required | {"tactical_goal"} or
+            payload["tactical_generated"] is not True or payload["opponent_source"] != CANDIDATE_OPPONENT_SOURCE or
+            ("tactical_goal" in payload and payload["tactical_goal"] != "banked_charge")):
+        raise battle.BattleRequestError(400, "Invalid tactical candidate request")
+    return start_candidate_session(sessions, scope, own_members=payload["own_members"],
+                                   goal=payload.get("tactical_goal", "shield"))
+
+
+def start_candidate_session(sessions, scope, *, own_members, goal):
+    """Internal app seam: the directory is operator-owned, never sent by the client."""
+    if not candidate_session_enabled():
+        raise battle.BattleRequestError(404, "Tactical candidate is unavailable")
+    if type(goal) is not str or goal not in GOALS:
+        raise battle.BattleRequestError(400, "Invalid tactical candidate goal")
+    try:
+        pinned, own, cpu = _prepare_snapshot(os.environ[SERVER_SNAPSHOT_DIRECTORY], own_members)
+    except TrialSnapshotError as error:
+        raise battle.BattleRequestError(422, "12/3試験データを確認できません。10/27同梱版は別に選択できます") from error
+    provenance = {
+        "provider": "PvPoke", "league": "great", "cp_cap": 1500,
+        "retrieved": SNAPSHOT_DATE, "revision": UPSTREAM_COMMIT, "dataset": "pinned_candidate",
+    }
+    return sessions.start(scope, None, own, cpu, None, quick=True,
+                          generated_tactical=True, tactical_meta_provenance=provenance,
+                          tactical_goal="banked_charge" if goal == "banked_charge" else None,
+                          _pinned_trial_master=pinned)
+
+
+@contextmanager
+def _snapshot_environment(directory, lead):
+    rows = [_member(sid, moves) for sid, *moves in TRIAL_ROSTER]
+    pinned, own, cpu = _prepare_snapshot(directory, rows[lead:] + rows[:lead])
+    with pinned.staged() as master_path:
         with QuickPracticeEnvironment(master_path, own, cpu, ruleset_id=battle.RULESET) as env:
             yield env
 
 
 def run_trial(directory, *, goal, seed, lead=0):
-    if goal not in GOALS:
+    if type(goal) is not str or goal not in GOALS:
         raise TrialSnapshotError("Unknown trial goal")
     if type(seed) is not int or not 0 <= seed <= 2**32 - 1:
         raise TrialSnapshotError("Trial seed must be a 32-bit unsigned integer")

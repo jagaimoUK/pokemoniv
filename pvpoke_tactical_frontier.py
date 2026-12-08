@@ -4,11 +4,35 @@ The browser does not supply the seed, action prefix, or private roster. This
 module uses the regular quick battle worker rather than importing a snapshot
 of HP, energy, clocks, or RNG. A changed ruleset can invalidate a fixture.
 """
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class FrontierUnavailable(ValueError):
     """The pinned exercise no longer reaches a valid decision."""
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedTrialMaster:
+    """Server-owned verified bytes; stage a separate read-only copy per session."""
+
+    content: bytes = field(repr=False)
+    digest: str
+
+    def __post_init__(self):
+        if type(self.content) is not bytes or sha256(self.content).hexdigest() != self.digest:
+            raise ValueError("Tactical GameMaster checksum mismatch")
+
+    @contextmanager
+    def staged(self):
+        with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
+            path = Path(directory) / "gamemaster.json"
+            path.write_bytes(self.content)
+            path.chmod(0o400)
+            yield path
 
 
 @dataclass(frozen=True, slots=True)

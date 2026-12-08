@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
+from hashlib import sha256
 import http.client
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
@@ -23,6 +24,21 @@ from pvpoke_auth_store import CredentialStore
 from pvpoke_http_security import RateBudget
 from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
+import pvpoke_tactical_trial_snapshot as candidate
+
+
+def candidate_test_files(directory, gm, opposing):
+    site = Path(directory)
+    site.mkdir()
+    source = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js")
+    game = {**gm, "greatLeagueIneligible": []}
+    entries = [{"speciesId": row["species"], "moveset": [row[key] for key in battle.MOVE_FIELDS]}
+               for row in opposing]
+    files = {"gamemaster.json": json.dumps(game).encode(), "Pokemon.js": source.read_bytes(),
+             "rankings-1500.json": json.dumps(entries).encode()}
+    for name, content in files.items():
+        (site / name).write_bytes(content)
+    return {name: sha256(content).hexdigest() for name, content in files.items()}
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -587,6 +603,60 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 self.assertNotIn("csv", start["tactical_meta"])
                 self.assertNotIn("encounter_rate", start)
                 self.assertEqual(self.step(start, "shield_no")["tactical_meta"], start["tactical_meta"])
+
+    def test_new_meta_trial_requires_opt_in_and_never_changes_normal_responses(self):
+        directory = self.work / "candidate"
+        pins = candidate_test_files(directory, self.gm, self.rows[3:])
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": candidate.CANDIDATE_OPPONENT_SOURCE}
+        ordinary = {"quick_three": True, "own_members": self.rows[:3]}
+        code, before = self.request("start", ordinary)
+        self.assertEqual(code, 200, before)
+        self.assertEqual(self.request("close", self.reference(before))[0], 200)
+        before.pop("battle_id")
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0", candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", candidate.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                                     candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}),
+              patch.object(candidate, "PINS", pins)):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", payload, headers={**self.root, "Origin": "https://invalid.example"})[0], 403)
+            for injected in ({"snapshot_dir": str(directory)}, {"seed": 12}, {"gamemaster_path": str(self.master)},
+                             {"tactical_goal": ["bad"]}, {"tactical_generated": False}, {"quick_three": True}):
+                self.assertEqual(self.request("start", {**payload, **injected})[0], 400)
+            self.assertFalse(self.sessions._sessions)
+        # Leave sufficient start capacity for the second phase; the fixture's
+        # ordinary gateway budget remains unchanged in the actual app.
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                                     candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}),
+              patch.object(candidate, "PINS", pins), patch.object(gateway, "RATE_BUDGET", RateBudget())):
+            for extra, phase in (({}, "shield"), ({"tactical_goal": "banked_charge"}, "turn")):
+                with self.subTest(phase=phase):
+                    code, out = self.request("start", {**payload, **extra})
+                    self.assertEqual(code, 200, out)
+                    self.battles.append((out["battle_id"], None))
+                    self.assertEqual(out["observation"]["phase"], phase)
+                    self.assertEqual(out["tactical_meta"], {
+                        "provider": "PvPoke", "league": "great", "cp_cap": 1500, "retrieved": "2026-12-03",
+                        "revision": candidate.UPSTREAM_COMMIT, "dataset": "pinned_candidate",
+                    })
+                    self.assertNotIn(str(directory), json.dumps(out))
+                    self.assertEqual(len(out["observation"]["opponent"]["revealed"]), 1)
+                    self.assertNotIn("energy_points", out["observation"]["opponent"])
+                    self.assertEqual(self.request("close", self.reference(out))[0], 200)
+            (directory / "gamemaster.json").write_bytes(b"{}")
+            code, error = self.request("start", payload)
+            self.assertEqual(code, 422, error)
+            self.assertIn("10/27同梱版は別に選べ", error["error"])
+            self.assertNotIn("battle_id", error)
+            self.assertFalse(self.sessions._sessions)
+            code, after = self.request("start", ordinary)
+            self.assertEqual(code, 200, after)
+            self.battles.append((after["battle_id"], None))
+            after.pop("battle_id")
+            self.assertEqual(after, before)
 
     def test_generated_banked_charge_validates_goal_and_fails_closed(self):
         payload = {"tactical_generated": True, "own_members": self.rows[:3],

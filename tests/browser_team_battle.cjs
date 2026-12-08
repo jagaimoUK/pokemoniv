@@ -9,7 +9,7 @@ const fixture = String.raw`
 import os, sys
 from contextlib import ExitStack
 from unittest.mock import patch
-from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
+from test_team_battle_http import TeamBattleHTTPTests, gateway, battle, candidate, candidate_test_files
 
 test = TeamBattleHTTPTests()
 try:
@@ -30,6 +30,11 @@ try:
                                    "csv": "\n".join(",".join(row[k] for k in ("species", "fast", "charged1", "charged2"))
                                                      for row in test.rows[3:])}]}
             stack.enter_context(patch.object(battle.meta_presets, "bundled", return_value=snapshot))
+        if os.getenv("TACTICAL_BROWSER_SUITE") == "candidate":
+            directory = test.work / "candidate"
+            pins = candidate_test_files(directory, test.gm, test.rows[3:])
+            stack.enter_context(patch.dict(os.environ, {candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}))
+            stack.enter_context(patch.object(candidate, "PINS", pins))
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
 finally:
@@ -269,6 +274,36 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       console.log(width + 'px: authenticated tactical exercises');
       return;
     }
+    if(suite==='candidate'){
+      const shield=page.locator('#tactical-candidate-shield');
+      const banked=page.locator('#tactical-candidate-banked');
+      assert(await shield.isHidden());
+      assert(await banked.isHidden());
+      await page.locator('#practice-format').selectOption('quick');
+      assert(await shield.isVisible());
+      assert(await shield.isDisabled());
+      assert(await page.locator('#tactical-meta-generated').isVisible());
+      const rows=require('./fixtures/strategy_rows.json');
+      for(const [i,row] of rows.slice(0,3).entries()){
+        const input=page.locator('#quick-own-slots .slot-species').nth(i);
+        await input.fill(row.species);
+        await input.dispatchEvent('change');
+      }
+      const note=page.locator('#tactical-source');
+      for(const [button,phase] of [['#tactical-candidate-shield','shield'],['#tactical-candidate-banked','turn']]){
+        const start=await clickAndRead(button,'start');
+        assert.equal(start.tactical_meta.dataset,'pinned_candidate');
+        assert.equal(start.observation.phase,phase);
+        await note.waitFor({state:'visible'});
+        assert.match(await note.textContent(), /通常スーパーリーグ.*2026-12-03.*実戦出現率やMega版ではありません/);
+        await viewportFits();
+        await clickAndRead('#close','close');
+        await page.locator('#setup').waitFor({state:'visible'});
+      }
+      assert.deepEqual(errors, []);
+      console.log(width + 'px: authenticated dated candidate exercises');
+      return;
+    }
     if(suite==='generated'){
       await page.locator('#practice-format').selectOption('quick');
       await page.locator('#quick-opponent').selectOption('custom');
@@ -309,7 +344,7 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       console.log(width + 'px: authenticated custom and dated meta exercises');
       return;
     }
-    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated, #tactical-meta-banked').count(), 0);
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated, #tactical-meta-banked, #tactical-candidate-shield, #tactical-candidate-banked').count(), 0);
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
@@ -718,7 +753,8 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
   try {
     for (const width of [390, 320]) {
-      for(const suite of ['tactical','generated','normal']) await testWidth(browser, width, suite);
+      const suites=process.env.TEAM_BATTLE_BROWSER_SUITES?.split(',')??['tactical','generated','candidate','normal'];
+      for(const suite of suites) await testWidth(browser, width, suite);
     }
   } finally {
     await browser.close();

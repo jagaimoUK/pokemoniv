@@ -1,4 +1,5 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date
@@ -21,7 +22,10 @@ from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
-from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier, generate_banked_charge_frontier, generate_shield_frontier
+from pvpoke_tactical_frontier import (
+    FrontierUnavailable, PinnedTrialMaster, TacticalFrontier,
+    generate_banked_charge_frontier, generate_shield_frontier,
+)
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1336,6 +1340,8 @@ class BattleSession:
     tactical_lesson_id: str | None = None
     generated_tactical: bool = False
     tactical_meta_provenance: dict | None = None
+    trial_master: PinnedTrialMaster | None = field(default=None, repr=False)
+    trial_files: ExitStack | None = field(default=None, repr=False)
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1417,7 +1423,12 @@ class BattleSessions:
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
               roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
-              generated_tactical=False, tactical_meta_provenance=None, tactical_goal=None):
+              generated_tactical=False, tactical_meta_provenance=None, tactical_goal=None,
+              _pinned_trial_master=None):
+        if _pinned_trial_master is not None and (
+                not isinstance(_pinned_trial_master, PinnedTrialMaster) or gamemaster is not None or
+                not generated_tactical or not tactical_meta_provenance or not quick):
+            raise BattleRequestError(400, 'Pinned tactical data requires an isolated trial')
         if tactical_goal is not None and (tactical_goal != "banked_charge" or
                                           not generated_tactical or tactical_meta_provenance is None):
             raise BattleRequestError(400, "Invalid generated tactical goal")
@@ -1431,14 +1442,16 @@ class BattleSessions:
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
         if tactical_lesson_id is not None and (not tactical_frontier or tactical_lesson_id not in TACTICAL_LESSONS):
             raise BattleRequestError(400, "Masked practice requires a tactical exercise")
-        with self._lock:
+        with self._lock, ExitStack() as trial_files:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
             preview = [{key: row[key] for key in ("species", "roster_clause_id")} for row in opponent]
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+            active_master = (gamemaster if _pinned_trial_master is None else
+                             trial_files.enter_context(_pinned_trial_master.staged()))
+            environment = (QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                                ordered_selection=ordered_selection, web_ui=True))
@@ -1469,7 +1482,8 @@ class BattleSessions:
             battle_id = secrets.token_urlsafe(24)
             # Both rosters of six are public. The model marker must not disclose
             # whether an unrevealed opponent was actually selected.
-            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
+            known_opponent = (opponent if _pinned_trial_master is None else observation["opponent"]["revealed"])
+            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + known_opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
@@ -1478,6 +1492,7 @@ class BattleSessions:
                                     if isinstance(tactical_frontier, TacticalFrontier) else None,
                                     generated_tactical=generated_tactical,
                                     tactical_meta_provenance=deepcopy(tactical_meta_provenance),
+                                    trial_master=_pinned_trial_master,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:
@@ -1485,6 +1500,8 @@ class BattleSessions:
             except RuntimeError:
                 environment.close()
                 raise
+            if _pinned_trial_master is not None:
+                session.trial_files = trial_files.pop_all()
             self._sessions[battle_id] = session
             return session.snapshot(battle_id)
 
@@ -1509,8 +1526,12 @@ class BattleSessions:
         try:
             session.environment.close()
         finally:
-            with self._lock:
-                del self._sessions[battle_id]
+            try:
+                if session.trial_files is not None:
+                    session.trial_files.close()
+            finally:
+                with self._lock:
+                    del self._sessions[battle_id]
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
@@ -1587,7 +1608,8 @@ class BattleSessions:
                     gamemaster, own, opponent = session.replay_rosters
                     return self.start(scope, gamemaster, own, opponent, None, quick=True, tactical_frontier=replay,
                                       generated_tactical=session.generated_tactical,
-                                      tactical_meta_provenance=session.tactical_meta_provenance)
+                                      tactical_meta_provenance=session.tactical_meta_provenance,
+                                      _pinned_trial_master=session.trial_master)
                 elif operation == "scenario-review":
                     if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Explicit hypothetical review consent required")
@@ -1677,6 +1699,9 @@ class BattleSessions:
                 session.environment.close()
             else:
                 session.observation = public_observation(view, session.environment.ui_fast_timing())
+                if session.trial_master is not None and any(
+                        row["species"] == "mimikyu" for row in session.observation["opponent"]["revealed"]):
+                    session.disguise_model = DISGUISE_MODEL
                 session.status = "battle"
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the
