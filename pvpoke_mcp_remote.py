@@ -682,7 +682,11 @@ class Handler(BaseHTTPRequestHandler):
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
-            page = battle_html.replace("<!--TACTICAL_TRIAL_START-->", (
+            page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
+                '<button id="tactical-generated" type="button" hidden>'
+                '指定した編成でシールド練習を作る（試験）</button>'
+                if team_battle.tactical_trial_enabled() else ""
+            )).replace("<!--TACTICAL_TRIAL_START-->", (
                 '<section><button id="tactical-trial-start" type="button">'
                 '戦術練習（試験）：低HPの先発を残すか交代するか</button> '
                 '<button id="tactical-fast-finish" type="button">'

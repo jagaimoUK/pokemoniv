@@ -204,6 +204,26 @@ class TacticalFrontierTests(unittest.TestCase):
             env={**os.environ, "PVP_PVPOKE_SOURCE": str(Path("vendor/pvpoke").resolve())})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_generated_shield_search_never_spins_without_a_public_candidate(self):
+        from pvpoke_tactical_frontier import generate_shield_frontier
+
+        class OnlyWait:
+            steps = 0
+
+            def reset(self, **kwargs):
+                return {"phase": "turn", "legal_actions": ["wait"]}, {}
+
+            def step(self, action):
+                self.steps += 1
+                if action != "wait":
+                    raise AssertionError("Illegal training action")
+                return {"phase": "turn", "legal_actions": ["wait"]}, None, False, False, {}
+
+        env = OnlyWait()
+        with self.assertRaisesRegex(FrontierUnavailable, "No verified generated shield decision"):
+            generate_shield_frontier(env, 41)
+        self.assertEqual(env.steps, 32)
+
     def test_faint_replacement_requires_the_same_charge_and_a_forced_switch(self):
         for seed in (83, 179, 359):
             scene = replace(SCENE, seed=seed, prefix=SCENE.prefix + ("wait",) * 4,

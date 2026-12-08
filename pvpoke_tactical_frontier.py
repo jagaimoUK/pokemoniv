@@ -473,3 +473,38 @@ class TacticalFrontier:
         shielded = resolve(late + ("shield_yes",), 1, 1, own["shields"] - 1)
         if not 0 < later < shielded < now == before:
             raise FrontierUnavailable("The tactical charge timing trade-off disappeared")
+
+
+def generate_shield_frontier(environment, seed):
+    """Search a short legal prefix for a meaningful shield choice.
+
+    This only uses the normal worker's public observations. It does not
+    interpret a user's match history or change either side's starting resources.
+    """
+    view, _ = environment.reset(seed=seed)
+    prefix = []
+    attempts = 0
+    for _ in range(32):
+        if not view or view["phase"] not in ("turn", "shield"):
+            break
+        legal = view["legal_actions"]
+        if view["phase"] == "shield" and {"shield_yes", "shield_no"}.issubset(legal) and prefix:
+            candidate = TacticalFrontier(seed, tuple(prefix), "shield", ("shield_yes", "shield_no"),
+                                         expected_turn=view["turn"], verify_shield_tradeoff=True)
+            attempts += 1
+            try:
+                return candidate, candidate.restore(environment)
+            except FrontierUnavailable:
+                if attempts >= 3:
+                    break
+                view = candidate._replay(environment)
+                action = "shield_yes"
+        else:
+            action = "fast" if "fast" in legal else "wait"
+        if action not in view["legal_actions"]:
+            break
+        view, _, ended, stopped, _ = environment.step(action)
+        if ended or stopped:
+            break
+        prefix.append(action)
+    raise FrontierUnavailable("No verified generated shield decision")

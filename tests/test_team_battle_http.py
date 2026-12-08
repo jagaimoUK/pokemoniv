@@ -550,6 +550,50 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_generated_shield_practice_uses_each_explicit_roster_and_never_falls_back(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_members": self.rows[3:]}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "seed": 71})[0], 400)
+            self.assertEqual(self.request("start", {"tactical_generated": True, "own_members": self.rows[:3]})[0], 400)
+            for lead, turn, hit_hp in ((0, 11, 71), (1, 21, 70)):
+                rows = (self.rows[3 + lead:]+self.rows[3:3 + lead])
+                body = {**payload, "opponent_members": rows}
+                for action, remaining in (("shield_no", 2), ("shield_yes", 1)):
+                    code, start = self.request("start", body)
+                    self.assertEqual(code, 200, start)
+                    self.battles.append((start["battle_id"], None))
+                    self.assertEqual(start["tactical_source"], "synthetic_custom")
+                    self.assertTrue(start["tactical_practice"])
+                    self.assertNotIn("seed", start)
+                    v = start["observation"]
+                    self.assertEqual((v["phase"], v["turn"]), ("shield", turn))
+                    self.assertEqual(v["opponent"]["active_species"], rows[0]["species"])
+                    self.assertEqual([p["species"] for p in v["own"]["team"]], [p["species"] for p in self.rows[:3]])
+                    self.assertEqual(len(v["opponent"]["revealed"]), 1)
+                    self.assertNotIn("energy_points", v["opponent"])
+                    state = self.step(start, action)
+                    after = state["observation"]["own"]
+                    self.assertEqual(after["shields"], remaining)
+                    if action == "shield_no":
+                        self.assertEqual(after["team"][0]["hp"], hit_hp)
+                    else:
+                        self.assertGreater(after["team"][0]["hp"], hit_hp)
+                    self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+            damaged = deepcopy(self.gm)
+            for move in damaged["moves"]:
+                if move["moveId"] in {row[key] for row in self.rows[3:] for key in ("charged1", "charged2")}:
+                    move["power"] = 1
+            self.master.write_text(json.dumps(damaged))
+            code, unavailable = self.request("start", payload)
+            self.assertEqual(code, 422, unavailable)
+            self.assertNotIn("battle_id", unavailable)
+            self.assertFalse(self.sessions._sessions)
+
     def test_masked_random_draw_keeps_rematch_and_excludes_last_success_for_each_owner(self):
         payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
         ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)

@@ -198,11 +198,30 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       assert(await page.locator('#tactical-answer').isHidden());
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      await page.locator('#practice-format').selectOption('quick');
+      await page.locator('#quick-opponent').selectOption('custom');
+      const rows=require('./fixtures/strategy_rows.json');
+      for(const [selector,team] of [['#quick-own-slots',rows.slice(0,3)],['#quick-cpu-slots',rows.slice(3)]]){
+        const fields=page.locator(selector+' .slot-species');
+        for(const [i,member] of team.entries()){
+          await fields.nth(i).fill(member.species);
+          await fields.nth(i).dispatchEvent('change');
+        }
+      }
+      const generated=await clickAndRead('#tactical-generated','start');
+      assert.equal(generated.tactical_source,'synthetic_custom');
+      assert.equal(generated.observation.phase,'shield');
+      assert.deepEqual(generated.observation.legal_actions,['shield_yes','shield_no']);
+      const note=page.locator('#tactical-source');
+      await note.waitFor({state:'visible'});
+      assert((await note.textContent()).includes('実戦記録や実戦出現率ではありません'));
+      await viewportFits();
+      await clickAndRead('#close','close');
       assert.deepEqual(errors, []);
       console.log(width + 'px: authenticated tactical exercises');
       return;
     }
-    assert.equal(await page.locator('#tactical-trial-start, #tactical-random').count(), 0);
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated').count(), 0);
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);

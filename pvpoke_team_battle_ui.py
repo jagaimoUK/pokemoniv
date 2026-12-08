@@ -228,6 +228,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
 <button id="quick-start">3対3を始める</button>
+<!--TACTICAL_GENERATED_START-->
 </div>
 <!--TACTICAL_TRIAL_START-->
 </section>
@@ -312,6 +313,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
 </section>
+<p id="tactical-source" role="note" hidden></p>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
@@ -601,6 +603,12 @@ function updateSetupControls(){
   $('quick-cpu-slots').hidden=mirror;
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
+  const generate=$('tactical-generated');
+  if(generate){
+    generate.hidden=!quick||mirror;
+    generate.disabled=$('quick-start').disabled;
+    generate.textContent=t('指定した編成でシールド練習を作る（試験）','Generate shield practice from these teams (trial)');
+  }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1064,7 +1072,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1298,6 +1306,11 @@ function render(){
   $('tactical-answer-open').textContent=answer?t('戦術名とポイントを隠す','Hide the lesson'):t('戦術名とポイントを見る','Reveal the lesson');
   $('tactical-answer').hidden=!answer;
   $('tactical-answer').textContent=answer?answer.title+'：'+answer.note:'';
+  const generated=current?.tactical_source==='synthetic_custom';
+  $('tactical-source').hidden=!generated;
+  $('tactical-source').textContent=generated?t(
+    '出典：指定した3対3の編成から合成した練習。実戦記録や実戦出現率ではありません。',
+    'Source: synthetic exercise from the two selected teams. Not a real match or observed encounter rate.'):'';
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
@@ -1425,6 +1438,15 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     payload.opponent_members=opponent.members;
   }
   current=await api(route+'start',payload);
+}));
+$('tactical-generated')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick'||$('quick-opponent').value!=='custom') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  const opponent=validateCustomRoster(quickCpuSlots,{requireAll:true});
+  if(!own.ok||!opponent.ok) throw Error(!own.ok?own.reason:opponent.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_members:opponent.members,
+  });
 }));
 $('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'low-hp-lead-v1'});

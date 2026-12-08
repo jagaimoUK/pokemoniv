@@ -19,7 +19,7 @@ from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
-from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier
+from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier, generate_shield_frontier
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1127,6 +1127,16 @@ def setup_tactical_trial(payload, **game_data):
     return own, opponent, frontier
 
 
+def setup_generated_tactical_rosters(payload, **game_data):
+    if not tactical_trial_enabled():
+        raise BattleRequestError(404, "Tactical trial is unavailable")
+    if (payload.keys() != {"tactical_generated", "own_members", "opponent_members"} or
+            payload["tactical_generated"] is not True):
+        raise BattleRequestError(400, "Request must specify both teams for a synthetic tactical exercise")
+    return setup_quick_rosters({"quick_three": True, "own_members": payload["own_members"],
+                                "opponent_members": payload["opponent_members"]}, **game_data)
+
+
 def setup_quick_rosters(payload, **game_data):
     if payload.get("quick_three") is not True or not (
             {"quick_three", "own_members"} <= payload.keys() <=
@@ -1225,6 +1235,7 @@ class BattleSession:
     quick: bool = False
     tactical_frontier: TacticalFrontier | None = None
     tactical_lesson_id: str | None = None
+    generated_tactical: bool = False
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1243,6 +1254,7 @@ class BattleSession:
                 **({"mode": "quick_three"} if self.quick else {}),
                 **({"tactical_practice": True} if self.tactical_frontier else {}),
                 **({"masked_tactical": True} if self.tactical_lesson_id else {}),
+                **({"tactical_source": "synthetic_custom"} if self.generated_tactical else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1300,7 +1312,10 @@ class BattleSessions:
                 self._random_fixed_inflight.discard(scope)
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
-              roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None):
+              roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
+              generated_tactical=False):
+        if generated_tactical and (not quick or tactical_frontier is not None or not tactical_trial_enabled()):
+            raise BattleRequestError(400, "Invalid generated tactical session")
         if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
         if tactical_lesson_id is not None and (not tactical_frontier or tactical_lesson_id not in TACTICAL_LESSONS):
@@ -1318,7 +1333,9 @@ class BattleSessions:
                                ordered_selection=ordered_selection, web_ui=True))
             seed = tactical_frontier.seed if tactical_frontier else secrets.randbits(32)
             try:
-                if tactical_frontier:
+                if generated_tactical:
+                    tactical_frontier, view = generate_shield_frontier(environment, seed)
+                elif tactical_frontier:
                     view = tactical_frontier.restore(environment)
                 else:
                     view, _ = environment.reset(seed=seed)
@@ -1327,7 +1344,8 @@ class BattleSessions:
                 observation = public_observation(view, environment.ui_fast_timing())
             except FrontierUnavailable as error:
                 environment.close()
-                raise BattleRequestError(422, "Tactical practice is unavailable") from error
+                raise BattleRequestError(422, "指定した編成ではシールド練習の局面を作れませんでした"
+                                         if generated_tactical else "Tactical practice is unavailable") from error
             except Exception:
                 environment.close()
                 raise
@@ -1339,6 +1357,7 @@ class BattleSessions:
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
                                     tactical_frontier=tactical_frontier, tactical_lesson_id=tactical_lesson_id,
+                                    generated_tactical=generated_tactical,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:

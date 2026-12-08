@@ -896,6 +896,16 @@ class Handler(BaseHTTPRequestHandler):
                                                         tactical_frontier=frontier)
                     finally:
                         release_compute(token)
+                elif "tactical_generated" in payload:
+                    own, opponent = team_battle.setup_generated_tactical_rosters(payload, **game_data)
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                    generated_tactical=True)
+                    finally:
+                        release_compute(token)
                 elif "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
