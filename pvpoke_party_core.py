@@ -188,7 +188,7 @@ def static_bounds(ours, theirs, matrix):
     return (round(low, 6), round(high, 6))
 
 
-def _opponent_pattern_details(enemy_orders, comparisons=None, reference=None):
+def _opponent_pattern_details(enemy_orders, comparisons=None, reference=None, matrix=None):
     """Reuse existing 60 static bounds; backline reversal is a labeled tie."""
     ordered, grouped = [], {}
     for lead, back_a, back_b in enemy_orders:
@@ -196,11 +196,15 @@ def _opponent_pattern_details(enemy_orders, comparisons=None, reference=None):
         utility = None if comparisons is None else comparisons["/".join((lead, back_a, back_b))]
         # Positive values mean a worse result for our fixed reference selection.
         threat = None if utility is None else (-utility if utility else 0.0)
+        evidence = (None if utility is None else
+                    {"own_lead": reference[0], "enemy_lead": lead,
+                     "own_lead_rating_2_2": lookup(matrix, reference[0], lead),
+                     "own_static_floor": utility})
         group = grouped.setdefault(trio, {"members": list(trio), "threat_score": None, "lead": None})
         if group["lead"] is None or (threat is not None and threat > group["threat_score"]):
-            group.update(threat_score=threat, lead=lead)
+            group.update(threat_score=threat, lead=lead, evidence=evidence)
         for order in ((lead, back_a, back_b), (lead, back_b, back_a)):
-            ordered.append({"selection": list(order), "threat_score": threat})
+            ordered.append({"selection": list(order), "threat_score": threat, "evidence": evidence})
     rank = lambda row: (row["threat_score"] is None, -(row["threat_score"] or 0),
                         row.get("members") or row["selection"])
     return {"score_kind": "static_threat" if comparisons is not None else "not_evaluated",
@@ -250,7 +254,7 @@ def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids
     others = [r for r in rows[1:] if r not in chosen and r["selection"][0] != first["selection"][0]]
     if others:
         chosen.append(max(others, key=lambda r: r["worst"]))
-    details = (_opponent_pattern_details(enemy_orders, first["comparisons"], first["selection"])
+    details = (_opponent_pattern_details(enemy_orders, first["comparisons"], first["selection"], matrix)
                if include_opponent_patterns else None)
     for row in chosen:
         row.pop("comparisons")

@@ -576,9 +576,25 @@ function showOpponentPatterns(root,patterns,labels){
   '自分の推奨1案に対する簡易評価。大きいほど要警戒。実際の選出率・勝率ではありません。':
   '比較に必要なデータが不足しています。合法な候補だけ表示し、順位や確率は推定しません。');
  if(patterns.reference_own_selection) addLine(root,'比較基準：'+patterns.reference_own_selection.map(label).join(' → '));
+ addLine(root,'使用データ：入力された6体・技と既存の静的対面比較。大会での実選出や使用率は未反映です。');
+ function patternLine(row,ordered){
+  const headline=(ordered?row.selection:row.members).map(label).join(ordered?' → ':' / ')+' · '+score(row);
+  const li=node('li');
+  if(!row.evidence){li.textContent=headline;return li;}
+  const detail=node('details');detail.append(node('summary',headline));
+  const e=row.evidence;
+  addLine(detail,'比較した初手：自分 '+label(e.own_lead)+' ／ 相手 '+label(e.enemy_lead));
+  if(e.own_lead_rating_2_2!=null){
+   const rating=e.own_lead_rating_2_2;
+   const edge=rating<500?'相手有利':rating>500?'自分有利':'互角';
+   addLine(detail,'盾2対2の初手：'+edge+'（自分の対面Rating '+rating+'）');
+  }
+  addLine(detail,'3体全体の保守的な比較値：'+e.own_static_floor.toFixed(3)+'。初手の相性だけで順位を決めていません。');
+  li.append(detail);return li;
+ }
  if(patterns.score_kind==='static_threat'){
   const top=node('ol');top.id='opponent-pattern-top';
-  for(const row of patterns.groups.slice(0,3))top.append(node('li',row.members.map(label).join(' / ')+' · '+score(row)));
+  for(const row of patterns.groups.slice(0,3))top.append(patternLine(row,false));
   root.append(top);
  }
  const detail=node('details');detail.id='opponent-pattern-details';
@@ -606,11 +622,10 @@ function showOpponentPatterns(root,patterns,labels){
   const data=ordered?filtered:(lead.value?filtered.flatMap(row=>{
    const members=[...row.selection].sort(),key=JSON.stringify(members);
    if(seen.has(key))return [];
-   seen.add(key);return [{members,threat_score:row.threat_score}];
+   seen.add(key);return [{members,threat_score:row.threat_score,evidence:row.evidence}];
   }):patterns.groups.filter(row=>!member.value||row.members.includes(member.value)));
   count.textContent=data.length+(ordered?'順':'組');
-  rows.replaceChildren(...data.map(row=>node('li',(ordered?row.selection:row.members).map(label)
-   .join(ordered?' → ':' / ')+' · '+score(row))));
+  rows.replaceChildren(...data.map(row=>patternLine(row,ordered)));
  }
  for(const input of [kind,lead,member])input.addEventListener('change',render);
  detail.addEventListener('toggle',render);

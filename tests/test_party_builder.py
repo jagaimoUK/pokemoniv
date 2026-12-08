@@ -114,6 +114,13 @@ class PartyCoreTests(unittest.TestCase):
         orders = {tuple(r["selection"]):r["threat_score"] for r in details["ordered"]}
         self.assertEqual(len(orders), 120)
         self.assertGreater(len(set(orders.values())), 1)
+        for row in details["ordered"]:
+            evidence = row["evidence"]
+            self.assertEqual(evidence["enemy_lead"], row["selection"][0])
+            self.assertEqual(evidence["own_lead"], details["reference_own_selection"][0])
+            self.assertEqual(evidence["own_lead_rating_2_2"],
+                             matrix[evidence["own_lead"], evidence["enemy_lead"], (2, 2)])
+            self.assertEqual(evidence["own_static_floor"], -row["threat_score"])
         for (lead, a, b), score in orders.items():
             self.assertEqual(orders[(lead, b, a)], score)
             self.assertEqual(-core.static_bounds(details["reference_own_selection"],
@@ -136,6 +143,7 @@ class PartyCoreTests(unittest.TestCase):
         self.assertEqual(len(details["ordered"]), 42)
         for row in details["ordered"]:
             self.assertIsNone(row["threat_score"])
+            self.assertIsNone(row["evidence"])
             self.assertNotIn("z", row["selection"])
             self.assertFalse({"u", "v"} <= set(row["selection"]))
 

@@ -244,6 +244,10 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.fill('#enemy',csv);await page.locator('#enemy').blur();
  await launch('#select');await done();
  assert.equal(await page.locator('#opponent-pattern-top li').count(),3);
+ await page.locator('#opponent-pattern-top li').first().locator('summary').click();
+ assert.match(await page.locator('#opponent-pattern-top li').first().innerText(),/盾2対2の初手：.*対面Rating.*3体全体の保守的な比較値/s);
+ assert.match(await page.locator('#selectionResult').innerText(),/大会での実選出や使用率は未反映/);
+
  const options=page.locator('#opponent-pattern-details');
  await options.locator('summary').click();
  await page.waitForFunction(()=>document.querySelectorAll('#opponent-pattern-list li').length===20);
