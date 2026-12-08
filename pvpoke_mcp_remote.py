@@ -53,6 +53,7 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_trial_snapshot as tactical_candidate
 
 APP_ACCESS = AppAccess()
 
@@ -682,7 +683,43 @@ class Handler(BaseHTTPRequestHandler):
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
-            page = battle_html
+            page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
+                '<button id="tactical-generated" type="button" hidden>'
+                '指定した編成でシールド練習を作る（試験）</button> '
+                '<button id="tactical-meta-generated" type="button" hidden>'
+                '同梱メタからシールド練習を作る（試験）</button> '
+                '<button id="tactical-meta-banked" type="button" hidden>'
+                '同梱メタでゲージを残す交代を練習（試験）</button>'
+                if team_battle.tactical_trial_enabled() else ""
+            )).replace("<!--TACTICAL_CANDIDATE_START-->", (
+                '<button id="tactical-candidate-shield" type="button" hidden>12/3試験データで盾を練習</button> '
+                '<button id="tactical-candidate-banked" type="button" hidden>12/3試験データでゲージ温存交代</button>'
+                if tactical_candidate.candidate_session_enabled() else ""
+            )).replace("<!--TACTICAL_TRIAL_START-->", (
+                '<section><button id="tactical-trial-start" type="button">'
+                '戦術練習（試験）：低HPの先発を残すか交代するか</button> '
+                '<button id="tactical-fast-finish" type="button">'
+                '戦術練習（試験）：通常技で倒してゲージを貯める</button> '
+                '<button id="tactical-shield-choice" type="button">'
+                '戦術練習（試験）：ここでシールドを使うか温存するか</button> '
+                '<button id="tactical-switch-catch" type="button">'
+                '戦術練習（試験）：交代してスペシャル技を受ける</button> '
+                '<button id="tactical-banked-charge" type="button">'
+                '戦術練習（試験）：ゲージを残して交代し、戻って撃つ</button> '
+                '<button id="tactical-switch-window" type="button">'
+                '戦術練習（試験）：交代直前に待つか通常技を打つか</button> '
+                '<button id="tactical-faint-replacement" type="button">'
+                '戦術練習（試験）：先発を残すか、倒されたあとに控えを出すか</button> '
+                '<button id="tactical-comeback" type="button">'
+                '戦術練習（試験）：残り1体から勝ち筋を探す</button> '
+                '<button id="tactical-hold-lead" type="button">'
+                '戦術練習（試験）：残り3対2の有利を守る</button> '
+                '<button id="tactical-charge-timing" type="button">'
+                '戦術練習（試験）：相手の技を数えてゲージ技を打つ</button> '
+                '<button id="tactical-random" type="button">'
+                '戦術名・ヒントなしでランダム練習（試験）</button></section>'
+                if team_battle.tactical_trial_enabled() else ""
+            ))
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
@@ -751,6 +788,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
+            if (operation == 'start' and args.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE
+                    and status in (404, 422)):
+                return self.respond(status, {'error': '12/3試験を開始できませんでした。10/27同梱版は別に選べます。'})
             return self.respond(status, {'error': messages[status]})
         return self.respond(200, result)
 
@@ -1166,7 +1206,7 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review')
+                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'tactical-fork')
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

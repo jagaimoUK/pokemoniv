@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
+from hashlib import sha256
 import http.client
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
@@ -23,6 +24,21 @@ from pvpoke_auth_store import CredentialStore
 from pvpoke_http_security import RateBudget
 from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
+import pvpoke_tactical_trial_snapshot as candidate
+
+
+def candidate_test_files(directory, gm, opposing):
+    site = Path(directory)
+    site.mkdir()
+    source = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js")
+    game = {**gm, "greatLeagueIneligible": []}
+    entries = [{"speciesId": row["species"], "moveset": [row[key] for key in battle.MOVE_FIELDS]}
+               for row in opposing]
+    files = {"gamemaster.json": json.dumps(game).encode(), "Pokemon.js": source.read_bytes(),
+             "rankings-1500.json": json.dumps(entries).encode()}
+    for name, content in files.items():
+        (site / name).write_bytes(content)
+    return {name: sha256(content).hexdigest() for name, content in files.items()}
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -426,6 +442,707 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("review", payload)[0], 409)
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_tactical_trial_is_explicitly_enabled_and_reuses_normal_authenticated_route(self):
+        valid = {"tactical_problem": "low-hp-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", valid)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", valid, headers={})[0], 401)
+            self.assertEqual(self.request("start", {"tactical_problem": "unknown"})[0], 404)
+            self.assertEqual(self.request("start", {**valid, "seed": 1})[0], 400)
+            code, first = self.request("start", valid)
+            self.assertEqual(code, 200, first)
+            self.battles.append((first["battle_id"], None))
+            self.assertTrue(first["tactical_practice"])
+            self.assertEqual(first["observation"]["turn"], 19)
+            self.assertIn("switch_1", first["observation"]["legal_actions"])
+            self.assertNotIn("seed", first)
+            self.assertNotIn("prefix", first)
+            self.assertEqual(len(first["observation"]["opponent"]["revealed"]), 1)
+            data = {"battle_id": first["battle_id"], "revision": first["revision"], "action": "switch_1"}
+            code, switched = self.request("step", data)
+            self.assertEqual(code, 200, switched)
+            self.assertEqual(switched["observation"]["own"]["active_slot"], 1)
+            current = switched
+            for _ in range(550):
+                if current["status"] != "battle":
+                    break
+                code, current = self.request("step", {
+                    "battle_id": first["battle_id"], "revision": current["revision"],
+                    "action": action_for(current["observation"]),
+                })
+                self.assertEqual(code, 200, current)
+            self.assertEqual(current["status"], "terminated", current)
+            review = {"battle_id": first["battle_id"], "revision": current["revision"],
+                      "include_hypothetical": True}
+            self.assertEqual(self.request("scenario-review", {**review, "decision_index": 0})[0], 400)
+            code, report = self.request("scenario-review", review)
+            self.assertEqual(code, 200, report)
+            self.assertTrue(report["tactical_opening"], report)
+            self.assertEqual(report["decision"]["turn"], 19)
+            self.assertEqual(report["decision"]["played"]["action"], "switch_1")
+
+    def test_fast_finish_gains_energy_by_legal_fast_actions_and_rematches(self):
+        payload = {"tactical_problem": "fast-finish-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            view = start["observation"]
+            self.assertEqual(view["turn"], 78)
+            self.assertEqual(view["opponent"]["active_species"], "fearow")
+            self.assertTrue({"fast", "charge_0"}.issubset(view["legal_actions"]))
+            self.assertEqual(len(view["opponent"]["revealed"]), 2)
+            self.assertTrue(all(set(row) <= {"species", "fainted", "hp_bucket_5pct", "seen_moves"}
+                                for row in view["opponent"]["revealed"]))
+            slot = view["own"]["active_slot"]
+            self.assertEqual(view["own"]["team"][slot]["energy_points"], 62)
+            state = start
+            for action in ("fast", "wait", "fast", "wait"):
+                state = self.step(state, action)
+            end = state["observation"]
+            self.assertEqual(end["own"]["active_slot"], slot)
+            self.assertEqual(end["own"]["team"][slot]["energy_points"], 80)
+            self.assertTrue(any(row["species"] == "fearow" and row["fainted"]
+                                for row in end["opponent"]["revealed"]))
+            for _ in range(550):
+                if state["status"] != "battle":
+                    break
+                state = self.step(state, action_for(state["observation"]))
+            self.assertEqual(state["status"], "terminated")
+            terminal = {"battle_id": start["battle_id"], "revision": state["revision"]}
+            code, report = self.request("scenario-review", {**terminal, "include_hypothetical": True})
+            self.assertEqual(code, 200, report)
+            self.assertTrue(report["tactical_opening"])
+            self.assertEqual(report["decision"]["turn"], 78)
+            self.assertEqual(report["decision"]["played"]["action"], "fast")
+            for pattern in report["patterns"]:
+                self.assertTrue({"fast", "charge_0"}.issubset(
+                    row["choice"]["action"] for row in pattern["first_choices"]), report)
+            code, restored = self.request("rematch", terminal)
+            self.assertEqual(code, 200, restored)
+            self.assertEqual(restored["observation"], view)
+
+    def test_banked_charge_returns_voluntarily_with_energy_and_uses_the_move(self):
+        payload = {"tactical_problem": "banked-charge-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            view = start["observation"]
+            self.assertEqual((view["turn"], view["elapsed_ms"]), (9, 4000))
+            self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertTrue({"switch_1", "charge_0"}.issubset(view["legal_actions"]))
+            state = self.step(start, "switch_1")
+            self.assertGreater(state["observation"]["own"]["switch_timer_ms"], 0)
+            self.assertNotIn("switch_0", state["observation"]["legal_actions"])
+            for _ in range(100):
+                view = state["observation"]
+                self.assertEqual(view["own"]["active_slot"], 1)
+                self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+                self.assertNotEqual(view["phase"], "replace")
+                if "switch_0" in view["legal_actions"]:
+                    break
+                action = next(a for a in ("shield_yes", "shield_no", "fast", "wait")
+                              if a in view["legal_actions"])
+                state = self.step(state, action)
+            self.assertEqual((view["turn"], view["elapsed_ms"], view["own"]["switch_timer_ms"]),
+                             (43, 49500, 0))
+            state = self.step(state, "switch_0")
+            view = state["observation"]
+            self.assertEqual(view["own"]["active_slot"], 0)
+            self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+            self.assertIn("charge_0", view["legal_actions"])
+            after = self.step(state, "charge_0")["observation"]
+            self.assertEqual(after["own"]["team"][0]["energy_points"], 1)
+            self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
+                                e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
+
+    def test_generated_meta_requires_verified_league_date_revision_and_legal_distinct_rows(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": "pvpoke_gl_snapshot"}
+        lines = [",".join(row[key] for key in ("species", "fast", "charged1", "charged2"))
+                 for row in self.rows[3:]]
+        preset = {"id": "pvpoke:great", "cp": 1500, "source": "pvpoke",
+                  "csv": "\n".join(["invalid,PECK,SWIFT,DRILL_RUN", lines[0], *lines])}
+        snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40, "items": [preset]}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "opponent_members": self.rows[3:]})[0], 400)
+            self.assertEqual(self.request("start", {**payload, "opponent_source": "latest"})[0], 400)
+            for invalid in (
+                    {**snapshot, "retrieved": "2026-02-31"}, {**snapshot, "retrieved": None},
+                    {**snapshot, "upstream_commit": "abc"},
+                    {**snapshot, "items": [{**preset, "cp": 2500}]},
+                    {**snapshot, "items": [{**preset, "source": "observed"}]},
+                    {**snapshot, "items": [{**preset, "csv": "\n".join([lines[0]] * 3)}]}):
+                with self.subTest(snapshot=invalid), patch.object(battle.meta_presets, "bundled", return_value=invalid):
+                    code, out = self.request("start", payload)
+                    self.assertEqual(code, 422, out)
+                    self.assertNotIn("battle_id", out)
+                    self.assertFalse(self.sessions._sessions)
+            with patch.object(battle.meta_presets, "bundled", return_value=snapshot):
+                code, start = self.request("start", payload)
+                self.assertEqual(code, 200, start)
+                self.battles.append((start["battle_id"], None))
+                self.assertEqual(start["tactical_source"], "synthetic_meta_snapshot")
+                self.assertEqual(start["tactical_meta"], {"provider": "PvPoke", "league": "great", "cp_cap": 1500,
+                                                         "retrieved": "2026-10-27", "revision": "a" * 40})
+                self.assertEqual(start["observation"]["phase"], "shield")
+                self.assertEqual(len(start["observation"]["opponent"]["revealed"]), 1)
+                self.assertNotIn("csv", start["tactical_meta"])
+                self.assertNotIn("encounter_rate", start)
+                self.assertEqual(self.step(start, "shield_no")["tactical_meta"], start["tactical_meta"])
+
+    def test_new_meta_trial_requires_opt_in_and_never_changes_normal_responses(self):
+        directory = self.work / "candidate"
+        pins = candidate_test_files(directory, self.gm, self.rows[3:])
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": candidate.CANDIDATE_OPPONENT_SOURCE}
+        ordinary = {"quick_three": True, "own_members": self.rows[:3]}
+        code, before = self.request("start", ordinary)
+        self.assertEqual(code, 200, before)
+        self.assertEqual(self.request("close", self.reference(before))[0], 200)
+        before.pop("battle_id")
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0", candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", candidate.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                                     candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}),
+              patch.object(candidate, "PINS", pins)):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", payload, headers={**self.root, "Origin": "https://invalid.example"})[0], 403)
+            for injected in ({"snapshot_dir": str(directory)}, {"seed": 12}, {"gamemaster_path": str(self.master)},
+                             {"tactical_goal": ["bad"]}, {"tactical_generated": False}, {"quick_three": True}):
+                self.assertEqual(self.request("start", {**payload, **injected})[0], 400)
+            self.assertFalse(self.sessions._sessions)
+        # Leave sufficient start capacity for the second phase; the fixture's
+        # ordinary gateway budget remains unchanged in the actual app.
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                                     candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}),
+              patch.object(candidate, "PINS", pins), patch.object(gateway, "RATE_BUDGET", RateBudget())):
+            for extra, phase in (({}, "shield"), ({"tactical_goal": "banked_charge"}, "turn")):
+                with self.subTest(phase=phase):
+                    code, out = self.request("start", {**payload, **extra})
+                    self.assertEqual(code, 200, out)
+                    self.battles.append((out["battle_id"], None))
+                    self.assertEqual(out["observation"]["phase"], phase)
+                    self.assertEqual(out["tactical_meta"], {
+                        "provider": "PvPoke", "league": "great", "cp_cap": 1500, "retrieved": "2026-12-03",
+                        "revision": candidate.UPSTREAM_COMMIT, "dataset": "pinned_candidate",
+                    })
+                    self.assertNotIn(str(directory), json.dumps(out))
+                    self.assertEqual(len(out["observation"]["opponent"]["revealed"]), 1)
+                    self.assertNotIn("energy_points", out["observation"]["opponent"])
+                    self.assertEqual(self.request("close", self.reference(out))[0], 200)
+            (directory / "gamemaster.json").write_bytes(b"{}")
+            code, error = self.request("start", payload)
+            self.assertEqual(code, 422, error)
+            self.assertIn("10/27同梱版は別に選べ", error["error"])
+            self.assertNotIn("battle_id", error)
+            self.assertFalse(self.sessions._sessions)
+            code, after = self.request("start", ordinary)
+            self.assertEqual(code, 200, after)
+            self.battles.append((after["battle_id"], None))
+            after.pop("battle_id")
+            self.assertEqual(after, before)
+
+    def test_generated_banked_charge_validates_goal_and_fails_closed(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": "pvpoke_gl_snapshot", "tactical_goal": "banked_charge"}
+        tokens = [",".join(row[key] for key in ("species", "fast", "charged1", "charged2"))
+                  for row in self.rows[3:]]
+        snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40,
+                    "items": [{"id": "pvpoke:great", "cp": 1500, "source": "pvpoke", "csv": "\n".join(tokens)}]}
+        from pvpoke_tactical_frontier import FrontierUnavailable
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}),
+              patch.object(battle.meta_presets, "bundled", return_value=snapshot)):
+            self.assertEqual(self.request("start", {**payload, "tactical_goal": "uncertified"})[0], 400)
+            code, banked = self.request("start", payload)
+            self.assertEqual(code, 200, banked)
+            self.battles.append((banked["battle_id"], None))
+            self.assertEqual(banked["tactical_meta"]["retrieved"], "2026-10-27")
+            legal = banked["observation"]["legal_actions"]
+            self.assertIn("charge_0", legal)
+            self.assertTrue(any(action.startswith("switch_") for action in legal))
+            self.assertNotIn("seed", banked)
+            with patch.object(battle, "generate_banked_charge_frontier", side_effect=FrontierUnavailable):
+                code, missing = self.request("start", payload)
+                self.assertEqual(code, 422, missing)
+                self.assertNotIn("battle_id", missing)
+
+    def test_generated_shield_practice_uses_each_explicit_roster_and_never_falls_back(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_members": self.rows[3:]}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "seed": 71})[0], 400)
+            self.assertEqual(self.request("start", {"tactical_generated": True, "own_members": self.rows[:3]})[0], 400)
+            for lead, turn, hit_hp in ((0, 11, 71), (1, 21, 70)):
+                rows = (self.rows[3 + lead:]+self.rows[3:3 + lead])
+                body = {**payload, "opponent_members": rows}
+                for action, remaining in (("shield_no", 2), ("shield_yes", 1)):
+                    code, start = self.request("start", body)
+                    self.assertEqual(code, 200, start)
+                    self.battles.append((start["battle_id"], None))
+                    self.assertEqual(start["tactical_source"], "synthetic_custom")
+                    self.assertTrue(start["tactical_practice"])
+                    self.assertNotIn("seed", start)
+                    v = start["observation"]
+                    self.assertEqual((v["phase"], v["turn"]), ("shield", turn))
+                    self.assertEqual(v["opponent"]["active_species"], rows[0]["species"])
+                    self.assertEqual([p["species"] for p in v["own"]["team"]], [p["species"] for p in self.rows[:3]])
+                    self.assertEqual(len(v["opponent"]["revealed"]), 1)
+                    self.assertNotIn("energy_points", v["opponent"])
+                    state = self.step(start, action)
+                    after = state["observation"]["own"]
+                    self.assertEqual(after["shields"], remaining)
+                    if action == "shield_no":
+                        self.assertEqual(after["team"][0]["hp"], hit_hp)
+                    else:
+                        self.assertGreater(after["team"][0]["hp"], hit_hp)
+                    self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+            damaged = deepcopy(self.gm)
+            for move in damaged["moves"]:
+                if move["moveId"] in {row[key] for row in self.rows[3:] for key in ("charged1", "charged2")}:
+                    move["power"] = 1
+            self.master.write_text(json.dumps(damaged))
+            code, unavailable = self.request("start", payload)
+            self.assertEqual(code, 422, unavailable)
+            self.assertNotIn("battle_id", unavailable)
+            self.assertFalse(self.sessions._sessions)
+
+    def test_forked_tactical_choices_match_the_original_and_leave_it_intact(self):
+        payload = {"tactical_problem": "low-hp-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            code, source = self.request("start", payload)
+            self.assertEqual(code, 200, source)
+            self.battles.append((source["battle_id"], None))
+            ref = {**self.reference(source), "revision": source["revision"]}
+            self.assertEqual(self.request("tactical-points", ref)[0], 409)
+            state, choices = source, {}
+            for index in range(400):
+                if state["status"] != "battle":
+                    break
+                view = state["observation"]
+                if len(view["legal_actions"]) >= 2:
+                    choices[index] = view
+                action = "wait" if index < 5 else action_for(view)
+                state = self.step(state, action)
+            self.assertIn(state["status"], ("terminated", "truncated"), state)
+            ref = {**self.reference(state), "revision": state["revision"]}
+            other_name = self.browser_login.COOKIE_NAME
+            other_cookie = SimpleCookie(self.browser_login.issue(secure=False))[other_name].value
+            other = {"Cookie": f"{other_name}={other_cookie}"}
+            self.assertEqual(self.request("tactical-points", ref, other)[0], 404)
+            self.assertEqual(self.request("tactical-points", ref, {})[0], 401)
+            self.assertEqual(self.request("tactical-points", {**ref, "revision": -1})[0], 409)
+            code, result = self.request("tactical-points", ref)
+            self.assertEqual(code, 200, result)
+            points = result["points"]
+            self.assertEqual([p["decision"] for p in points], list(choices))
+            for point in points:
+                original = choices[point["decision"]]
+                own = original["own"]
+                active = own["team"][own["active_slot"]]
+                self.assertEqual(set(point), {"decision", "turn", "elapsed_ms", "phase", "own"})
+                self.assertEqual(point["own"], {"species": active["species"], "hp": active["hp"],
+                    "max_hp": active["max_hp"], "energy_points": active["energy_points"],
+                    "shields": own["shields"], "switch_timer_ms": own["switch_timer_ms"],
+                    "can_switch": any(action.startswith("switch_") for action in original["legal_actions"])})
+            same_turn = [p for p in points if p["turn"] == 23]
+            self.assertTrue(same_turn[0]["own"]["can_switch"])
+            self.assertFalse(same_turn[1]["own"]["can_switch"])
+            self.assertEqual([p["phase"] for p in same_turn], ["turn", "shield"])
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": "5"})[0], 422)
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": -1})[0], 422)
+            self.assertEqual(self.request("tactical-fork", {**ref, "decision": same_turn[0]["decision"]}, other)[0], 404)
+            for point in same_turn:
+                body = {**ref, "decision": point["decision"]}
+                code, fork = self.request("tactical-fork", body)
+                self.assertEqual(code, 200, fork)
+                self.battles.append((fork["battle_id"], None))
+                self.assertNotEqual(fork["battle_id"], state["battle_id"])
+                self.assertEqual(fork["observation"], choices[point["decision"]])
+                self.assertEqual(fork["revision"], 0)
+                self.assertIs(fork["tactical_replay"], True)
+                self.assertEqual(self.request("state", self.reference(state)), (200, state))
+                self.assertEqual(self.request("close", self.reference(fork))[0], 200)
+            session = self.sessions._sessions[state["battle_id"]]
+            index = same_turn[1]["decision"]
+            original = session.replay_points[index]
+            session.replay_points[index] = (original[0], "0" * 64)
+            try:
+                self.assertEqual(self.request("tactical-fork", {**ref, "decision": index})[0], 422)
+                self.assertEqual(list(self.sessions._sessions), [state["battle_id"]])
+                self.assertEqual(self.request("state", self.reference(state)), (200, state))
+            finally:
+                session.replay_points[index] = original
+            with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+                self.assertEqual(self.request("tactical-points", ref)[0], 404)
+
+    def test_masked_random_draw_keeps_rematch_and_excludes_last_success_for_each_owner(self):
+        payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
+        ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)
+
+        def owner():
+            name = self.browser_login.COOKIE_NAME
+            secret = SimpleCookie(self.browser_login.issue(secure=False))[name].value
+            return {"Cookie": f"{name}={secret}"}
+
+        first, second = owner(), owner()
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}), \
+                patch.object(battle, "TACTICAL_FIXED_IDS", ids), \
+                patch.object(battle.secrets.SystemRandom, "shuffle", return_value=None):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "seed": 12}, first)[0], 400)
+            code, start = self.request("start", payload, first)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], first))
+            self.assertIs(start["masked_tactical"], True)
+            self.assertIs(start["tactical_practice"], True)
+            self.assertTrue({"wait", "switch_1"}.issubset(start["observation"]["legal_actions"]))
+            self.assertNotIn("seed", start)
+            self.assertNotIn("energy_points", start["observation"]["opponent"])
+            self.assertNotIn(ids[0], json.dumps(start))
+            self.assertEqual(self.request("state", self.reference(start), second)[0], 404)
+            playing = {**self.reference(start), "revision": start["revision"]}
+            self.assertEqual(self.request("tactical-lesson", playing, first)[0], 409)
+            self.assertEqual(self.request("tactical-lesson", playing, second)[0], 404)
+            self.assertEqual(self.request("tactical-lesson", playing, {})[0], 401)
+            state = start
+            for _ in range(380):
+                if state["status"] != "battle":
+                    break
+                code, state = self.request("step", self.step_payload(state, action_for(state["observation"])), first)
+                self.assertEqual(code, 200, state)
+            self.assertIn(state["status"], ("terminated", "truncated"), state)
+            reference = {**self.reference(state), "revision": state["revision"]}
+            self.assertNotIn("低HPの先発を残すか", json.dumps(state, ensure_ascii=False))
+            self.assertEqual(self.request("tactical-lesson", reference, second)[0], 404)
+            self.assertEqual(self.request("tactical-lesson", {**reference, "revision": -1}, first)[0], 409)
+            self.assertEqual(self.request("tactical-lesson", {**reference, "language": "ja"}, first)[0], 400)
+            with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+                self.assertEqual(self.request("tactical-lesson", reference, first)[0], 404)
+            code, lesson = self.request("tactical-lesson", reference, first)
+            self.assertEqual(code, 200, lesson)
+            self.assertEqual(lesson["ja"]["title"], "低HPの先発を残すか")
+            self.assertEqual(lesson["en"]["title"], "Keep a low-HP lead?")
+            self.assertTrue(all(set(row) == {"title", "note"} for row in lesson.values()))
+            self.assertNotIn(ids[0], json.dumps(lesson))
+            self.assertEqual(self.request("state", self.reference(state), first), (200, state))
+            self.assertEqual(self.request("rematch", reference, second)[0], 404)
+            code, replay = self.request("rematch", reference, first)
+            self.assertEqual(code, 200, replay)
+            self.assertEqual(replay["observation"], start["observation"])
+            self.assertIs(replay["masked_tactical"], True)
+            self.assertEqual(self.request("tactical-lesson",
+                {**self.reference(replay), "revision": replay["revision"]}, first)[0], 409)
+            self.assertEqual(self.request("close", self.reference(replay), first)[0], 200)
+            code, next_problem = self.request("start", payload, first)
+            self.assertEqual(code, 200, next_problem)
+            self.battles.append((next_problem["battle_id"], first))
+            self.assertEqual(next_problem["observation"]["turn"], 78)
+            code, same_pool = self.request("start", payload, second)
+            self.assertEqual(code, 200, same_pool)
+            self.battles.append((same_pool["battle_id"], second))
+            self.assertEqual(same_pool["observation"]["turn"], 19)
+
+    def test_masked_random_draw_rejects_stale_candidates_then_recovers_without_a_slot_leak(self):
+        payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
+        ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)
+        setup = battle.setup_tactical_trial
+
+        def stale(request, **data):
+            from dataclasses import replace
+            if request["tactical_problem"] == ids[0]:
+                raise battle.BattleRequestError(400, f"Fixture cannot prepare: {ids[0]}")
+            own, enemy, frontier = setup(request, **data)
+            if request["tactical_problem"] in failed:
+                frontier = replace(frontier, expected_turn=501)
+            return own, enemy, frontier
+
+        failed = set(ids)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}), \
+                patch.object(battle, "TACTICAL_FIXED_IDS", ids), \
+                patch.object(battle.secrets.SystemRandom, "shuffle", return_value=None), \
+                patch.object(battle, "setup_tactical_trial", side_effect=stale):
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 422, state)
+            self.assertNotIn(ids[0], json.dumps(state))
+            self.assertNotIn(ids[1], json.dumps(state))
+            self.assertFalse(self.sessions._sessions)
+            self.assertFalse(self.sessions._random_fixed_inflight)
+            failed.remove(ids[1])
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 200, state)
+            self.battles.append((state["battle_id"], None))
+            self.assertEqual(state["observation"]["turn"], 78)
+
+    def test_tactical_charge_timing_counts_visible_moves_and_compares_three_paths(self):
+        payload = {"tactical_problem": "charge-timing-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            opening = None
+            for actions, hp, shields in (
+                    (("charge_0",), 128, 2),
+                    (("fast", "wait", "wait", "charge_0", "shield_no"), 84, 2),
+                    (("fast", "wait", "wait", "charge_0", "shield_yes"), 119, 1)):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                v = state["observation"]
+                if opening is not None:
+                    self.assertEqual(v, opening)
+                opening = v
+                self.assertEqual((v["turn"], v["elapsed_ms"]), (115, 171000))
+                self.assertNotIn("energy_points", v["opponent"])
+                self.assertTrue({"charge_0", "fast"}.issubset(v["legal_actions"]))
+                for action in actions:
+                    state = self.step(state, action)
+                out = state["observation"]
+                self.assertEqual((out["phase"], out["own"]["team"][2]["hp"], out["own"]["shields"]),
+                                 ("replace", hp, shields))
+                self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
+    def test_tactical_hold_lead_preserves_the_uninjured_reserve_until_later(self):
+        payload = {"tactical_problem": "hold-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            opening = None
+            for first, winner in (("switch_0", "self_ko_win"), ("switch_2", "opponent_ko_win")):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                view = state["observation"]
+                if opening is not None:
+                    self.assertEqual(view, opening)
+                opening = view
+                self.assertEqual((view["turn"], view["elapsed_ms"]), (87, 129000))
+                self.assertEqual([p["hp"] for p in view["own"]["team"]], [53, 63, 164])
+                self.assertEqual(sum(not p["fainted"] for p in view["opponent"]["revealed"]), 2)
+                self.assertTrue({"switch_0", "switch_2"}.issubset(view["legal_actions"]))
+                state = self.step(state, first)
+                self.assertEqual(state["observation"]["own"]["active_slot"], int(first[-1]))
+                if first == "switch_0":
+                    self.assertEqual(state["observation"]["own"]["team"][2]["hp"], 164)
+                for _ in range(65):
+                    if state["status"] != "battle":
+                        break
+                    v = state["observation"]
+                    legal = v["legal_actions"]
+                    active = v["own"]["team"][v["own"]["active_slot"]]
+                    switches = [a for a in legal if a.startswith("switch_")]
+                    if "shield_yes" in legal:
+                        action = "shield_yes" if active["hp"] * 4 >= active["max_hp"] else "shield_no"
+                    elif v["phase"] == "replace":
+                        action = switches[0] if switches else "wait"
+                    else:
+                        charge = next((a for a in legal if a.startswith("charge_")), None)
+                        action = charge or (switches[0] if switches and active["hp"] * 4 < active["max_hp"]
+                                            else "fast" if "fast" in legal else "wait")
+                    state = self.step(state, action)
+                self.assertEqual(state["status"], "terminated", state)
+                self.assertEqual(state["result"]["outcome"], winner)
+                self.assertLess(state["result"]["elapsed_ms"], 240000)
+
+    def test_tactical_comeback_branches_reach_a_win_and_loss_not_a_timeout(self):
+        payload = {"tactical_problem": "comeback-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            observed = None
+            for first, expected in (("wait", "self_ko_win"), ("fast", "opponent_ko_win")):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                view = state["observation"]
+                self.assertEqual((view["turn"], view["elapsed_ms"]), (117, 200500))
+                self.assertEqual(view["legal_actions"], ["wait", "fast"])
+                self.assertEqual(sum(p["hp"] > 0 for p in view["own"]["team"]), 1)
+                self.assertEqual(sum(not p["fainted"] for p in view["opponent"]["revealed"]), 2)
+                self.assertNotIn("energy_points", view["opponent"])
+                if observed is not None:
+                    self.assertEqual(view, observed)
+                observed = view
+                state = self.step(state, first)
+                for _ in range(30):
+                    if state["status"] == "terminated":
+                        break
+                    view = state["observation"]
+                    legal = view["legal_actions"]
+                    state = self.step(state, next(a for a in ("charge_0", "fast", "wait") if a in legal))
+                self.assertEqual(state["status"], "terminated", state)
+                self.assertEqual(state["result"]["outcome"], expected)
+                self.assertLess(state["result"]["elapsed_ms"], 240000)
+
+    def test_tactical_faint_replacement_preserves_the_reserve_but_loses_the_lead(self):
+        payload = {"tactical_problem": "faint-replacement-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+
+            def start_trial():
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                return state
+
+            start = start_trial()
+            view = start["observation"]
+            self.assertEqual(view["turn"], 23)
+            self.assertEqual([p["hp"] for p in view["own"]["team"]], [41, 213, 196])
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertNotIn("energy_points", view["opponent"])
+            self.assertTrue({"wait", "switch_1"}.issubset(view["legal_actions"]))
+            waiting = self.step(start, "wait")
+            self.assertEqual(waiting["observation"]["phase"], "shield")
+            fainted = self.step(waiting, "shield_no")
+            self.assertEqual(fainted["observation"]["phase"], "replace")
+            self.assertEqual(fainted["observation"]["legal_actions"], ["switch_1", "switch_2"])
+            replacement = self.step(fainted, "switch_1")["observation"]
+            again = start_trial()
+            self.assertEqual(again["observation"], view)
+            voluntary = self.step(self.step(again, "switch_1"), "shield_no")["observation"]
+            for out, hp, clock, forced in ((replacement, [0, 213, 196], 0, True),
+                                           (voluntary, [41, 155, 196], 35500, False)):
+                self.assertEqual((out["phase"], out["turn"], out["elapsed_ms"]), ("turn", 24, 30500))
+                self.assertEqual([p["hp"] for p in out["own"]["team"]], hp)
+                self.assertEqual((out["own"]["active_slot"], out["own"]["switch_timer_ms"]), (1, clock))
+                events = [e for e in out["recent_events"] if e["actor"] == "self" and e["kind"] == "switch"]
+                self.assertIs(events[-1]["forced"], forced)
+            self.assertIn("switch_2", replacement["legal_actions"])
+            self.assertNotIn("switch_2", voluntary["legal_actions"])
+
+    def test_tactical_switch_window_waits_one_turn_and_never_forces_a_switch(self):
+        payload = {"tactical_problem": "switch-window-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+
+            def start_trial():
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                return state
+
+            initial = start_trial()
+            view = initial["observation"]
+            self.assertEqual((view["turn"], view["own"]["switch_timer_ms"]), (40, 1000))
+            self.assertNotIn("switch_0", view["legal_actions"])
+            self.assertEqual(view["own"]["active_slot"], 2)
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertNotIn("energy_points", view["opponent"])
+            waited = self.step(initial, "wait")
+            waiting = waited["observation"]
+            self.assertIn("switch_0", waiting["legal_actions"])
+            self.assertEqual((waiting["phase"], waiting["turn"], waiting["own"]["switch_timer_ms"]),
+                             ("turn", 41, 500))
+            switched = self.step(waited, "switch_0")["observation"]
+            self.assertEqual(switched["own"]["active_slot"], 0)
+            self.assertTrue(any(e["kind"] == "switch" and e["actor"] == "self" and
+                                e["turn"] == 41 and e["forced"] is False
+                                for e in switched["recent_events"]))
+            again = start_trial()
+            self.assertEqual(again["observation"], view)
+            fast = self.step(again, "fast")
+            for after, timer in ((fast, 500), (self.step(fast, "wait"), 0)):
+                attacking = after["observation"]
+                self.assertEqual(attacking["phase"], "turn")
+                self.assertEqual(attacking["own"]["switch_timer_ms"], timer)
+                self.assertEqual(attacking["legal_actions"], ["wait"])
+
+    def test_switch_catch_moves_same_damage_event_to_reserve_and_starts_clock(self):
+        payload = {"tactical_problem": "switch-catch-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            for action, slot, hp in (("wait", 0, [71, 213, 196]), ("switch_2", 2, [134, 213, 144])):
+                code, start = self.request("start", payload)
+                self.assertEqual(code, 200, start)
+                self.battles.append((start["battle_id"], None))
+                view = start["observation"]
+                self.assertEqual((view["turn"], view["elapsed_ms"], view["phase"]), (11, 5000, "turn"))
+                self.assertTrue({"wait", "switch_2"}.issubset(view["legal_actions"]))
+                self.assertNotIn("DRILL_PECK", view["opponent"]["revealed"][0]["seen_moves"])
+                self.assertEqual(len(view["opponent"]["revealed"]), 1)
+                prompt = self.step(start, action)
+                self.assertEqual(prompt["observation"]["phase"], "shield")
+                after = self.step(prompt, "shield_no")["observation"]
+                self.assertEqual(after["own"]["active_slot"], slot)
+                self.assertEqual([r["hp"] for r in after["own"]["team"]], hp)
+                self.assertEqual(after["own"]["switch_timer_ms"], 35500 if slot == 2 else 0)
+                self.assertEqual((after["turn"], after["elapsed_ms"]), (12, 15000))
+                events = after["recent_events"]
+                charge = next(e for e in events if e["kind"] == "charged" and e["actor"] == "opponent")
+                self.assertEqual((charge["turn"], charge["move_id"]), (11, "DRILL_PECK"))
+                if slot == 2:
+                    switch = next(e for e in events if e["kind"] == "switch" and e["actor"] == "self")
+                    self.assertLess(switch["seq"], charge["seq"])
+                self.assertEqual(self.request("close", self.reference(start))[0], 200)
+                self.battles.remove((start["battle_id"], None))
+
+    def test_shield_trial_compares_real_hp_and_shield_cost_over_same_position(self):
+        payload = {"tactical_problem": "shield-choice-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            view = start["observation"]
+            self.assertEqual((view["phase"], view["turn"]), ("shield", 11))
+            self.assertEqual(view["legal_actions"], ["shield_yes", "shield_no"])
+            self.assertNotIn("DRILL_PECK", view["opponent"]["revealed"][0]["seen_moves"])
+            state = self.step(start, "shield_yes")
+            self.assertEqual((state["observation"]["own"]["team"][0]["hp"],
+                              state["observation"]["own"]["shields"]), (133, 1))
+            for _ in range(550):
+                if state["status"] != "battle":
+                    break
+                state = self.step(state, action_for(state["observation"]))
+            self.assertEqual(state["status"], "terminated")
+            terminal = {"battle_id": start["battle_id"], "revision": state["revision"]}
+            code, report = self.request("scenario-review", {**terminal, "include_hypothetical": True})
+            self.assertEqual(code, 200, report)
+            self.assertEqual(report["decision"]["played"]["action"], "shield_yes")
+            self.assertEqual(report["decision"]["turn"], 11)
+            self.assertEqual({row["id"] for row in report["patterns"]},
+                             {"current_cpu", "shield_conserving"})
+            for pattern in report["patterns"]:
+                self.assertTrue({"shield_yes", "shield_no"}.issubset(
+                    row["choice"]["action"] for row in pattern["first_choices"]), report)
+            code, again = self.request("rematch", terminal)
+            self.assertEqual(code, 200, again)
+            self.assertEqual(again["observation"], view)
+            state = self.step(again, "shield_no")
+            self.assertEqual((state["observation"]["own"]["team"][0]["hp"],
+                              state["observation"]["own"]["shields"]), (71, 2))
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],

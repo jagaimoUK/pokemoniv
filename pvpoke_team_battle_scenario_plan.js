@@ -48,7 +48,7 @@ function compare(a, b) {
 }
 
 function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, expected, decisionIndex,
-  includeHadFullSetup = false, budgetMs = 2400}) {
+  includeHadFullSetup = false, budgetMs = 2400, tacticalOpening = false}) {
   const head = {schema: SCHEMA, mode: "retrospective", global_optimum: false,
     assumptions: "fixed_actual_simulation_setup_and_seed", information: "includes_hidden_setup_for_hypothetical_only"};
   if (includeHadFullSetup !== true) return {schema: SCHEMA, status: "disabled"};
@@ -95,13 +95,14 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   if (!actual || ["outcome", "turns", "elapsed_ms"].some(key => actual[key] !== expected[key])) {
     return {...head, status: "unverified"};
   }
-  const decision = {turn: view.turn, phase: view.phase};
   const initial = ownActions[decisionIndex];
+  const decision = {turn: view.turn, phase: view.phase,
+    ...(tacticalOpening ? {played: card(view, initial)} : {})};
   const choices = [initial, ...view.legal_actions.filter(a => a !== initial)];
   if (choices.length < 2) return {...head, status: "no_choice", decision, actual};
   const jobs = MODELS.map(([id, assumption, decide]) => ({id, assumption, decide,
     queue: choices.map(first => ({first})), attempted: 0, evaluated: 0, timedOut: 0,
-    unresolved: 0, best: null, reference: null}));
+    unresolved: 0, best: null, reference: null, firstResults: []}));
 
   function rollout(model, branch) {
     const team = start();
@@ -113,7 +114,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
       const action = i === 0 ? branch.first : branch.second?.index === i ? branch.second.action
         : chooseTeamCpu(observation);
       if (!legal.includes(action)) return {};
-      if (!branch.second && !alternative && i > 0 && i < 10) {
+      if (!tacticalOpening && !branch.second && !alternative && i > 0 && i < 10) {
         const alternate = legal.find(a => a !== action && a !== "wait");
         if (alternate) alternative = {index: i, action: alternate};
       }
@@ -142,6 +143,9 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
           continue;
         }
         m.evaluated++;
+        if (tacticalOpening) m.firstResults.push({
+          choice: card(view, branch.first), result: out.result,
+        });
         if (branch.first === initial && !branch.second) m.reference = out.result;
         if (!m.best || compare(out.result, m.best.result) > 0) {
           m.best = {result: out.result, timeline: out.timeline, shown_inputs: out.timeline.length, total_inputs: out.total};
@@ -153,9 +157,11 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
     bounded = true;
   }
   return {...head, status: bounded ? "budget_exhausted" : "sampled", actual, decision, native_steps: steps,
+    ...(tacticalOpening ? {tactical_opening: true} : {}),
     timeline_kind: "own_requested_inputs", ranking: "ko_result_then_own_win_margin_then_time",
     patterns: jobs.map(m => ({id: m.id, shield_assumption: m.assumption, attempted: m.attempted,
       evaluated: m.evaluated, timed_out: m.timedOut, unresolved: m.unresolved,
+      ...(tacticalOpening ? {first_choices: m.firstResults} : {}),
       not_completed: m.attempted - m.evaluated - m.timedOut - m.unresolved,
       not_evaluated: m.queue.length, best_tested: m.best, same_policy_reference: m.reference,
       comparison_to_reference: !m.best || !m.reference ? "unknown" :

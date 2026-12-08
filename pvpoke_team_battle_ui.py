@@ -33,6 +33,19 @@ details.subbox{border:1px solid #47645d;border-radius:12px;padding:10px;margin:1
 details.subbox summary{cursor:pointer;font-weight:bold;min-height:36px;display:flex;align-items:center;justify-content:space-between;gap:8px}
 #roster-notice{border:1px solid #9c8a4a;border-radius:10px;padding:8px 10px;background:#2f2b18;color:#f5e6a8;margin:8px 0}
 #selection-time{font-variant-numeric:tabular-nums}
+#tactical-point-preview{border:1px solid #47645d;border-radius:12px;background:#192a30;padding:10px;margin:8px 0}
+#tactical-point-preview p{margin:0 0 6px;overflow-wrap:anywhere}
+#tactical-point-preview dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+#tactical-point-preview dt{color:#cde9d9;font-size:.85rem}
+#tactical-point-preview dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#tactical-point-preview meter{display:block;width:100%;height:12px}
+#tactical-point{max-width:100%}
+#tactical-timeline{margin:8px 0;padding:8px;border:1px solid #47645d;border-radius:12px}
+#tactical-timeline p{margin:0 0 6px}
+#tactical-timeline-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,116px),1fr));gap:6px}
+#tactical-timeline-cards button{text-align:left;min-width:0;overflow-wrap:anywhere;padding:8px}
+#tactical-timeline-cards button[aria-pressed=true]{outline:2px solid #8becb7;outline-offset:-3px}
+#tactical-timeline-cards span,#tactical-timeline-cards meter{display:block;width:100%}
 .pick input{width:20px;height:20px;flex:none;margin:2px}fieldset{min-width:0;border:0;padding:0;margin:8px 0}
 ul{padding-inline-start:20px}li{margin:4px 0}
 #status{min-height:1.5em;color:#cde9d9}#controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -157,6 +170,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
+.scenario-option{display:grid;gap:5px;padding:8px;margin:6px 0;background:#193740;border:1px solid #729a9a;border-radius:8px;overflow-wrap:anywhere}
+.scenario-option[data-picked=true]{border:2px solid #baf4c9;padding:7px}
+.scenario-option h4,.scenario-option p{margin:0}
+.scenario-option-axis{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;font-variant-numeric:tabular-nums}
+.scenario-option-axis meter{grid-column:1/-1;width:100%;height:11px}
+.scenario-option .option-outcome{font-weight:bold;color:#ffe6a0}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
@@ -228,7 +247,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
 <button id="quick-start">3対3を始める</button>
-</div></section>
+<!--TACTICAL_GENERATED_START-->
+<!--TACTICAL_CANDIDATE_START-->
+</div>
+<!--TACTICAL_TRIAL_START-->
+</section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
 <p id="roster-notice" role="note" hidden></p>
@@ -310,6 +333,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
 </section>
+<p id="tactical-source" role="note" hidden></p>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
@@ -318,13 +342,35 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
 </div>
+<button id="tactical-answer-open" type="button" hidden aria-controls="tactical-answer" aria-expanded="false">戦術名とポイントを見る</button>
+<p id="tactical-answer" hidden aria-live="polite"></p>
+<div id="tactical-fork-controls" hidden>
+<button id="tactical-load-points" type="button">再挑戦できる局面を見る</button>
+<label id="tactical-point-label" for="tactical-point" hidden>再挑戦する局面</label>
+<select id="tactical-point" aria-describedby="tactical-point-preview" hidden></select>
+<div id="tactical-timeline" hidden role="group" aria-labelledby="tactical-timeline-label">
+<p id="tactical-timeline-label"></p>
+<div id="tactical-timeline-cards"></div>
+</div>
+<div id="tactical-point-preview" hidden aria-live="polite">
+<p id="tactical-point-summary"></p>
+<dl>
+ <div><dt id="point-hp-label">HP</dt><dd><span id="point-hp"></span><meter id="point-hp-bar" min="0" max="1" value="0" aria-labelledby="point-hp-label"></meter></dd></div>
+ <div><dt id="point-energy-label">ゲージ</dt><dd><span id="point-energy"></span><meter id="point-energy-bar" min="0" max="100" value="0" aria-labelledby="point-energy-label"></meter></dd></div>
+ <div><dt id="point-shields-label">残りシールド</dt><dd id="point-shields"></dd></div>
+ <div><dt id="point-clock-label">交代時計</dt><dd id="point-clock"></dd></div>
+</dl></div>
+<button id="tactical-fork" type="button" hidden>この局面から別の手を試す</button>
+</div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
-<div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
+<div id="controls" hidden><button id="tactical-back" type="button" hidden>元の対戦結果に戻る</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
 'use strict';
 const $ = id => document.getElementById(id);
 let language='ja';
+let tacticalAnswer=null, tacticalAnswerOpen=false;
+let forkPointsRevision=null, forkOrigin=null, forkPoints=new Map();
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
 
@@ -596,6 +642,34 @@ function updateSetupControls(){
   $('quick-cpu-slots').hidden=mirror;
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
+  const generate=$('tactical-generated');
+  if(generate){
+    generate.hidden=!quick||mirror;
+    generate.disabled=$('quick-start').disabled;
+    generate.textContent=t('指定した編成でシールド練習を作る（試験）','Generate shield practice from these teams (trial)');
+  }
+  const generateMeta=$('tactical-meta-generated');
+  if(generateMeta){
+    generateMeta.hidden=!quick;
+    generateMeta.disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok;
+    generateMeta.textContent=t('相手を同梱メタから選んでシールド練習（試験）','Generate shield practice with a bundled meta opponent (trial)');
+  }
+  const banked=$('tactical-meta-banked');
+  if(banked){
+    banked.hidden=generateMeta.hidden;
+    banked.disabled=generateMeta.disabled;
+    banked.textContent=t('同梱メタでゲージを残す交代を練習（試験）','Practice saving a charged attack with a bundled meta opponent (trial)');
+  }
+  const candidateShield=$('tactical-candidate-shield');
+  const candidateBanked=$('tactical-candidate-banked');
+  if(candidateShield&&candidateBanked){
+    for(const button of [candidateShield,candidateBanked]){
+      button.hidden=!quick;
+      button.disabled=!generateMeta||generateMeta.disabled;
+    }
+    candidateShield.textContent=t('12/3通常GLの試験データで盾を練習','Practice shielding with Dec 3 standard GL trial data');
+    candidateBanked.textContent=t('12/3通常GLの試験データでゲージ温存交代','Practice saving a charge with Dec 3 standard GL trial data');
+  }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1059,7 +1133,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-meta-banked,#tactical-candidate-shield,#tactical-candidate-banked,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1070,7 +1144,7 @@ for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
-  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
+  if(current?.status!=='battle'||current?.masked_tactical||stale||pausedAt!==null||document.hidden) return;
   pausedAt=performance.now();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
@@ -1182,8 +1256,9 @@ function renderBattle(view){
   $('wait-once').hidden=Boolean(kind);
   $('wait-once').disabled=stale||!view.legal_actions.includes('wait');
   $('wait-once').dataset.queued=String(queuedInput?.action==='wait');
-  $('hint-open').disabled=stale;
-  if(pausedAt!==null) updateHint(view,active);
+  $('hint-open').hidden=!!current?.masked_tactical;
+  $('hint-open').disabled=stale||!!current?.masked_tactical;
+  if(pausedAt!==null&&!current?.masked_tactical) updateHint(view,active);
   const showHp=document.querySelector('[data-show="hp"]').checked;
   const showEnergy=document.querySelector('[data-show="energy"]').checked;
   const showCounts=document.querySelector('[data-show="counts"]').checked;
@@ -1245,6 +1320,68 @@ function renderBattle(view){
   }
   displayOptions();
 }
+function tacticalPhaseLabel(phase){
+  if(phase==='shield') return t('シールド判断','Shield decision');
+  if(phase==='replace') return t('ひんし後の交代','Forced switch');
+  return t('通常の操作','Battle action');
+}
+function renderTacticalPoint(show){
+  const point=show?forkPoints.get($('tactical-point').value):null;
+  $('tactical-point-preview').hidden=!point;
+  const timeline=$('tactical-timeline');
+  const cards=$('tactical-timeline-cards');
+  timeline.hidden=!point;
+  cards.replaceChildren();
+  if(!point) return;
+  $('tactical-timeline-label').textContent=t('判断の前後：自分側の状態','Nearby decisions: your side');
+  const entries=Array.from(forkPoints.values());
+  const index=entries.indexOf(point);
+  for(const entry of entries.slice(Math.max(0,index-1),index+2)){
+    const button=document.createElement('button');
+    button.type='button';
+    button.dataset.decision=String(entry.decision);
+    button.setAttribute('aria-pressed',String(entry===point));
+    const addLine=(label,value,max)=>{
+      const line=document.createElement('span');
+      line.textContent=label+(typeof max==='number'?' '+value+'/'+max:'');
+      button.append(line);
+      if(typeof max==='number'){
+        const meter=document.createElement('meter');
+        meter.max=max;
+        meter.value=value;
+        meter.setAttribute('aria-label',label);
+        button.append(meter);
+      }
+    };
+    const own=entry.own;
+    addLine(t(entry.turn+'ターン目','Turn '+entry.turn)+' · #'+(entry.decision+1)+' · '+tacticalPhaseLabel(entry.phase));
+    addLine(name(own.species));
+    addLine('HP',own.hp,own.max_hp);
+    addLine(t('ゲージ','Energy'),own.energy_points,100);
+    addLine(t('盾 ','Shields ')+own.shields+' · '+t('交代 ','Switch ')+(own.switch_timer_ms/1000).toFixed(1)+t('秒',' s'));
+    button.addEventListener('click',()=>{
+      $('tactical-point').value=String(entry.decision);
+      renderTacticalPoint(forkPointsRevision===current?.battle_id+':'+current?.revision);
+      cards.querySelector('button[aria-pressed=true]')?.focus();
+    });
+    cards.append(button);
+  }
+  const own=point.own;
+  $('tactical-point-summary').textContent=name(own.species)+' · '+t(point.turn+'ターン目','Turn '+point.turn)+' · '+tacticalPhaseLabel(point.phase);
+  $('point-hp').textContent=own.hp+'/'+own.max_hp;
+  $('point-hp-bar').max=own.max_hp;
+  $('point-hp-bar').value=own.hp;
+  $('point-energy-label').textContent=t('ゲージ','Energy');
+  $('point-energy').textContent=own.energy_points+'/100';
+  $('point-energy-bar').value=own.energy_points;
+  $('point-shields-label').textContent=t('残りシールド','Shields left');
+  $('point-shields').textContent=String(own.shields);
+  $('point-clock-label').textContent=t('交代時計','Switch clock');
+  const clock=(own.switch_timer_ms/1000).toFixed(1)+t('秒',' s');
+  const state=point.phase==='replace'?t('ひんし後の交代','Forced switch'):
+    own.can_switch?t('任意交代できる','Can switch'):t('この時点では交代不可','Cannot switch at this point');
+  $('point-clock').textContent=clock+' · '+state;
+}
 function render(){
   const view=current?.observation;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
@@ -1263,6 +1400,10 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
+  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement','tactical-comeback','tactical-hold-lead','tactical-charge-timing','tactical-random']){
+    const trial=$(id);
+    if(trial) trial.disabled=busy;
+  }
   $('timer-seconds').disabled=busy;
   $('login-form').querySelector('button').disabled=busy;
   updateSetupControls();
@@ -1277,12 +1418,50 @@ function render(){
     }
   }
   scheduleBattle();
+  const showAnswer=!!current?.masked_tactical && !current.tactical_replay &&
+    (current.status==='terminated'||(current.status==='truncated'&&current.result?.outcome==='timeout'));
+  const answerCurrent=tacticalAnswer?.battleId===current?.battle_id&&tacticalAnswer?.revision===current?.revision;
+  if(!answerCurrent){tacticalAnswer=null;tacticalAnswerOpen=false;}
+  const answer=showAnswer&&answerCurrent&&tacticalAnswerOpen?tacticalAnswer?.lesson?.[language]:null;
+  $('tactical-answer-open').hidden=!showAnswer;
+  $('tactical-answer-open').disabled=busy||stale;
+  $('tactical-answer-open').setAttribute('aria-expanded',String(!!answer));
+  $('tactical-answer-open').textContent=answer?t('戦術名とポイントを隠す','Hide the lesson'):t('戦術名とポイントを見る','Reveal the lesson');
+  $('tactical-answer').hidden=!answer;
+  $('tactical-answer').textContent=answer?answer.title+'：'+answer.note:'';
+  const generated=current?.tactical_source==='synthetic_custom';
+  const meta=current?.tactical_source==='synthetic_meta_snapshot'?current.tactical_meta:null;
+  $('tactical-source').hidden=!generated&&!meta;
+  $('tactical-source').textContent=meta?.dataset==='pinned_candidate'?t(
+    '出典：PvPoke通常スーパーリーグの試験データ（'+meta.retrieved+'、版 '+meta.revision.slice(0,12)+'）。合成練習で、実戦出現率やMega版ではありません。',
+    'Source: PvPoke standard Great League trial data ('+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not observed encounter rates or the Mega edition.'):meta?t(
+    '出典：同梱PvPokeスーパーリーグメタ（取得日 '+meta.retrieved+'、版 '+meta.revision.slice(0,12)+'）。合成練習で、最新環境・実戦出現率ではありません。',
+    'Source: bundled PvPoke Great League snapshot (retrieved '+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not the live meta or observed encounter rates.'):generated?t(
+    '出典：指定した3対3の編成から合成した練習。実戦記録や実戦出現率ではありません。',
+    'Source: synthetic exercise from the two selected teams. Not a real match or observed encounter rate.'):'';
+  const canFork=!!current?.tactical_practice&&!current.tactical_replay&&(current.status==='terminated'||
+    (current.status==='truncated'&&current.result?.outcome==='timeout'));
+  const havePoints=canFork&&forkPointsRevision===current.battle_id+':'+current.revision;
+  $('tactical-fork-controls').hidden=!canFork;
+  $('tactical-load-points').textContent=t('再挑戦できる局面を見る','Show decisions to replay');
+  $('tactical-load-points').disabled=busy||stale;
+  for(const id of ['tactical-point-label','tactical-point','tactical-fork']) $(id).hidden=!havePoints;
+  $('tactical-point-label').textContent=t('再挑戦する局面','Decision to replay');
+  renderTacticalPoint(havePoints);
+  $('tactical-fork').textContent=t('この局面から別の手を試す','Try another action from this decision');
+  $('tactical-fork').disabled=busy||stale||!$('tactical-point').options.length;
+  $('tactical-back').hidden=!current?.tactical_replay||!forkOrigin;
+  $('tactical-back').disabled=busy||stale;
+  $('tactical-back').textContent=t('元の対戦結果に戻る','Back to the original result');
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
-  $('review').disabled=busy||stale;
+  $('review').disabled=busy||stale||!!current?.tactical_practice;
   $('scenario-review').disabled=busy||stale;
+  $('scenario-review').textContent=current?.tactical_practice?
+    t('この局面の最初の手を比較する','Compare first choices from this position'):
+    t('相手の方針別に比較する','Compare opponent styles');
   if(current&&!view){
     const labels={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け（同時KO）','Draw (double KO)'),
       timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
@@ -1293,6 +1472,9 @@ function render(){
 }
 function clearBattle(){
   current=null;
+  forkOrigin=null;
+  forkPointsRevision=null;
+  forkPoints.clear();
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
@@ -1402,6 +1584,74 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
   }
   current=await api(route+'start',payload);
 }));
+$('tactical-generated')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick'||$('quick-opponent').value!=='custom') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  const opponent=validateCustomRoster(quickCpuSlots,{requireAll:true});
+  if(!own.ok||!opponent.ok) throw Error(!own.ok?own.reason:opponent.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_members:opponent.members,
+  });
+}));
+$('tactical-meta-generated')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  if(!own.ok) throw Error(own.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',
+  });
+}));
+$('tactical-meta-banked')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  if(!own.ok) throw Error(own.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',tactical_goal:'banked_charge',
+  });
+}));
+for(const [id, extra] of [['tactical-candidate-shield',{}],['tactical-candidate-banked',{tactical_goal:'banked_charge'}]]){
+  $(id)?.addEventListener('click',()=>perform(async()=>{
+    if($('practice-format').value!=='quick') return;
+    const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+    if(!own.ok) throw Error(own.reason);
+    current=await api(route+'start',{
+      tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_candidate',...extra,
+    });
+  }));
+}
+$('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'low-hp-lead-v1'});
+}));
+$('tactical-fast-finish')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'fast-finish-v1'});
+}));
+$('tactical-shield-choice')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'shield-choice-v1'});
+}));
+$('tactical-switch-catch')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'switch-catch-v1'});
+}));
+$('tactical-banked-charge')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
+}));
+$('tactical-switch-window')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'switch-window-v1'});
+}));
+$('tactical-faint-replacement')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'faint-replacement-v1'});
+}));
+$('tactical-comeback')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'comeback-v1'});
+}));
+$('tactical-hold-lead')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'hold-lead-v1'});
+}));
+$('tactical-charge-timing')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'charge-timing-v1'});
+}));
+$('tactical-random')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'random-fixed-v1'});
+}));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
   if(!timer.reportValidity()) return;
@@ -1492,11 +1742,59 @@ function renderScenarioReport(report,output){
   add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
   const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
   const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
-  if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
+  const inputLabel=step=>step.action==='fast'?t('技1：','Fast: ')+move(step.move_id)
+    :step.action.startsWith('charge_')?t('スペシャル技：','Charged: ')+move(step.move_id)
+    :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
+    :step.action==='shield_yes'?t('盾を使う','Shield')
+    :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
+  const played=report.tactical_opening?report.decision.played:null;
+  function outcomeCard(root,heading,result,picked=false){
+    const card=add('section','',root);
+    card.className='scenario-option';
+    card.dataset.picked=String(picked);
+    add('h4',heading,card);
+    if(!result||!Object.hasOwn(label,result.outcome)){
+      add('p',t('決着まで確認できた結果なし','No completed result'),card);
+      return;
+    }
+    const outcome=add('p',label[result.outcome],card);
+    outcome.className='option-outcome';
+    const axis=add('div','',card);
+    axis.className='scenario-option-axis';
+    const hpLabel=t('終局の自分のHP','Your HP remaining at finish');
+    add('span',hpLabel,axis);
+    add('span',result.hp_percent+'%',axis);
+    const hp=add('meter','',axis);
+    hp.min=0;hp.max=100;hp.value=result.hp_percent;
+    hp.setAttribute('aria-label',hpLabel);
+    add('p',t('残りシールド：','Shields left: ')+result.shields,card);
+  }
+  if(played){
+    add('p',t('選んだ最初の手：','Your first choice: ')+inputLabel(played));
+    add('p',t('開始前の手順は固定。最初の一手だけを変え、その後は自動操作で比較します。各手の結果は1条件の試算で、勝率ではありません。',
+      'The path to this position is fixed. Each trial changes only the first choice, then plays automatically. A single trial is not a win rate.'));
+  }
+  if(report.actual){
+    if(report.tactical_opening)outcomeCard(output,t('実際にプレイした試合','Match you played'),report.actual);
+    else add('p',t('実際：','Actual: ')+summary(report.actual));
+  }
   const grid=add('div','');grid.className='scenario-grid';
   for(const pattern of report.patterns){
     const box=add('article','',grid);box.className='scenario-card';
     add('h3',pattern.id==='shield_conserving'?t('相手が盾を温存','Opponent saves shields'):t('今のCPU','Current CPU'),box);
+    if(report.tactical_opening){
+      const unavailable=(pattern.unresolved??0)+(pattern.not_completed??0)+(pattern.not_evaluated??0);
+      add('p',t('決着 ','Finished ')+pattern.evaluated+' / '+pattern.attempted+t('試行 · 時間切れ ',' trials · timed out ')+(pattern.timed_out??0)
+        +t(' · 未確認 ',' · not verified ')+unavailable,box);
+      const rows=(pattern.first_choices||[]);
+      const picked=played?rows.find(row=>row.choice.action===played.action):null;
+      if(played)outcomeCard(box,t('選んだ手：','Chosen: ')+inputLabel(played),picked?.result,true);
+      for(const row of rows){
+        if(row!==picked)outcomeCard(box,t('別の手：','Alternative: ')+inputLabel(row.choice),row.result);
+      }
+      if(!rows.length&&!played)add('p',t('決着まで確認できた手なし','No completed first choices'),box);
+      continue;
+    }
     add('p',t('決着まで試せた候補：','Completed simulations: ')+pattern.evaluated,box);
     const best=pattern.best_tested;
     if(!best){add('p',t('結果まで確認できた手順なし','No verified result'),box);continue;}
@@ -1504,12 +1802,7 @@ function renderScenarioReport(report,output){
     if(pattern.same_policy_reference)add('p',t('最初を実戦と同じ手にした場合：','Keeping your original first action: ')+summary(pattern.same_policy_reference),box);
     const list=add('ol','',box);
     for(const step of best.timeline){
-      const action=step.action==='fast'?t('技1：','Fast: ')+move(step.move_id)
-        :step.action.startsWith('charge_')?t('スペシャル技：','Charged: ')+move(step.move_id)
-        :step.action.startsWith('switch_')?t(name(step.target)+'に交代','Switch to '+name(step.target))
-        :step.action==='shield_yes'?t('盾を使う','Shield')
-        :step.action==='shield_no'?t('盾を温存','Save shield'):t('待つ','Wait');
-      add('li',t(step.turn+'T · ','Turn '+step.turn+' · ')+action,list);
+      add('li',t(step.turn+'T · ','Turn '+step.turn+' · ')+inputLabel(step),list);
     }
     if(best.total_inputs>best.shown_inputs)add('small',t('冒頭の操作だけ表示','Showing first inputs only'),box);
   }
@@ -1522,6 +1815,44 @@ $('scenario-review').addEventListener('click',()=>perform(async()=>{
   output.textContent=t('相手の方針ごとに試算しています…','Comparing opponent styles…');
   try{renderScenarioReport(await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true}),output);}
   catch(error){output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
+}));
+$('tactical-answer-open').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-answer-open').hidden||!current?.masked_tactical) return;
+  const {battle_id,revision}=current;
+  if(tacticalAnswer?.battleId===battle_id&&tacticalAnswer.revision===revision){
+    tacticalAnswerOpen=!tacticalAnswerOpen;
+    return;
+  }
+  const lesson=await api(route+'tactical-lesson',{battle_id,revision});
+  if(current?.battle_id!==battle_id||current?.revision!==revision)return;
+  tacticalAnswer={battleId:battle_id,revision,lesson};
+  tacticalAnswerOpen=true;
+}));
+$('tactical-load-points').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-fork-controls').hidden) return;
+  const {battle_id,revision}=current;
+  const {points}=await api(route+'tactical-points',{battle_id,revision});
+  forkPoints=new Map(points.map(p=>[String(p.decision),p]));
+  $('tactical-point').replaceChildren(...points.map(p=>new Option(
+    t(p.turn+'ターン目','Turn '+p.turn)+' · '+tacticalPhaseLabel(p.phase)+' · '+(p.elapsed_ms/1000)+'s · #'+(p.decision+1),String(p.decision))));
+  forkPointsRevision=battle_id+':'+revision;
+  if(!points.length) message(t('再挑戦できる局面はありません。','There are no recorded decisions to replay.'));
+}));
+$('tactical-point').addEventListener('change',()=>renderTacticalPoint(forkPointsRevision===current?.battle_id+':'+current?.revision));
+$('tactical-fork').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-fork').hidden||!$('tactical-point').options.length) return;
+  const {battle_id,revision}=current;
+  current=await api(route+'tactical-fork',{battle_id,revision,decision:Number($('tactical-point').value)});
+  forkOrigin=battle_id;
+  $('review-output').replaceChildren();
+  $('scenario-output').replaceChildren();
+}));
+$('tactical-back').addEventListener('click',()=>perform(async()=>{
+  if(!forkOrigin||!current?.tactical_replay) return;
+  await api(route+'close',{battle_id:current.battle_id});
+  const original=forkOrigin;
+  forkOrigin=null;
+  await syncState(original);
 }));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{

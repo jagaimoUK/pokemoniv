@@ -42,6 +42,7 @@ import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_trial_snapshot as tactical_candidate
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -832,7 +833,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
-            if operation == 'start':
+            if operation == 'start' and payload.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE:
+                if not tactical_candidate.candidate_session_enabled():
+                    return self.respond(404, {'error': 'Tactical candidate is unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    result = tactical_candidate.start_candidate_request(TEAM_BATTLES, scope, payload)
+                finally:
+                    release_compute(token)
+            elif operation == 'start':
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:
@@ -881,7 +892,37 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                if "quick_three" in payload:
+                if "tactical_problem" in payload:
+                    random_tactical = payload["tactical_problem"] == team_battle.RANDOM_TACTICAL_PROBLEM_ID
+                    if not random_tactical:
+                        own, opponent, frontier = team_battle.setup_tactical_trial(payload, **game_data)
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        if random_tactical:
+                            result = TEAM_BATTLES.start_random_tactical(scope, gamemaster, payload, **game_data)
+                        else:
+                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                        tactical_frontier=frontier)
+                    finally:
+                        release_compute(token)
+                elif "tactical_generated" in payload:
+                    if "opponent_source" in payload:
+                        own, opponent, provenance = team_battle.setup_meta_generated_tactical(payload, **game_data)
+                    else:
+                        own, opponent = team_battle.setup_generated_tactical_rosters(payload, **game_data)
+                        provenance = None
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                    generated_tactical=True, tactical_meta_provenance=provenance,
+                                                    tactical_goal=payload.get("tactical_goal"))
+                    finally:
+                        release_compute(token)
+                elif "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
@@ -897,7 +938,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
                                                 ordered_selection='cpu_mode' in payload,
                                                 roster_notice=notice)
-            elif operation in ('step', 'review', 'scenario-review', 'rematch'):
+            elif operation in ('step', 'review', 'scenario-review', 'tactical-fork', 'rematch'):
                 token = try_reserve_compute('team_battle')
                 if token is None:
                     return self.respond(409, {'error': 'Another calculation is running'})

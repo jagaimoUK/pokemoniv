@@ -6,9 +6,10 @@ const {chromium} = require('playwright');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
-import sys
+import os, sys
+from contextlib import ExitStack
 from unittest.mock import patch
-from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
+from test_team_battle_http import TeamBattleHTTPTests, gateway, battle, candidate, candidate_test_files
 
 test = TeamBattleHTTPTests()
 try:
@@ -20,14 +21,27 @@ try:
         test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
     import pvpoke_web as web
     web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
-    with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(gateway, "APP_ORIGIN", origin))
+        stack.enter_context(patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})))
+        if os.getenv("TACTICAL_BROWSER_SUITE") == "generated":
+            snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40,
+                        "items": [{"id": "pvpoke:great", "cp": 1500, "source": "pvpoke",
+                                   "csv": "\n".join(",".join(row[k] for k in ("species", "fast", "charged1", "charged2"))
+                                                     for row in test.rows[3:])}]}
+            stack.enter_context(patch.object(battle.meta_presets, "bundled", return_value=snapshot))
+        if os.getenv("TACTICAL_BROWSER_SUITE") == "candidate":
+            directory = test.work / "candidate"
+            pins = candidate_test_files(directory, test.gm, test.rows[3:])
+            stack.enter_context(patch.dict(os.environ, {candidate.SERVER_SNAPSHOT_DIRECTORY: str(directory)}))
+            stack.enter_context(patch.object(candidate, "PINS", pins))
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
 finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, width) {
+async function checkWidth(browser, origin, party, opponent, width, suite) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -78,7 +92,261 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.getByRole('button', {name: '接続', exact: true}).click();
     }
     await page.locator('#setup').waitFor({state: 'visible'});
-    await viewportFits();
+    if (suite==='tactical') {
+      const tactical=await clickAndRead('#tactical-trial-start','start');
+      assert.equal(tactical.tactical_practice,true);
+      assert.equal(tactical.observation.turn,19);
+      assert(tactical.observation.legal_actions.includes('switch_1'));
+      assert.equal(tactical.observation.opponent.revealed.length,1);
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      await viewportFits();
+      const fastTrial=await clickAndRead('#tactical-fast-finish','start');
+      assert.equal(fastTrial.observation.turn,78);
+      assert(fastTrial.observation.legal_actions.includes('charge_0'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state: 'visible'});
+      const shieldTrial=await clickAndRead('#tactical-shield-choice','start');
+      assert.equal(shieldTrial.observation.phase,'shield');
+      assert.equal(shieldTrial.observation.turn,11);
+      await page.locator('[data-action=shield_yes]').waitFor({state:'visible'});
+      await page.locator('[data-action=shield_no]').waitFor({state:'visible'});
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const catchTrial=await clickAndRead('#tactical-switch-catch','start');
+      assert.equal(catchTrial.observation.phase,'turn');
+      assert.equal(catchTrial.observation.turn,11);
+      assert(catchTrial.observation.legal_actions.includes('switch_2'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const bankTrial=await clickAndRead('#tactical-banked-charge','start');
+      assert.equal(bankTrial.observation.turn,9);
+      assert(bankTrial.observation.legal_actions.includes('charge_0'));
+      assert(bankTrial.observation.legal_actions.includes('switch_1'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const clockTrial=await clickAndRead('#tactical-switch-window','start');
+      assert.equal(clockTrial.observation.turn,40);
+      assert.equal(clockTrial.observation.own.switch_timer_ms,1000);
+      assert(!clockTrial.observation.legal_actions.includes('switch_0'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const faintTrial=await clickAndRead('#tactical-faint-replacement','start');
+      assert.equal(faintTrial.observation.turn,23);
+      assert.equal(faintTrial.observation.own.team[0].hp,41);
+      assert(faintTrial.observation.legal_actions.includes('switch_1'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const comebackTrial=await clickAndRead('#tactical-comeback','start');
+      assert.equal(comebackTrial.observation.turn,117);
+      assert.deepEqual(comebackTrial.observation.legal_actions,['wait','fast']);
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const leadTrial=await clickAndRead('#tactical-hold-lead','start');
+      assert.equal(leadTrial.observation.turn,87);
+      assert(leadTrial.observation.legal_actions.includes('switch_0'));
+      assert(leadTrial.observation.legal_actions.includes('switch_2'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const timingTrial=await clickAndRead('#tactical-charge-timing','start');
+      assert.equal(timingTrial.observation.turn,115);
+      assert(timingTrial.observation.legal_actions.includes('charge_0'));
+      assert(timingTrial.observation.legal_actions.includes('fast'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now()+120000));
+      const blind=await clickAndRead('#tactical-random','start');
+      assert.equal(blind.masked_tactical,true);
+      assert(blind.observation.legal_actions.length >= 2);
+      assert.equal(blind.problem_id,undefined);
+      assert.equal(blind.seed,undefined);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#hint-open').isHidden());
+      await viewportFits();
+      assert(await page.locator('#tactical-answer-open').isHidden());
+      const terminal=await page.evaluate(async(initial)=>{
+        let state=initial;
+        const checkpoints={};
+        for(let i=0;i<380&&state.status==='battle';i++){
+          const legal=state.observation.legal_actions;
+          if(legal.length>=2) checkpoints[i]=state.observation;
+          const action=['shield_yes','charge_0','charge_1','fast'].find(a=>legal.includes(a))??legal[0];
+          state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+        }
+        await perform(()=>syncState(state.battle_id));
+        return {status:state.status,revision:state.revision,checkpoints};
+      },blind);
+      assert(['terminated','truncated'].includes(terminal.status));
+      await page.locator('#tactical-answer-open').waitFor({state:'visible'});
+      await page.evaluate(()=>{
+        const output=document.getElementById('scenario-output');
+        document.getElementById('review-wrap').hidden=false;
+        const loss={outcome:'opponent_ko_win',hp_percent:0,shields:0};
+        const win={outcome:'self_ko_win',hp_percent:17,shields:1};
+        renderScenarioReport({status:'budget_exhausted',tactical_opening:true,
+          decision:{turn:19,phase:'turn',played:{action:'wait'}},actual:loss,patterns:[
+          {id:'current_cpu',evaluated:2,attempted:2,timed_out:0,
+            first_choices:[{choice:{action:'switch_1',target:'clodsire'},result:win},
+                           {choice:{action:'wait'},result:loss}]},
+          {id:'shield_conserving',evaluated:1,attempted:2,timed_out:1,not_evaluated:1,
+            first_choices:[{choice:{action:'switch_1',target:'clodsire'},result:win}]}
+        ]},output);
+      });
+      const review=page.locator('#scenario-output');
+      const models=review.locator('.scenario-card');
+      assert.equal(await models.count(),2);
+      assert((await models.nth(0).textContent()).includes('今のCPU'));
+      assert((await models.nth(1).textContent()).includes('相手が盾を温存'));
+      const choice=models.nth(0).locator('[data-picked=true]');
+      assert((await choice.textContent()).includes('選んだ手：待つ敗北'));
+      const alternate=models.nth(0).locator('[data-picked=false]');
+      assert.equal(await alternate.locator('meter').evaluate(m=>m.value),17);
+      assert((await alternate.textContent()).includes('残りシールド：1'));
+      const unknown=models.nth(1).locator('[data-picked=true]');
+      assert((await unknown.textContent()).includes('決着まで確認できた結果なし'));
+      assert(!(await unknown.textContent()).includes('敗北'));
+      assert((await models.nth(1).textContent()).includes('時間切れ 1 · 未確認 1'));
+      assert((await review.textContent()).includes('勝率ではありません'));
+      await viewportFits();
+      await page.evaluate(()=>document.getElementById('scenario-output').replaceChildren());
+      assert(await page.locator('#tactical-answer').isHidden());
+      const answer=await clickAndRead('#tactical-answer-open','tactical-lesson');
+      await page.locator('#tactical-answer').waitFor({state:'visible'});
+      assert((await page.locator('#tactical-answer').textContent()).includes(answer.ja.title));
+      await page.locator('#tactical-answer-open').click();
+      await page.locator('#tactical-answer').waitFor({state:'hidden'});
+      await page.locator('#tactical-answer-open').click();
+      await page.locator('#tactical-answer').waitFor({state:'visible'});
+      const decisions=await clickAndRead('#tactical-load-points','tactical-points');
+      const later=decisions.points.find(p=>p.decision>0);
+      assert(later);
+      await page.locator('#tactical-point').selectOption(String(later.decision));
+      const pointPreview=page.locator('#tactical-point-preview');
+      await pointPreview.waitFor({state:'visible'});
+      const own=terminal.checkpoints[later.decision].own;
+      const active=own.team[own.active_slot];
+      assert.equal(await page.locator('#point-hp').textContent(),active.hp+'/'+active.max_hp);
+      assert.equal(await page.locator('#point-hp-bar').evaluate(m=>m.value),active.hp);
+      const timeline=page.locator('#tactical-timeline');
+      assert(await timeline.isVisible());
+      const selected=timeline.locator('button[aria-pressed=true]');
+      assert.equal(await selected.getAttribute('data-decision'),String(later.decision));
+      assert.equal(await selected.locator('meter').first().evaluate(m=>m.value),active.hp);
+      const neighbor=timeline.locator('button[aria-pressed=false]').first();
+      assert(await neighbor.isVisible());
+      const neighborId=await neighbor.getAttribute('data-decision');
+      await neighbor.click();
+      assert.equal(await page.locator('#tactical-point').inputValue(),neighborId);
+      await page.locator('#tactical-point').selectOption(String(later.decision));
+      assert.equal(await page.locator('#point-energy-bar').evaluate(m=>m.value),active.energy_points);
+      assert.equal(await page.locator('#point-shields').textContent(),String(own.shields));
+      assert((await page.locator('#point-clock').textContent()).includes((own.switch_timer_ms/1000).toFixed(1)));
+      assert((await page.locator('#tactical-point option:checked').textContent()).includes('#'+(later.decision+1)));
+      await viewportFits();
+      const fork=await clickAndRead('#tactical-fork','tactical-fork');
+      assert.equal(fork.tactical_replay,true);
+      assert.notEqual(fork.battle_id,blind.battle_id);
+      assert.deepEqual(fork.observation,terminal.checkpoints[later.decision]);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#tactical-answer').isHidden());
+      assert(await pointPreview.isHidden());
+      const original=await clickAndRead('#tactical-back','state');
+      assert.equal(original.battle_id,blind.battle_id);
+      assert.equal(original.revision,terminal.revision);
+      const retry=await clickAndRead('#rematch','rematch');
+      assert.deepEqual(retry.observation,blind.observation);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#tactical-answer').isHidden());
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      assert.deepEqual(errors, []);
+      console.log(width + 'px: authenticated tactical exercises');
+      return;
+    }
+    if(suite==='candidate'){
+      const shield=page.locator('#tactical-candidate-shield');
+      const banked=page.locator('#tactical-candidate-banked');
+      assert(await shield.isHidden());
+      assert(await banked.isHidden());
+      await page.locator('#practice-format').selectOption('quick');
+      assert(await shield.isVisible());
+      assert(await shield.isDisabled());
+      assert(await page.locator('#tactical-meta-generated').isVisible());
+      const rows=require('./fixtures/strategy_rows.json');
+      for(const [i,row] of rows.slice(0,3).entries()){
+        const input=page.locator('#quick-own-slots .slot-species').nth(i);
+        await input.fill(row.species);
+        await input.dispatchEvent('change');
+      }
+      const note=page.locator('#tactical-source');
+      for(const [button,phase] of [['#tactical-candidate-shield','shield'],['#tactical-candidate-banked','turn']]){
+        const start=await clickAndRead(button,'start');
+        assert.equal(start.tactical_meta.dataset,'pinned_candidate');
+        assert.equal(start.observation.phase,phase);
+        await note.waitFor({state:'visible'});
+        assert.match(await note.textContent(), /通常スーパーリーグ.*2026-12-03.*実戦出現率やMega版ではありません/);
+        await viewportFits();
+        await clickAndRead('#close','close');
+        await page.locator('#setup').waitFor({state:'visible'});
+      }
+      assert.deepEqual(errors, []);
+      console.log(width + 'px: authenticated dated candidate exercises');
+      return;
+    }
+    if(suite==='generated'){
+      await page.locator('#practice-format').selectOption('quick');
+      await page.locator('#quick-opponent').selectOption('custom');
+      const rows=require('./fixtures/strategy_rows.json');
+      for(const [selector,team] of [['#quick-own-slots',rows.slice(0,3)],['#quick-cpu-slots',rows.slice(3)]]){
+        const fields=page.locator(selector+' .slot-species');
+        for(const [i,member] of team.entries()){
+          await fields.nth(i).fill(member.species);
+          await fields.nth(i).dispatchEvent('change');
+        }
+      }
+      const generated=await clickAndRead('#tactical-generated','start');
+      assert.equal(generated.tactical_source,'synthetic_custom');
+      assert.equal(generated.observation.phase,'shield');
+      assert.deepEqual(generated.observation.legal_actions,['shield_yes','shield_no']);
+      const note=page.locator('#tactical-source');
+      await note.waitFor({state:'visible'});
+      assert((await note.textContent()).includes('実戦記録や実戦出現率ではありません'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const meta=await clickAndRead('#tactical-meta-generated','start');
+      assert.equal(meta.tactical_source,'synthetic_meta_snapshot');
+      assert.equal(meta.tactical_meta.league,'great');
+      await note.waitFor({state:'visible'});
+      const text=await note.textContent();
+      assert(text.includes('2026-10-27')&&text.includes('aaaaaaaaaaaa')&&text.includes('実戦出現率ではありません'));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      const banked=await clickAndRead('#tactical-meta-banked','start');
+      assert.equal(banked.tactical_source,'synthetic_meta_snapshot');
+      assert.equal(banked.observation.phase,'turn');
+      assert(banked.observation.legal_actions.includes('charge_0'));
+      assert(banked.observation.legal_actions.some(action=>action.startsWith('switch_')));
+      await viewportFits();
+      await clickAndRead('#close','close');
+      assert.deepEqual(errors, []);
+      console.log(width + 'px: authenticated custom and dated meta exercises');
+      return;
+    }
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated, #tactical-meta-banked, #tactical-candidate-shield, #tactical-candidate-banked').count(), 0);
+    // Revisions restart for every session; measure motion for the next match only.
+    await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -200,7 +468,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const switchBox=await switchRail.boundingBox();
     assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
     assert.equal(await switchRail.locator('button:visible').count(),2);
-    assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
+    assert.equal(await switchRail.locator('button[data-switch-state=ready]:visible').count(),2);
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
@@ -458,28 +726,38 @@ async function checkWidth(browser, origin, party, opponent, width) {
   }
 }
 
-async function main() {
+async function testWidth(browser, width, suite) {
+  // Each distinct suite and width gets the normal, unconsumed rate budget.
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', PVP_TACTICAL_TRIAL_ENABLED: suite==='normal' ? '0' : '1', TACTICAL_BROWSER_SUITE: suite},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
   server.stderr.on('data', chunk => { log = (log + chunk).slice(-8000); });
   const lines = createInterface({input: server.stdout});
-  let browser;
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
     const [origin, party, opponent] = ready.value.split(' ');
-    browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, width);
+    await checkWidth(browser, origin, party, opponent, width, suite);
   } catch (error) {
     console.error(log);
     throw error;
   } finally {
-    if (browser) await browser.close();
     server.stdin.end();
     lines.close();
+  }
+}
+
+async function main() {
+  const browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
+  try {
+    for (const width of [390, 320]) {
+      const suites=process.env.TEAM_BATTLE_BROWSER_SUITES?.split(',')??['tactical','generated','candidate','normal'];
+      for(const suite of suites) await testWidth(browser, width, suite);
+    }
+  } finally {
+    await browser.close();
   }
 }
 
