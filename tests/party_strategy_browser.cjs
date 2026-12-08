@@ -239,6 +239,24 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  if(await chooseSensitivity.count()){
   await chooseSensitivity.click();assert((await page.textContent('#status')).includes('再分析'));
  }
+ await page.click('[data-tab=selection]');
+ await page.locator('details').filter({has:page.locator('#enemy')}).locator('summary').evaluate(el=>el.parentNode.open=true);
+ await page.fill('#enemy',csv);await page.locator('#enemy').blur();
+ await launch('#select');await done();
+ assert.equal(await page.locator('#opponent-pattern-top li').count(),3);
+ const options=page.locator('#opponent-pattern-details');
+ await options.locator('summary').click();
+ await page.waitForFunction(()=>document.querySelectorAll('#opponent-pattern-list li').length===20);
+ await page.selectOption('#opponent-pattern-kind','ordered');
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),120);
+ await page.selectOption('#opponent-pattern-lead',{index:1});
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),20);
+ await page.selectOption('#opponent-pattern-kind','group');
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),10);
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Selection details fit mobile width');
+ }
  assert.equal(errors.length,0,errors.join('\n'));
  const out=process.env.STRATEGY_SCREENSHOT_DIR;
  if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:out+'/strategy-mobile.png',fullPage:true});}

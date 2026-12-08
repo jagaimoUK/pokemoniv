@@ -568,6 +568,53 @@ function showUncertainty(result,root){
  }
  addLine(panel,'詳細セル再利用 '+r.cache.hits+' / 同一ジョブ内再利用 '+r.cache.memory_hits+' / 新規対戦 '+r.cache.new_battles);
 }
+function showOpponentPatterns(root,patterns,labels){
+ const label=id=>name(labels[id]?.species||id);
+ const score=row=>row.threat_score==null?'未計算':'脅威スコア '+row.threat_score.toFixed(3);
+ root.append(node('h3','相手の選出候補'));
+ addLine(root,patterns.score_kind==='static_threat'?
+  '自分の推奨1案に対する簡易評価。大きいほど要警戒。実際の選出率・勝率ではありません。':
+  '比較に必要なデータが不足しています。合法な候補だけ表示し、順位や確率は推定しません。');
+ if(patterns.reference_own_selection) addLine(root,'比較基準：'+patterns.reference_own_selection.map(label).join(' → '));
+ if(patterns.score_kind==='static_threat'){
+  const top=node('ol');top.id='opponent-pattern-top';
+  for(const row of patterns.groups.slice(0,3))top.append(node('li',row.members.map(label).join(' / ')+' · '+score(row)));
+  root.append(top);
+ }
+ const detail=node('details');detail.id='opponent-pattern-details';
+ detail.append(node('summary','全'+patterns.groups.length+'組・'+patterns.ordered.length+'順を見る'));
+ const controls=node('div',null,'tools');
+ function field(title,options){
+  const outer=node('label',title+' '),input=node('select');
+  options.forEach(([value,text])=>{const opt=node('option',text);opt.value=value;input.append(opt)});
+  outer.append(input);controls.append(outer);return input;
+ }
+ const ids=[...new Set(patterns.ordered.flatMap(row=>row.selection))];
+ const any=[['','指定なし'],...ids.map(id=>[id,label(id)])];
+ const kind=field('表示',[['group','3体の組み合わせ'],['ordered','順序付き']]);
+ const lead=field('初手',any),member=field('含むポケモン',any);
+ lead.id='opponent-pattern-lead';kind.id='opponent-pattern-kind';member.id='opponent-pattern-member';
+ const count=node('p');count.setAttribute('aria-live','polite');
+ const note=node('p','控え2体の順序を区別する根拠がないため、逆順のスコアは同じです。');
+ const rows=node('ol');rows.id='opponent-pattern-list';detail.append(controls,note,count,rows);root.append(detail);
+ const allowed=row=>(!lead.value||row.selection[0]===lead.value)&&(!member.value||row.selection.includes(member.value));
+ function render(){
+  if(!detail.open)return;
+  const ordered=kind.value==='ordered';
+  const filtered=patterns.ordered.filter(allowed);
+  const seen=new Set();
+  const data=ordered?filtered:(lead.value?filtered.flatMap(row=>{
+   const members=[...row.selection].sort(),key=JSON.stringify(members);
+   if(seen.has(key))return [];
+   seen.add(key);return [{members,threat_score:row.threat_score}];
+  }):patterns.groups.filter(row=>!member.value||row.members.includes(member.value)));
+  count.textContent=data.length+(ordered?'順':'組');
+  rows.replaceChildren(...data.map(row=>node('li',(ordered?row.selection:row.members).map(label)
+   .join(ordered?' → ':' / ')+' · '+score(row))));
+ }
+ for(const input of [kind,lead,member])input.addEventListener('change',render);
+ detail.addEventListener('toggle',render);
+}
 function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.search){const fixed=new Set(result.search.locked||[]);
  renderMon(result.roster.map(id=>{const p=result.labels[id];return {
@@ -599,6 +646,7 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.mega_policy)addLine(root,'大会ルール上限: 6体登録メガ最大'+result.mega_policy.max_megas_in_six+'体 / 3体選出メガ最大'+result.mega_policy.max_megas_in_three+'体');
  const triples=node('ul');result.triples.forEach(x=>triples.append(node('li',x.members.map(label).join(' / ')+' D0 '+pct(x.summary.d0)+' D1 '+pct(x.summary.d1))));root.append(triples);
  const sel=$('selectionResult');sel.replaceChildren();if(result.selection.status==='計算済み'){sel.append(node('h3','推奨選出（先頭が初手）'));result.selection.recommendations.forEach((x,i)=>{const b=node('div',null,'result');b.append(node('strong',(i+1)+'案: '+x.selection.map(label).join(' → ')));addLine(b,'保守的な静的比較値 '+x.worst+' / 危険な相手選出 '+x.worst_opponent.map(label).join(' / '));sel.append(b)})}else addLine(sel,result.selection.missing_condition||result.selection.status);
+ if(result.selection.opponent_patterns)showOpponentPatterns(sel,result.selection.opponent_patterns,result.labels);
  $('result').replaceChildren(node('p','キャッシュ再利用 '+result.cache.hits+' / 新規セル '+result.cache.computed+' / '+result.elapsed_seconds+'秒'),
  node('p','未計算: '+result.not_calculated.join('、')));
  const proposed=!!(result.optimization||result.recommendations||result.search);

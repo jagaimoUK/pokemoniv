@@ -188,8 +188,31 @@ def static_bounds(ours, theirs, matrix):
     return (round(low, 6), round(high, 6))
 
 
+def _opponent_pattern_details(enemy_orders, comparisons=None, reference=None):
+    """Reuse existing 60 static bounds; backline reversal is a labeled tie."""
+    ordered, grouped = [], {}
+    for lead, back_a, back_b in enemy_orders:
+        trio = tuple(sorted((lead, back_a, back_b)))
+        utility = None if comparisons is None else comparisons["/".join((lead, back_a, back_b))]
+        # Positive values mean a worse result for our fixed reference selection.
+        threat = None if utility is None else (-utility if utility else 0.0)
+        group = grouped.setdefault(trio, {"members": list(trio), "threat_score": None, "lead": None})
+        if group["lead"] is None or (threat is not None and threat > group["threat_score"]):
+            group.update(threat_score=threat, lead=lead)
+        for order in ((lead, back_a, back_b), (lead, back_b, back_a)):
+            ordered.append({"selection": list(order), "threat_score": threat})
+    rank = lambda row: (row["threat_score"] is None, -(row["threat_score"] or 0),
+                        row.get("members") or row["selection"])
+    return {"score_kind": "static_threat" if comparisons is not None else "not_evaluated",
+            "reference_own_selection": list(reference) if reference else None,
+            "backline_order_scored": False,
+            "groups": sorted(grouped.values(), key=rank),
+            "ordered": sorted(ordered, key=rank)}
+
+
 def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids=None,
-                 max_megas=None, enemy_clause=None, enemy_mega_ids=None, enemy_max_megas=None):
+                 max_megas=None, enemy_clause=None, enemy_mega_ids=None, enemy_max_megas=None,
+                 include_opponent_patterns=False):
     e_mega_ids = mega_ids if enemy_mega_ids is None else enemy_mega_ids
     e_max_megas = max_megas if enemy_max_megas is None else enemy_max_megas
     own_orders = list(role_orders(ours, clause=clause, mega_ids=mega_ids, max_megas=max_megas))
@@ -205,7 +228,9 @@ def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids
             bounds = static_bounds(order, opposing, matrix)
             if bounds is None:
                 return {"status": "未計算", "required_shields": len(ALL_SHIELDS),
-                        "missing_condition": "相手6体の全9シールド条件が必要です"}
+                        "missing_condition": "相手6体の全9シールド条件が必要です",
+                        **({"opponent_patterns": _opponent_pattern_details(enemy_orders)}
+                           if include_opponent_patterns else {})}
             comparisons.append((opposing, bounds))
         worst = min(x[1][0] for x in comparisons)
         rows.append({"selection": list(order), "worst": worst,
@@ -225,12 +250,15 @@ def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids
     others = [r for r in rows[1:] if r not in chosen and r["selection"][0] != first["selection"][0]]
     if others:
         chosen.append(max(others, key=lambda r: r["worst"]))
+    details = (_opponent_pattern_details(enemy_orders, first["comparisons"], first["selection"])
+               if include_opponent_patterns else None)
     for row in chosen:
         row.pop("comparisons")
     return {"status": "計算済み", "model": EVALUATION_VERSION,
             "own_variants": len(own_orders), "opponent_variants": len(enemy_orders),
             "interpretation": "共有シールド2枚を使った静的な比較値（勝率ではない）",
-            "recommendations": chosen}
+            "recommendations": chosen,
+            **({"opponent_patterns": details} if details is not None else {})}
 
 
 def dangerous_pairs(triples, opponents, matrix, weights, clauses, *, top=20, limit=10):
