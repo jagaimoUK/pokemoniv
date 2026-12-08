@@ -3,6 +3,8 @@
 // resolves moves. This session supplies team resources and policy decisions.
 const vm = require("node:vm");
 const {createPokemon, loadMaster} = require("./pvpoke_node_matrix.js");
+const {isMinior, preparePokemon} = require("./pvpoke_minior_strategy.js");
+const MINIOR_STUDY = Symbol("offline Minior experiment");
 
 const TURN_MS = 500;
 const SWITCH_MS = 45000;
@@ -54,7 +56,7 @@ function validateHandoff(handoff, seed, horizon) {
 }
 
 function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
-  initial = [[], []], shields = [2, 2], entryStudy = null} = {}) {
+  initial = [[], []], shields = [2, 2], entryStudy = null, [MINIOR_STUDY]: miniorStudy = false} = {}) {
   validateHandoff(handoff, seed, horizon);
   handoff = structuredClone(handoff);
   initial = structuredClone(initial);
@@ -80,7 +82,9 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     team: rows.map((row, slot) => {
       const poke = createPokemon(row, index, battle, {prepareSpecialForms: false, strictPreparation: true});
       const isMimikyu = poke.originalFormId === "mimikyu";
-      if ((!isMimikyu && poke.formChange) || poke.hasTag("mega") || /^minior(?:$|[_-])/i.test(poke.speciesId)) {
+      if (miniorStudy && isMinior(poke.speciesId)) {
+        preparePokemon(poke, globalThis.GameMaster.getInstance().data);
+      } else if ((!isMimikyu && poke.formChange) || poke.hasTag("mega") || isMinior(poke.speciesId)) {
         unsupportedForms.add(poke);
         // Avoid running a form reset before it becomes an active matchup.
         poke.formChange = null;
@@ -126,6 +130,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
 
   const random = makeSeededRandom(seed);
   const events = [], decisions = [], randomness = [], disguiseEvents = [];
+  const miniorHit = new Set();
+  const visibleMiniorForm = poke => poke.miniorCoreForm ? {form: poke.activeFormId} : {};
   let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
   let shieldPrompt = null, selected = null, result = null;
   function draw(kind) {
@@ -188,7 +194,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   };
   battle.shieldPolicy = index =>
     shieldPrompt?.defender === index && shieldPrompt.useShield === true;
-  battle.onMoveResolved = (actor, defender, move, _damage, shielded) => {
+  battle.onMoveResolved = (actor, defender, move, damage, shielded) => {
+    if (miniorStudy && defender.miniorCoreForm && damage > 0) miniorHit.add(defender);
     if (move.category === "charged") {
       const extra = chargesThisTurn++ === 0 ? CHARGE_MS - TURN_MS : CHARGE_MS;
       elapsed += CHARGE_MS;
@@ -268,7 +275,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     const disguise = poke.getDisguiseState?.();
     return {species: poke.speciesId, hp: poke.hp, max_hp: poke.stats.hp,
       energy_points: poke.energy, buffs: poke.statBuffs.slice(), cooldown_ms: poke.cooldown,
-      ...(disguise !== undefined ? {disguise} : {})};
+      ...visibleMiniorForm(poke), ...(disguise !== undefined ? {disguise} : {})};
   }
   function sideState(index) {
     const side = sides[index];
@@ -324,14 +331,14 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       return {species: poke.speciesId, fainted: poke.hp === 0,
         hp_bucket_5pct: Math.round(poke.hp / poke.stats.hp * 20),
         seen_moves: Array.from(enemy.seenMoves[slot]),
-        ...(disguise !== undefined ? {disguise} : {})};
+        ...visibleMiniorForm(poke), ...(disguise !== undefined ? {disguise} : {})};
     });
     const activeEnemyDisguise = pokemon[1 - index].getDisguiseState?.();
     return {schema: VERSION, phase: phase(), ruleset_id: handoff.ruleset_id,
       turn: battle.getTurns(), elapsed_ms: elapsed, own,
       opponent: {active_species: pokemon[1 - index].speciesId,
         ...(activeEnemyDisguise !== undefined ? {active_disguise: activeEnemyDisguise} : {}),
-        shields: enemy.shields, revealed: observed},
+        ...visibleMiniorForm(pokemon[1 - index]), shields: enemy.shields, revealed: observed},
       legal_actions: legalActions(index),
       recent_events: events.slice(-RECENT_EVENTS).map(event =>
         ({...event, actor: event.actor === index ? "self" : "opponent"}))};
@@ -352,7 +359,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       terminated: Boolean(result?.terminated), truncated: Boolean(result?.truncated),
       info: {schema: VERSION, outcome: result?.outcome ?? null,
         turns: battle.getTurns() - 1, elapsed_ms: elapsed,
-        training_eligible: Boolean(result?.terminated), live_reproducibility: "not_verified",
+        training_eligible: !miniorStudy && Boolean(result?.terminated), live_reproducibility: "not_verified",
+        ...(miniorStudy ? {minior_model: "experimental-after-turn-v1"} : {}),
         ...(hasMimikyu ? {disguise_model: "provisional-v1"} : {})}};
   }
   function finish(outcome, reward = null) {
@@ -360,6 +368,22 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     return response();
   }
   function concludeTurn() {
+    // Offline provisional model, after all actions (including shield prompts)
+    // have resolved. Store the object hit, not whichever slot is active now.
+    for (const poke of miniorHit) {
+      if (poke.hp <= 0 || poke.hp * 2 >= poke.stats.hp || poke.activeFormId === poke.miniorCoreForm) continue;
+      const {hp, energy, stats: {hp: maxHp}} = poke;
+      // Native simulated switches reset to startFormId rather than keeping
+      // activeFormId. Save the observed core in this slot for re-entry.
+      poke.changeForm(poke.miniorCoreForm);
+      poke.startFormId = poke.miniorCoreForm;
+      poke.formChange = {trigger: "hp_threshold", alternativeFormId: poke.miniorCoreForm, resetOnSwitch: false};
+      if (poke.hp !== hp || poke.energy !== energy || poke.stats.hp !== maxHp) {
+        throw Error("Minior transformation must preserve HP, energy, and max HP");
+      }
+      emit("minior_form_changed", poke.index, {species: poke.speciesId, form: poke.activeFormId});
+    }
+    miniorHit.clear();
     if (chargesThisTurn === 0) elapsed += TURN_MS;
     lastCharged = chargesThisTurn > 0;
     const remaining = sides.map(side => side.team.some(poke => poke.hp > 0));
@@ -422,6 +446,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       game_data_sha256: dataHash, seed, horizon,
       handoff, initial_conditions: initial, starting_shields: shields, initial: initialState,
       decisions, randomness, events, state: snapshot(), result,
+      ...(miniorStudy ? {minior_model: "experimental-after-turn-v1"} : {}),
       ...(hasMimikyu ? {disguise_model: "provisional-v1", disguise_events: disguiseEvents} : {}),
       ...(entryStudy === null ? {} : {studied_entry: studiedEntry})});
   }
@@ -443,4 +468,9 @@ function chooseTeamCpu(view) {
   return legal.includes("fast") ? "fast" : "wait";
 }
 
-module.exports = {createTeamSession, chooseTeamCpu};
+// Deliberately not selected by the web worker or default training entry point.
+function createMiniorStudySession(handoff, options) {
+  return createTeamSession(handoff, {...options, [MINIOR_STUDY]: true});
+}
+
+module.exports = {createTeamSession, createMiniorStudySession, chooseTeamCpu};

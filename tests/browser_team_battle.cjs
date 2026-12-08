@@ -27,6 +27,59 @@ finally:
     test.doCleanups()
 `;
 
+// Generate only public responses for the browser from the actual offline worker.
+function miniorStudyObservations() {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  process.env.PVP_PVPOKE_SOURCE = path.join(__dirname, '../vendor/pvpoke');
+  const {createMiniorStudySession, createTeamSession} = require('../pvpoke_rl_team_native.js');
+  const rows = require('./fixtures/strategy_rows.json');
+  const gm = structuredClone(require('./fixtures/strategy_gamemaster.json'));
+  const donor = gm.pokemon.find(p => p.speciesId === rows[0].species);
+  const meteor = 'minior_meteor', core = 'minior_core';
+  gm.pokemon.push({...donor, speciesId: meteor, speciesName: 'Minior Meteor'},
+    {...donor, speciesId: core, speciesName: 'Minior Core',
+      baseStats:{...donor.baseStats,atk:donor.baseStats.atk+40,def:donor.baseStats.def-40}});
+  const wrap = (team, prefix) => team.map((row,i) => ({...row,combatant_id:prefix+i,roster_clause_id:row.species}));
+  const request = {schema:'rl-private-3v3-handoff-v1',ruleset_id:'great-league-v1',
+    own_team:wrap([rows[2],rows[3],rows[5]],'own'),
+    opponent_team:wrap([{...rows[0],species:meteor},rows[1],rows[4]],'opp')};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'minior-browser-'));
+  const gamemasterPath = path.join(dir,'master.json');
+  try {
+    fs.writeFileSync(gamemasterPath, JSON.stringify(gm));
+    const options = {gamemasterPath,seed:8,shields:[0,1]};
+    assert.equal(createTeamSession(request,options).response().info.outcome,'unsupported');
+    const max = createMiniorStudySession(request,options).response().observation.opponent.revealed[0].hp_bucket_5pct;
+    assert.equal(max,20);
+    // Read the fixture HP by swapping perspective
+    // in a separate fixture, not by forwarding a private replay to the browser.
+    const reversed = {...request,own_team:request.opponent_team,opponent_team:request.own_team};
+    const maxHp = createMiniorStudySession(reversed,options).response().observation.own.team[0].max_hp;
+    assert.equal(maxHp%2,0);
+    const session = createMiniorStudySession(request,{...options,
+      initial:[[{energy_points:100}],[{hp_points:maxHp/2}]]});
+    const steps = [session.response(),session.step(['charge_0','wait']),session.step(['wait','shield_yes'])];
+    assert.deepEqual(steps.map(({observation:v}) => [v.phase,v.opponent.form]),
+      [['turn',meteor],['shield',meteor],['turn',core]]);
+    // Take a real decision at the Core observation before reviewing that index.
+    session.step(['wait','wait']);
+    const decisions=session.privateReplay().decisions.map(({turn,phase},index)=>({index,turn,phase}));
+    for(const {observation,info} of steps){
+      assert.equal(info.training_eligible,false);
+      assert.deepEqual(observation.opponent.revealed.map(p=>p.species),[meteor]);
+      const [revealed]=observation.opponent.revealed;
+      assert.deepEqual(revealed.seen_moves,[]);
+      for(const key of ['energy_points','hp','charged_moves','combatant_id']) assert(!(key in revealed));
+    }
+    return {steps,decisions,catalogMoves:Object.fromEntries(gm.moves.map(m=>[m.moveId,m]))};
+  } finally {
+    fs.unlinkSync(gamemasterPath);
+    fs.rmdirSync(dir);
+  }
+}
+
 async function checkWidth(browser, origin, party, opponent, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
@@ -554,10 +607,96 @@ async function checkWidth(browser, origin, party, opponent, width) {
         require([...output.querySelectorAll('p')].some(row=>row.textContent===during),'review must show the exact in-battle explanation');
         renderScenarioReport({decision:{...decision,index:0},patterns:[pattern]},output);
         require(!output.textContent.includes(name(bird)),'review cannot attach a count from another decision');
+        const meteor='minior_meteor', core='minior_core';
+        const miniorMoves={ROLLOUT:{energyGain:8,cooldown:1500},POWER_GEM:{energy:40},secret:{energy:12}};
+        const model='experimental-after-turn-v1';
+        const hits=Array.from({length:5},(_,i)=>event(i+1,meteor,'fast','ROLLOUT'));
+        hits.push(event(6,meteor,'charged','POWER_GEM'));
+        const second=Array.from({length:5},(_,i)=>event(i+7,meteor,'fast','ROLLOUT'));
+        function minior(index,form,{flag=model,visibleForm=form,hide=false,events=[],phase='turn',legal,shields=1}={}){
+          const observation={turn:20+index,phase,recent_events:events,
+            legal_actions:legal??(phase==='turn'?['fast','charge_0','switch_1']:['shield_yes','shield_no']),
+            own:{team:[ally,bench],active_slot:0,shields},
+            opponent:{active_species:meteor,form,hidden_energy:100,
+              revealed:hide?[]:[{...visible(meteor,'ROLLOUT','POWER_GEM'),form:visibleForm}]}};
+          recordPracticeObservation({mode:'quick_three',status:'battle',revision:30+index,
+            info:{minior_model:flag},observation},miniorMoves,recall);
+          return observation;
+        }
+        resetRecall(30);
+        minior(0,meteor,{hide:true});
+        require(!recall.currentMatchup,'do not display a hidden Minior');
+        minior(1,meteor,{flag:null,events:hits});
+        require(recall.currentMatchup.unsupported,'ordinary battles remain unsupported');
+        const meteorView=minior(2,meteor,{events:hits});
+        updateHint(meteorView,ally);
+        const meteorText=document.getElementById('hint-matchup').textContent;
+        require(/流星フォルム（試験モデル）.*変身をまたいで.*あと 5 回命中/.test(meteorText)
+          &&!meteorText.includes('secret'),'use only public move counts in Meteor Form');
+        renderScenarioReport({decision:{index:2,turn:22,phase:'turn'},patterns:[pattern]},output);
+        require([...output.querySelectorAll('p')].some(row=>row.textContent===meteorText),
+          'use the identical experimental card in review');
+        const coreView=minior(3,core,{events:second});
+        updateHint(coreView,ally);
+        const coreText=document.getElementById('hint-matchup').textContent;
+        require(/コアフォルム（試験モデル）.*観測済みのゲージ技.*あと 0 回命中/.test(coreText)
+          &&!coreText.includes('secret'),'carry banked energy into the observed Core Form');
+        require(coreText.includes('交代で受ける')&&coreText.includes('盾の判断が出たら'),
+          'only present legal switching now and distinguish a future shield choice');
+        const limited=minior(4,core,{legal:['fast'],shields:0});
+        updateHint(limited,ally);
+        const limitedText=document.getElementById('hint-matchup').textContent;
+        require(limitedText.includes('撃てる見込み')&&!/交代で受ける|盾の判断が出たら/.test(limitedText),
+          'keep the known threat, but do not recommend unavailable switching or shielding');
+        renderScenarioReport({decision:{index:4,turn:24,phase:'turn'},patterns:[pattern]},output);
+        require([...output.querySelectorAll('p')].some(row=>row.textContent===limitedText),
+          'review uses the original shield and switch availability');
+        renderScenarioReport({decision:{index:4,turn:24,phase:'shield'},patterns:[pattern]},output);
+        require(!output.textContent.includes('試験モデル'),'do not reuse a card from another phase');
+        minior(5,core,{visibleForm:meteor});
+        require(recall.currentMatchup.unsupported,'disagreeing public form fields fail closed');
+        renderScenarioReport({decision:{index:5,turn:25,phase:'turn'},patterns:[pattern]},output);
+        require(output.textContent.includes('未対応')&&!/コアフォルム|撃てる見込み/.test(output.textContent),
+          'review must not borrow a valid form or threat from adjacent public observations');
+        minior(6,core,{phase:'shield'});
+        require(recall.currentMatchup.charges.length===0,'do not infer extra moves during the shield decision');
+        renderScenarioReport({decision:{index:6,turn:26,phase:'shield'},patterns:[pattern]},output);
+        require(output.textContent.includes('コアフォルム')&&!/撃てる見込み|交代で受ける/.test(output.textContent),
+          'review uses observations from the shield decision without turn-only advice');
+        resetRecall(37);
+        const lockedMeteor=minior(7,meteor,{legal:['charge_0']});
+        updateHint(lockedMeteor,ally);
+        require(!document.getElementById('hint-matchup').textContent.includes('変身をまたいで'),
+          'do not compare with a fast attack if that input is unavailable');
+
         resetRecall();
         require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
       });
     }
+    await page.evaluate(({steps,decisions,catalogMoves}) => {
+      const check=(ok,message)=>{if(!ok) throw Error(message);};
+      const output=document.getElementById('scenario-output');
+      const hint=document.getElementById('hint-matchup');
+      resetRecall(0);
+      const cards=steps.map(({observation,info},revision)=>{
+        recordPracticeObservation({mode:'quick_three',status:'battle',revision,observation,info},catalogMoves,recall);
+        updateHint(observation,observation.own.team[observation.own.active_slot]);
+        return hint.textContent;
+      });
+      check(cards[0].includes('流星フォルム')&&cards[1].includes('流星フォルム')&&cards[2].includes('コアフォルム'),
+        'experimental card must follow the worker form, not the rounded HP');
+      check(cards.every(text=>text.includes('回数は不明')),'unrevealed opponent moves must remain unknown');
+      for(const {index,turn,phase} of decisions){
+        renderScenarioReport({decision:{index,turn,phase},patterns:[{id:'current',evaluated:0}]},output);
+        check([...output.querySelectorAll('p')].some(row=>row.textContent===cards[index]),
+          'review must match the card captured from the actual worker at the selected decision');
+      }
+      const {index,turn,phase}=decisions[1];
+      renderScenarioReport({decision:{index,turn,phase:phase==='shield'?'turn':'shield'},
+        patterns:[{id:'current',evaluated:0}]},output);
+      check(!output.textContent.includes('試験モデル'),'a different phase must not reuse the shield card');
+      resetRecall();
+    }, miniorStudyObservations());
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
