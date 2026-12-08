@@ -1,6 +1,8 @@
 """Isolated fixed scenarios exercised against the ordinary native 3v3 worker."""
 from dataclasses import replace
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier
@@ -10,7 +12,7 @@ from test_rl_team_env import GAME_DATA, action_for, rosters
 
 
 SCENE = TacticalFrontier(12, ("wait",) * 11 + ("shield_no",) + ("wait",) * 7,
-                         "turn", ("wait", "switch_1"), 33)
+                         "turn", ("wait", "switch_1"), 33, expected_turn=19)
 SCOPE = "a" * 64
 
 
@@ -41,13 +43,50 @@ class TacticalFrontierTests(unittest.TestCase):
             for scene in (replace(SCENE, prefix=("shield_yes",)),
                           replace(SCENE, phase="shield"),
                           replace(SCENE, choices=("wait", "shield_yes")),
-                          replace(SCENE, max_hp_percent=1)):
+                          replace(SCENE, max_hp_percent=1), replace(SCENE, expected_turn=20)):
                 with self.subTest(scene=scene), self.assertRaises(FrontierUnavailable):
                     scene.restore(env)
         for kwargs in ({"seed": True}, {"prefix": ()}, {"prefix": ("wait",) * 129},
-                       {"choices": ("wait", "wait")}, {"max_hp_percent": 0}):
+                       {"choices": ("wait", "wait")}, {"max_hp_percent": 0}, {"expected_turn": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 replace(SCENE, **kwargs)
+
+    def test_fixed_position_is_valid_at_three_held_out_seeds_for_both_cpu_assumptions(self):
+        # Not a win-rate estimate: these fixture trials only prove the exercise
+        # is reachable and the two modeled policies can compare both legal options.
+        for seed in (17, 43, 101):
+            with self.subTest(seed=seed), self.worker() as env:
+                scenario = replace(SCENE, seed=seed)
+                view = scenario.restore(env)
+                self.assertEqual(view["turn"], 19)
+                actions = []
+                for _ in range(550):
+                    action = action_for(view)
+                    actions.append(action)
+                    view, _, end, stop, info = env.step(action)
+                    if end or stop:
+                        break
+                self.assertTrue(end and not stop, info)
+                expected = {k: info[k] for k in ("outcome", "elapsed_ms", "turns")}
+                report = env.practice_tactical_opening(scenario, actions, expected)
+                self.assertTrue(report["tactical_opening"], report)
+                self.assertEqual({p["id"] for p in report["patterns"]},
+                                 {"current_cpu", "shield_conserving"})
+                for pattern in report["patterns"]:
+                    self.assertTrue({"wait", "switch_1"}.issubset(
+                        row["choice"]["action"] for row in pattern["first_choices"]), report)
+
+    def test_damaged_move_data_cannot_silently_requalify_the_position(self):
+        changed = json.loads(GAME_DATA.read_text())
+        for move in changed["moves"]:
+            if move["moveId"] in {"PECK", "DRILL_PECK", "DRILL_RUN"}:
+                move["power"] = 1
+        with TemporaryDirectory() as directory:
+            gm = Path(directory) / "gamemaster.json"
+            gm.write_text(json.dumps(changed))
+            with QuickPracticeEnvironment(gm, self.own, self.enemy, ruleset_id=RULESET) as env:
+                with self.assertRaisesRegex(FrontierUnavailable, "low-HP condition"):
+                    SCENE.restore(env)
 
     def start(self, battle, **kwargs):
         return battle.start(SCOPE, GAME_DATA, self.own, self.enemy, [0, 1, 2], **kwargs)

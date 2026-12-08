@@ -979,7 +979,7 @@ def setup_tactical_trial(payload, **game_data):
     own = prepare_free_roster(rows[:3], size=3, label="試験：自分の3体", **game_data)
     opponent = prepare_free_roster(rows[3:], size=3, label="試験：CPUの3体", **game_data)
     frontier = TacticalFrontier(12, ("wait",) * 11 + ("shield_no",) + ("wait",) * 7,
-                               "turn", ("wait", "switch_1"), 33)
+                               "turn", ("wait", "switch_1"), 33, expected_turn=19)
     return own, opponent, frontier
 
 

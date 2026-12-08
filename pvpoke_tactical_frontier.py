@@ -18,6 +18,7 @@ class TacticalFrontier:
     phase: str
     choices: tuple[str, ...]
     max_hp_percent: int | None = None
+    expected_turn: int | None = None
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -34,6 +35,9 @@ class TacticalFrontier:
         if self.max_hp_percent is not None and (
                 type(self.max_hp_percent) is not int or not 1 <= self.max_hp_percent <= 100):
             raise ValueError("Invalid tactical HP bound")
+        if self.expected_turn is not None and (
+                type(self.expected_turn) is not int or not 1 <= self.expected_turn <= 501):
+            raise ValueError("Invalid tactical turn")
 
     def restore(self, environment):
         """Return only the worker's live observation at the decision frontier."""
@@ -47,6 +51,8 @@ class TacticalFrontier:
         if (view is None or view["phase"] != self.phase or
                 not set(self.choices).issubset(view["legal_actions"])):
             raise FrontierUnavailable("Tactical decision is no longer reachable")
+        if self.expected_turn is not None and view["turn"] != self.expected_turn:
+            raise FrontierUnavailable("Tactical decision moved to a different turn")
         if self.max_hp_percent is not None:
             own = view["own"]
             active = own["team"][own["active_slot"]]
