@@ -468,6 +468,54 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.step(state, "fast")["revision"], 1)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_quick_saved_draw_is_reproducible_and_does_not_disclose_selection(self):
+        teams = [self.store.save_party({"id": "practice-draw-id-" + str(i), "name": "draw-private-" + str(i), "members": rows})
+                 for i, rows in enumerate((self.enemy[:3], self.rows[:3]))]
+        ids = [party["id"] for party in teams]
+        invalid = self.store.save_party({"name": "Invalid", "members": [self.rows[0]] * 3})
+        before = self.store.path.read_bytes()
+        own = {"quick_three": True, "own_members": self.rows[:3]}
+
+        def request_draw(candidate_ids, seed, **extra):
+            # Treat each synthetic start as a distinct attempt, not a burst
+            # from one client. Gateway limits are covered separately.
+            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                return self.request("start", {**own, "opponent_saved_draw": {
+                    "party_ids": candidate_ids, "seed": seed}, **extra})
+
+        self.assertEqual(self.request("start", {**own, "opponent_saved_draw": {
+            "party_ids": ids, "seed": 0}}, {})[0], 401)
+        for bad_pool, bad_seed in (([], 0), (ids * 2, 0), (ids, True), (ids, -1),
+                                   (ids, 4294967296), (ids, "0"), ([{}], 0), ([str(i) for i in range(33)], 0)):
+            self.assertEqual(request_draw(bad_pool, bad_seed)[0], 400)
+        self.assertEqual(request_draw(ids, 1, opponent_party_id=ids[0])[0], 400)
+        for unavailable in ("missing", self.party["id"], invalid["id"]):
+            status, error = request_draw([*ids, unavailable], 1)
+            self.assertEqual(status, 422)
+            self.assertNotIn("Invalid", str(error))
+
+        def lead(candidates, seed):
+            code, state = request_draw(candidates, seed)
+            self.assertEqual(code, 200, state)
+            view = state["observation"]
+            actual = view["opponent"]["active_species"]
+            self.assertEqual([row["species"] for row in view["opponent"]["revealed"]], [actual])
+            self.assertNotIn("opponent_public_six", view)
+            packed = json.dumps(state)
+            self.assertNotIn("draw-private-", packed)
+            self.assertNotIn("opponent_saved_draw", packed)
+            for party_id in ids:
+                self.assertNotIn(party_id, packed)
+            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                self.assertEqual(self.request("close", self.reference(state))[0], 200)
+            return actual
+
+        self.assertEqual(lead(ids, 4294967295), lead(list(reversed(ids)), 4294967295))
+        self.assertEqual(lead([ids[0]], 0), self.enemy[0]["species"])
+        self.assertEqual({lead(ids, seed) for seed in range(10)},
+                         {self.enemy[0]["species"], self.rows[0]["species"]})
+        self.assertEqual(self.store.path.read_bytes(), before)
+
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
         own[0].update(atk=None, hp=None, **{"def": None})

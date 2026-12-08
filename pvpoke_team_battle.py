@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
+from hashlib import sha256
 import csv
 import io
 import json
@@ -15,7 +16,7 @@ from time import monotonic
 
 from pvpoke_app_input import load_gl_import_rankings
 import pvpoke_meta_presets as meta_presets
-from pvpoke_party_backend import PartyBuilder
+from pvpoke_party_backend import MAX_PARTIES, PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
@@ -949,26 +950,61 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
+def _quick_saved_roster(get_party, party_id, **game_data):
+    if not isinstance(party_id, str) or not party_id or len(party_id) > 64:
+        raise BattleRequestError(400, "保存パーティIDが不正です")
+    rows = saved_party(get_party, party_id).get("members")
+    if not isinstance(rows, list) or len(rows) != 3 or any(not isinstance(row, dict) for row in rows):
+        raise BattleRequestError(422, "保存した相手の編成は3体必要です")
+    fields = ("species", *MOVE_FIELDS, "atk", "def", "hp", "level_override")
+    opposing = [{key: row[key] for key in fields if key in row} for row in rows]
+    return prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
+
+
+def _quick_saved_draw(draw, get_party, **game_data):
+    if not isinstance(draw, dict) or set(draw) != {"party_ids", "seed"}:
+        raise BattleRequestError(400, "保存パーティの抽選条件が不正です")
+    party_ids, seed = draw["party_ids"], draw["seed"]
+    if (type(seed) is not int or not 0 <= seed <= 0xffffffff
+            or not isinstance(party_ids, list) or not 1 <= len(party_ids) <= MAX_PARTIES
+            or any(not isinstance(pid, str) or not pid or len(pid) > 64 for pid in party_ids)
+            or len(set(party_ids)) != len(party_ids)):
+        raise BattleRequestError(400, "保存パーティの抽選条件が不正です")
+
+    # All chosen candidates must be valid. Do not silently substitute a new
+    # pool after deletion or a ruleset change, or reveal which one was drawn.
+    rosters = {}
+    for pid in sorted(party_ids):
+        try:
+            rosters[pid] = _quick_saved_roster(get_party, pid, **game_data)
+        except BattleRequestError as error:
+            if error.status not in (404, 422):
+                raise
+            raise BattleRequestError(422, "抽選候補に使えない編成があります。保存編成を確認してください") from error
+
+    # A stable, uniform pseudorandom order per seed across input order and
+    # server restarts. This is a practice draw, not an observed encounter rate.
+    chosen = min(rosters, key=lambda pid: (sha256(
+        json.dumps(["saved-3v3-v1", seed, pid], separators=(",", ":")).encode("ascii")
+    ).digest(), pid))
+    return rosters[chosen]
+
+
 def setup_quick_rosters(payload, get_party, **game_data):
+    sources = {"opponent_members", "opponent_party_id", "opponent_saved_draw"}
     if payload.get("quick_three") is not True or not (
-            {"quick_three", "own_members"} <= payload.keys() <=
-            {"quick_three", "own_members", "opponent_members", "opponent_party_id"}):
+            {"quick_three", "own_members"} <= payload.keys() <= {"quick_three", "own_members"} | sources):
         raise BattleRequestError(400, "Invalid quick battle setup")
-    if "opponent_party_id" in payload and "opponent_members" in payload:
+    if len(sources & payload.keys()) > 1:
         raise BattleRequestError(400, "相手の編成方法を1つ選んでください")
     own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
-    if "opponent_party_id" in payload:
-        party_id = payload["opponent_party_id"]
-        if not isinstance(party_id, str) or not party_id or len(party_id) > 64:
-            raise BattleRequestError(400, "保存パーティIDが不正です")
-        rows = saved_party(get_party, party_id).get("members")
-        if not isinstance(rows, list) or len(rows) != 3 or any(not isinstance(row, dict) for row in rows):
-            raise BattleRequestError(422, "保存した相手の編成は3体必要です")
-        fields = ("species", *MOVE_FIELDS, "atk", "def", "hp", "level_override")
-        opposing = [{key: row[key] for key in fields if key in row} for row in rows]
+    if "opponent_saved_draw" in payload:
+        cpu = _quick_saved_draw(payload["opponent_saved_draw"], get_party, **game_data)
+    elif "opponent_party_id" in payload:
+        cpu = _quick_saved_roster(get_party, payload["opponent_party_id"], **game_data)
     else:
-        opposing = payload.get("opponent_members", public_cards(own))
-    cpu = prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
+        cpu = prepare_free_roster(payload.get("opponent_members", public_cards(own)),
+                                  size=3, label="CPUの3体", **game_data)
     return own, cpu
 
 

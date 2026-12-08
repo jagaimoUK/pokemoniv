@@ -225,8 +225,14 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
 <div id="quick-own-slots" class="builder-list"></div>
 <label for="quick-opponent">相手の3体</label>
-<select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option><option value="saved">保存済みの3体を使う</option></select>
+<select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option><option value="saved">保存済みの3体を使う</option><option value="saved-random">保存済みの編成から抽選</option></select>
 <label id="quick-saved-wrap" hidden>保存パーティ<select id="quick-saved"></select><small>保存順の1体目が先発です。</small></label>
+<fieldset id="quick-draw" hidden><legend>抽選する保存編成</legend>
+<small>候補を選んでください。保存パーティだけを使う練習用の抽選で、実戦の遭遇率ではありません。</small>
+<div id="quick-draw-parties"></div><label for="quick-draw-seed">抽選番号</label>
+<input id="quick-draw-seed" type="number" min="0" max="4294967295" step="1" required inputmode="numeric">
+<small>候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。</small>
+</fieldset>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
 <button id="quick-start">3対3を始める</button>
 </div></section>
@@ -589,6 +595,11 @@ function validateCustomRoster(slots, {requireAll}){
   if(requireAll && filled.length!==slots.length) return {ok:false, reason:slots.length+'体すべて指定してください'};
   return {ok:true, members:filled};
 }
+function quickDrawSelection(){
+  const seed=$('quick-draw-seed').valueAsNumber;
+  const party_ids=[...$('quick-draw-parties').querySelectorAll('input:checked')].map(input=>input.value);
+  return Number.isInteger(seed)&&seed>=0&&seed<=4294967295&&party_ids.length ? {seed,party_ids}:null;
+}
 function updateSetupControls(){
   const quick=$('practice-format').value==='quick';
   const quickOpponent=$('quick-opponent').value;
@@ -596,9 +607,12 @@ function updateSetupControls(){
   $('three-setup').hidden=!quick;
   $('quick-cpu-slots').hidden=quickOpponent!=='custom';
   $('quick-saved-wrap').hidden=quickOpponent!=='saved';
+  $('quick-draw').hidden=quickOpponent!=='saved-random';
+  $('quick-draw').disabled=busy;
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (quickOpponent==='custom'&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok)||
-    (quickOpponent==='saved'&&!$('quick-saved').value);
+    (quickOpponent==='saved'&&!$('quick-saved').value)||
+    (quickOpponent==='saved-random'&&!quickDrawSelection());
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   $('quick-saved').disabled=busy;
@@ -1103,6 +1117,11 @@ Object.assign(translation,{
   '保存済みの3体を使う':'Use a saved team of three',
   '保存パーティ':'Saved team',
   '保存順の1体目が先発です。':'The first saved member leads.',
+  '保存済みの編成から抽選':'Draw from saved teams',
+  '抽選する保存編成':'Saved teams to draw from',
+  '候補を選んでください。保存パーティだけを使う練習用の抽選で、実戦の遭遇率ではありません。':'Select the teams to draw from. This is a practice draw from saved teams, not live encounter rates.',
+  '抽選番号':'Draw number',
+  '候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。':'The same teams and draw number pick the same lineup. The first saved member leads.',
 });
 const translatedNodes=[];
 {
@@ -1327,6 +1346,15 @@ async function loadParties(){
   const prompt=triples.length?t('選択してください','Select a team'):t('保存済みの3体編成がありません','No saved teams of three');
   $('quick-saved').replaceChildren(new Option(prompt,''),
     ...triples.map(party=>new Option(party.name,party.id)));
+  const checked=new Set(quickDrawSelection()?.party_ids??[]);
+  $('quick-draw-parties').replaceChildren(...triples.map(party=>{
+    const label=document.createElement('label'), input=document.createElement('input');
+    input.type='checkbox';
+    input.value=party.id;
+    input.checked=checked.has(party.id);
+    label.append(input, ' '+party.name);
+    return label;
+  }));
   loaded=true;
   if(!items.length){
     $('own-source').value='custom';
@@ -1403,7 +1431,14 @@ $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
 }));
 updateSetupControls();
 $('practice-format').addEventListener('change',updateSetupControls);
-$('quick-opponent').addEventListener('change',updateSetupControls);
+$('quick-opponent').addEventListener('change',()=>{
+  if($('quick-opponent').value==='saved-random'&&$('quick-draw-seed').value===''){
+    $('quick-draw-seed').value=crypto.getRandomValues(new Uint32Array(1))[0];
+  }
+  updateSetupControls();
+});
+$('quick-draw-seed').addEventListener('input',updateSetupControls);
+$('quick-draw-parties').addEventListener('change',updateSetupControls);
 $('quick-saved').addEventListener('change',updateSetupControls);
 $('quick-start').addEventListener('click',()=>perform(async()=>{
   const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
@@ -1415,6 +1450,9 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     payload.opponent_members=opponent.members;
   }else if($('quick-opponent').value==='saved'){
     payload.opponent_party_id=$('quick-saved').value;
+  }else if($('quick-opponent').value==='saved-random'){
+    payload.opponent_saved_draw=quickDrawSelection();
+    if(!payload.opponent_saved_draw) throw Error(t('抽選候補と抽選番号を確認してください','Check the draw teams and number'));
   }
   current=await api(route+'start',payload);
 }));

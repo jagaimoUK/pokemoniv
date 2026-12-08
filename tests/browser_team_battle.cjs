@@ -15,6 +15,7 @@ try:
     test.setUp()
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     trio = test.store.save_party({"name": "Opponent three", "members": test.enemy[:3]})
+    another = test.store.save_party({"name": "Another three", "members": test.rows[:3]})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
@@ -22,13 +23,13 @@ try:
     import pvpoke_web as web
     web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
-        print(origin, test.party["id"], opponent["id"], trio["id"], flush=True)
+        print(origin, test.party["id"], opponent["id"], trio["id"], another["id"], flush=True)
         sys.stdin.read()
 finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, trio, width) {
+async function checkWidth(browser, origin, party, opponent, trio, another, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -414,19 +415,19 @@ async function checkWidth(browser, origin, party, opponent, trio, width) {
     assert.equal(await page.locator('#picks input:checked').count(),0);
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
+    await page.locator('#practice-format').selectOption('quick');
+    assert(await page.locator('#six-setup').isHidden());
+    assert(await page.locator('#quick-start').isDisabled());
+    const quick = page.locator('#quick-own-slots .slot-species');
+    assert.equal(await quick.count(),3);
+    for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+      await quick.nth(i).fill(row.species);
+      await quick.nth(i).dispatchEvent('change');
+    }
     if (width === 390) {
-      await page.locator('#practice-format').selectOption('quick');
-      assert(await page.locator('#six-setup').isHidden());
-      assert(await page.locator('#quick-start').isDisabled());
-      const quick = page.locator('#quick-own-slots .slot-species');
-      assert.equal(await quick.count(),3);
-      for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
-        await quick.nth(i).fill(row.species);
-        await quick.nth(i).dispatchEvent('change');
-      }
       await page.locator('#quick-opponent').selectOption('saved');
       assert(await page.locator('#quick-start').isDisabled());
-      assert.deepEqual(await page.locator('#quick-saved option').evaluateAll(options=>options.map(o=>o.value)), ['',trio]);
+      assert.deepEqual(await page.locator('#quick-saved option').evaluateAll(options=>options.map(o=>o.value).sort()), ['',another,trio].sort());
       await page.locator('#quick-saved').selectOption(trio);
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
@@ -458,6 +459,27 @@ async function checkWidth(browser, origin, party, opponent, trio, width) {
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
     }
+    await page.locator('#quick-opponent').selectOption('saved-random');
+    assert(await page.locator('#quick-start').isDisabled());
+    const draw = page.locator('#quick-draw');
+    assert.match(await draw.textContent(),/実戦の遭遇率ではありません/);
+    await draw.getByLabel('Opponent three',{exact:true}).check();
+    await draw.getByLabel('Another three',{exact:true}).check();
+    await draw.getByLabel('抽選番号').fill('');
+    assert(await page.locator('#quick-start').isDisabled());
+    await draw.getByLabel('抽選番号').fill('12345');
+    await viewportFits();
+    const firstDraw = await clickAndRead('#quick-start','start');
+    assert.equal(firstDraw.mode,'quick_three');
+    assert.equal(firstDraw.observation.opponent.revealed.length,1);
+    assert.equal(firstDraw.observation.opponent_public_six,undefined);
+    assert(await draw.isHidden(),'candidate names do not appear during battle');
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
+    assert.equal(await draw.getByLabel('抽選番号').inputValue(),'12345');
+    const secondDraw = await clickAndRead('#quick-start','start');
+    assert.equal(secondDraw.observation.opponent.active_species,firstDraw.observation.opponent.active_species);
+    await clickAndRead('#close','close');
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
@@ -477,9 +499,9 @@ async function main() {
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
-    const [origin, party, opponent, trio] = ready.value.split(' ');
+    const [origin, party, opponent, trio, another] = ready.value.split(' ');
     browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, trio, width);
+    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, trio, another, width);
   } catch (error) {
     console.error(log);
     throw error;
