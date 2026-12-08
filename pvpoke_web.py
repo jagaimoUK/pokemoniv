@@ -907,7 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
                         result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
-                                                    generated_tactical=True, tactical_meta_provenance=provenance)
+                                                    generated_tactical=True, tactical_meta_provenance=provenance,
+                                                    tactical_goal=payload.get("tactical_goal"))
                     finally:
                         release_compute(token)
                 elif "quick_three" in payload:

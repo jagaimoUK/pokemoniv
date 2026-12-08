@@ -298,11 +298,18 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       assert(text.includes('2026-10-27')&&text.includes('aaaaaaaaaaaa')&&text.includes('実戦出現率ではありません'));
       await viewportFits();
       await clickAndRead('#close','close');
+      const banked=await clickAndRead('#tactical-meta-banked','start');
+      assert.equal(banked.tactical_source,'synthetic_meta_snapshot');
+      assert.equal(banked.observation.phase,'turn');
+      assert(banked.observation.legal_actions.includes('charge_0'));
+      assert(banked.observation.legal_actions.some(action=>action.startsWith('switch_')));
+      await viewportFits();
+      await clickAndRead('#close','close');
       assert.deepEqual(errors, []);
       console.log(width + 'px: authenticated custom and dated meta exercises');
       return;
     }
-    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated').count(), 0);
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated, #tactical-meta-banked').count(), 0);
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);

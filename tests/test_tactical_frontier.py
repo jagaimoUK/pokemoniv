@@ -224,6 +224,36 @@ class TacticalFrontierTests(unittest.TestCase):
             generate_shield_frontier(env, 41)
         self.assertEqual(env.steps, 32)
 
+    def test_generated_banked_charge_preserves_legal_exit_and_same_decision(self):
+        from pvpoke_tactical_frontier import generate_banked_charge_frontier
+
+        for seed in (19, 37, 179):
+            with self.subTest(seed=seed), self.worker() as env:
+                frontier, view = generate_banked_charge_frontier(env, seed)
+                self.assertEqual(frontier.choices, ("charge_0", "switch_1"))
+                self.assertEqual(view["own"]["switch_timer_ms"], 0)
+                self.assertEqual(frontier.restore(env), view)
+
+    def test_generated_banked_charge_fails_closed_when_clock_never_reopens(self):
+        from pvpoke_tactical_frontier import generate_banked_charge_frontier
+
+        class NoSwitch:
+            steps = 0
+
+            def reset(self, **kwargs):
+                return {"phase": "turn", "legal_actions": ["wait", "charge_0"],
+                        "own": {"active_slot": 0, "switch_timer_ms": 500}}, {}
+
+            def step(self, action):
+                assert action == "wait"
+                self.steps += 1
+                return (*self.reset()[:1], None, False, False, {})
+
+        env = NoSwitch()
+        with self.assertRaisesRegex(FrontierUnavailable, "No verified generated banked charge"):
+            generate_banked_charge_frontier(env, 37)
+        self.assertEqual(env.steps, 32)
+
     def test_faint_replacement_requires_the_same_charge_and_a_forced_switch(self):
         for seed in (83, 179, 359):
             scene = replace(SCENE, seed=seed, prefix=SCENE.prefix + ("wait",) * 4,

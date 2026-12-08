@@ -653,6 +653,12 @@ function updateSetupControls(){
     generateMeta.disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok;
     generateMeta.textContent=t('相手を同梱メタから選んでシールド練習（試験）','Generate shield practice with a bundled meta opponent (trial)');
   }
+  const banked=$('tactical-meta-banked');
+  if(banked){
+    banked.hidden=generateMeta.hidden;
+    banked.disabled=generateMeta.disabled;
+    banked.textContent=t('同梱メタでゲージを残す交代を練習（試験）','Practice saving a charged attack with a bundled meta opponent (trial)');
+  }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1116,7 +1122,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-meta-banked,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#tactical-fork,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1580,6 +1586,14 @@ $('tactical-meta-generated')?.addEventListener('click',()=>perform(async()=>{
   if(!own.ok) throw Error(own.reason);
   current=await api(route+'start',{
     tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',
+  });
+}));
+$('tactical-meta-banked')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  if(!own.ok) throw Error(own.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',tactical_goal:'banked_charge',
   });
 }));
 $('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{

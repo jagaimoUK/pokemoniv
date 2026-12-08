@@ -588,6 +588,30 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 self.assertNotIn("encounter_rate", start)
                 self.assertEqual(self.step(start, "shield_no")["tactical_meta"], start["tactical_meta"])
 
+    def test_generated_banked_charge_validates_goal_and_fails_closed(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": "pvpoke_gl_snapshot", "tactical_goal": "banked_charge"}
+        tokens = [",".join(row[key] for key in ("species", "fast", "charged1", "charged2"))
+                  for row in self.rows[3:]]
+        snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40,
+                    "items": [{"id": "pvpoke:great", "cp": 1500, "source": "pvpoke", "csv": "\n".join(tokens)}]}
+        from pvpoke_tactical_frontier import FrontierUnavailable
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}),
+              patch.object(battle.meta_presets, "bundled", return_value=snapshot)):
+            self.assertEqual(self.request("start", {**payload, "tactical_goal": "uncertified"})[0], 400)
+            code, banked = self.request("start", payload)
+            self.assertEqual(code, 200, banked)
+            self.battles.append((banked["battle_id"], None))
+            self.assertEqual(banked["tactical_meta"]["retrieved"], "2026-10-27")
+            legal = banked["observation"]["legal_actions"]
+            self.assertIn("charge_0", legal)
+            self.assertTrue(any(action.startswith("switch_") for action in legal))
+            self.assertNotIn("seed", banked)
+            with patch.object(battle, "generate_banked_charge_frontier", side_effect=FrontierUnavailable):
+                code, missing = self.request("start", payload)
+                self.assertEqual(code, 422, missing)
+                self.assertNotIn("battle_id", missing)
+
     def test_generated_shield_practice_uses_each_explicit_roster_and_never_falls_back(self):
         payload = {"tactical_generated": True, "own_members": self.rows[:3],
                    "opponent_members": self.rows[3:]}

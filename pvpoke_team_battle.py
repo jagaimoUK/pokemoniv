@@ -21,7 +21,7 @@ from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
-from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier, generate_shield_frontier
+from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier, generate_banked_charge_frontier, generate_shield_frontier
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1159,7 +1159,9 @@ def _training_meta_snapshot():
 def setup_meta_generated_tactical(payload, **game_data):
     if not tactical_trial_enabled():
         raise BattleRequestError(404, "Tactical trial is unavailable")
-    if (payload.keys() != {"tactical_generated", "own_members", "opponent_source"} or
+    required = {"tactical_generated", "own_members", "opponent_source"}
+    if (not required <= payload.keys() <= required | {"tactical_goal"} or
+            ("tactical_goal" in payload and payload["tactical_goal"] != "banked_charge") or
             payload["tactical_generated"] is not True or payload["opponent_source"] != "pvpoke_gl_snapshot"):
         raise BattleRequestError(400, "Invalid tactical meta source")
     own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
@@ -1415,7 +1417,10 @@ class BattleSessions:
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
               roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
-              generated_tactical=False, tactical_meta_provenance=None):
+              generated_tactical=False, tactical_meta_provenance=None, tactical_goal=None):
+        if tactical_goal is not None and (tactical_goal != "banked_charge" or
+                                          not generated_tactical or tactical_meta_provenance is None):
+            raise BattleRequestError(400, "Invalid generated tactical goal")
         forked = isinstance(tactical_frontier, TacticalReplayPoint)
         if generated_tactical and (not quick or (tactical_frontier is not None and not forked)
                                    or not tactical_trial_enabled()):
@@ -1440,7 +1445,9 @@ class BattleSessions:
             seed = tactical_frontier.seed if tactical_frontier else secrets.randbits(32)
             try:
                 if generated_tactical and not forked:
-                    tactical_frontier, view = generate_shield_frontier(environment, seed)
+                    generator = (generate_banked_charge_frontier if tactical_goal == "banked_charge"
+                                 else generate_shield_frontier)
+                    tactical_frontier, view = generator(environment, seed)
                 elif tactical_frontier:
                     view = tactical_frontier.restore(environment)
                 else:
@@ -1450,8 +1457,12 @@ class BattleSessions:
                 observation = public_observation(view, environment.ui_fast_timing())
             except FrontierUnavailable as error:
                 environment.close()
-                raise BattleRequestError(422, "指定した編成ではシールド練習の局面を作れませんでした"
-                                         if generated_tactical and not forked else "Tactical practice is unavailable") from error
+                message = "Tactical practice is unavailable"
+                if generated_tactical and not forked:
+                    message = ("この編成ではゲージ技を残して交代する局面を確認できませんでした"
+                               if tactical_goal == "banked_charge"
+                               else "指定した編成ではシールド練習の局面を作れませんでした")
+                raise BattleRequestError(422, message) from error
             except Exception:
                 environment.close()
                 raise

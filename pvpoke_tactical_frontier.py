@@ -508,3 +508,39 @@ def generate_shield_frontier(environment, seed):
             break
         prefix.append(action)
     raise FrontierUnavailable("No verified generated shield decision")
+
+
+def generate_banked_charge_frontier(environment, seed):
+    """Find a bounded public witness for storing a ready charge on the bench."""
+    view, _ = environment.reset(seed=seed)
+    prefix = []
+    checked = set()
+    for _ in range(32):
+        if not view or view["phase"] not in ("turn", "shield"):
+            break
+        legal = view["legal_actions"]
+        own = view["own"]
+        lead = own["active_slot"]
+        if prefix and view["phase"] == "turn" and "charge_0" in legal and own["switch_timer_ms"] == 0:
+            for reserve in range(3):
+                switch = f"switch_{reserve}"
+                if reserve == lead or switch not in legal or (lead, reserve) in checked:
+                    continue
+                if len(checked) >= 2:
+                    raise FrontierUnavailable("No verified generated banked charge")
+                checked.add((lead, reserve))
+                candidate = TacticalFrontier(seed, tuple(prefix), "turn", ("charge_0", switch),
+                                             expected_turn=view["turn"], banked_charge_slot=reserve)
+                try:
+                    return candidate, candidate.restore(environment)
+                except FrontierUnavailable:
+                    view = candidate._replay(environment)
+                    legal = view["legal_actions"]
+        action = next((a for a in ("shield_no", "fast", "wait") if a in legal), None)
+        if action is None:
+            break
+        view, _, ended, stopped, _ = environment.step(action)
+        if ended or stopped:
+            break
+        prefix.append(action)
+    raise FrontierUnavailable("No verified generated banked charge")
