@@ -609,6 +609,12 @@ function updateSetupControls(){
     generate.disabled=$('quick-start').disabled;
     generate.textContent=t('指定した編成でシールド練習を作る（試験）','Generate shield practice from these teams (trial)');
   }
+  const generateMeta=$('tactical-meta-generated');
+  if(generateMeta){
+    generateMeta.hidden=!quick;
+    generateMeta.disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok;
+    generateMeta.textContent=t('相手を同梱メタから選んでシールド練習（試験）','Generate shield practice with a bundled meta opponent (trial)');
+  }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1072,7 +1078,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-generated,#tactical-meta-generated,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1307,8 +1313,11 @@ function render(){
   $('tactical-answer').hidden=!answer;
   $('tactical-answer').textContent=answer?answer.title+'：'+answer.note:'';
   const generated=current?.tactical_source==='synthetic_custom';
-  $('tactical-source').hidden=!generated;
-  $('tactical-source').textContent=generated?t(
+  const meta=current?.tactical_source==='synthetic_meta_snapshot'?current.tactical_meta:null;
+  $('tactical-source').hidden=!generated&&!meta;
+  $('tactical-source').textContent=meta?t(
+    '出典：同梱PvPokeスーパーリーグメタ（取得日 '+meta.retrieved+'、版 '+meta.revision.slice(0,12)+'）。合成練習で、最新環境・実戦出現率ではありません。',
+    'Source: bundled PvPoke Great League snapshot (retrieved '+meta.retrieved+', revision '+meta.revision.slice(0,12)+'). Synthetic exercise, not the live meta or observed encounter rates.'):generated?t(
     '出典：指定した3対3の編成から合成した練習。実戦記録や実戦出現率ではありません。',
     'Source: synthetic exercise from the two selected teams. Not a real match or observed encounter rate.'):'';
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
@@ -1446,6 +1455,14 @@ $('tactical-generated')?.addEventListener('click',()=>perform(async()=>{
   if(!own.ok||!opponent.ok) throw Error(!own.ok?own.reason:opponent.reason);
   current=await api(route+'start',{
     tactical_generated:true,own_members:own.members,opponent_members:opponent.members,
+  });
+}));
+$('tactical-meta-generated')?.addEventListener('click',()=>perform(async()=>{
+  if($('practice-format').value!=='quick') return;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
+  if(!own.ok) throw Error(own.reason);
+  current=await api(route+'start',{
+    tactical_generated:true,own_members:own.members,opponent_source:'pvpoke_gl_snapshot',
   });
 }));
 $('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{

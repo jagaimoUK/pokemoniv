@@ -6,7 +6,8 @@ const {chromium} = require('playwright');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
-import sys
+import os, sys
+from contextlib import ExitStack
 from unittest.mock import patch
 from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 
@@ -20,14 +21,22 @@ try:
         test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
     import pvpoke_web as web
     web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
-    with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(gateway, "APP_ORIGIN", origin))
+        stack.enter_context(patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})))
+        if os.getenv("TACTICAL_BROWSER_SUITE") == "generated":
+            snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40,
+                        "items": [{"id": "pvpoke:great", "cp": 1500, "source": "pvpoke",
+                                   "csv": "\n".join(",".join(row[k] for k in ("species", "fast", "charged1", "charged2"))
+                                                     for row in test.rows[3:])}]}
+            stack.enter_context(patch.object(battle.meta_presets, "bundled", return_value=snapshot))
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
 finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, width, tacticalOnly) {
+async function checkWidth(browser, origin, party, opponent, width, suite) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -78,7 +87,7 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       await page.getByRole('button', {name: '接続', exact: true}).click();
     }
     await page.locator('#setup').waitFor({state: 'visible'});
-    if (tacticalOnly) {
+    if (suite==='tactical') {
       const tactical=await clickAndRead('#tactical-trial-start','start');
       assert.equal(tactical.tactical_practice,true);
       assert.equal(tactical.observation.turn,19);
@@ -198,6 +207,11 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       assert(await page.locator('#tactical-answer').isHidden());
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      assert.deepEqual(errors, []);
+      console.log(width + 'px: authenticated tactical exercises');
+      return;
+    }
+    if(suite==='generated'){
       await page.locator('#practice-format').selectOption('quick');
       await page.locator('#quick-opponent').selectOption('custom');
       const rows=require('./fixtures/strategy_rows.json');
@@ -217,11 +231,20 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       assert((await note.textContent()).includes('実戦記録や実戦出現率ではありません'));
       await viewportFits();
       await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+      const meta=await clickAndRead('#tactical-meta-generated','start');
+      assert.equal(meta.tactical_source,'synthetic_meta_snapshot');
+      assert.equal(meta.tactical_meta.league,'great');
+      await note.waitFor({state:'visible'});
+      const text=await note.textContent();
+      assert(text.includes('2026-10-27')&&text.includes('aaaaaaaaaaaa')&&text.includes('実戦出現率ではありません'));
+      await viewportFits();
+      await clickAndRead('#close','close');
       assert.deepEqual(errors, []);
-      console.log(width + 'px: authenticated tactical exercises');
+      console.log(width + 'px: authenticated custom and dated meta exercises');
       return;
     }
-    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated').count(), 0);
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random, #tactical-generated, #tactical-meta-generated').count(), 0);
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
@@ -603,10 +626,10 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
   }
 }
 
-async function testWidth(browser, width, tacticalOnly) {
+async function testWidth(browser, width, suite) {
   // Each distinct suite and width gets the normal, unconsumed rate budget.
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', PVP_TACTICAL_TRIAL_ENABLED: tacticalOnly ? '1' : '0'},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', PVP_TACTICAL_TRIAL_ENABLED: suite==='normal' ? '0' : '1', TACTICAL_BROWSER_SUITE: suite},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -616,7 +639,7 @@ async function testWidth(browser, width, tacticalOnly) {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
     const [origin, party, opponent] = ready.value.split(' ');
-    await checkWidth(browser, origin, party, opponent, width, tacticalOnly);
+    await checkWidth(browser, origin, party, opponent, width, suite);
   } catch (error) {
     console.error(log);
     throw error;
@@ -630,8 +653,7 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
   try {
     for (const width of [390, 320]) {
-      await testWidth(browser, width, true);
-      await testWidth(browser, width, false);
+      for(const suite of ['tactical','generated','normal']) await testWidth(browser, width, suite);
     }
   } finally {
     await browser.close();

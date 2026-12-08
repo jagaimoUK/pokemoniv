@@ -550,6 +550,44 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_generated_meta_requires_verified_league_date_revision_and_legal_distinct_rows(self):
+        payload = {"tactical_generated": True, "own_members": self.rows[:3],
+                   "opponent_source": "pvpoke_gl_snapshot"}
+        lines = [",".join(row[key] for key in ("species", "fast", "charged1", "charged2"))
+                 for row in self.rows[3:]]
+        preset = {"id": "pvpoke:great", "cp": 1500, "source": "pvpoke",
+                  "csv": "\n".join(["invalid,PECK,SWIFT,DRILL_RUN", lines[0], *lines])}
+        snapshot = {"retrieved": "2026-10-27", "upstream_commit": "a" * 40, "items": [preset]}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "opponent_members": self.rows[3:]})[0], 400)
+            self.assertEqual(self.request("start", {**payload, "opponent_source": "latest"})[0], 400)
+            for invalid in (
+                    {**snapshot, "retrieved": "2026-02-31"}, {**snapshot, "retrieved": None},
+                    {**snapshot, "upstream_commit": "abc"},
+                    {**snapshot, "items": [{**preset, "cp": 2500}]},
+                    {**snapshot, "items": [{**preset, "source": "observed"}]},
+                    {**snapshot, "items": [{**preset, "csv": "\n".join([lines[0]] * 3)}]}):
+                with self.subTest(snapshot=invalid), patch.object(battle.meta_presets, "bundled", return_value=invalid):
+                    code, out = self.request("start", payload)
+                    self.assertEqual(code, 422, out)
+                    self.assertNotIn("battle_id", out)
+                    self.assertFalse(self.sessions._sessions)
+            with patch.object(battle.meta_presets, "bundled", return_value=snapshot):
+                code, start = self.request("start", payload)
+                self.assertEqual(code, 200, start)
+                self.battles.append((start["battle_id"], None))
+                self.assertEqual(start["tactical_source"], "synthetic_meta_snapshot")
+                self.assertEqual(start["tactical_meta"], {"provider": "PvPoke", "league": "great", "cp_cap": 1500,
+                                                         "retrieved": "2026-10-27", "revision": "a" * 40})
+                self.assertEqual(start["observation"]["phase"], "shield")
+                self.assertEqual(len(start["observation"]["opponent"]["revealed"]), 1)
+                self.assertNotIn("csv", start["tactical_meta"])
+                self.assertNotIn("encounter_rate", start)
+                self.assertEqual(self.step(start, "shield_no")["tactical_meta"], start["tactical_meta"])
+
     def test_generated_shield_practice_uses_each_explicit_roster_and_never_falls_back(self):
         payload = {"tactical_generated": True, "own_members": self.rows[:3],
                    "opponent_members": self.rows[3:]}

@@ -1,6 +1,7 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import date
 from functools import lru_cache
 import csv
 import io
@@ -1127,6 +1128,65 @@ def setup_tactical_trial(payload, **game_data):
     return own, opponent, frontier
 
 
+def _training_meta_snapshot():
+    """A pinned curated roster input, never a source of observed usage rates."""
+    try:
+        data = meta_presets.bundled()
+    except (OSError, ValueError) as error:
+        raise BattleRequestError(422, "同梱メタを読み取れません") from error
+    if not isinstance(data, dict):
+        raise BattleRequestError(422, "メタの出典情報を確認できません")
+    retrieved, revision = data.get("retrieved"), data.get("upstream_commit")
+    if (not isinstance(retrieved, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", retrieved) or
+            not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision)):
+        raise BattleRequestError(422, "メタの取得日と版を確認できません")
+    try:
+        if date.fromisoformat(retrieved) > date.today():
+            raise ValueError("Future retrieval date")
+    except ValueError as error:
+        raise BattleRequestError(422, "メタの取得日が不正です") from error
+    if not isinstance(data.get("items"), list):
+        raise BattleRequestError(422, "スーパーリーグのメタを確認できません")
+    matches = [item for item in data["items"] if isinstance(item, dict) and item.get("id") == "pvpoke:great"]
+    if (len(matches) != 1 or matches[0].get("cp") != 1500 or matches[0].get("source") != "pvpoke" or
+            not isinstance(matches[0].get("csv"), str) or len(matches[0]["csv"]) > 64 * 1024):
+        raise BattleRequestError(422, "スーパーリーグのメタを確認できません")
+    return matches[0]["csv"], {"provider": "PvPoke", "league": "great", "cp_cap": 1500,
+                                "retrieved": retrieved, "revision": revision}
+
+
+def setup_meta_generated_tactical(payload, **game_data):
+    if not tactical_trial_enabled():
+        raise BattleRequestError(404, "Tactical trial is unavailable")
+    if (payload.keys() != {"tactical_generated", "own_members", "opponent_source"} or
+            payload["tactical_generated"] is not True or payload["opponent_source"] != "pvpoke_gl_snapshot"):
+        raise BattleRequestError(400, "Invalid tactical meta source")
+    own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
+    source, provenance = _training_meta_snapshot()
+    catalog, cpu, clauses = game_data["catalog"], [], set()
+    for line in csv.reader(io.StringIO(source)):
+        if len(line) != 4:
+            continue
+        sid, fast, charge_a, charge_b = (part.strip() for part in line)
+        entry = catalog.get(sid)
+        if (not entry or fast not in entry.get("fastMoves", ()) or charge_a == charge_b or
+                charge_a not in entry.get("chargedMoves", ()) or charge_b not in entry.get("chargedMoves", ())):
+            continue
+        try:
+            row, = prepare_free_roster([{"species": sid, "fast": fast, "charged1": charge_a,
+                                        "charged2": charge_b}], size=1, label="同梱メタ", **game_data)
+        except BattleRequestError:
+            continue
+        clause = row["roster_clause_id"]
+        if clause in clauses:
+            continue
+        cpu.append(row)
+        clauses.add(clause)
+        if len(cpu) == 3:
+            return own, cpu, provenance
+    raise BattleRequestError(422, "このメタから合法な相手3体を作れませんでした")
+
+
 def setup_generated_tactical_rosters(payload, **game_data):
     if not tactical_trial_enabled():
         raise BattleRequestError(404, "Tactical trial is unavailable")
@@ -1236,6 +1296,7 @@ class BattleSession:
     tactical_frontier: TacticalFrontier | None = None
     tactical_lesson_id: str | None = None
     generated_tactical: bool = False
+    tactical_meta_provenance: dict | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1254,7 +1315,9 @@ class BattleSession:
                 **({"mode": "quick_three"} if self.quick else {}),
                 **({"tactical_practice": True} if self.tactical_frontier else {}),
                 **({"masked_tactical": True} if self.tactical_lesson_id else {}),
-                **({"tactical_source": "synthetic_custom"} if self.generated_tactical else {}),
+                **({"tactical_source": "synthetic_meta_snapshot", "tactical_meta": deepcopy(self.tactical_meta_provenance)}
+                   if self.tactical_meta_provenance else
+                   {"tactical_source": "synthetic_custom"} if self.generated_tactical else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1313,9 +1376,11 @@ class BattleSessions:
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
               roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
-              generated_tactical=False):
+              generated_tactical=False, tactical_meta_provenance=None):
         if generated_tactical and (not quick or tactical_frontier is not None or not tactical_trial_enabled()):
             raise BattleRequestError(400, "Invalid generated tactical session")
+        if tactical_meta_provenance is not None and not generated_tactical:
+            raise BattleRequestError(400, "Meta provenance requires a generated exercise")
         if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
         if tactical_lesson_id is not None and (not tactical_frontier or tactical_lesson_id not in TACTICAL_LESSONS):
@@ -1358,6 +1423,7 @@ class BattleSessions:
                                     roster_notice=roster_notice, seed=seed, quick=quick,
                                     tactical_frontier=tactical_frontier, tactical_lesson_id=tactical_lesson_id,
                                     generated_tactical=generated_tactical,
+                                    tactical_meta_provenance=deepcopy(tactical_meta_provenance),
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:

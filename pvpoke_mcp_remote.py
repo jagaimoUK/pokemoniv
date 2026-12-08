@@ -684,7 +684,9 @@ class Handler(BaseHTTPRequestHandler):
             from pvpoke_team_battle_ui import HTML as battle_html
             page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
                 '<button id="tactical-generated" type="button" hidden>'
-                '指定した編成でシールド練習を作る（試験）</button>'
+                '指定した編成でシールド練習を作る（試験）</button> '
+                '<button id="tactical-meta-generated" type="button" hidden>'
+                '同梱メタからシールド練習を作る（試験）</button>'
                 if team_battle.tactical_trial_enabled() else ""
             )).replace("<!--TACTICAL_TRIAL_START-->", (
                 '<section><button id="tactical-trial-start" type="button">'
