@@ -953,6 +953,7 @@ def choose_cpu_three(scores, rng):
 FAST_FINISH_PROBLEM_ID = "fast-finish-v1"
 SHIELD_CHOICE_PROBLEM_ID = "shield-choice-v1"
 SWITCH_CATCH_PROBLEM_ID = "switch-catch-v1"
+BANKED_CHARGE_PROBLEM_ID = "banked-charge-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
@@ -976,7 +977,7 @@ def setup_tactical_trial(payload, **game_data):
         raise BattleRequestError(400, "Invalid tactical trial request")
     problem_id = payload["tactical_problem"]
     if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID,
-                          SHIELD_CHOICE_PROBLEM_ID, SWITCH_CATCH_PROBLEM_ID):
+                          SHIELD_CHOICE_PROBLEM_ID, SWITCH_CATCH_PROBLEM_ID, BANKED_CHARGE_PROBLEM_ID):
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -1008,6 +1009,11 @@ def setup_tactical_trial(payload, **game_data):
         frontier = TacticalFrontier(
             13, ("fast", "wait") * 5, "turn", ("wait", "switch_2"),
             expected_turn=11, switch_catch_slot=2,
+        )
+    if problem_id == BANKED_CHARGE_PROBLEM_ID:
+        frontier = TacticalFrontier(
+            31, ("fast", "wait") * 4, "turn", ("charge_0", "switch_1"),
+            expected_turn=9, banked_charge_slot=1,
         )
     return own, opponent, frontier
 

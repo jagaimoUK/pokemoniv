@@ -85,6 +85,19 @@ class TacticalFrontierTests(unittest.TestCase):
             with self.assertRaisesRegex(FrontierUnavailable, "fast finish"):
                 bad.restore(env)
 
+    def test_banked_charge_rejects_a_frontier_without_enough_energy(self):
+        for seed in (71, 193, 311):
+            banked = TacticalFrontier(seed, ("fast", "wait") * 4, "turn",
+                                      ("charge_0", "switch_1"), expected_turn=9, banked_charge_slot=1)
+            early = replace(banked, prefix=("fast", "wait") * 3, expected_turn=7)
+            with self.subTest(seed=seed), self.worker() as env:
+                first = banked.restore(env)
+                self.assertEqual(first["own"]["active_slot"], 0)
+                self.assertEqual(first["own"]["team"][0]["energy_points"], 36)
+                self.assertEqual(banked.restore(env), first)
+                with self.assertRaisesRegex(FrontierUnavailable, "no longer reachable"):
+                    early.restore(env)
+
     def test_switch_catch_requires_opponent_to_throw_on_the_same_turn(self):
         for seed in (59, 191, 307):
             catch = TacticalFrontier(seed, ("fast", "wait") * 5, "turn", ("wait", "switch_2"),

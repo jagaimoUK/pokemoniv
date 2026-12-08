@@ -22,6 +22,7 @@ class TacticalFrontier:
     verify_fast_finish: bool = False
     verify_shield_tradeoff: bool = False
     switch_catch_slot: int | None = None
+    banked_charge_slot: int | None = None
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -51,6 +52,10 @@ class TacticalFrontier:
                 type(self.switch_catch_slot) is not int or self.switch_catch_slot not in (0, 1, 2) or
                 self.phase != "turn" or not {"wait", f"switch_{self.switch_catch_slot}"}.issubset(self.choices)):
             raise ValueError("Invalid tactical switch-catch requirement")
+        if self.banked_charge_slot is not None and (
+                type(self.banked_charge_slot) is not int or self.banked_charge_slot not in (0, 1, 2) or
+                self.phase != "turn" or not {"charge_0", f"switch_{self.banked_charge_slot}"}.issubset(self.choices)):
+            raise ValueError("Invalid tactical banked-charge requirement")
 
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
@@ -63,6 +68,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.switch_catch_slot is not None:
             self._prove_switch_catch(environment, view)
+            view = self._replay(environment)
+        if self.banked_charge_slot is not None:
+            self._prove_banked_charge(environment, view)
             view = self._replay(environment)
         return view
 
@@ -170,3 +178,53 @@ class TacticalFrontier:
                 self._replay(environment)
         if effects[0] != effects[1]:
             raise FrontierUnavailable("Tactical switch catch response is not comparable")
+
+    def _prove_banked_charge(self, environment, view):
+        # Prove a voluntary return, not a faint bypassing the switch clock.
+        # The bounded witness uses ordinary public/legal choices only.
+        lead = view["own"]["active_slot"]
+        reserve = self.banked_charge_slot
+        initial = view["own"]["team"][lead]
+        energy = initial["energy_points"]
+        move = initial["charged_moves"][0]
+        return_action = f"switch_{lead}"
+        initial_elapsed = view["elapsed_ms"]
+
+        def step(action):
+            if action not in view["legal_actions"]:
+                raise FrontierUnavailable("Tactical banked charge has an illegal action")
+            next_view, _, ended, stopped, _ = environment.step(action)
+            if next_view is None or ended or stopped or next_view["phase"] == "replace":
+                raise FrontierUnavailable("Tactical banked charge cannot return voluntarily")
+            return next_view
+
+        if lead == reserve or view["own"]["switch_timer_ms"] != 0:
+            raise FrontierUnavailable("Tactical banked charge cannot switch out")
+        view = step(f"switch_{reserve}")
+        if view["own"]["active_slot"] != reserve or view["own"]["switch_timer_ms"] <= 0:
+            raise FrontierUnavailable("Tactical banked charge did not start the switch clock")
+        for _ in range(100):
+            own = view["own"]
+            if own["active_slot"] != reserve or own["team"][lead]["energy_points"] != energy:
+                raise FrontierUnavailable("Tactical banked charge did not retain energy on the bench")
+            if (view["phase"] == "turn" and own["switch_timer_ms"] == 0 and
+                    return_action in view["legal_actions"] and view["elapsed_ms"] > initial_elapsed):
+                break
+            legal = view["legal_actions"]
+            action = next((a for a in ("shield_yes", "shield_no", "fast", "wait") if a in legal), "")
+            view = step(action)
+        else:
+            raise FrontierUnavailable("Tactical banked charge did not reopen the switch window")
+        view = step(return_action)
+        if view["phase"] == "shield":
+            view = step("shield_yes" if "shield_yes" in view["legal_actions"] else "shield_no")
+        own = view["own"]
+        if (own["active_slot"] != lead or own["team"][lead]["energy_points"] != energy or
+                "charge_0" not in view["legal_actions"]):
+            raise FrontierUnavailable("Tactical banked charge was not ready after returning")
+        last_seq = max((event["seq"] for event in view["recent_events"]), default=-1)
+        view = step("charge_0")
+        if (view["own"]["team"][lead]["energy_points"] != energy - move["energy_cost"] or
+                not any(e["seq"] > last_seq and e["kind"] == "charged" and e["actor"] == "self" and
+                        e["move_id"] == move["move_id"] for e in view["recent_events"])):
+            raise FrontierUnavailable("Tactical banked charge could not actually fire")

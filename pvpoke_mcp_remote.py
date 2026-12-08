@@ -690,7 +690,9 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-shield-choice" type="button">'
                 '戦術練習（試験）：ここでシールドを使うか温存するか</button> '
                 '<button id="tactical-switch-catch" type="button">'
-                '戦術練習（試験）：交代してスペシャル技を受ける</button></section>'
+                '戦術練習（試験）：交代してスペシャル技を受ける</button> '
+                '<button id="tactical-banked-charge" type="button">'
+                '戦術練習（試験）：ゲージを残して交代し、戻って撃つ</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
         elif self.path == '/app/party':
