@@ -19,6 +19,7 @@ class TacticalFrontier:
     choices: tuple[str, ...]
     max_hp_percent: int | None = None
     expected_turn: int | None = None
+    verify_fast_finish: bool = False
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -38,9 +39,19 @@ class TacticalFrontier:
         if self.expected_turn is not None and (
                 type(self.expected_turn) is not int or not 1 <= self.expected_turn <= 501):
             raise ValueError("Invalid tactical turn")
+        if type(self.verify_fast_finish) is not bool or (self.verify_fast_finish and
+                (self.phase != "turn" or not {"fast", "charge_0"}.issubset(self.choices))):
+            raise ValueError("Invalid tactical fast-finish requirement")
 
     def restore(self, environment):
-        """Return only the worker's live observation at the decision frontier."""
+        """Return the decision, not any look-ahead state or hidden information."""
+        view = self._replay(environment)
+        if self.verify_fast_finish:
+            self._prove_fast_finish(environment, view)
+            view = self._replay(environment)
+        return view
+
+    def _replay(self, environment):
         view, _ = environment.reset(seed=self.seed)
         for action in self.prefix:
             if view is None or action not in view["legal_actions"]:
@@ -59,3 +70,29 @@ class TacticalFrontier:
             if not 0 < active["hp"] * 100 <= self.max_hp_percent * active["max_hp"]:
                 raise FrontierUnavailable("Tactical low-HP condition is no longer met")
         return view
+
+    @staticmethod
+    def _prove_fast_finish(environment, view):
+        # Bounded witness under the existing CPU, not a claim about every
+        # response. No charged move, shield, switch, or hidden opponent stat.
+        slot = view["own"]["active_slot"]
+        energy = view["own"]["team"][slot]["energy_points"]
+        target = view["opponent"]["active_species"]
+        for _ in range(8):
+            if (view["phase"] != "turn" or view["opponent"]["active_species"] != target):
+                break
+            action = "fast" if "fast" in view["legal_actions"] else "wait"
+            if action not in view["legal_actions"]:
+                break
+            view, _, ended, stopped, _ = environment.step(action)
+            if not view or ended or stopped or view["own"]["active_slot"] != slot:
+                break
+            active = view["own"]["team"][slot]
+            if active["hp"] <= 0:
+                break
+            if any(row["species"] == target and row["fainted"]
+                   for row in view["opponent"]["revealed"]):
+                if active["energy_points"] > energy:
+                    return
+                break
+        raise FrontierUnavailable("Tactical fast finish no longer earns energy")

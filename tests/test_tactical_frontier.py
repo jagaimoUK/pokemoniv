@@ -76,6 +76,15 @@ class TacticalFrontierTests(unittest.TestCase):
                     self.assertTrue({"wait", "switch_1"}.issubset(
                         row["choice"]["action"] for row in pattern["first_choices"]), report)
 
+    def test_legal_fast_and_charged_alternatives_do_not_prove_a_fast_finish(self):
+        # Both choices are legal after four fast attacks, but the target is
+        # still nearly full. Legal choices alone do not prove a fast finish.
+        bad = TacticalFrontier(12, ("fast", "wait") * 4, "turn",
+                               ("fast", "charge_0"), expected_turn=9, verify_fast_finish=True)
+        with self.worker() as env:
+            with self.assertRaisesRegex(FrontierUnavailable, "fast finish"):
+                bad.restore(env)
+
     def test_damaged_move_data_cannot_silently_requalify_the_position(self):
         changed = json.loads(GAME_DATA.read_text())
         for move in changed["moves"]:

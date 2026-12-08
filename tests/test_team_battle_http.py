@@ -467,6 +467,50 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(report["decision"]["turn"], 19)
             self.assertEqual(report["decision"]["played"]["action"], "switch_1")
 
+    def test_fast_finish_gains_energy_by_legal_fast_actions_and_rematches(self):
+        payload = {"tactical_problem": "fast-finish-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            view = start["observation"]
+            self.assertEqual(view["turn"], 78)
+            self.assertEqual(view["opponent"]["active_species"], "fearow")
+            self.assertTrue({"fast", "charge_0"}.issubset(view["legal_actions"]))
+            self.assertEqual(len(view["opponent"]["revealed"]), 2)
+            self.assertTrue(all(set(row) <= {"species", "fainted", "hp_bucket_5pct", "seen_moves"}
+                                for row in view["opponent"]["revealed"]))
+            slot = view["own"]["active_slot"]
+            self.assertEqual(view["own"]["team"][slot]["energy_points"], 62)
+            state = start
+            for action in ("fast", "wait", "fast", "wait"):
+                state = self.step(state, action)
+            end = state["observation"]
+            self.assertEqual(end["own"]["active_slot"], slot)
+            self.assertEqual(end["own"]["team"][slot]["energy_points"], 80)
+            self.assertTrue(any(row["species"] == "fearow" and row["fainted"]
+                                for row in end["opponent"]["revealed"]))
+            for _ in range(550):
+                if state["status"] != "battle":
+                    break
+                state = self.step(state, action_for(state["observation"]))
+            self.assertEqual(state["status"], "terminated")
+            terminal = {"battle_id": start["battle_id"], "revision": state["revision"]}
+            code, report = self.request("scenario-review", {**terminal, "include_hypothetical": True})
+            self.assertEqual(code, 200, report)
+            self.assertTrue(report["tactical_opening"])
+            self.assertEqual(report["decision"]["turn"], 78)
+            self.assertEqual(report["decision"]["played"]["action"], "fast")
+            for pattern in report["patterns"]:
+                self.assertTrue({"fast", "charge_0"}.issubset(
+                    row["choice"]["action"] for row in pattern["first_choices"]), report)
+            code, restored = self.request("rematch", terminal)
+            self.assertEqual(code, 200, restored)
+            self.assertEqual(restored["observation"], view)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}

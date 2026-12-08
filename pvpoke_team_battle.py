@@ -950,6 +950,7 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
+FAST_FINISH_PROBLEM_ID = "fast-finish-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
@@ -971,7 +972,8 @@ def setup_tactical_trial(payload, **game_data):
         raise BattleRequestError(404, "Tactical trial is unavailable")
     if payload.keys() != {"tactical_problem"}:
         raise BattleRequestError(400, "Invalid tactical trial request")
-    if payload["tactical_problem"] != TACTICAL_PROBLEM_ID:
+    problem_id = payload["tactical_problem"]
+    if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID):
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -980,6 +982,20 @@ def setup_tactical_trial(payload, **game_data):
     opponent = prepare_free_roster(rows[3:], size=3, label="試験：CPUの3体", **game_data)
     frontier = TacticalFrontier(12, ("wait",) * 11 + ("shield_no",) + ("wait",) * 7,
                                "turn", ("wait", "switch_1"), 33, expected_turn=19)
+    if problem_id == FAST_FINISH_PROBLEM_ID:
+        opponent = [opponent[i] for i in (2, 0, 1)]
+        repeat_fast = ("fast", "wait")
+        prefix = (
+            repeat_fast * 7 + ("charge_0", "wait", "fast", "shield_yes", "wait")
+            + repeat_fast * 2 + ("charge_1", "wait") + repeat_fast * 3
+            + ("fast", "shield_yes", "wait") + repeat_fast * 2
+            + ("charge_0", "wait") + repeat_fast * 5 + ("switch_1", "wait")
+            + repeat_fast * 10 + ("charge_0", "wait") + repeat_fast * 3
+        )
+        frontier = TacticalFrontier(
+            12, prefix, "turn", ("fast", "charge_0"),
+            expected_turn=78, verify_fast_finish=True,
+        )
     return own, opponent, frontier
 
 
