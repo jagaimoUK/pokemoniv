@@ -661,8 +661,18 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(code, 200, result)
             points = result["points"]
             self.assertEqual([p["decision"] for p in points], list(choices))
-            self.assertTrue(all(set(p) == {"decision", "turn", "elapsed_ms", "phase"} for p in points))
+            for point in points:
+                original = choices[point["decision"]]
+                own = original["own"]
+                active = own["team"][own["active_slot"]]
+                self.assertEqual(set(point), {"decision", "turn", "elapsed_ms", "phase", "own"})
+                self.assertEqual(point["own"], {"species": active["species"], "hp": active["hp"],
+                    "max_hp": active["max_hp"], "energy_points": active["energy_points"],
+                    "shields": own["shields"], "switch_timer_ms": own["switch_timer_ms"],
+                    "can_switch": any(action.startswith("switch_") for action in original["legal_actions"])})
             same_turn = [p for p in points if p["turn"] == 23]
+            self.assertTrue(same_turn[0]["own"]["can_switch"])
+            self.assertFalse(same_turn[1]["own"]["can_switch"])
             self.assertEqual([p["phase"] for p in same_turn], ["turn", "shield"])
             self.assertEqual(self.request("tactical-fork", {**ref, "decision": "5"})[0], 422)
             self.assertEqual(self.request("tactical-fork", {**ref, "decision": -1})[0], 422)

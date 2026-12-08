@@ -1640,8 +1640,15 @@ class BattleSessions:
         elif len(session.review_actions) <= 900:
             if session.replay_rosters and len(session.observation["legal_actions"]) >= 2:
                 state = session.observation
+                own = state["own"]
+                active = own["team"][own["active_slot"]]
+                # Only fields already visible to this player at the decision.
+                snapshot = {**{key: active[key] for key in ("species", "hp", "max_hp", "energy_points")},
+                            **{key: own[key] for key in ("shields", "switch_timer_ms")},
+                            "can_switch": any(action.startswith("switch_") for action in state["legal_actions"])}
                 session.replay_points[len(session.review_actions)] = (
-                    {key: state[key] for key in ("turn", "elapsed_ms", "phase")}, _decision_signature(state),
+                    {**{key: state[key] for key in ("turn", "elapsed_ms", "phase")}, "own": snapshot},
+                    _decision_signature(state),
                 )
             session.review_actions.append(action)
         session.revision += 1

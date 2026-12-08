@@ -33,6 +33,13 @@ details.subbox{border:1px solid #47645d;border-radius:12px;padding:10px;margin:1
 details.subbox summary{cursor:pointer;font-weight:bold;min-height:36px;display:flex;align-items:center;justify-content:space-between;gap:8px}
 #roster-notice{border:1px solid #9c8a4a;border-radius:10px;padding:8px 10px;background:#2f2b18;color:#f5e6a8;margin:8px 0}
 #selection-time{font-variant-numeric:tabular-nums}
+#tactical-point-preview{border:1px solid #47645d;border-radius:12px;background:#192a30;padding:10px;margin:8px 0}
+#tactical-point-preview p{margin:0 0 6px;overflow-wrap:anywhere}
+#tactical-point-preview dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+#tactical-point-preview dt{color:#cde9d9;font-size:.85rem}
+#tactical-point-preview dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#tactical-point-preview meter{display:block;width:100%;height:12px}
+#tactical-point{max-width:100%}
 .pick input{width:20px;height:20px;flex:none;margin:2px}fieldset{min-width:0;border:0;padding:0;margin:8px 0}
 ul{padding-inline-start:20px}li{margin:4px 0}
 #status{min-height:1.5em;color:#cde9d9}#controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -327,7 +334,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="tactical-fork-controls" hidden>
 <button id="tactical-load-points" type="button">再挑戦できる局面を見る</button>
 <label id="tactical-point-label" for="tactical-point" hidden>再挑戦する局面</label>
-<select id="tactical-point" hidden></select>
+<select id="tactical-point" aria-describedby="tactical-point-preview" hidden></select>
+<div id="tactical-point-preview" hidden aria-live="polite">
+<p id="tactical-point-summary"></p>
+<dl>
+ <div><dt id="point-hp-label">HP</dt><dd><span id="point-hp"></span><meter id="point-hp-bar" min="0" max="1" value="0" aria-labelledby="point-hp-label"></meter></dd></div>
+ <div><dt id="point-energy-label">ゲージ</dt><dd><span id="point-energy"></span><meter id="point-energy-bar" min="0" max="100" value="0" aria-labelledby="point-energy-label"></meter></dd></div>
+ <div><dt id="point-shields-label">残りシールド</dt><dd id="point-shields"></dd></div>
+ <div><dt id="point-clock-label">交代時計</dt><dd id="point-clock"></dd></div>
+</dl></div>
 <button id="tactical-fork" type="button" hidden>この局面から別の手を試す</button>
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
@@ -338,7 +353,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 const $ = id => document.getElementById(id);
 let language='ja';
 let tacticalAnswer=null, tacticalAnswerOpen=false;
-let forkPointsRevision=null, forkOrigin=null;
+let forkPointsRevision=null, forkOrigin=null, forkPoints=new Map();
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
 
@@ -1272,6 +1287,31 @@ function renderBattle(view){
   }
   displayOptions();
 }
+function tacticalPhaseLabel(phase){
+  if(phase==='shield') return t('シールド判断','Shield decision');
+  if(phase==='replace') return t('ひんし後の交代','Forced switch');
+  return t('通常の操作','Battle action');
+}
+function renderTacticalPoint(show){
+  const point=show?forkPoints.get($('tactical-point').value):null;
+  $('tactical-point-preview').hidden=!point;
+  if(!point) return;
+  const own=point.own;
+  $('tactical-point-summary').textContent=name(own.species)+' · '+t(point.turn+'ターン目','Turn '+point.turn)+' · '+tacticalPhaseLabel(point.phase);
+  $('point-hp').textContent=own.hp+'/'+own.max_hp;
+  $('point-hp-bar').max=own.max_hp;
+  $('point-hp-bar').value=own.hp;
+  $('point-energy-label').textContent=t('ゲージ','Energy');
+  $('point-energy').textContent=own.energy_points+'/100';
+  $('point-energy-bar').value=own.energy_points;
+  $('point-shields-label').textContent=t('残りシールド','Shields left');
+  $('point-shields').textContent=String(own.shields);
+  $('point-clock-label').textContent=t('交代時計','Switch clock');
+  const clock=(own.switch_timer_ms/1000).toFixed(1)+t('秒',' s');
+  const state=point.phase==='replace'?t('ひんし後の交代','Forced switch'):
+    own.can_switch?t('任意交代できる','Can switch'):t('この時点では交代不可','Cannot switch at this point');
+  $('point-clock').textContent=clock+' · '+state;
+}
 function render(){
   const view=current?.observation;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
@@ -1334,6 +1374,8 @@ function render(){
   $('tactical-load-points').textContent=t('再挑戦できる局面を見る','Show decisions to replay');
   $('tactical-load-points').disabled=busy||stale;
   for(const id of ['tactical-point-label','tactical-point','tactical-fork']) $(id).hidden=!havePoints;
+  $('tactical-point-label').textContent=t('再挑戦する局面','Decision to replay');
+  renderTacticalPoint(havePoints);
   $('tactical-fork').textContent=t('この局面から別の手を試す','Try another action from this decision');
   $('tactical-fork').disabled=busy||stale||!$('tactical-point').options.length;
   $('tactical-back').hidden=!current?.tactical_replay||!forkOrigin;
@@ -1360,6 +1402,7 @@ function clearBattle(){
   current=null;
   forkOrigin=null;
   forkPointsRevision=null;
+  forkPoints.clear();
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
@@ -1667,12 +1710,13 @@ $('tactical-load-points').addEventListener('click',()=>perform(async()=>{
   if($('tactical-fork-controls').hidden) return;
   const {battle_id,revision}=current;
   const {points}=await api(route+'tactical-points',{battle_id,revision});
-  const phase={turn:t('通常の操作','Battle action'),shield:t('シールド判断','Shield decision'),replace:t('ひんし後の交代','Forced switch')};
+  forkPoints=new Map(points.map(p=>[String(p.decision),p]));
   $('tactical-point').replaceChildren(...points.map(p=>new Option(
-    t(p.turn+'ターン目','Turn '+p.turn)+' · '+phase[p.phase]+' · '+(p.elapsed_ms/1000)+'s',String(p.decision))));
+    t(p.turn+'ターン目','Turn '+p.turn)+' · '+tacticalPhaseLabel(p.phase)+' · '+(p.elapsed_ms/1000)+'s · #'+(p.decision+1),String(p.decision))));
   forkPointsRevision=battle_id+':'+revision;
   if(!points.length) message(t('再挑戦できる局面はありません。','There are no recorded decisions to replay.'));
 }));
+$('tactical-point').addEventListener('change',()=>renderTacticalPoint(forkPointsRevision===current?.battle_id+':'+current?.revision));
 $('tactical-fork').addEventListener('click',()=>perform(async()=>{
   if($('tactical-fork').hidden||!$('tactical-point').options.length) return;
   const {battle_id,revision}=current;
