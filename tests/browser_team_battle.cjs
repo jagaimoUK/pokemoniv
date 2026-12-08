@@ -27,6 +27,59 @@ finally:
     test.doCleanups()
 `;
 
+// Generate only public responses for the browser from the actual offline worker.
+function miniorStudyObservations() {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  process.env.PVP_PVPOKE_SOURCE = path.join(__dirname, '../vendor/pvpoke');
+  const {createMiniorStudySession, createTeamSession} = require('../pvpoke_rl_team_native.js');
+  const rows = require('./fixtures/strategy_rows.json');
+  const gm = structuredClone(require('./fixtures/strategy_gamemaster.json'));
+  const donor = gm.pokemon.find(p => p.speciesId === rows[0].species);
+  const meteor = 'minior_meteor', core = 'minior_core';
+  gm.pokemon.push({...donor, speciesId: meteor, speciesName: 'Minior Meteor'},
+    {...donor, speciesId: core, speciesName: 'Minior Core',
+      baseStats:{...donor.baseStats,atk:donor.baseStats.atk+40,def:donor.baseStats.def-40}});
+  const wrap = (team, prefix) => team.map((row,i) => ({...row,combatant_id:prefix+i,roster_clause_id:row.species}));
+  const request = {schema:'rl-private-3v3-handoff-v1',ruleset_id:'great-league-v1',
+    own_team:wrap([rows[2],rows[3],rows[5]],'own'),
+    opponent_team:wrap([{...rows[0],species:meteor},rows[1],rows[4]],'opp')};
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'minior-browser-'));
+  const gamemasterPath = path.join(dir,'master.json');
+  try {
+    fs.writeFileSync(gamemasterPath, JSON.stringify(gm));
+    const options = {gamemasterPath,seed:8,shields:[0,1]};
+    assert.equal(createTeamSession(request,options).response().info.outcome,'unsupported');
+    const max = createMiniorStudySession(request,options).response().observation.opponent.revealed[0].hp_bucket_5pct;
+    assert.equal(max,20);
+    // Read the fixture HP by swapping perspective
+    // in a separate fixture, not by forwarding a private replay to the browser.
+    const reversed = {...request,own_team:request.opponent_team,opponent_team:request.own_team};
+    const maxHp = createMiniorStudySession(reversed,options).response().observation.own.team[0].max_hp;
+    assert.equal(maxHp%2,0);
+    const session = createMiniorStudySession(request,{...options,
+      initial:[[{energy_points:100}],[{hp_points:maxHp/2}]]});
+    const steps = [session.response(),session.step(['charge_0','wait']),session.step(['wait','shield_yes'])];
+    assert.deepEqual(steps.map(({observation:v}) => [v.phase,v.opponent.form]),
+      [['turn',meteor],['shield',meteor],['turn',core]]);
+    // Take a real decision at the Core observation before reviewing that index.
+    session.step(['wait','wait']);
+    const decisions=session.privateReplay().decisions.map(({turn,phase},index)=>({index,turn,phase}));
+    for(const {observation,info} of steps){
+      assert.equal(info.training_eligible,false);
+      assert.deepEqual(observation.opponent.revealed.map(p=>p.species),[meteor]);
+      const [revealed]=observation.opponent.revealed;
+      assert.deepEqual(revealed.seen_moves,[]);
+      for(const key of ['energy_points','hp','charged_moves','combatant_id']) assert(!(key in revealed));
+    }
+    return {steps,decisions,catalogMoves:Object.fromEntries(gm.moves.map(m=>[m.moveId,m]))};
+  } finally {
+    fs.unlinkSync(gamemasterPath);
+    fs.rmdirSync(dir);
+  }
+}
+
 async function checkWidth(browser, origin, party, opponent, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
@@ -620,6 +673,30 @@ async function checkWidth(browser, origin, party, opponent, width) {
         require(recall.matchups.size===0&&recall.latestMatchup===null,'rematch clears previous observations');
       });
     }
+    await page.evaluate(({steps,decisions,catalogMoves}) => {
+      const check=(ok,message)=>{if(!ok) throw Error(message);};
+      const output=document.getElementById('scenario-output');
+      const hint=document.getElementById('hint-matchup');
+      resetRecall(0);
+      const cards=steps.map(({observation,info},revision)=>{
+        recordPracticeObservation({mode:'quick_three',status:'battle',revision,observation,info},catalogMoves,recall);
+        updateHint(observation,observation.own.team[observation.own.active_slot]);
+        return hint.textContent;
+      });
+      check(cards[0].includes('流星フォルム')&&cards[1].includes('流星フォルム')&&cards[2].includes('コアフォルム'),
+        'experimental card must follow the worker form, not the rounded HP');
+      check(cards.every(text=>text.includes('回数は不明')),'unrevealed opponent moves must remain unknown');
+      for(const {index,turn,phase} of decisions){
+        renderScenarioReport({decision:{index,turn,phase},patterns:[{id:'current',evaluated:0}]},output);
+        check([...output.querySelectorAll('p')].some(row=>row.textContent===cards[index]),
+          'review must match the card captured from the actual worker at the selected decision');
+      }
+      const {index,turn,phase}=decisions[1];
+      renderScenarioReport({decision:{index,turn,phase:phase==='shield'?'turn':'shield'},
+        patterns:[{id:'current',evaluated:0}]},output);
+      check(!output.textContent.includes('試験モデル'),'a different phase must not reuse the shield card');
+      resetRecall();
+    }, miniorStudyObservations());
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
