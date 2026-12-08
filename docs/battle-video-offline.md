@@ -1,0 +1,121 @@
+# Offline battle-video prototypes (Notion 175–177)
+
+These local CLIs run after a match, without HTTP, app integration, remote AI,
+database writes, training changes, or changes to the Android/engine code.
+Only generated specimens are used in automated tests. Do not upload recordings,
+frames, generated reports or player identifiers to this repository, even when
+they are local test input. No real-world recognition accuracy is implied.
+
+Design: [#179, sections 5, 7 and 8](https://github.com/jagaimoUK/pokemoniv/pull/179).
+Existing match records in [#181](https://github.com/jagaimoUK/pokemoniv/pull/181)
+and observation/provenance in [#188](https://github.com/jagaimoUK/pokemoniv/pull/188)
+remain independent. The JSON schemas below carry observations and derived
+results separately. They do not create a battle record or a verified label.
+
+## 175: measure the bars
+
+Requires Python 3.12, local FFmpeg and FFprobe. The input is not modified.
+Define a layout profile using normalized coordinates and palette samples from a
+lawfully obtained source. Never reuse synthetic coordinates as a game profile.
+
+```sh
+python tools/battle_video_measure.py recording.mp4 \
+  --profile local-layout.json --output-dir local-observations \
+  --start-ms 0 --end-ms 9000 --fps 10
+```
+
+Use `--fps all` for native frames. The output directory contains
+`observations.json` and `observations.csv`. A profile has `fields` with the four
+keys below; each definition provides a `kind` (`bar` for HP, `arc` for
+charge), normalized `roi: [left,top,right,bottom]`, lists of RGB triplets
+`fill`/`empty`, and optional color tolerance. The synthetic test includes a
+complete sample profile. `excluded_ranges_ms` may mark known switches, charged
+animations and other unsuitable intervals by inclusive start/exclusive end
+with a reason. Pixel measurements do not automatically detect those phases.
+`battle_video_observations_v1` has relative
+presentation times (`t_ms`, with finer precision in `t_seconds`), raw pixel
+ratios `self_hp`, `opponent_hp`, `self_charge_1`, and `self_charge_2` (0–1 or
+null), quality flags, smoothed values and change candidates. The displayed full
+charge circle implies at least its cost, not necessarily exactly that energy.
+A gap is not a move. Layout, hue, preview/transition/overlay recognition,
+rendering delay and OCR must be calibrated or checked on real footage before
+any accuracy claim. Existing Android OCR is tied to IV detail/box layouts and
+Android APIs; the isolated tools do not move or modify it.
+
+## 176: constrain move counts
+
+The prototype takes the observation JSON and an explicit local scenario. The
+scenario declares roster/GM assumptions and windows during which the state is
+known; uncertain intervals must remain uncertain.
+
+```sh
+python tools/battle_video_infer.py local-observations/observations.json \
+  local-scenario.json --gm local-pinned-gamemaster.json --output local-inference.json
+```
+
+The scenario has schema `battle_video_inference_scenario_v1`. Use
+`roster.self`/`roster.opponent` objects keyed by local combatant ID. Each
+entry describes a `species` (form ID), a known `fast` move if available, and
+the ordered `charged` slots for self. Optional CP/level/IV/initial-energy
+constraints narrow the starting hypothesis. `windows` refer to exact
+observation timestamps `from_ms`/`to_ms`, the active `self`/`opponent` IDs,
+`kind` (steady or uncertain), and an annotated `turn_budget`. Use
+`radial_energy_calibrated: true` only after independently verifying the pixel
+arc-to-energy mapping; default is off. Tests include example scenarios. A
+supplied `gamemaster_sha256` is checked; otherwise the report pins the file
+used, but cannot assert it was the match's GM version. The report distinguishes
+conditional uniqueness, unresolved candidates and inconsistency, never
+writing training data. An annotated turn count/move/charge or buff stage is not
+automatically detected.
+The local engine/GM adapter
+reads move data rather than guessing move parameters from video or modifying
+the battle engine. Input hypotheses are not observations. Opponent energy or
+unseen information is never promoted to observed evidence. Counts are
+marginal hypotheses, not a joint event replay or a claimed move-start time.
+Unsupported dynamic and mega-form transitions remain unresolved.
+The clock guard uses the elapsed frame time plus declared slack (default
+500 ms); a scenario's turn budget is not proof that the video clock was synced.
+
+A public-data smoke test used the [PvPoke 2026-12-03 GameMaster](https://github.com/pvpoke/pvpoke/blob/25cfce538f253dd0acbd01499be9782363546fbf/src/data/gamemaster.json),
+SHA-256 `1891ff078e9affde57b528676508fc3586d4a992858382adba0a917f2585ae4e`,
+with seven synthetic observation windows using actual legal 1–5-turn moves.
+The tool itself neither downloads GM data nor verifies the version of any
+real video.
+
+
+## 177: inspect only ambiguous intervals
+
+```sh
+python tools/battle_video_features.py recording.mp4 --start-ms 1800 --end-ms 5300 \
+  --output local-features.json --frames-dir local-native-frames --bgm unknown
+```
+
+- Extracts every available source frame in the half-open interval as PNG with
+  the timestamp manifest when requested. VFR and missing frames are not
+  interpolated; this is not a fixed-rate transcode. Interval cap: 120 seconds;
+  image export cap: 1,800 frames per call. Existing output paths are refused.
+- `battle_video_features_v1` records one shared video-origin timebase in µs,
+  adjacent-frame luminance changes, audio RMS and candidate increases.
+  `no_track`, `silent`, `no_samples_in_window`, `failed`, and `present` are
+  separate outcomes. The thresholds are heuristic; BGM/dialogue/overlaps can
+  produce candidates. Listed offsets are coincidences, not confirmed A/V
+  transport latency or game-engine hit times.
+- Optional `--observations-json` takes 175 output from the **same original**
+  (caller-asserted; not content-verified). The alignment records time bounds
+  between consecutive trustworthy bar observations, plus nearby visual/audio
+  candidate offsets. A bad frame/gap does not create a fabricated bar change.
+- Optional `--metadata-json` accepts `move_id`, `form_id`, `gm_version`,
+  `device`, `recording_conditions`, `label_source`, and `confidence`; the
+  output verification status is always `unverified`. Use locally reviewed
+  source footage and annotations to validate Scratch/Dragon Breath later.
+  Neither the simulator's effects nor AI guesses are training labels.
+
+## Local validation
+
+```sh
+python -m unittest discover -s tests -p 'test_battle_video_*.py' -v
+```
+
+Use separately supplied, consented recordings only on a local machine.
+Compare a small manually labeled time window without changing the source or
+promoting tentative output into practice tasks 160/168 or CPU evaluation 166.
