@@ -157,6 +157,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
+.matchup-card{margin:10px 0;padding:9px;border:1px solid #73a29c;border-radius:10px;background:#182c35;font-size:.85rem}
+.matchup-card h4,.matchup-card p{margin:0 0 5px}
+.matchup-card ul{list-style:none;padding:0;margin:6px 0}
+.matchup-card li{margin:0;padding:5px 0;border-top:1px solid #486169}
+.matchup-card b{color:#a8e7dc}.matchup-card .matchup-note{color:#c9dbdb}
 </style></head><body><main>
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
@@ -227,6 +232,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="quick-opponent">相手の3体</label>
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
+<p id="quick-cramorant-note" class="matchup-note" hidden></p>
 <button id="quick-start">3対3を始める</button>
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
@@ -306,6 +312,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="hint-card"><span id="hint-icon" class="hint-icon" aria-hidden="true"></span><p id="hint-choice"></p></div>
 <ol id="hint-steps" class="hint-steps" aria-label="行動と確認の順序"></ol>
 <p id="hint-reason"></p>
+<div id="hint-matchup" class="matchup-card" hidden></div>
 <p class="hint-limits">今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。</p>
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
@@ -314,6 +321,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
+  <div id="review-matchup" class="matchup-card" hidden></div>
   <button id="scenario-review" type="button">相手の方針別に比較する</button>
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
@@ -347,8 +355,9 @@ const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 let recall;
 
-function resetRecall(){
-  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
+function resetRecall(startRevision=null){
+  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null,
+    startRevision,matchups:new Map(),currentMatchup:null,latestMatchup:null};
   $('recall-wrap').open=false;
   $('recall-form').reset();
   $('recall-feedback').textContent='';
@@ -368,15 +377,17 @@ function recordRecall(state, catalogMoves, tracker){
   for(const event of events){
     if(event.seq!==tracker.seq+1) tracker.complete=false;
     tracker.seq=event.seq;
-    if(!tracker.complete||event.actor!=='opponent') continue;
+    if(event.actor!=='opponent') continue;
     if(event.kind==='fast'||event.kind==='charged'){
       const id=event.species;
       if(!tracker.opponents.has(id)){
         // Some forms use special energy rules. Omit them from this drill.
-        tracker.opponents.set(id,{points:0,gain:0,fast:null,known:!id.startsWith('aegislash'),moves:[]});
+        tracker.opponents.set(id,{points:0,gain:0,fast:null,known:!id.startsWith('aegislash'),moves:[],observedHits:0});
       }
       const member=tracker.opponents.get(id), move=catalogMoves[event.move_id];
-      if(!member.known) continue;
+      // Keep the observed lower bound even if missing events invalidate energy.
+      if(event.kind==='fast') member.observedHits++;
+      if(!tracker.complete||!member.known) continue;
       if(event.kind==='fast'){
         const gain=move?.energyGain;
         member.known=Number.isInteger(gain)&&gain>0&&(!member.fast||member.fast===event.move_id);
@@ -392,7 +403,7 @@ function recordRecall(state, catalogMoves, tracker){
       }
       member.moves.push(event.move_id);
       if(member.moves.length>4) member.moves.shift();
-    }else if(event===latestSwitch&&consecutive&&event.forced===false&&event.species===view.opponent.active_species){
+    }else if(tracker.complete&&event===latestSwitch&&consecutive&&event.forced===false&&event.species===view.opponent.active_species){
       const id=event.previous_species;
       const member=tracker.opponents.get(id);
       const visible=view.opponent.revealed.find(row=>row.species===id);
@@ -401,6 +412,140 @@ function recordRecall(state, catalogMoves, tracker){
          Number.isInteger(hp)&&hp>=0&&hp<=20){
         tracker.question={species:id,turn:event.turn,energy:Math.floor(member.points/member.gain),hp,moves:[...member.moves]};
       }
+    }
+  }
+}
+
+function matchupSnapshot(view,catalogMoves,tracker){
+  const opponent=view.opponent, species=opponent.active_species;
+  const unsupported=/^minior(?:$|[_-])/.test(species);
+  if(species!=='cramorant'&&species!=='mimikyu'&&!unsupported) return null;
+  const visible=opponent.revealed.find(row=>row.species===species);
+  if(!visible) return null;
+  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,charges:[],actions:[]};
+  if(unsupported) return snapshot;
+  if(species==='mimikyu'&&['intact','busted'].includes(opponent.active_disguise)){
+    snapshot.disguise=opponent.active_disguise;
+  }
+  const member=tracker.opponents.get(species);
+  snapshot.observedHits=member?.observedHits??0;
+  snapshot.incomplete=!tracker.complete;
+  if(view.phase==='turn'&&!visible.fainted&&tracker.complete&&member?.known&&visible.seen_moves.includes(member.fast)){
+    snapshot.fast=member.fast;
+    const cooldown=catalogMoves[member.fast]?.cooldown;
+    if(Number.isInteger(cooldown/500)&&cooldown>=500) snapshot.turnsPerHit=cooldown/500;
+    snapshot.charges=visible.seen_moves.flatMap(id=>{
+      const cost=catalogMoves[id]?.energy;
+      if(!Number.isInteger(cost)||cost<=0) return [];
+      return [{id,hits:Math.ceil(Math.max(0,cost-member.points)/member.gain)}];
+    });
+  }
+  const active=view.own.team[view.own.active_slot];
+  snapshot.ownChargeProgress=view.phase==='turn'&&view.legal_actions.includes('fast')
+    ?active.charged_moves.flatMap(row=>{
+      const {hits}=chargeReadiness(active,row,catalogMoves);
+      return Number.isInteger(hits)&&hits>0?[{id:row.move_id,hits}]:[];
+    }):[];
+  snapshot.actions=view.legal_actions.map(action=>{
+    const [kind,slot]=action.split('_');
+    const target=kind==='switch'?view.own.team[slot]?.species
+      :kind==='charge'?active.charged_moves[slot]?.move_id:null;
+    return {action,target};
+  });
+  return snapshot;
+}
+
+function recordPracticeObservation(state,catalogMoves,tracker){
+  const previous=tracker.revision;
+  recordRecall(state,catalogMoves,tracker);
+  if(tracker.revision===previous||tracker.startRevision===null) return;
+  const snapshot=tracker.currentMatchup=matchupSnapshot(state.observation,catalogMoves,tracker);
+  if(!snapshot) return;
+  tracker.latestMatchup=snapshot;
+  // Each step advances the public revision once. The replay reports the
+  // zero-based index of the player's action, before that step.
+  const index=state.revision-tracker.startRevision;
+  if(index>=0&&index<900) tracker.matchups.set(index,snapshot);
+}
+
+function matchupChoices({phase,disguise,actions,charges,ownChargeProgress}){
+  const has=action=>actions.some(row=>row.action===action);
+  const switches=actions.filter(row=>row.action.startsWith('switch_')).map(row=>name(row.target));
+  const wait=t('待つ','Wait'), change=t('交代','Switch');
+  if(phase==='shield'){
+    if(has('shield_yes')&&has('shield_no')) return [
+      [t('盾を使う','Use shield'),t('この攻撃からHPを守る。','Protect HP from this attack.')],
+      [t('盾を温存','Save shield'),t('HPで受けて、後の攻撃に盾を残す。','Take the hit to keep a shield for a later attack.')],
+    ];
+    return [[wait,t('ゲージ技の処理が終わるまで待つ。','Wait for the charged attack to resolve.')]];
+  }
+  if(phase==='replace') return switches.length
+    ?[[change,t('次に出す：','Send in: ')+switches.join(' / ')]]
+    :[[wait,t('相手の交代を待つ。','Wait for the opponent to send in a Pokémon.')]];
+  if(phase!=='turn') return [];
+  const rows=[];
+  const ready=actions.filter(row=>row.action.startsWith('charge_')).map(row=>move(row.target));
+  if(ready.length) rows.push([t('今撃つ','Throw now'),ready.join(' / ')+
+    (disguise==='intact'
+      ?t('。暫定モデルでは、相手が盾を使うとばけのかわは残る。','. In this provisional model, shielding keeps Disguise intact.')
+      :'')]);
+  if(has('fast')){
+    const plan=ownChargeProgress.map(({id,hits})=>t(
+      move(id)+'まであと '+hits+' 回命中',move(id)+' in '+hits+' more hits')).join(' / ');
+    rows.push([t('技1でためる','Build with fast attacks'),plan||
+      t('ゲージ技を温存して技1を打つ。','Save your charged attack and use a fast attack.')]);
+  }
+  if(has('wait')){
+    const near=charges.some(row=>row.hits<=1);
+    rows.push([wait,near
+      ?t('見えた技に相手が届くかもしれない。待つだけではゲージは増えない。','The opponent may reach a seen move. Waiting alone adds no energy.')
+      :t('待つだけではゲージは増えない。相手が打つタイミングは不明。','Waiting alone adds no energy. The opponent’s timing is unknown.')]);
+  }
+  if(switches.length) rows.push([change,switches.join(' / ')+t('。攻撃を受ける役を変える候補。','; change which Pokémon takes the next attack.')]);
+  return rows;
+}
+
+function showMatchup(node,snapshot){
+  node.hidden=!snapshot;
+  node.replaceChildren();
+  if(!snapshot) return;
+  const add=(tag,text,parent=node)=>{
+    const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;
+  };
+  const {species,turn,phase,unsupported,disguise,fast,turnsPerHit,observedHits,incomplete,charges}=snapshot;
+  add('h4',t(turn+'ターン目','Turn '+turn)+' · '+name(species));
+  if(unsupported){
+    add('p',t('このフォームは3対3の練習対戦に未対応です。','This form is unsupported in 3 vs 3 practice.'));
+    return;
+  }
+  if(disguise) add('p',disguise==='intact'
+    ?t('ばけのかわあり（暫定モデル）','Disguise intact (provisional model)')
+    :t('ばけのかわ解除済み（暫定モデル）','Disguise broken (provisional model)'));
+  add('p',t('この試合で観測した相手の技1：'+observedHits+' 回命中',
+    'Opponent fast attacks observed this battle: '+observedHits+' hits'));
+  if(charges.length){
+    const fastLabel=move(fast)+(turnsPerHit?t('（'+turnsPerHit+'ターン技）',' ('+turnsPerHit+'-turn move)'):'');
+    const reach=add('ul','');
+    for(const {id,hits} of charges){
+      const item=add('li','',reach);item.append(move(id)+' · ');
+      add('b',hits===0?t('追加の命中なしで届く目安','Estimated ready without another hit')
+        :t(fastLabel+'をあと '+hits+' 回命中',hits+' more hits with '+fastLabel),item);
+    }
+    add('p',t('同じ技1が当たり続けた場合の目安。未使用の技・先に動く側は不明。',
+      'Estimate if the same fast attack keeps landing. Unseen moves and who acts first are unknown.')).className='matchup-note';
+  }else{
+    add('p',incomplete?t('観測に抜けがあるため、実際の回数と相手のゲージ技までの残り回数は不明。',
+      'Missing observations: the full count and hits until charge are unknown.')
+      :phase!=='turn'?t('処理中のため、相手の次のゲージ技までの回数は不明。',
+        'Hits until the opponent’s next charge are unknown while this resolves.')
+      :t('相手のゲージ技までの残り回数は不明。未使用の技は推定しない。',
+        'Hits until the opponent’s charge are unknown. Unseen moves are not guessed.')).className='matchup-note';
+  }
+  const choices=matchupChoices(snapshot);
+  if(choices.length){
+    const list=add('ul','');list.className='matchup-choices';
+    for(const [label,description] of choices){
+      const item=add('li','',list);add('b',label,item);item.append(' · '+description);
     }
   }
 }
@@ -700,6 +845,11 @@ function updateSetupControls(){
   $('six-setup').hidden=quick;
   $('three-setup').hidden=!quick;
   $('quick-cpu-slots').hidden=mirror;
+  const cramorantNote=$('quick-cramorant-note');
+  const hasCramorant=slots=>slots.some(slot=>/^cramorant(?:$|[_-])/.test(slot.species));
+  cramorantNote.hidden=!quick||!(hasCramorant(quickOwnSlots)||(!mirror&&hasCramorant(quickCpuSlots)));
+  cramorantNote.textContent=t('ウッウのフォルム変化は練習3対3に未対応です。通常データでは、ウッウが場に出ると対戦を続けられません。',
+    'Cramorant’s form changes are unsupported in 3 vs 3 practice. With standard data, the battle cannot continue when Cramorant enters.');
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
   $('practice-format').disabled=busy;
@@ -1127,8 +1277,8 @@ function displayOptions(){
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
 });
-function chargeReadiness(active,charged){
-  const gain=moves[active.fast_move]?.energyGain;
+function chargeReadiness(active,charged,catalogMoves=moves){
+  const gain=catalogMoves[active.fast_move]?.energyGain;
   const cost=charged.energy_cost, energy=active.energy_points;
   const missing=Math.max(0,cost-energy);
   const hits=missing===0?0:Number.isFinite(gain)&&gain>0?Math.ceil(missing/gain):null;
@@ -1161,6 +1311,7 @@ function updateHint(view,active){
   $('hint-steps').replaceChildren(...sequence.map(label=>{
     const item=document.createElement('li');item.textContent=label;return item;
   }));
+  showMatchup($('hint-matchup'),recall.currentMatchup);
 }
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
@@ -1359,7 +1510,7 @@ function renderBattle(view){
 }
 function render(){
   const view=current?.observation;
-  recordRecall(current,moves,recall);
+  recordPracticeObservation(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
   $('login').hidden=loaded;
@@ -1395,6 +1546,7 @@ function render(){
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
+  showMatchup($('review-matchup'),current?.status==='terminated'?recall.latestMatchup:null);
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1516,6 +1668,7 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     payload.opponent_members=opponent.members;
   }
   current=await api(route+'start',payload);
+  resetRecall(current.revision);
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
@@ -1553,8 +1706,14 @@ $('start').addEventListener('click',()=>{
 $('select-three').addEventListener('click',()=>step(selectionAction()));
 $('rematch').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current;
-  try{current=await api(route+'rematch',{battle_id,revision});resetRecall();}
-  catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
+  try{
+    current=await api(route+'rematch',{battle_id,revision});
+    resetRecall(current.mode==='quick_three'?current.revision:null);
+  }catch(error){
+    if(error.status!==409) throw error;
+    await syncState(battle_id);
+    if(current?.status==='battle'&&current.mode==='quick_three') resetRecall(revision+1);
+  }
   if(current?.status==='select_three'){
     picks.length=0;resetSelectionTimer();
   }
@@ -1605,6 +1764,11 @@ function renderScenarioReport(report,output){
     return;
   }
   add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
+  const snapshot=recall.matchups.get(report.decision.index);
+  if(snapshot?.turn===report.decision.turn&&snapshot.phase===report.decision.phase){
+    const context=add('div','');context.className='matchup-card';
+    showMatchup(context,snapshot);
+  }
   const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
   const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
   if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
