@@ -40,6 +40,12 @@ details.subbox summary{cursor:pointer;font-weight:bold;min-height:36px;display:f
 #tactical-point-preview dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #tactical-point-preview meter{display:block;width:100%;height:12px}
 #tactical-point{max-width:100%}
+#tactical-timeline{margin:8px 0;padding:8px;border:1px solid #47645d;border-radius:12px}
+#tactical-timeline p{margin:0 0 6px}
+#tactical-timeline-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,116px),1fr));gap:6px}
+#tactical-timeline-cards button{text-align:left;min-width:0;overflow-wrap:anywhere;padding:8px}
+#tactical-timeline-cards button[aria-pressed=true]{outline:2px solid #8becb7;outline-offset:-3px}
+#tactical-timeline-cards span,#tactical-timeline-cards meter{display:block;width:100%}
 .pick input{width:20px;height:20px;flex:none;margin:2px}fieldset{min-width:0;border:0;padding:0;margin:8px 0}
 ul{padding-inline-start:20px}li{margin:4px 0}
 #status{min-height:1.5em;color:#cde9d9}#controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -341,6 +347,10 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="tactical-load-points" type="button">再挑戦できる局面を見る</button>
 <label id="tactical-point-label" for="tactical-point" hidden>再挑戦する局面</label>
 <select id="tactical-point" aria-describedby="tactical-point-preview" hidden></select>
+<div id="tactical-timeline" hidden role="group" aria-labelledby="tactical-timeline-label">
+<p id="tactical-timeline-label"></p>
+<div id="tactical-timeline-cards"></div>
+</div>
 <div id="tactical-point-preview" hidden aria-live="polite">
 <p id="tactical-point-summary"></p>
 <dl>
@@ -1301,7 +1311,44 @@ function tacticalPhaseLabel(phase){
 function renderTacticalPoint(show){
   const point=show?forkPoints.get($('tactical-point').value):null;
   $('tactical-point-preview').hidden=!point;
+  const timeline=$('tactical-timeline');
+  const cards=$('tactical-timeline-cards');
+  timeline.hidden=!point;
+  cards.replaceChildren();
   if(!point) return;
+  $('tactical-timeline-label').textContent=t('判断の前後：自分側の状態','Nearby decisions: your side');
+  const entries=Array.from(forkPoints.values());
+  const index=entries.indexOf(point);
+  for(const entry of entries.slice(Math.max(0,index-1),index+2)){
+    const button=document.createElement('button');
+    button.type='button';
+    button.dataset.decision=String(entry.decision);
+    button.setAttribute('aria-pressed',String(entry===point));
+    const addLine=(label,value,max)=>{
+      const line=document.createElement('span');
+      line.textContent=label+(typeof max==='number'?' '+value+'/'+max:'');
+      button.append(line);
+      if(typeof max==='number'){
+        const meter=document.createElement('meter');
+        meter.max=max;
+        meter.value=value;
+        meter.setAttribute('aria-label',label);
+        button.append(meter);
+      }
+    };
+    const own=entry.own;
+    addLine(t(entry.turn+'ターン目','Turn '+entry.turn)+' · #'+(entry.decision+1)+' · '+tacticalPhaseLabel(entry.phase));
+    addLine(name(own.species));
+    addLine('HP',own.hp,own.max_hp);
+    addLine(t('ゲージ','Energy'),own.energy_points,100);
+    addLine(t('盾 ','Shields ')+own.shields+' · '+t('交代 ','Switch ')+(own.switch_timer_ms/1000).toFixed(1)+t('秒',' s'));
+    button.addEventListener('click',()=>{
+      $('tactical-point').value=String(entry.decision);
+      renderTacticalPoint(forkPointsRevision===current?.battle_id+':'+current?.revision);
+      cards.querySelector('button[aria-pressed=true]')?.focus();
+    });
+    cards.append(button);
+  }
   const own=point.own;
   $('tactical-point-summary').textContent=name(own.species)+' · '+t(point.turn+'ターン目','Turn '+point.turn)+' · '+tacticalPhaseLabel(point.phase);
   $('point-hp').textContent=own.hp+'/'+own.max_hp;

@@ -233,6 +233,17 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
       const active=own.team[own.active_slot];
       assert.equal(await page.locator('#point-hp').textContent(),active.hp+'/'+active.max_hp);
       assert.equal(await page.locator('#point-hp-bar').evaluate(m=>m.value),active.hp);
+      const timeline=page.locator('#tactical-timeline');
+      assert(await timeline.isVisible());
+      const selected=timeline.locator('button[aria-pressed=true]');
+      assert.equal(await selected.getAttribute('data-decision'),String(later.decision));
+      assert.equal(await selected.locator('meter').first().evaluate(m=>m.value),active.hp);
+      const neighbor=timeline.locator('button[aria-pressed=false]').first();
+      assert(await neighbor.isVisible());
+      const neighborId=await neighbor.getAttribute('data-decision');
+      await neighbor.click();
+      assert.equal(await page.locator('#tactical-point').inputValue(),neighborId);
+      await page.locator('#tactical-point').selectOption(String(later.decision));
       assert.equal(await page.locator('#point-energy-bar').evaluate(m=>m.value),active.energy_points);
       assert.equal(await page.locator('#point-shields').textContent(),String(own.shields));
       assert((await page.locator('#point-clock').textContent()).includes((own.switch_timer_ms/1000).toFixed(1)));
