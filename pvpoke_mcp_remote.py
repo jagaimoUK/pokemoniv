@@ -682,7 +682,11 @@ class Handler(BaseHTTPRequestHandler):
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
-            page = battle_html
+            page = battle_html.replace("<!--TACTICAL_TRIAL_START-->", (
+                '<section><button id="tactical-trial-start" type="button">'
+                '戦術練習（試験）：低HPの先発を残すか交代するか</button></section>'
+                if team_battle.tactical_trial_enabled() else ""
+            ))
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)

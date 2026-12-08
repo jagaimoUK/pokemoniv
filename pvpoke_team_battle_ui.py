@@ -228,7 +228,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
 <button id="quick-start">3対3を始める</button>
-</div></section>
+</div>
+<!--TACTICAL_TRIAL_START-->
+</section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
 <p id="roster-notice" role="note" hidden></p>
@@ -1059,7 +1061,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1263,6 +1265,8 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
+  const trial=$('tactical-trial-start');
+  if(trial) trial.disabled=busy;
   $('timer-seconds').disabled=busy;
   $('login-form').querySelector('button').disabled=busy;
   updateSetupControls();
@@ -1279,10 +1283,10 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   $('review-wrap').hidden=current?.status!=='terminated';
-  $('review').disabled=busy||stale;
-  $('scenario-review').disabled=busy||stale;
+  $('review').disabled=busy||stale||!!current?.tactical_practice;
+  $('scenario-review').disabled=busy||stale||!!current?.tactical_practice;
   if(current&&!view){
     const labels={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け（同時KO）','Draw (double KO)'),
       timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
@@ -1401,6 +1405,9 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     payload.opponent_members=opponent.members;
   }
   current=await api(route+'start',payload);
+}));
+$('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'low-hp-lead-v1'});
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');

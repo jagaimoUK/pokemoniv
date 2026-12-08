@@ -881,7 +881,17 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                if "quick_three" in payload:
+                if "tactical_problem" in payload:
+                    own, opponent, frontier = team_battle.setup_tactical_trial(payload, **game_data)
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                    tactical_frontier=frontier)
+                    finally:
+                        release_compute(token)
+                elif "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})

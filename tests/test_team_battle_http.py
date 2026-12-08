@@ -427,6 +427,28 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_tactical_trial_is_explicitly_enabled_and_reuses_normal_authenticated_route(self):
+        valid = {"tactical_problem": "low-hp-lead-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", valid)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", valid, headers={})[0], 401)
+            self.assertEqual(self.request("start", {"tactical_problem": "unknown"})[0], 404)
+            self.assertEqual(self.request("start", {**valid, "seed": 1})[0], 400)
+            code, first = self.request("start", valid)
+            self.assertEqual(code, 200, first)
+            self.battles.append((first["battle_id"], None))
+            self.assertTrue(first["tactical_practice"])
+            self.assertEqual(first["observation"]["turn"], 19)
+            self.assertIn("switch_1", first["observation"]["legal_actions"])
+            self.assertNotIn("seed", first)
+            self.assertNotIn("prefix", first)
+            self.assertEqual(len(first["observation"]["opponent"]["revealed"]), 1)
+            data = {"battle_id": first["battle_id"], "revision": first["revision"], "action": "switch_1"}
+            code, switched = self.request("step", data)
+            self.assertEqual(code, 200, switched)
+            self.assertEqual(switched["observation"]["own"]["active_slot"], 1)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}

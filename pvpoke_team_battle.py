@@ -950,6 +950,39 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
+TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
+_TACTICAL_ROSTER = (
+    ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
+    ("clodsire", "POISON_STING", "STONE_EDGE", "EARTHQUAKE", 30),
+    ("azumarill", "BUBBLE", "ICE_BEAM", "PLAY_ROUGH", 45.5),
+    ("fearow", "PECK", "DRILL_PECK", "DRILL_RUN", 28),
+    ("skarmory", "STEEL_WING", "SKY_ATTACK", "BRAVE_BIRD", 27),
+    ("wigglytuff", "CHARM", "ICY_WIND", "SWIFT", 29.5),
+)
+
+
+def tactical_trial_enabled():
+    # This fixture is not a validated live-GBL exercise. Never enable it by default.
+    return os.environ.get("PVP_TACTICAL_TRIAL_ENABLED") == "1"
+
+
+def setup_tactical_trial(payload, **game_data):
+    if not tactical_trial_enabled():
+        raise BattleRequestError(404, "Tactical trial is unavailable")
+    if payload.keys() != {"tactical_problem"}:
+        raise BattleRequestError(400, "Invalid tactical trial request")
+    if payload["tactical_problem"] != TACTICAL_PROBLEM_ID:
+        raise BattleRequestError(404, "Unknown tactical problem")
+    rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
+             "atk": 0, "def": 15, "hp": 15, "level_override": level}
+            for species, fast, first, second, level in _TACTICAL_ROSTER]
+    own = prepare_free_roster(rows[:3], size=3, label="試験：自分の3体", **game_data)
+    opponent = prepare_free_roster(rows[3:], size=3, label="試験：CPUの3体", **game_data)
+    frontier = TacticalFrontier(12, ("wait",) * 11 + ("shield_no",) + ("wait",) * 7,
+                               "turn", ("wait", "switch_1"), 33)
+    return own, opponent, frontier
+
+
 def setup_quick_rosters(payload, **game_data):
     if payload.get("quick_three") is not True or not (
             {"quick_three", "own_members"} <= payload.keys() <=

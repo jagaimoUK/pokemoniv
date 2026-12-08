@@ -78,6 +78,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.getByRole('button', {name: '接続', exact: true}).click();
     }
     await page.locator('#setup').waitFor({state: 'visible'});
+    const tactical=await clickAndRead('#tactical-trial-start','start');
+    assert.equal(tactical.tactical_practice,true);
+    assert.equal(tactical.observation.turn,19);
+    assert(tactical.observation.legal_actions.includes('switch_1'));
+    assert.equal(tactical.observation.opponent.revealed.length,1);
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     await viewportFits();
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
@@ -460,7 +468,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
 
 async function main() {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', PVP_TACTICAL_TRIAL_ENABLED: '1'},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
