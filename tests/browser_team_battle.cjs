@@ -161,6 +161,8 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       await viewportFits();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now()+120000));
       const blind=await clickAndRead('#tactical-random','start');
       assert.equal(blind.masked_tactical,true);
       assert(blind.observation.legal_actions.length >= 2);
@@ -169,6 +171,31 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       await page.locator('#battle').waitFor({state:'visible'});
       assert(await page.locator('#hint-open').isHidden());
       await viewportFits();
+      assert(await page.locator('#tactical-answer-open').isHidden());
+      const terminal=await page.evaluate(async(initial)=>{
+        let state=initial;
+        for(let i=0;i<380&&state.status==='battle';i++){
+          const legal=state.observation.legal_actions;
+          const action=['shield_yes','charge_0','charge_1','fast'].find(a=>legal.includes(a))??legal[0];
+          state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+        }
+        await perform(()=>syncState(state.battle_id));
+        return state.status;
+      },blind);
+      assert(['terminated','truncated'].includes(terminal));
+      await page.locator('#tactical-answer-open').waitFor({state:'visible'});
+      assert(await page.locator('#tactical-answer').isHidden());
+      const answer=await clickAndRead('#tactical-answer-open','tactical-lesson');
+      await page.locator('#tactical-answer').waitFor({state:'visible'});
+      assert((await page.locator('#tactical-answer').textContent()).includes(answer.ja.title));
+      await page.locator('#tactical-answer-open').click();
+      await page.locator('#tactical-answer').waitFor({state:'hidden'});
+      await page.locator('#tactical-answer-open').click();
+      await page.locator('#tactical-answer').waitFor({state:'visible'});
+      const retry=await clickAndRead('#rematch','rematch');
+      assert.deepEqual(retry.observation,blind.observation);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#tactical-answer').isHidden());
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
       assert.deepEqual(errors, []);

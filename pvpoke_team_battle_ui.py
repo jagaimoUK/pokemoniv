@@ -320,6 +320,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
 </div>
+<button id="tactical-answer-open" type="button" hidden aria-controls="tactical-answer" aria-expanded="false">戦術名とポイントを見る</button>
+<p id="tactical-answer" hidden aria-live="polite"></p>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
@@ -327,6 +329,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 'use strict';
 const $ = id => document.getElementById(id);
 let language='ja';
+let tacticalAnswer=null, tacticalAnswerOpen=false;
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
 
@@ -1284,6 +1287,17 @@ function render(){
     }
   }
   scheduleBattle();
+  const showAnswer=!!current?.masked_tactical &&
+    (current.status==='terminated'||(current.status==='truncated'&&current.result?.outcome==='timeout'));
+  const answerCurrent=tacticalAnswer?.battleId===current?.battle_id&&tacticalAnswer?.revision===current?.revision;
+  if(!answerCurrent){tacticalAnswer=null;tacticalAnswerOpen=false;}
+  const answer=showAnswer&&answerCurrent&&tacticalAnswerOpen?tacticalAnswer?.lesson?.[language]:null;
+  $('tactical-answer-open').hidden=!showAnswer;
+  $('tactical-answer-open').disabled=busy||stale;
+  $('tactical-answer-open').setAttribute('aria-expanded',String(!!answer));
+  $('tactical-answer-open').textContent=answer?t('戦術名とポイントを隠す','Hide the lesson'):t('戦術名とポイントを見る','Reveal the lesson');
+  $('tactical-answer').hidden=!answer;
+  $('tactical-answer').textContent=answer?answer.title+'：'+answer.note:'';
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.tactical_practice?t('同じ局面から再挑戦','Retry this position'):current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
@@ -1576,6 +1590,18 @@ $('scenario-review').addEventListener('click',()=>perform(async()=>{
   output.textContent=t('相手の方針ごとに試算しています…','Comparing opponent styles…');
   try{renderScenarioReport(await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true}),output);}
   catch(error){output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
+}));
+$('tactical-answer-open').addEventListener('click',()=>perform(async()=>{
+  if($('tactical-answer-open').hidden||!current?.masked_tactical) return;
+  const {battle_id,revision}=current;
+  if(tacticalAnswer?.battleId===battle_id&&tacticalAnswer.revision===revision){
+    tacticalAnswerOpen=!tacticalAnswerOpen;
+    return;
+  }
+  const lesson=await api(route+'tactical-lesson',{battle_id,revision});
+  if(current?.battle_id!==battle_id||current?.revision!==revision)return;
+  tacticalAnswer={battleId:battle_id,revision,lesson};
+  tacticalAnswerOpen=true;
 }));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{

@@ -24,7 +24,7 @@ from pvpoke_tactical_frontier import FrontierUnavailable, TacticalFrontier
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "tactical-lesson", "rematch", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -968,6 +968,30 @@ TACTICAL_FIXED_IDS = (
 )
 RANDOM_FIXED_ATTEMPTS = 3
 RANDOM_FIXED_RECENT_LIMIT = 128
+# Curated public lesson text, not a dump of the fixture or a prediction that
+# uses the opponent's unseen moves, reserves, or energy.
+TACTICAL_LESSONS = {
+    TACTICAL_PROBLEM_ID: (("低HPの先発を残すか", "控えを出したときの被弾と、先発を後で使う価値を比べる。"),
+                         ("Keep a low-HP lead?", "Compare damage to the reserve with the value of keeping the lead for later.")),
+    FAST_FINISH_PROBLEM_ID: (("通常技で倒してゲージを貯める", "相手が次のゲージ技を打つ前に通常技で倒せるなら、ゲージを次の対面に残せる。"),
+                            ("Farm down with fast moves", "If fast moves can finish before the next charged move, you can save energy for the next matchup.")),
+    SHIELD_CHOICE_PROBLEM_ID: (("盾を使うか温存するか", "残HPだけでなく、次の対面で必要な盾も含めて比べる。"),
+                              ("Shield or save it?", "Weigh the HP you save against how much you'll need the shield in the next matchup.")),
+    SWITCH_CATCH_PROBLEM_ID: (("交代受け", "相手の技のタイミングを読めた場合、別のポケモンで受けて先発を温存できる。"),
+                             ("Catch a charged move", "If you read the timing correctly, another Pokémon can take the move and preserve your lead.")),
+    BANKED_CHARGE_PROBLEM_ID: (("ゲージを残して交代", "使わなかったゲージは戻ったときに使えるが、戻れるまでの時間も考える。"),
+                              ("Bank energy before switching", "You can use unspent energy on return, but account for when you'll be able to switch back.")),
+    SWITCH_WINDOW_PROBLEM_ID: (("交代時計と通常技", "時計が切れても、通常技の動作中はすぐに交代できないことがある。"),
+                               ("Switch timer and fast moves", "A fast move in progress can delay the switch even after the timer runs out.")),
+    FAINT_REPLACEMENT_PROBLEM_ID: (("先発を倒させて控えを出す", "先発を失う代わりに、控えのHPと交代の自由を残せる場面がある。"),
+                                   ("Let the lead faint", "Losing the lead can preserve a reserve's HP and keep your next switch available.")),
+    COMEBACK_PROBLEM_ID: (("不利な盤面からの逆転", "相手の交代でゲージ技の受け手が変わると、同じ技でも結果が変わる。"),
+                         ("Find a route back from behind", "An opposing switch can change who takes the charged move and turn the outcome.")),
+    HOLD_LEAD_PROBLEM_ID: (("有利な盤面を守る", "残り体数の差だけで安心せず、最後まで残したい控えを考える。"),
+                           ("Protect a lead", "A Pokémon advantage isn't a guarantee. Decide which reserve you want to keep for the end.")),
+    CHARGE_TIMING_PROBLEM_ID: (("技カウントとゲージ技のタイミング", "相手の直近のゲージ技から通常技を数え、もう一発待った場合の反撃を考える。"),
+                              ("Count moves to time a charged attack", "Count fast moves since the last charged move and consider the reply one more attack could allow.")),
+}
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
     ("clodsire", "POISON_STING", "STONE_EDGE", "EARTHQUAKE", 30),
@@ -1200,7 +1224,7 @@ class BattleSession:
     seed: int = 0
     quick: bool = False
     tactical_frontier: TacticalFrontier | None = None
-    masked_tactical: bool = False
+    tactical_lesson_id: str | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1218,7 +1242,7 @@ class BattleSession:
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
                 **({"tactical_practice": True} if self.tactical_frontier else {}),
-                **({"masked_tactical": True} if self.masked_tactical else {}),
+                **({"masked_tactical": True} if self.tactical_lesson_id else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1257,7 +1281,7 @@ class BattleSessions:
                     continue
                 try:
                     result = self.start(scope, gamemaster, own, opponent, None, quick=True,
-                                        tactical_frontier=frontier, masked_tactical=True)
+                                        tactical_frontier=frontier, tactical_lesson_id=problem)
                 except BattleRequestError as error:
                     # Retry only when the fixed replay no longer fits its rules.
                     # Never retry capacity, auth, or unrelated engine errors.
@@ -1276,10 +1300,10 @@ class BattleSessions:
                 self._random_fixed_inflight.discard(scope)
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
-              roster_notice=None, quick=False, tactical_frontier=None, masked_tactical=False):
+              roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None):
         if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
-        if masked_tactical and not tactical_frontier:
+        if tactical_lesson_id is not None and (not tactical_frontier or tactical_lesson_id not in TACTICAL_LESSONS):
             raise BattleRequestError(400, "Masked practice requires a tactical exercise")
         with self._lock:
             if len(self._sessions) >= self._capacity:
@@ -1314,7 +1338,7 @@ class BattleSessions:
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
-                                    tactical_frontier=tactical_frontier, masked_tactical=masked_tactical,
+                                    tactical_frontier=tactical_frontier, tactical_lesson_id=tactical_lesson_id,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:
@@ -1351,7 +1375,7 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review", "scenario-review"):
+        if operation in ("rematch", "review", "scenario-review", "tactical-lesson"):
             fields = {"battle_id", "revision"}
         if operation == "scenario-review":
             fields |= {"include_hypothetical"}
@@ -1390,6 +1414,17 @@ class BattleSessions:
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.review_result)
+                elif operation == "tactical-lesson":
+                    if type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Invalid battle revision")
+                    if not tactical_trial_enabled() or not session.tactical_lesson_id:
+                        raise BattleRequestError(404, "No masked lesson for this battle")
+                    finished = session.status == "terminated" or (
+                        session.status == "truncated" and session.result.get("outcome") == "timeout")
+                    if payload["revision"] != session.revision or not finished:
+                        raise BattleRequestError(409, "Tactical lesson requires the current finished match")
+                    return {lang: {"title": copy[0], "note": copy[1]} for lang, copy in
+                            zip(("ja", "en"), TACTICAL_LESSONS[session.tactical_lesson_id], strict=True)}
                 elif operation == "scenario-review":
                     if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Explicit hypothetical review consent required")

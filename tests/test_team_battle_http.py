@@ -577,6 +577,10 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertNotIn("energy_points", start["observation"]["opponent"])
             self.assertNotIn(ids[0], json.dumps(start))
             self.assertEqual(self.request("state", self.reference(start), second)[0], 404)
+            playing = {**self.reference(start), "revision": start["revision"]}
+            self.assertEqual(self.request("tactical-lesson", playing, first)[0], 409)
+            self.assertEqual(self.request("tactical-lesson", playing, second)[0], 404)
+            self.assertEqual(self.request("tactical-lesson", playing, {})[0], 401)
             state = start
             for _ in range(380):
                 if state["status"] != "battle":
@@ -585,11 +589,26 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 self.assertEqual(code, 200, state)
             self.assertIn(state["status"], ("terminated", "truncated"), state)
             reference = {**self.reference(state), "revision": state["revision"]}
+            self.assertNotIn("低HPの先発を残すか", json.dumps(state, ensure_ascii=False))
+            self.assertEqual(self.request("tactical-lesson", reference, second)[0], 404)
+            self.assertEqual(self.request("tactical-lesson", {**reference, "revision": -1}, first)[0], 409)
+            self.assertEqual(self.request("tactical-lesson", {**reference, "language": "ja"}, first)[0], 400)
+            with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+                self.assertEqual(self.request("tactical-lesson", reference, first)[0], 404)
+            code, lesson = self.request("tactical-lesson", reference, first)
+            self.assertEqual(code, 200, lesson)
+            self.assertEqual(lesson["ja"]["title"], "低HPの先発を残すか")
+            self.assertEqual(lesson["en"]["title"], "Keep a low-HP lead?")
+            self.assertTrue(all(set(row) == {"title", "note"} for row in lesson.values()))
+            self.assertNotIn(ids[0], json.dumps(lesson))
+            self.assertEqual(self.request("state", self.reference(state), first), (200, state))
             self.assertEqual(self.request("rematch", reference, second)[0], 404)
             code, replay = self.request("rematch", reference, first)
             self.assertEqual(code, 200, replay)
             self.assertEqual(replay["observation"], start["observation"])
             self.assertIs(replay["masked_tactical"], True)
+            self.assertEqual(self.request("tactical-lesson",
+                {**self.reference(replay), "revision": replay["revision"]}, first)[0], 409)
             self.assertEqual(self.request("close", self.reference(replay), first)[0], 200)
             code, next_problem = self.request("start", payload, first)
             self.assertEqual(code, 200, next_problem)
