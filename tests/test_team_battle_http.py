@@ -550,6 +550,45 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_tactical_switch_window_waits_one_turn_and_never_forces_a_switch(self):
+        payload = {"tactical_problem": "switch-window-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+
+            def start_trial():
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                return state
+
+            initial = start_trial()
+            view = initial["observation"]
+            self.assertEqual((view["turn"], view["own"]["switch_timer_ms"]), (40, 1000))
+            self.assertNotIn("switch_0", view["legal_actions"])
+            self.assertEqual(view["own"]["active_slot"], 2)
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertNotIn("energy_points", view["opponent"])
+            waited = self.step(initial, "wait")
+            waiting = waited["observation"]
+            self.assertIn("switch_0", waiting["legal_actions"])
+            self.assertEqual((waiting["phase"], waiting["turn"], waiting["own"]["switch_timer_ms"]),
+                             ("turn", 41, 500))
+            switched = self.step(waited, "switch_0")["observation"]
+            self.assertEqual(switched["own"]["active_slot"], 0)
+            self.assertTrue(any(e["kind"] == "switch" and e["actor"] == "self" and
+                                e["turn"] == 41 and e["forced"] is False
+                                for e in switched["recent_events"]))
+            again = start_trial()
+            self.assertEqual(again["observation"], view)
+            fast = self.step(again, "fast")
+            for after, timer in ((fast, 500), (self.step(fast, "wait"), 0)):
+                attacking = after["observation"]
+                self.assertEqual(attacking["phase"], "turn")
+                self.assertEqual(attacking["own"]["switch_timer_ms"], timer)
+                self.assertEqual(attacking["legal_actions"], ["wait"])
+
     def test_switch_catch_moves_same_damage_event_to_reserve_and_starts_clock(self):
         payload = {"tactical_problem": "switch-catch-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):

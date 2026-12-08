@@ -692,7 +692,9 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-switch-catch" type="button">'
                 '戦術練習（試験）：交代してスペシャル技を受ける</button> '
                 '<button id="tactical-banked-charge" type="button">'
-                '戦術練習（試験）：ゲージを残して交代し、戻って撃つ</button></section>'
+                '戦術練習（試験）：ゲージを残して交代し、戻って撃つ</button> '
+                '<button id="tactical-switch-window" type="button">'
+                '戦術練習（試験）：交代直前に待つか通常技を打つか</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
         elif self.path == '/app/party':

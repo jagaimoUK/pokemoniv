@@ -23,6 +23,7 @@ class TacticalFrontier:
     verify_shield_tradeoff: bool = False
     switch_catch_slot: int | None = None
     banked_charge_slot: int | None = None
+    switch_window_slot: int | None = None
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -57,6 +58,11 @@ class TacticalFrontier:
                 self.phase != "turn" or not {"charge_0", f"switch_{self.banked_charge_slot}"}.issubset(self.choices)):
             raise ValueError("Invalid tactical banked-charge requirement")
 
+        if self.switch_window_slot is not None and (
+                type(self.switch_window_slot) is not int or self.switch_window_slot not in (0, 1, 2) or
+                self.phase != "turn" or set(self.choices) != {"wait", "fast"}):
+            raise ValueError("Invalid tactical switch-window requirement")
+
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
@@ -71,6 +77,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.banked_charge_slot is not None:
             self._prove_banked_charge(environment, view)
+            view = self._replay(environment)
+        if self.switch_window_slot is not None:
+            self._prove_switch_window(environment, view)
             view = self._replay(environment)
         return view
 
@@ -228,3 +237,38 @@ class TacticalFrontier:
                 not any(e["seq"] > last_seq and e["kind"] == "charged" and e["actor"] == "self" and
                         e["move_id"] == move["move_id"] for e in view["recent_events"])):
             raise FrontierUnavailable("Tactical banked charge could not actually fire")
+
+    def _prove_switch_window(self, environment, view):
+        # The worker may accept a switch on the tick that reaches zero.
+        # Compare at the same public turn and clock, not at a guessed UI timer.
+        own = view["own"]
+        source, target = own["active_slot"], self.switch_window_slot
+        action = f"switch_{target}"
+        if (source == target or own["team"][target]["hp"] <= 0 or
+                own["switch_timer_ms"] != 1000 or action in view["legal_actions"]):
+            raise FrontierUnavailable("Tactical switch window is no longer one turn away")
+        last_seq = max((event["seq"] for event in view["recent_events"]), default=-1)
+
+        def branch(first):
+            out, _, ended, stopped, _ = environment.step(first)
+            if (not out or ended or stopped or out["phase"] != "turn" or
+                    out["turn"] != view["turn"] + 1 or out["elapsed_ms"] != view["elapsed_ms"] + 500 or
+                    out["own"]["active_slot"] != source or out["own"]["team"][source]["hp"] <= 0 or
+                    out["own"]["switch_timer_ms"] != 500):
+                raise FrontierUnavailable("Tactical switch window did not advance one normal turn")
+            return out
+
+        waited = branch("wait")
+        if action not in waited["legal_actions"]:
+            raise FrontierUnavailable("Waiting no longer opens the tactical switch window")
+        switched, _, ended, stopped, _ = environment.step(action)
+        if (not switched or ended or stopped or switched["phase"] != "turn" or
+                switched["own"]["active_slot"] != target or switched["own"]["switch_timer_ms"] <= 500 or
+                not any(event["seq"] > last_seq and event["kind"] == "switch" and
+                        event["actor"] == "self" and event["turn"] == waited["turn"] and
+                        event.get("forced") is False for event in switched["recent_events"])):
+            raise FrontierUnavailable("The tactical switch was not voluntary")
+        self._replay(environment)
+        attacking = branch("fast")
+        if action in attacking["legal_actions"] or attacking["legal_actions"] != ["wait"]:
+            raise FrontierUnavailable("The fast move no longer delays the tactical switch")

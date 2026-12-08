@@ -98,6 +98,51 @@ class TacticalFrontierTests(unittest.TestCase):
                 with self.assertRaisesRegex(FrontierUnavailable, "no longer reachable"):
                     early.restore(env)
 
+    def test_switch_window_rejects_early_or_unavailable_targets_and_changed_fast_move(self):
+        from test_battle_api import web
+        from pvpoke_team_battle import setup_tactical_trial
+        from unittest.mock import patch
+        import os
+        import re
+
+        gm = json.loads(GAME_DATA.read_bytes())
+        species = {row["speciesId"]: row for row in gm["pokemon"]}
+        catalog = {sid: {"fastMoves": row["fastMoves"], "chargedMoves": web.engine.charged_move_pool(row)}
+                   for sid, row in species.items()}
+        pokemon_js = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text()
+        cpms = [float(x) for x in re.search(r"var cpms = \[([^\]]+)\]", pokemon_js)[1].split(",")]
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            own, enemy, template = setup_tactical_trial({"tactical_problem": "switch-window-v1"},
+                species=species, catalog=catalog, cpms=cpms, engine=web.engine)
+        with QuickPracticeEnvironment(GAME_DATA, own, enemy, ruleset_id=RULESET) as env:
+            for seed in (37, 137, 331):
+                with self.subTest(seed=seed):
+                    frontier = replace(template, seed=seed)
+                    view = frontier.restore(env)
+                    self.assertEqual(frontier.restore(env), view)
+                    self.assertEqual(view["own"]["switch_timer_ms"], 1000)
+                    early = replace(frontier, prefix=frontier.prefix[:-1], expected_turn=None)
+                    with self.assertRaises(FrontierUnavailable):
+                        early.restore(env)
+                    with self.assertRaisesRegex(FrontierUnavailable, "one turn away"):
+                        replace(frontier, switch_window_slot=2).restore(env)
+
+            # A pure witness mutation: with the same successful public replay,
+            # a fast action that no longer locks the next normal turn must
+            # invalidate the problem instead of advertising a false difference.
+            class ChangedFastMove:
+                def reset(self, **kwargs):
+                    return env.reset(**kwargs)
+
+                def step(self, action):
+                    observation, *rest = env.step(action)
+                    if action == "fast" and observation and observation["turn"] == 41:
+                        observation = {**observation, "legal_actions": ["wait", "switch_0"]}
+                    return observation, *rest
+
+            with self.assertRaisesRegex(FrontierUnavailable, "no longer delays"):
+                template.restore(ChangedFastMove())
+
     def test_switch_catch_requires_opponent_to_throw_on_the_same_turn(self):
         for seed in (59, 191, 307):
             catch = TacticalFrontier(seed, ("fast", "wait") * 5, "turn", ("wait", "switch_2"),

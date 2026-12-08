@@ -126,6 +126,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state:'visible'});
+    const clockTrial=await clickAndRead('#tactical-switch-window','start');
+    assert.equal(clockTrial.observation.turn,40);
+    assert.equal(clockTrial.observation.own.switch_timer_ms,1000);
+    assert(!clockTrial.observation.legal_actions.includes('switch_0'));
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);
