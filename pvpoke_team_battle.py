@@ -960,6 +960,14 @@ COMEBACK_PROBLEM_ID = "comeback-v1"
 HOLD_LEAD_PROBLEM_ID = "hold-lead-v1"
 CHARGE_TIMING_PROBLEM_ID = "charge-timing-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
+RANDOM_TACTICAL_PROBLEM_ID = "random-fixed-v1"
+TACTICAL_FIXED_IDS = (
+    TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID, SHIELD_CHOICE_PROBLEM_ID,
+    SWITCH_CATCH_PROBLEM_ID, BANKED_CHARGE_PROBLEM_ID, SWITCH_WINDOW_PROBLEM_ID,
+    FAINT_REPLACEMENT_PROBLEM_ID, COMEBACK_PROBLEM_ID, HOLD_LEAD_PROBLEM_ID, CHARGE_TIMING_PROBLEM_ID,
+)
+RANDOM_FIXED_ATTEMPTS = 3
+RANDOM_FIXED_RECENT_LIMIT = 128
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
     ("clodsire", "POISON_STING", "STONE_EDGE", "EARTHQUAKE", 30),
@@ -981,10 +989,7 @@ def setup_tactical_trial(payload, **game_data):
     if payload.keys() != {"tactical_problem"}:
         raise BattleRequestError(400, "Invalid tactical trial request")
     problem_id = payload["tactical_problem"]
-    if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID,
-                          SHIELD_CHOICE_PROBLEM_ID, SWITCH_CATCH_PROBLEM_ID, BANKED_CHARGE_PROBLEM_ID,
-                          SWITCH_WINDOW_PROBLEM_ID, FAINT_REPLACEMENT_PROBLEM_ID, COMEBACK_PROBLEM_ID,
-                          HOLD_LEAD_PROBLEM_ID, CHARGE_TIMING_PROBLEM_ID):
+    if problem_id not in TACTICAL_FIXED_IDS:
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -1195,6 +1200,7 @@ class BattleSession:
     seed: int = 0
     quick: bool = False
     tactical_frontier: TacticalFrontier | None = None
+    masked_tactical: bool = False
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1212,6 +1218,7 @@ class BattleSession:
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
                 **({"tactical_practice": True} if self.tactical_frontier else {}),
+                **({"masked_tactical": True} if self.masked_tactical else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1222,11 +1229,58 @@ class BattleSessions:
         self._lock = Lock()
         self._capacity = capacity
         self._idle_seconds = idle_seconds
+        self._random_fixed_last = {}
+        self._random_fixed_inflight = set()
+
+    def start_random_tactical(self, scope, gamemaster, payload, **game_data):
+        if not tactical_trial_enabled():
+            raise BattleRequestError(404, "Tactical trial is unavailable")
+        if payload != {"tactical_problem": RANDOM_TACTICAL_PROBLEM_ID}:
+            raise BattleRequestError(400, "Invalid tactical trial request")
+        with self._lock:
+            if scope in self._random_fixed_inflight:
+                raise BattleRequestError(409, "A random tactical draw is already in progress")
+            self._random_fixed_inflight.add(scope)
+            last = self._random_fixed_last.get(scope)
+            previous = last[0] if last and monotonic() - last[1] < self._idle_seconds else None
+        try:
+            choices = [problem for problem in TACTICAL_FIXED_IDS if problem != previous]
+            secrets.SystemRandom().shuffle(choices)
+            for problem in choices[:RANDOM_FIXED_ATTEMPTS]:
+                try:
+                    own, opponent, frontier = setup_tactical_trial({"tactical_problem": problem}, **game_data)
+                except BattleRequestError as error:
+                    # Fixed roster/moves can disappear as the rules change.
+                    # Do not disclose the rejected fixture's details.
+                    if error.status not in (400, 404, 422):
+                        raise
+                    continue
+                try:
+                    result = self.start(scope, gamemaster, own, opponent, None, quick=True,
+                                        tactical_frontier=frontier, masked_tactical=True)
+                except BattleRequestError as error:
+                    # Retry only when the fixed replay no longer fits its rules.
+                    # Never retry capacity, auth, or unrelated engine errors.
+                    if not isinstance(error.__cause__, FrontierUnavailable):
+                        raise
+                    continue
+                with self._lock:
+                    self._random_fixed_last.pop(scope, None)
+                    self._random_fixed_last[scope] = (problem, monotonic())
+                    if len(self._random_fixed_last) > RANDOM_FIXED_RECENT_LIMIT:
+                        del self._random_fixed_last[next(iter(self._random_fixed_last))]
+                return result
+            raise BattleRequestError(422, "No valid random tactical exercise is available")
+        finally:
+            with self._lock:
+                self._random_fixed_inflight.discard(scope)
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
-              roster_notice=None, quick=False, tactical_frontier=None):
+              roster_notice=None, quick=False, tactical_frontier=None, masked_tactical=False):
         if tactical_frontier is not None and (not quick or not isinstance(tactical_frontier, TacticalFrontier)):
             raise BattleRequestError(400, "Tactical practice requires a trusted quick battle")
+        if masked_tactical and not tactical_frontier:
+            raise BattleRequestError(400, "Masked practice requires a tactical exercise")
         with self._lock:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
@@ -1260,7 +1314,7 @@ class BattleSessions:
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
-                                    tactical_frontier=tactical_frontier,
+                                    tactical_frontier=tactical_frontier, masked_tactical=masked_tactical,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:

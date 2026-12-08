@@ -1061,7 +1061,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#tactical-random,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1072,7 +1072,7 @@ for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
-  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
+  if(current?.status!=='battle'||current?.masked_tactical||stale||pausedAt!==null||document.hidden) return;
   pausedAt=performance.now();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
@@ -1184,8 +1184,9 @@ function renderBattle(view){
   $('wait-once').hidden=Boolean(kind);
   $('wait-once').disabled=stale||!view.legal_actions.includes('wait');
   $('wait-once').dataset.queued=String(queuedInput?.action==='wait');
-  $('hint-open').disabled=stale;
-  if(pausedAt!==null) updateHint(view,active);
+  $('hint-open').hidden=!!current?.masked_tactical;
+  $('hint-open').disabled=stale||!!current?.masked_tactical;
+  if(pausedAt!==null&&!current?.masked_tactical) updateHint(view,active);
   const showHp=document.querySelector('[data-show="hp"]').checked;
   const showEnergy=document.querySelector('[data-show="energy"]').checked;
   const showCounts=document.querySelector('[data-show="counts"]').checked;
@@ -1265,7 +1266,7 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
-  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement','tactical-comeback','tactical-hold-lead','tactical-charge-timing']){
+  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement','tactical-comeback','tactical-hold-lead','tactical-charge-timing','tactical-random']){
     const trial=$(id);
     if(trial) trial.disabled=busy;
   }
@@ -1440,6 +1441,9 @@ $('tactical-hold-lead')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('tactical-charge-timing')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'charge-timing-v1'});
+}));
+$('tactical-random')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'random-fixed-v1'});
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');

@@ -161,11 +161,21 @@ async function checkWidth(browser, origin, party, opponent, width, tacticalOnly)
       await viewportFits();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      const blind=await clickAndRead('#tactical-random','start');
+      assert.equal(blind.masked_tactical,true);
+      assert(blind.observation.legal_actions.length >= 2);
+      assert.equal(blind.problem_id,undefined);
+      assert.equal(blind.seed,undefined);
+      await page.locator('#battle').waitFor({state:'visible'});
+      assert(await page.locator('#hint-open').isHidden());
+      await viewportFits();
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
       assert.deepEqual(errors, []);
       console.log(width + 'px: authenticated tactical exercises');
       return;
     }
-    assert.equal(await page.locator('#tactical-trial-start').count(), 0);
+    assert.equal(await page.locator('#tactical-trial-start, #tactical-random').count(), 0);
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);

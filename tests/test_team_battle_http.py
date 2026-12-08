@@ -550,6 +550,87 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_masked_random_draw_keeps_rematch_and_excludes_last_success_for_each_owner(self):
+        payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
+        ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)
+
+        def owner():
+            name = self.browser_login.COOKIE_NAME
+            secret = SimpleCookie(self.browser_login.issue(secure=False))[name].value
+            return {"Cookie": f"{name}={secret}"}
+
+        first, second = owner(), owner()
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}), \
+                patch.object(battle, "TACTICAL_FIXED_IDS", ids), \
+                patch.object(battle.secrets.SystemRandom, "shuffle", return_value=None):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "seed": 12}, first)[0], 400)
+            code, start = self.request("start", payload, first)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], first))
+            self.assertIs(start["masked_tactical"], True)
+            self.assertIs(start["tactical_practice"], True)
+            self.assertTrue({"wait", "switch_1"}.issubset(start["observation"]["legal_actions"]))
+            self.assertNotIn("seed", start)
+            self.assertNotIn("energy_points", start["observation"]["opponent"])
+            self.assertNotIn(ids[0], json.dumps(start))
+            self.assertEqual(self.request("state", self.reference(start), second)[0], 404)
+            state = start
+            for _ in range(380):
+                if state["status"] != "battle":
+                    break
+                code, state = self.request("step", self.step_payload(state, action_for(state["observation"])), first)
+                self.assertEqual(code, 200, state)
+            self.assertIn(state["status"], ("terminated", "truncated"), state)
+            reference = {**self.reference(state), "revision": state["revision"]}
+            self.assertEqual(self.request("rematch", reference, second)[0], 404)
+            code, replay = self.request("rematch", reference, first)
+            self.assertEqual(code, 200, replay)
+            self.assertEqual(replay["observation"], start["observation"])
+            self.assertIs(replay["masked_tactical"], True)
+            self.assertEqual(self.request("close", self.reference(replay), first)[0], 200)
+            code, next_problem = self.request("start", payload, first)
+            self.assertEqual(code, 200, next_problem)
+            self.battles.append((next_problem["battle_id"], first))
+            self.assertEqual(next_problem["observation"]["turn"], 78)
+            code, same_pool = self.request("start", payload, second)
+            self.assertEqual(code, 200, same_pool)
+            self.battles.append((same_pool["battle_id"], second))
+            self.assertEqual(same_pool["observation"]["turn"], 19)
+
+    def test_masked_random_draw_rejects_stale_candidates_then_recovers_without_a_slot_leak(self):
+        payload = {"tactical_problem": battle.RANDOM_TACTICAL_PROBLEM_ID}
+        ids = (battle.TACTICAL_PROBLEM_ID, battle.FAST_FINISH_PROBLEM_ID)
+        setup = battle.setup_tactical_trial
+
+        def stale(request, **data):
+            from dataclasses import replace
+            if request["tactical_problem"] == ids[0]:
+                raise battle.BattleRequestError(400, f"Fixture cannot prepare: {ids[0]}")
+            own, enemy, frontier = setup(request, **data)
+            if request["tactical_problem"] in failed:
+                frontier = replace(frontier, expected_turn=501)
+            return own, enemy, frontier
+
+        failed = set(ids)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}), \
+                patch.object(battle, "TACTICAL_FIXED_IDS", ids), \
+                patch.object(battle.secrets.SystemRandom, "shuffle", return_value=None), \
+                patch.object(battle, "setup_tactical_trial", side_effect=stale):
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 422, state)
+            self.assertNotIn(ids[0], json.dumps(state))
+            self.assertNotIn(ids[1], json.dumps(state))
+            self.assertFalse(self.sessions._sessions)
+            self.assertFalse(self.sessions._random_fixed_inflight)
+            failed.remove(ids[1])
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 200, state)
+            self.battles.append((state["battle_id"], None))
+            self.assertEqual(state["observation"]["turn"], 78)
+
     def test_tactical_charge_timing_counts_visible_moves_and_compares_three_paths(self):
         payload = {"tactical_problem": "charge-timing-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
