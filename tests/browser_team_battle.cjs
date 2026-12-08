@@ -104,6 +104,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await viewportFits();
     await clickAndRead('#close','close');
     await page.locator('#setup').waitFor({state: 'visible'});
+    const shieldTrial=await clickAndRead('#tactical-shield-choice','start');
+    assert.equal(shieldTrial.observation.phase,'shield');
+    assert.equal(shieldTrial.observation.turn,11);
+    await page.locator('[data-action=shield_yes]').waitFor({state:'visible'});
+    await page.locator('[data-action=shield_no]').waitFor({state:'visible'});
+    await viewportFits();
+    await clickAndRead('#close','close');
+    await page.locator('#setup').waitFor({state:'visible'});
     // Revisions restart for every session; measure motion for the next match only.
     await page.evaluate(()=>{ window.fighterMotion.length=0; });
     await page.locator('#own').selectOption(party);

@@ -1061,7 +1061,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1265,7 +1265,7 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
-  for(const id of ['tactical-trial-start','tactical-fast-finish']){
+  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice']){
     const trial=$(id);
     if(trial) trial.disabled=busy;
   }
@@ -1416,6 +1416,9 @@ $('tactical-trial-start')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('tactical-fast-finish')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'fast-finish-v1'});
+}));
+$('tactical-shield-choice')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'shield-choice-v1'});
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');

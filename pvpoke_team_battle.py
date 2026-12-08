@@ -951,6 +951,7 @@ def choose_cpu_three(scores, rng):
 
 
 FAST_FINISH_PROBLEM_ID = "fast-finish-v1"
+SHIELD_CHOICE_PROBLEM_ID = "shield-choice-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
@@ -973,7 +974,7 @@ def setup_tactical_trial(payload, **game_data):
     if payload.keys() != {"tactical_problem"}:
         raise BattleRequestError(400, "Invalid tactical trial request")
     problem_id = payload["tactical_problem"]
-    if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID):
+    if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID, SHIELD_CHOICE_PROBLEM_ID):
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -995,6 +996,11 @@ def setup_tactical_trial(payload, **game_data):
         frontier = TacticalFrontier(
             12, prefix, "turn", ("fast", "charge_0"),
             expected_turn=78, verify_fast_finish=True,
+        )
+    if problem_id == SHIELD_CHOICE_PROBLEM_ID:
+        frontier = TacticalFrontier(
+            73, ("fast", "wait") * 5 + ("fast",), "shield", ("shield_yes", "shield_no"),
+            expected_turn=11, verify_shield_tradeoff=True,
         )
     return own, opponent, frontier
 

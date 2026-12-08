@@ -20,6 +20,7 @@ class TacticalFrontier:
     max_hp_percent: int | None = None
     expected_turn: int | None = None
     verify_fast_finish: bool = False
+    verify_shield_tradeoff: bool = False
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -42,12 +43,18 @@ class TacticalFrontier:
         if type(self.verify_fast_finish) is not bool or (self.verify_fast_finish and
                 (self.phase != "turn" or not {"fast", "charge_0"}.issubset(self.choices))):
             raise ValueError("Invalid tactical fast-finish requirement")
+        if type(self.verify_shield_tradeoff) is not bool or (self.verify_shield_tradeoff and
+                (self.phase != "shield" or set(self.choices) != {"shield_yes", "shield_no"})):
+            raise ValueError("Invalid tactical shield requirement")
 
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
         if self.verify_fast_finish:
             self._prove_fast_finish(environment, view)
+            view = self._replay(environment)
+        if self.verify_shield_tradeoff:
+            self._prove_shield_tradeoff(environment, view)
             view = self._replay(environment)
         return view
 
@@ -96,3 +103,21 @@ class TacticalFrontier:
                     return
                 break
         raise FrontierUnavailable("Tactical fast finish no longer earns energy")
+
+    def _prove_shield_tradeoff(self, environment, view):
+        # Only immediate consequences, from identical public positions. This
+        # does not prove a general recommendation or win-rate advantage.
+        slot = view["own"]["active_slot"]
+        shields = view["own"]["shields"]
+        max_hp = view["own"]["team"][slot]["max_hp"]
+        hp = []
+        for action, expected in (("shield_yes", shields - 1), ("shield_no", shields)):
+            view, _, ended, stopped, _ = environment.step(action)
+            if (not view or ended or stopped or view["own"]["active_slot"] != slot or
+                    view["own"]["shields"] != expected or view["own"]["team"][slot]["hp"] <= 0):
+                raise FrontierUnavailable("Tactical shield choice no longer preserves both options")
+            hp.append(view["own"]["team"][slot]["hp"])
+            if action == "shield_yes":
+                self._replay(environment)
+        if (hp[0] - hp[1]) * 10 < max_hp:
+            raise FrontierUnavailable("Tactical shield choice no longer has a meaningful HP trade-off")

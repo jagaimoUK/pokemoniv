@@ -511,6 +511,44 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(code, 200, restored)
             self.assertEqual(restored["observation"], view)
 
+    def test_shield_trial_compares_real_hp_and_shield_cost_over_same_position(self):
+        payload = {"tactical_problem": "shield-choice-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            view = start["observation"]
+            self.assertEqual((view["phase"], view["turn"]), ("shield", 11))
+            self.assertEqual(view["legal_actions"], ["shield_yes", "shield_no"])
+            self.assertNotIn("DRILL_PECK", view["opponent"]["revealed"][0]["seen_moves"])
+            state = self.step(start, "shield_yes")
+            self.assertEqual((state["observation"]["own"]["team"][0]["hp"],
+                              state["observation"]["own"]["shields"]), (133, 1))
+            for _ in range(550):
+                if state["status"] != "battle":
+                    break
+                state = self.step(state, action_for(state["observation"]))
+            self.assertEqual(state["status"], "terminated")
+            terminal = {"battle_id": start["battle_id"], "revision": state["revision"]}
+            code, report = self.request("scenario-review", {**terminal, "include_hypothetical": True})
+            self.assertEqual(code, 200, report)
+            self.assertEqual(report["decision"]["played"]["action"], "shield_yes")
+            self.assertEqual(report["decision"]["turn"], 11)
+            self.assertEqual({row["id"] for row in report["patterns"]},
+                             {"current_cpu", "shield_conserving"})
+            for pattern in report["patterns"]:
+                self.assertTrue({"shield_yes", "shield_no"}.issubset(
+                    row["choice"]["action"] for row in pattern["first_choices"]), report)
+            code, again = self.request("rematch", terminal)
+            self.assertEqual(code, 200, again)
+            self.assertEqual(again["observation"], view)
+            state = self.step(again, "shield_no")
+            self.assertEqual((state["observation"]["own"]["team"][0]["hp"],
+                              state["observation"]["own"]["shields"]), (71, 2))
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}

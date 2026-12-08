@@ -85,6 +85,25 @@ class TacticalFrontierTests(unittest.TestCase):
             with self.assertRaisesRegex(FrontierUnavailable, "fast finish"):
                 bad.restore(env)
 
+    def test_shield_tradeoff_rejects_stale_damage_in_three_held_out_fixtures(self):
+        changed = json.loads(GAME_DATA.read_text())
+        for move in changed["moves"]:
+            if move["moveId"] in {"DRILL_PECK", "DRILL_RUN"}:
+                move["power"] = 1
+        with TemporaryDirectory() as directory:
+            gm = Path(directory) / "gamemaster.json"
+            gm.write_text(json.dumps(changed))
+            for seed in (17, 43, 101):
+                frontier = TacticalFrontier(
+                    seed, ("fast", "wait") * 5 + ("fast",), "shield", ("shield_yes", "shield_no"),
+                    expected_turn=11, verify_shield_tradeoff=True,
+                )
+                with self.subTest(seed=seed), self.worker() as env:
+                    self.assertEqual(frontier.restore(env)["phase"], "shield")
+                with QuickPracticeEnvironment(gm, self.own, self.enemy, ruleset_id=RULESET) as env:
+                    with self.assertRaises(FrontierUnavailable):
+                        frontier.restore(env)
+
     def test_damaged_move_data_cannot_silently_requalify_the_position(self):
         changed = json.loads(GAME_DATA.read_text())
         for move in changed["moves"]:
