@@ -700,7 +700,9 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-comeback" type="button">'
                 '戦術練習（試験）：残り1体から勝ち筋を探す</button> '
                 '<button id="tactical-hold-lead" type="button">'
-                '戦術練習（試験）：残り3対2の有利を守る</button></section>'
+                '戦術練習（試験）：残り3対2の有利を守る</button> '
+                '<button id="tactical-charge-timing" type="button">'
+                '戦術練習（試験）：相手の技を数えてゲージ技を打つ</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
         elif self.path == '/app/party':

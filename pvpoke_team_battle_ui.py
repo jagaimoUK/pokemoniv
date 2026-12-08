@@ -1061,7 +1061,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#tactical-trial-start,#tactical-fast-finish,#tactical-shield-choice,#tactical-switch-catch,#tactical-banked-charge,#tactical-switch-window,#tactical-faint-replacement,#tactical-comeback,#tactical-hold-lead,#tactical-charge-timing,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
@@ -1265,7 +1265,7 @@ function render(){
   $('opponent').disabled=busy;
   $('opponent-source').disabled=busy;
   $('cpu-mode').disabled=busy;
-  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement','tactical-comeback','tactical-hold-lead']){
+  for(const id of ['tactical-trial-start','tactical-fast-finish','tactical-shield-choice','tactical-switch-catch','tactical-banked-charge','tactical-switch-window','tactical-faint-replacement','tactical-comeback','tactical-hold-lead','tactical-charge-timing']){
     const trial=$(id);
     if(trial) trial.disabled=busy;
   }
@@ -1437,6 +1437,9 @@ $('tactical-comeback')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('tactical-hold-lead')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'hold-lead-v1'});
+}));
+$('tactical-charge-timing')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'charge-timing-v1'});
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');

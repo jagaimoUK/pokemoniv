@@ -167,6 +167,32 @@ class TacticalFrontierTests(unittest.TestCase):
                 template.restore(FewerPublicOpponentsFainted())
         self._check_opponent_counterexample("hold-lead", own, enemy, template)
 
+    def test_charge_timing_public_count_and_delayed_opponent_counterexample(self):
+        own, enemy, template = self._ko_scenario("charge-timing-v1")
+        with QuickPracticeEnvironment(GAME_DATA, own, enemy, ruleset_id=RULESET) as env:
+            for seed in (113, 239, 401):
+                with self.subTest(seed=seed):
+                    scene = replace(template, seed=seed)
+                    view = scene.restore(env)
+                    self.assertEqual(view, scene.restore(env))
+
+            class MissingObservedFastMove:
+                def reset(self, **kwargs):
+                    return env.reset(**kwargs)
+
+                def step(self, action):
+                    observation, *rest = env.step(action)
+                    if observation and observation["turn"] == 115:
+                        observation = {**observation, "recent_events": [
+                            e for e in observation["recent_events"]
+                            if not (e["turn"] == 114 and e["actor"] == "opponent" and e["kind"] == "fast")
+                        ]}
+                    return observation, *rest
+
+            with self.assertRaisesRegex(FrontierUnavailable, "charge count changed"):
+                template.restore(MissingObservedFastMove())
+        self._check_opponent_counterexample("charge-timing", own, enemy, template)
+
     def _check_opponent_counterexample(self, case, own, enemy, template):
         import os
         import subprocess

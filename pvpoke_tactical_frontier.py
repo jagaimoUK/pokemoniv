@@ -27,6 +27,7 @@ class TacticalFrontier:
     faint_replacement_slot: int | None = None
     verify_comeback: bool = False
     verify_hold_lead: bool = False
+    verify_charge_timing: bool = False
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -79,6 +80,10 @@ class TacticalFrontier:
                 (self.phase != "turn" or set(self.choices) != {"switch_0", "switch_2"})):
             raise ValueError("Invalid tactical hold-lead requirement")
 
+        if type(self.verify_charge_timing) is not bool or (self.verify_charge_timing and
+                (self.phase != "turn" or set(self.choices) != {"charge_0", "fast"})):
+            raise ValueError("Invalid tactical charge-timing requirement")
+
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
@@ -105,6 +110,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.verify_hold_lead:
             self._prove_hold_lead(environment, view)
+            view = self._replay(environment)
+        if self.verify_charge_timing:
+            self._prove_charge_timing(environment, view)
             view = self._replay(environment)
         return view
 
@@ -413,3 +421,55 @@ class TacticalFrontier:
                         (score != reward or info.get("outcome") != expected or not info.get("training_eligible")))):
                     raise FrontierUnavailable(f"Tactical {label} line no longer returns the expected KO")
             view = self._replay(environment)
+
+    def _prove_charge_timing(self, environment, view):
+        # Only completed, visible moves since the opponent's last charge.
+        # This is not a promise about its unpublished energy or future inputs.
+        own, foe = view["own"], view["opponent"]
+        active = own["active_slot"]
+        move = own["team"][active]["charged_moves"][0]["move_id"]
+        enemy = foe["active_species"]
+        public_events = view["recent_events"]
+        last_charge = next((e for e in reversed(public_events) if e["actor"] == "opponent" and
+                            e["species"] == enemy and e["kind"] == "charged"), None)
+        if not last_charge or foe["shields"] != 0:
+            raise FrontierUnavailable("The public tactical charge count is unavailable")
+        count = sum(e["seq"] > last_charge["seq"] and e["actor"] == "opponent" and
+                    e["species"] == enemy and e["kind"] == "fast" for e in public_events)
+        if count != 3:
+            raise FrontierUnavailable("The public tactical charge count changed")
+        last_seq = public_events[-1]["seq"]
+        before = own["team"][active]["hp"]
+
+        def resolve(sequence, enemy_fast, enemy_charge, shields):
+            out = view
+            for action in sequence:
+                if not out or action not in out["legal_actions"]:
+                    raise FrontierUnavailable("The tactical charge timing line is no longer legal")
+                out, _, ended, stopped, _ = environment.step(action)
+                if not out or ended or stopped or out["own"]["active_slot"] != active:
+                    raise FrontierUnavailable("The tactical charge timing line did not finish normally")
+            events = [e for e in out["recent_events"] if e["seq"] > last_seq]
+            hits = [e for e in events if e["actor"] == "self" and e["kind"] == "charged" and
+                    e["move_id"] == move and not e["shielded"]]
+            reply = [e for e in events if e["actor"] == "opponent" and e["kind"] == "charged" and
+                     e["species"] == enemy and e["move_id"] == last_charge["move_id"]]
+            fast = [e for e in events if e["actor"] == "opponent" and e["kind"] == "fast" and
+                    e["species"] == enemy]
+            hp = out["own"]["team"][active]["hp"]
+            if (out["phase"] != "replace" or out["own"]["shields"] != shields or
+                    len(hits) != 1 or len(fast) != enemy_fast or len(reply) != enemy_charge or
+                    (reply and not fast[0]["seq"] < reply[0]["seq"] < hits[0]["seq"]) or
+                    not any(e["kind"] == "faint" and e["actor"] == "opponent" and
+                            e["species"] == enemy and e["seq"] > hits[0]["seq"] for e in events)):
+                raise FrontierUnavailable("The tactical charge timing damage exchange changed")
+            return hp
+
+        now = resolve(("charge_0",), 0, 0, own["shields"])
+        self._replay(environment)
+        late = ("fast", "wait", "wait", "charge_0")
+        later = resolve(late + ("shield_no",), 1, 1, own["shields"])
+        self._replay(environment)
+        shielded = resolve(late + ("shield_yes",), 1, 1, own["shields"] - 1)
+        if not 0 < later < shielded < now == before:
+            raise FrontierUnavailable("The tactical charge timing trade-off disappeared")

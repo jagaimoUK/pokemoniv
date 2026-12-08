@@ -958,6 +958,7 @@ SWITCH_WINDOW_PROBLEM_ID = "switch-window-v1"
 FAINT_REPLACEMENT_PROBLEM_ID = "faint-replacement-v1"
 COMEBACK_PROBLEM_ID = "comeback-v1"
 HOLD_LEAD_PROBLEM_ID = "hold-lead-v1"
+CHARGE_TIMING_PROBLEM_ID = "charge-timing-v1"
 TACTICAL_PROBLEM_ID = "low-hp-lead-v1"
 _TACTICAL_ROSTER = (
     ("quagsire", "MUD_SHOT", "AQUA_TAIL", "STONE_EDGE", 28.5),
@@ -983,7 +984,7 @@ def setup_tactical_trial(payload, **game_data):
     if problem_id not in (TACTICAL_PROBLEM_ID, FAST_FINISH_PROBLEM_ID,
                           SHIELD_CHOICE_PROBLEM_ID, SWITCH_CATCH_PROBLEM_ID, BANKED_CHARGE_PROBLEM_ID,
                           SWITCH_WINDOW_PROBLEM_ID, FAINT_REPLACEMENT_PROBLEM_ID, COMEBACK_PROBLEM_ID,
-                          HOLD_LEAD_PROBLEM_ID):
+                          HOLD_LEAD_PROBLEM_ID, CHARGE_TIMING_PROBLEM_ID):
         raise BattleRequestError(404, "Unknown tactical problem")
     rows = [{"species": species, "fast": fast, "charged1": first, "charged2": second,
              "atk": 0, "def": 15, "hp": 15, "level_override": level}
@@ -1074,6 +1075,26 @@ def setup_tactical_trial(payload, **game_data):
         )
         frontier = TacticalFrontier(223, prefix, "turn", ("switch_0", "switch_2"),
                                    expected_turn=87, verify_hold_lead=True)
+    if problem_id == CHARGE_TIMING_PROBLEM_ID:
+        opponent = [opponent[i] for i in (1, 0, 2)]
+        prefix = (
+            "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait", "charge_0",
+            "wait", "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait",
+            "charge_0", "wait", "fast", "shield_no", "wait", "fast", "wait", "fast", "wait",
+            "fast", "wait", "charge_0", "wait", "fast", "wait", "fast", "wait", "fast",
+            "wait", "fast", "wait", "charge_0", "switch_1", "fast", "wait", "fast", "shield_no",
+            "wait", "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait",
+            "fast", "wait", "charge_0", "wait", "fast", "wait", "fast", "wait", "fast",
+            "wait", "fast", "wait", "fast", "wait", "fast", "shield_no", "wait", "charge_0",
+            "switch_0", "fast", "wait", "fast", "wait", "fast", "wait", "fast", "wait",
+            "charge_0", "shield_no", "switch_1", "wait", "fast", "wait", "fast", "wait", "fast",
+            "wait", "fast", "wait", "wait", "fast", "wait", "fast", "wait", "charge_0",
+            "wait", "fast", "wait", "fast", "wait", "fast", "wait", "switch_2", "fast",
+            "wait", "wait", "fast", "shield_no", "wait", "fast", "wait", "wait", "fast",
+            "wait", "wait", "fast", "wait", "wait",
+        )
+        frontier = TacticalFrontier(223, prefix, "turn", ("charge_0", "fast"),
+                                   expected_turn=115, verify_charge_timing=True)
     return own, opponent, frontier
 
 

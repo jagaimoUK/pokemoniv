@@ -550,6 +550,34 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_tactical_charge_timing_counts_visible_moves_and_compares_three_paths(self):
+        payload = {"tactical_problem": "charge-timing-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            opening = None
+            for actions, hp, shields in (
+                    (("charge_0",), 128, 2),
+                    (("fast", "wait", "wait", "charge_0", "shield_no"), 84, 2),
+                    (("fast", "wait", "wait", "charge_0", "shield_yes"), 119, 1)):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                v = state["observation"]
+                if opening is not None:
+                    self.assertEqual(v, opening)
+                opening = v
+                self.assertEqual((v["turn"], v["elapsed_ms"]), (115, 171000))
+                self.assertNotIn("energy_points", v["opponent"])
+                self.assertTrue({"charge_0", "fast"}.issubset(v["legal_actions"]))
+                for action in actions:
+                    state = self.step(state, action)
+                out = state["observation"]
+                self.assertEqual((out["phase"], out["own"]["team"][2]["hp"], out["own"]["shields"]),
+                                 ("replace", hp, shields))
+                self.assertEqual(self.request("close", self.reference(state))[0], 200)
+
     def test_tactical_hold_lead_preserves_the_uninjured_reserve_until_later(self):
         payload = {"tactical_problem": "hold-lead-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):

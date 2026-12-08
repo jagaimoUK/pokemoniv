@@ -47,7 +47,35 @@ function run(first, declineSwitch) {
   return [out.info.outcome, changed];
 }
 
-if (fixture === "hold-lead") {
+if (fixture === "charge-timing") {
+  function timing(delayEnemy) {
+    const team = createTeamSession(handoff, {gamemasterPath, seed});
+    let changed = 0;
+    function go(action, alter = false) {
+      function step(input) {
+        const opponent = team.observe(1);
+        let reply = chooseTeamCpu(opponent);
+        if (alter && opponent.turn === 115 && opponent.phase === "turn" && reply === "fast") {
+          reply = "wait";
+          changed++;
+        }
+        return team.step([input, reply]);
+      }
+      let out = step(action);
+      while (out.observation?.phase === "shield" && out.observation.legal_actions.join() === "wait") out = step("wait");
+      return out;
+    }
+    let out = team.response();
+    for (const a of prefix) out = go(a);
+    assert.equal(out.observation.turn, 115);
+    for (const a of ["fast", "wait", "wait", "charge_0"]) out = go(a, delayEnemy);
+    if (!delayEnemy) out = go("shield_no");
+    assert.equal(out.observation.phase, "replace");
+    return [out.observation.own.team[2].hp, changed];
+  }
+  assert.deepEqual(timing(false), [84, 0]);
+  assert.deepEqual(timing(true), [128, 1]);
+} else if (fixture === "hold-lead") {
   assert.deepEqual(run("switch_0", false), ["self_ko_win", 0]);
   assert.deepEqual(run("switch_2", false), ["opponent_ko_win", 0]);
   assert.deepEqual(run("fast", false), ["self_ko_win", 0]);
