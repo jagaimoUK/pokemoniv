@@ -25,6 +25,7 @@ class TacticalFrontier:
     banked_charge_slot: int | None = None
     switch_window_slot: int | None = None
     faint_replacement_slot: int | None = None
+    verify_comeback: bool = False
 
     def __post_init__(self):
         if type(self.seed) is not int or not 0 <= self.seed <= 0xffffffff:
@@ -69,6 +70,10 @@ class TacticalFrontier:
                 self.phase != "turn" or set(self.choices) != {"wait", f"switch_{self.faint_replacement_slot}"}):
             raise ValueError("Invalid tactical faint-replacement requirement")
 
+        if type(self.verify_comeback) is not bool or (self.verify_comeback and
+                (self.phase != "turn" or set(self.choices) != {"wait", "fast"})):
+            raise ValueError("Invalid tactical comeback requirement")
+
     def restore(self, environment):
         """Return the decision, not any look-ahead state or hidden information."""
         view = self._replay(environment)
@@ -89,6 +94,9 @@ class TacticalFrontier:
             view = self._replay(environment)
         if self.faint_replacement_slot is not None:
             self._prove_faint_replacement(environment, view)
+            view = self._replay(environment)
+        if self.verify_comeback:
+            self._prove_comeback(environment, view)
             view = self._replay(environment)
         return view
 
@@ -342,3 +350,26 @@ class TacticalFrontier:
                         e["actor"] == "self" and e["species"] == species[reserve] and e.get("forced") is False
                         for e in voluntary["recent_events"])):
             raise FrontierUnavailable("Tactical voluntary switch did not preserve the lead at a cost")
+
+    def _prove_comeback(self, environment, view):
+        # These two bounded continuations are witnesses, not policies or advice
+        # that expose the opponent's bench/energy or guarantee a live win.
+        remaining = sum(row["hp"] > 0 for row in view["own"]["team"])
+        seen_alive = sum(not row["fainted"] for row in view["opponent"]["revealed"])
+        if remaining != 1 or seen_alive != 2 or view["own"]["shields"] > view["opponent"]["shields"]:
+            raise FrontierUnavailable("Tactical comeback no longer has a public disadvantage")
+        for sequence, expected, reward in (
+                (("wait", "fast", "wait", "wait", "fast", "wait", "wait", "charge_0",
+                  "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait"), "self_ko_win", 1),
+                (("fast", "wait", "wait", "fast", "wait", "wait", "charge_0", "wait", "wait",
+                  "fast", "wait", "wait", "fast", "wait", "wait", "fast", "wait", "wait", "fast"),
+                 "opponent_ko_win", -1)):
+            for index, action in enumerate(sequence):
+                if not view or action not in view["legal_actions"]:
+                    raise FrontierUnavailable("Tactical comeback line is no longer legal")
+                view, score, ended, stopped, info = environment.step(action)
+                last = index == len(sequence) - 1
+                if (stopped or ended != last or (last and
+                        (score != reward or info.get("outcome") != expected or not info.get("training_eligible")))):
+                    raise FrontierUnavailable("Tactical comeback line no longer returns the expected KO")
+            view = self._replay(environment)

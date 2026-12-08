@@ -98,6 +98,53 @@ class TacticalFrontierTests(unittest.TestCase):
                 with self.assertRaisesRegex(FrontierUnavailable, "no longer reachable"):
                     early.restore(env)
 
+    def test_comeback_held_out_seeds_and_actual_opponent_switch_counterexample(self):
+        import os
+        import re
+        import subprocess
+        from unittest.mock import patch
+
+        from pvpoke_team_battle import setup_tactical_trial
+        from test_battle_api import web
+
+        gm = json.loads(GAME_DATA.read_bytes())
+        species = {row["speciesId"]: row for row in gm["pokemon"]}
+        catalog = {sid: {"fastMoves": row["fastMoves"], "chargedMoves": web.engine.charged_move_pool(row)}
+                   for sid, row in species.items()}
+        pokemon_js = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text()
+        cpms = [float(x) for x in re.search(r"var cpms = \[([^\]]+)\]", pokemon_js)[1].split(",")]
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            own, enemy, template = setup_tactical_trial({"tactical_problem": "comeback-v1"},
+                species=species, catalog=catalog, cpms=cpms, engine=web.engine)
+        with QuickPracticeEnvironment(GAME_DATA, own, enemy, ruleset_id=RULESET) as env:
+            for seed in (89, 197, 373):
+                with self.subTest(seed=seed):
+                    frontier = replace(template, seed=seed)
+                    view = frontier.restore(env)
+                    self.assertEqual(view, frontier.restore(env))
+
+            class TimeoutOnContinuation:
+                def reset(self, **kwargs):
+                    self.count = 0
+                    return env.reset(**kwargs)
+
+                def step(self, action):
+                    self.count += 1
+                    if self.count == len(template.prefix) + 1:
+                        return None, None, False, True, {"outcome": "timeout"}
+                    return env.step(action)
+
+            with self.assertRaisesRegex(FrontierUnavailable, "expected KO"):
+                template.restore(TimeoutOnContinuation())
+
+        result = subprocess.run(["node", "tests/tactical_comeback_counterexample.cjs"],
+            input=json.dumps({"seed": template.seed, "prefix": template.prefix, "gamemasterPath": str(GAME_DATA),
+                "handoff": {"schema": "rl-private-3v3-handoff-v1", "ruleset_id": RULESET,
+                            "own_team": own, "opponent_team": enemy}}),
+            text=True, capture_output=True, timeout=10,
+            env={**os.environ, "PVP_PVPOKE_SOURCE": str(Path("vendor/pvpoke").resolve())})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_faint_replacement_requires_the_same_charge_and_a_forced_switch(self):
         for seed in (83, 179, 359):
             scene = replace(SCENE, seed=seed, prefix=SCENE.prefix + ("wait",) * 4,

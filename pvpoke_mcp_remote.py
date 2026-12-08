@@ -696,7 +696,9 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-switch-window" type="button">'
                 '戦術練習（試験）：交代直前に待つか通常技を打つか</button> '
                 '<button id="tactical-faint-replacement" type="button">'
-                '戦術練習（試験）：先発を残すか、倒されたあとに控えを出すか</button></section>'
+                '戦術練習（試験）：先発を残すか、倒されたあとに控えを出すか</button> '
+                '<button id="tactical-comeback" type="button">'
+                '戦術練習（試験）：残り1体から勝ち筋を探す</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
         elif self.path == '/app/party':

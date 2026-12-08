@@ -550,6 +550,37 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
                                 e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
 
+    def test_tactical_comeback_branches_reach_a_win_and_loss_not_a_timeout(self):
+        payload = {"tactical_problem": "comeback-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            observed = None
+            for first, expected in (("wait", "self_ko_win"), ("fast", "opponent_ko_win")):
+                code, state = self.request("start", payload)
+                self.assertEqual(code, 200, state)
+                self.battles.append((state["battle_id"], None))
+                view = state["observation"]
+                self.assertEqual((view["turn"], view["elapsed_ms"]), (117, 200500))
+                self.assertEqual(view["legal_actions"], ["wait", "fast"])
+                self.assertEqual(sum(p["hp"] > 0 for p in view["own"]["team"]), 1)
+                self.assertEqual(sum(not p["fainted"] for p in view["opponent"]["revealed"]), 2)
+                self.assertNotIn("energy_points", view["opponent"])
+                if observed is not None:
+                    self.assertEqual(view, observed)
+                observed = view
+                state = self.step(state, first)
+                for _ in range(30):
+                    if state["status"] == "terminated":
+                        break
+                    view = state["observation"]
+                    legal = view["legal_actions"]
+                    state = self.step(state, next(a for a in ("charge_0", "fast", "wait") if a in legal))
+                self.assertEqual(state["status"], "terminated", state)
+                self.assertEqual(state["result"]["outcome"], expected)
+                self.assertLess(state["result"]["elapsed_ms"], 240000)
+
     def test_tactical_faint_replacement_preserves_the_reserve_but_loses_the_lead(self):
         payload = {"tactical_problem": "faint-replacement-v1"}
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
