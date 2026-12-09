@@ -37,7 +37,9 @@ EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
 SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
-DISGUISE_MODEL = "provisional-v1"
+# Web practice has an approved ruleset. Keep the engine/RL and IV cache
+# model identifiers independent; this is not a live Pokémon GO parity claim.
+DISGUISE_MODEL = "practice-disguise-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
 

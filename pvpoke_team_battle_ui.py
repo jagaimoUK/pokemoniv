@@ -91,19 +91,34 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions{display:grid;gap:5px;margin:6px 0 0}
 .action-lane{min-width:0;display:flex;justify-content:center;gap:5px}
 .action-lane button{min-width:0;max-width:100%;min-height:44px;flex:0 1 10rem}
-#actions button[data-action^=charge_]{border-radius:40px;border-width:2px;min-height:52px;line-height:1.18;font-size:.77rem;
-  background:#172f41;display:grid;gap:3px;text-align:left;padding:6px 12px}
+#actions button[data-action^=charge_]{border-radius:16px;border-width:2px;min-height:60px;line-height:1.18;font-size:.77rem;
+  background:#172f41;display:grid;grid-template-columns:38px minmax(0,1fr);align-items:center;gap:2px 6px;
+  text-align:left;padding:5px 7px}
+#actions .move-title{overflow-wrap:anywhere}
+#actions .move-label{display:grid;gap:2px;min-width:0}
 #actions .move-readiness{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:.67rem;color:#d6e9ef}
 #actions .move-readiness b{font-variant-numeric:tabular-nums;white-space:nowrap}
-#actions .move-gauge{display:block;height:7px;overflow:hidden;background:#0a1c2a;border-radius:8px;border:1px solid #91afbe}
-#actions .move-gauge i{display:block;height:100%;width:var(--readiness,0%);background:#61d8d2;transition:width 150ms ease-out}
-#actions [data-full=true] .move-gauge i{background:#f5cd78}
+@property --charge-fill{syntax:"<percentage>";inherits:false;initial-value:0%}
+#actions .move-gauge{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;color:#c9efed;
+  background:radial-gradient(circle,#132c3c 55%,transparent 58%),
+    conic-gradient(var(--charge-color,#61d8d2) var(--charge-fill,0%),#465f70 0);
+  transition:--charge-fill 150ms ease-out}
+#actions [data-full=true] .move-gauge{--charge-color:#f5cd78;color:#fff3bf}
 #actions [data-full=true]:not(:disabled){border-color:#f5cd78;box-shadow:inset 0 0 0 1px #f5cd78;background:#244758}
-#actions [data-reset=true] .move-gauge i{transition:none}
+#actions [data-reset=true] .move-gauge{transition:none}
 #battle-tap[data-queued=true] span{background:#234c59;color:#fff2be}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
 .hit-spark[data-visible=true]{opacity:1}
+.hit-spark[data-kind=fast]{width:clamp(72px,25vw,112px);height:clamp(66px,22vw,95px);
+  display:grid;place-items:center;line-height:1;text-align:center;color:var(--fx-color,#ffefb4);
+  text-shadow:0 2px 2px #0b1728,0 0 12px currentColor}
+.fast-fx-core{font-size:clamp(32px,11vw,54px);grid-area:1/1}
+.fast-fx-trail{grid-area:1/1;font-size:clamp(17px,5vw,25px);opacity:.8;transform:translate(-27px,13px) rotate(-20deg)}
+.hit-spark[data-target=own] .fast-fx-trail{transform:translate(27px,-13px) rotate(20deg)}
+.fast-fx-name{position:absolute;bottom:-5px;max-width:100%;font-size:.64rem;font-weight:800;
+  color:#f4fafd;background:#111e32e8;padding:3px 5px;border-radius:6px;text-shadow:none;overflow-wrap:anywhere}
+#battle-tap[data-queued=true] span{outline:2px solid #ffe9a1}
 #hint-steps li{display:flex;align-items:center;gap:4px}
 .practice-head{display:flex;gap:8px;justify-content:space-between;align-items:center}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
@@ -119,7 +134,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hud-tempo[data-cast=true]{filter:drop-shadow(0 0 4px #ffd087)}
 .hit-spark[data-target=own]{left:30%;bottom:25%;color:#ffbe98}
 .hit-spark[data-outcome=shield]{color:#8de9ff}
-@media(prefers-reduced-motion:reduce){#actions .move-gauge i{transition:none}}
+@media(prefers-reduced-motion:reduce){#actions .move-gauge{transition:none}}
 #actions button[data-action^=charge_]:disabled{opacity:1;color:#bfced6;border-color:#87a0ac}
 #field-switch{position:absolute;right:4px;bottom:7px;z-index:3;display:grid;gap:4px;max-width:29%;justify-items:stretch}
 #field-switch button{display:grid;justify-items:center;align-content:center;gap:2px;width:100%;min-width:52px;min-height:52px;
@@ -174,7 +189,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </fieldset>
 <button id="settings-close" type="button">閉じる</button></dialog>
 <p id="status" role="status" aria-live="polite"></p>
-<p id="disguise-model" hidden>ばけのかわの計算には仮仕様を使用します。</p>
+<p id="disguise-model" hidden></p>
 <section id="login" hidden><h2>ログイン</h2>
 <form id="login-form"><label for="key">接続キー</label><input id="key" type="password" required>
 <button>接続</button></form></section>
@@ -332,10 +347,11 @@ const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 const picks = [];
 let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
-const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
+const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
 // The native and disguise 3v3 engines both use 45000 ms and accept a swap from <= one turn.
 const SWITCH_MS=45000;
 $('autotap').checked=false;
+let openingBattleId=null, openingPending=false;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
 const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
@@ -347,15 +363,16 @@ for(const action of visibleActions){
   if(action.startsWith('charge_')){
     const title=document.createElement('strong'),readiness=document.createElement('span');
     const energy=document.createElement('b'),remaining=document.createElement('span');
-    const gauge=document.createElement('span'),state=document.createElement('span');
+    const gauge=document.createElement('span'),state=document.createElement('span'),label=document.createElement('span');
+    label.className='move-label';
     state.className='move-state';
     title.className='move-title';readiness.className='move-readiness';
     energy.dataset.info='energy';energy.hidden=true;
     remaining.dataset.info='counts';remaining.hidden=true;
     energy.className='move-energy';remaining.className='move-remaining';
     gauge.className='move-gauge';gauge.setAttribute('aria-hidden','true');
-    gauge.append(document.createElement('i'));readiness.append(energy,remaining);
-    button.append(title,gauge,state,readiness);
+    gauge.textContent='◆';readiness.append(energy,remaining);
+    label.append(title,state,readiness);button.append(gauge,label);
   }else if(action.startsWith('switch_')){
     const face=document.createElement('span'), status=document.createElement('span');
     const title=document.createElement('strong'), hp=document.createElement('span');
@@ -845,12 +862,14 @@ function emitAttackSound(who, turns, charged){
     const now=battleAudio.currentTime;
     const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
     tone.type=charged?'sine':'triangle';
-    const length=charged?.20:.07+Math.max(1,turns)*.014;
-    const pitch=(own?470:250)-(turns-1)*19;
-    tone.frequency.setValueAtTime(charged?pitch*1.28:pitch,now);
-    tone.frequency.exponentialRampToValueAtTime(pitch*.43,now+length*.8);
+    // A stronger, lower, rounded hit instead of a high sweep on every tap.
+    // The two sides' peak gains sum to less than 1 even on a simultaneous hit.
+    const length=charged?.15:.062+Math.max(1,turns)*.009;
+    const pitch=(own?350:230)-(turns-1)*12;
+    tone.frequency.setValueAtTime(charged?pitch*1.12:pitch,now);
+    tone.frequency.exponentialRampToValueAtTime(pitch*.67,now+length*.8);
     volume.gain.setValueAtTime(.001,now);
-    volume.gain.linearRampToValueAtTime(own?.1:.065,now+.008);
+    volume.gain.linearRampToValueAtTime(own?(charged?.26:.20):(charged?.19:.135),now+.012);
     volume.gain.exponentialRampToValueAtTime(.001,now+length);
     tone.connect(volume);volume.connect(battleAudio.destination);
     tone.onended=()=>{tone.disconnect();volume.disconnect();};
@@ -863,17 +882,75 @@ function clearImpact(id){
   $(id).dataset.visible='false';
 }
 function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
+// Original visual motifs; no Pokémon GO art or audio assets.
+const fastFxProfiles={
+  SHADOW_CLAW:['╱╱╱','✦','ghost','claw'], HEX:['◈','◇','ghost','orbit'], ASTONISH:['✧','✷','ghost','burst'],
+  MUD_SHOT:['●','••','ground','shot'], MUD_SLAP:['◕','◔','ground','burst'],
+  WATER_GUN:['≋','·','water','shot'], BUBBLE:['◯°','◦','water','orbit'], WATERFALL:['≋','⋮','water','drop'],
+  DRAGON_BREATH:['≋','✦','dragon','wave'], DRAGON_TAIL:['⌁','◆','dragon','sweep'],
+  COUNTER:['✊','✧','fighting','strike'], KARATE_CHOP:['✋','╱','fighting','claw'],
+  CHARM:['♥','♡','fairy','orbit'], FAIRY_WIND:['❋','✦','fairy','wave'],
+  PECK:['››','·','flying','strike'], WING_ATTACK:['⌢⌢','✶','flying','sweep'],
+  THUNDER_SHOCK:['ϟ','✦','electric','shot'], VOLT_SWITCH:['ϟϟ','◇','electric','burst'],
+  BULLET_SEED:['•••','·','grass','shot'], VINE_WHIP:['⌁','❋','grass','sweep'],
+  INCINERATE:['▲','✺','fire','burst'], FIRE_SPIN:['✺','·','fire','orbit'],
+  POWDER_SNOW:['❄','❅','ice','drop'], ICE_SHARD:['◆','◇','ice','shot'],
+  LICK:['◑','~','ghost','sweep'], QUICK_ATTACK:['»','›','normal','strike'],
+};
+const fastFxTints={ghost:'#ddafff',ground:'#edc282',water:'#8bdbff',dragon:'#a5b7ff',
+  fighting:'#ffc28c',fairy:'#ffafe1',flying:'#c6edff',electric:'#ffe985',
+  grass:'#a6f197',fire:'#ffa97d',ice:'#c5f7ff',normal:'#fff2ce',dark:'#d8c0fa',
+  bug:'#c7e09a',rock:'#efd0a9',steel:'#d3e4ef',poison:'#f2aded',psychic:'#ffb7d6'};
+function fastFx(moveId){
+  let hash=0;
+  for(const ch of moveId||'') hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;
+  const glyphs=['✧','❋','✶','◆','🎯','◈','≋','⊙'];
+  const motion=['slide','orbit','burst','sweep','strike','wave','drop','shot'];
+  const fallback=[glyphs[hash%glyphs.length],glyphs[(hash>>>5)%glyphs.length],
+    String(moves[moveId]?.type||'normal').toLowerCase(),motion[(hash>>>9)%motion.length]];
+  const [symbol,trail,type,style]=Object.hasOwn(fastFxProfiles,moveId)?fastFxProfiles[moveId]:fallback;
+  return {symbol,trail,color:fastFxTints[type]||fastFxTints.normal,style,jitter:(hash%13)-6};
+}
+function fastFxFrames(effect,own){
+  const x=own?-1:1, y=own?1:-1, rev=effect.jitter;
+  const variants={
+    claw:[-28,16,24,1.52],orbit:[-13,-19,65,1.45],burst:[-5,0,12,1.75],
+    shot:[-34,11,0,1.32],drop:[0,-30,-6,1.35],wave:[-22,-9,18,1.46],
+    sweep:[-30,-4,52,1.58],strike:[-34,10,-10,1.48],slide:[-22,8,0,1.38],
+  };
+  const [dx,dy,rotation,scale]=variants[effect.style];
+  const at=(dx,dy,r,scale)=>'translate(-50%,50%) translate('+dx+'px,'+dy+'px) rotate('+r+'deg) scale('+scale+')';
+  return [{opacity:.75,transform:at(x*-dx,y*dy,rev,.65)},
+    {opacity:1,transform:at(0,0,x*rotation/3,scale),offset:.28},
+    {opacity:.90,transform:at(0,0,0,1),offset:.74},
+    {opacity:0,transform:at(x*7,-y*5,0,1.08)}];
+}
 function drawAttackImpact(event,revision){
   const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
   clearImpact(id);
   const charged=event.kind!=='fast';
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
   spark.dataset.outcome=event.shielded?'shield':'hit';
-  spark.textContent=event.shielded?'⬟':charged?'✷':'✴';
-  const duration=charged?330:200;
+  spark.dataset.kind=charged?'charged':'fast';
+  spark.dataset.move=event.move_id||'';
+  let frames;
+  if(charged){
+    delete spark.dataset.effect;
+    spark.textContent=event.shielded?'⬟':'✷';
+    frames=[{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
+      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}];
+  }else{
+    const effect=fastFx(event.move_id);
+    spark.dataset.effect=effect.style;
+    spark.style.setProperty('--fx-color',effect.color);
+    const nodes=[['fast-fx-core',effect.symbol],['fast-fx-trail',effect.trail],['fast-fx-name',move(event.move_id)]]
+      .map(([css,text])=>{const el=document.createElement('span');el.className=css;el.textContent=text;return el;});
+    spark.replaceChildren(...nodes);
+    frames=fastFxFrames(effect,event.actor==='self');
+  }
+  const duration=charged?330:385;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
-    ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
-      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
+    ?spark.animate(frames,{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
   const ms=moves[event.move_id]?.cooldown;
   const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
@@ -968,7 +1045,8 @@ function stopBattleClock({reset=false}={}){
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s')
+    :openingPending&&nextTickAt?t('開始まで ','Starts in ')+Math.max(1,Math.ceil((nextTickAt-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
 }
 function scheduleBattle(){
   stopBattleClock();
@@ -993,12 +1071,15 @@ function scheduleBattle(){
     },Math.max(0,promptUntil-now));
     return;
   }
-  promptKind='';promptUntil=0;drawPrompt();
+  promptKind='';promptUntil=0;
   // Wait for the next 500 ms turn without ever batching catch-up requests.
   // One request in flight preserves the authoritative revision under lag.
-  if(nextTickAt<now) nextTickAt=now+TURN_MS;
+  if(!nextTickAt||nextTickAt<now) nextTickAt=now+(openingPending?OPENING_MS:TURN_MS);
+  drawPrompt();
+  if(openingPending) promptTimer=setInterval(drawPrompt,250);
   battleTimer=setTimeout(()=>{
     if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
+    openingPending=false;
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
     const action=legal.includes(requested)?requested
       : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
@@ -1203,7 +1284,7 @@ function renderBattle(view){
     button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
-    button.style.setProperty('--readiness',percent+'%');
+    button.querySelector('.move-gauge').style.setProperty('--charge-fill',percent+'%');
     const title=move(charged.move_id);
     const state=full?(ready?t('発動可','Ready'):t('充填済み','Charged')):'';
     const remaining=!full&&hits!==null?t('技1あと'+hits+'回',hits+' fast attacks to go'):'';
@@ -1247,7 +1328,12 @@ function renderBattle(view){
 }
 function render(){
   const view=current?.observation;
-  $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
+  const disguiseRule=$('disguise-model'), disguiseModel=current?.disguise_model;
+  disguiseRule.hidden=!disguiseModel;
+  disguiseRule.textContent=disguiseModel==='practice-disguise-v1'
+    ?t('ばけのかわ：盾で温存。発動時は1ダメージ（残りHP1ならひんし）。交代しても防御低下は残ります。',
+       'Disguise: a shield preserves it. Breaking it costs 1 HP (a knockout at 1 HP). The Defense drop persists after switching.')
+    :t('この対戦は別バージョンのばけのかわモデルを使用しています。','This battle uses a different Disguise model.');
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
@@ -1268,8 +1354,14 @@ function render(){
   updateSetupControls();
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
-  if(current?.status==='battle') renderBattle(view);
-  else{
+  if(current?.status==='battle'){
+    if(openingBattleId!==current.battle_id){
+      openingBattleId=current.battle_id;openingPending=true;
+      stopBattleClock({reset:true});
+    }
+    renderBattle(view);
+  }else{
+    openingBattleId=null;openingPending=false;
     resetVisual();
     if(pausedAt!==null){
       pausedAt=null;
