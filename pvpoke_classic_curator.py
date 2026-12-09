@@ -55,11 +55,11 @@ def curate_for_box(recommendations, held, outcomes, vectors, cells, focus,
         best_index = max((i for i, v in enumerate(outcomes[champion]) if v == 2),
                          key=lambda i: (focused(cells[i][3]), weight(i),
                                         vectors[champion][i]))
-        mode, shield, _, opponent = cells[best_index]
+        mode, shield, pos, opponent = cells[best_index]
         next_best = max((vectors[other][best_index] for other in eligible
                          if other != champion), default=None)
         event = {"mode": mode, "shield": shield, "opponent": opponent,
-                 "rating": vectors[champion][best_index],
+                 "opponent_index": pos, "rating": vectors[champion][best_index],
                  "next_best": next_best, "focus": focused(opponent),
                  "disadvantage": shield.startswith("i"), "kind": "mainstay"}
         row.update({
