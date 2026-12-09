@@ -22,5 +22,19 @@ vm.runInContext("batchState={jobs,auto_moves:false,index:0,results:[],batch_mode
  assert.equal(ctx.calls.filter(x=>x.path.endsWith('/cancel')).length,1);
  assert.equal(ctx.calls.find(x=>x.path.endsWith('/cancel')).data.run_ref,'job123');
  assert.equal(vm.runInContext('batchState.results.length',ctx),0);
+ // Paused server batch restored on reload/Android handoff exposes both cancel buttons
+ // and clears the stale paused batch so pending Android import can run immediately.
+ let importedAfterCancel=0;
+ ctx.autoImportReader=()=>{importedAfterCancel++;};
+ ctx.fetch=async(path)=>path.endsWith('/batch-cancel')
+  ? {ok:true,json:async()=>({batch_id:'b'.repeat(32),state:'cancelled',index:19,total:25,plan_version:1})}
+  : {ok:false,status:404,json:async()=>({})};
+ vm.runInContext("active=false;calculating=false;readerImportPending=true;batchState={server_id:'b'.repeat(32),results:[],jobs:[]};applyServerStatus({batch_id:'b'.repeat(32),state:'paused',index:19,total:25,plan_version:1,error_detail:'計算版が途中で変わりました'})",ctx);
+ assert.equal(els.cancelRun.hidden,false,'cancelRun must unhide on paused restore');
+ assert.equal(els.cancelPausedBatch.hidden,false,'cancelPausedBatch must show under error banner');
+ await vm.runInContext("el('cancelPausedBatch').onclick()",ctx);
+ assert.equal(vm.runInContext("batchState===null&&serverStatus===null",ctx),true);
+ await new Promise(r=>setTimeout(r,0));
+ assert.equal(importedAfterCancel,1,'pending Android import runs right after cancelling paused batch');
  console.log('Default OFF and exact-run cancellation: OK');
 })().catch(e=>{console.error(e);process.exitCode=1;});
