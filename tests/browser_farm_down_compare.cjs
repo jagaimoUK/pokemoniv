@@ -1,0 +1,90 @@
+// Local browser + authenticated gateway + actual engine on pinned public fixtures.
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {createInterface} = require('node:readline');
+const {chromium} = require('playwright');
+
+const key = 'browser-test-' + 'x'.repeat(32);
+const fixture = `
+import sys
+from unittest.mock import patch
+from test_team_battle_http import TeamBattleHTTPTests, gateway
+test=TeamBattleHTTPTests()
+try:
+    test.setUp()
+    origin=f"http://127.0.0.1:{test.gateway.server_port}"
+    with patch.object(gateway, "APP_ORIGIN", origin):
+        print(origin, flush=True)
+        sys.stdin.read()
+finally:
+    test.doCleanups()
+`;
+
+async function check(browser, width, enabled) {
+  const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
+    env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
+      PVP_TACTICAL_TRIAL_ENABLED:enabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0'},
+    stdio:['pipe','pipe','pipe'],
+  });
+  let log='';
+  gateway.stderr.on('data', part => { log=(log+part).slice(-8000); });
+  const lines=createInterface({input:gateway.stdout});
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
+  try {
+    const ready=await lines[Symbol.asyncIterator]().next();
+    assert(!ready.done,log);
+    const origin=ready.value;
+    const page=await context.newPage(), errors=[];
+    page.on('pageerror', error=>errors.push(error.message));
+    if(width===320) {
+      const cookie=await context.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
+      assert.equal(cookie.status(),200);
+    }
+    await page.goto(origin+'/app/party');
+    await page.getByRole('link',{name:'練習対戦'}).click();
+    if(width===390) {
+      await page.locator('#key').fill(key);
+      await page.getByRole('button',{name:'接続',exact:true}).click();
+    }
+    await page.locator('#setup').waitFor();
+    await page.locator('#practice-format').selectOption('quick');
+    await page.locator('#quick-start').waitFor();
+    if(!enabled) {
+      assert.equal(await page.locator('#farm-down-card').count(),0);
+      return;
+    }
+    await page.locator('#farm-down-card summary').click();
+    for(const [id,energies] of [['wigglytuff-pangoro-v1',[80,27]],['wigglytuff-scrafty-v1',[88,35]]]) {
+      await page.locator('#farm-down-case').selectOption(id);
+      assert(await page.locator('#farm-down-result').isHidden());
+      const response=page.waitForResponse(origin+'/app-api/team-battle/farm-down-compare');
+      await page.getByRole('button',{name:'2つの行動を比較する'}).click();
+      assert.equal((await response).status(),200);
+      await page.locator('#farm-down-result').waitFor();
+      assert.match(await page.locator('#farm-down-fast').innerText(),new RegExp('残りゲージ '+energies[0]));
+      assert.match(await page.locator('#farm-down-charge').innerText(),new RegExp('残りゲージ '+energies[1]));
+      assert.match(await page.locator('#farm-down-summary').innerText(), /2ターン/);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
+    assert.deepEqual(errors,[]);
+  } catch(error) {
+    console.error(log);
+    throw error;
+  } finally {
+    await context.close();
+    gateway.stdin.end();
+    lines.close();
+  }
+}
+
+async function main() {
+  assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
+  try {
+    for(const width of [320,390]) {
+      for(const enabled of [false,true]) await check(browser,width,enabled);
+      console.log(width+'px: opt-out, two native engine comparisons, and fit verified');
+    }
+  } finally {await browser.close();}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

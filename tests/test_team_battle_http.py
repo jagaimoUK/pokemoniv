@@ -150,6 +150,32 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(get(battle.PAGE_PATH)[0], 404)
             self.assertNotIn(b'href="/app/team-battle"', get("/app/party")[2])
 
+    def test_fixed_farm_ui_has_no_default_markup_or_script(self):
+        def page():
+            connection = http.client.HTTPConnection(*self.gateway.server_address, timeout=5)
+            try:
+                connection.request("GET", battle.PAGE_PATH)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return response.getheader("Content-Security-Policy"), response.read()
+            finally:
+                connection.close()
+
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", candidate.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "0"}):
+            csp, plain = page()
+            self.assertNotIn(b'id="farm-down-card"', plain)
+            self.assertNotIn(b'/farm-down-compare', plain)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1"}):
+            enabled_csp, opt_in = page()
+            self.assertIn(b'id="farm-down-card"', opt_in)
+            self.assertIn(b'/farm-down-compare', opt_in)
+            self.assertEqual(enabled_csp.count("'sha256-"), csp.count("'sha256-") + 1)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1",
+                                    candidate.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            _, no_data = page()
+            self.assertNotIn(b'id="farm-down-card"', no_data)
+
     def test_cpu_modes_publish_six_movesets_and_keep_three_private(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
         for row in ROWS:

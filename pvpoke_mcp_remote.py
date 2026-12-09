@@ -686,6 +686,9 @@ class Handler(BaseHTTPRequestHandler):
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
+            farm_card = farm_script = ''
+            if tactical_farm.fixed_problems_enabled():
+                from pvpoke_tactical_farm_ui import CARD as farm_card, SCRIPT as farm_script
             page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
                 '<button id="tactical-generated" type="button" hidden>'
                 '指定した編成でシールド練習を作る（試験）</button> '
@@ -698,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-candidate-shield" type="button" hidden>12/3試験データで盾を練習</button> '
                 '<button id="tactical-candidate-banked" type="button" hidden>12/3試験データでゲージ温存交代</button>'
                 if tactical_candidate.candidate_session_enabled() else ""
-            )).replace("<!--TACTICAL_TRIAL_START-->", (
+            ) + farm_card).replace("<!--TACTICAL_TRIAL_START-->", (
                 '<section><button id="tactical-trial-start" type="button">'
                 '戦術練習（試験）：低HPの先発を残すか交代するか</button> '
                 '<button id="tactical-fast-finish" type="button">'
@@ -723,6 +726,8 @@ class Handler(BaseHTTPRequestHandler):
                 '戦術名・ヒントなしでランダム練習（試験）</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
+            if farm_script:
+                page = page.replace('</body>', farm_script + '</body>', 1)
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
