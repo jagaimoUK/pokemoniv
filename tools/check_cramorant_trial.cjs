@@ -41,7 +41,15 @@ const adaptedBefore = replaceOnce(allow, beforeCharge, beforeCharge + `
             !move.hasTag("instant") || !move.hasTag("ignoresFaint")) throw new UnsupportedMechanic();
         return true;
       }`);
-const resolve = "  battle.onMoveResolved = (actor, defender, move, _damage, shielded) => {";
+// Preserve the exact reviewed callback on either base. Do not remove
+// the single-anchor check or accept an arbitrary future callback shape.
+const resolveVariants = [
+  "  battle.onMoveResolved = (actor, defender, move, _damage, shielded) => {",
+  "  battle.onMoveResolved = (actor, defender, move, damage, shielded) => {",
+];
+const reviewed = resolveVariants.filter(anchor => adaptedBefore.includes(anchor));
+assert.equal(reviewed.length, 1, "Review the native move-resolved callback before running this trial.");
+const [resolve] = reviewed;
 const adapted = replaceOnce(adaptedBefore, resolve, resolve + `
     if (move.hasTag("instant") && actor.originalFormId === "cramorant" &&
         ["GULP_MISSILE_ARROKUDA", "GULP_MISSILE_PIKACHU"].includes(move.moveId)) {
