@@ -36,6 +36,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
   await page.addInitScript(() => {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
+    window.fastFxMotion=[];
     window.hitAudio=0;
     window.attackGainPeaks=[];
     const ramp=AudioParam.prototype.linearRampToValueAtTime;
@@ -48,6 +49,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const start=OscillatorNode.prototype.start;
     OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
     Element.prototype.animate=function(...args){
+      if(this.classList.contains('hit-spark')&&this.dataset.kind==='fast'){
+        window.fastFxMotion.push([this.id,this.dataset.move,this.dataset.effect,args[1].duration]);
+      }
       if(this.classList.contains('fighter-body')){
         const {motionKind,motionRevision}=this.parentElement.dataset;
         window.fighterMotion.push([this.parentElement.id,motionKind,Number(motionRevision)]);
@@ -275,11 +279,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
     const gauge=page.locator('[data-action=charge_0] .move-energy');
+    const ownHit=page.locator('#hit-spark');
+    const beforeQueuedHit=await ownHit.getAttribute('data-revision');
     const initialGauge=await gauge.textContent();
     const ringFill=()=>ring.evaluate(el=>parseFloat(el.style.getPropertyValue('--charge-fill')));
     const initialFill=await ringFill();
     await tap.tap();
     assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
+    assert.equal(await ownHit.getAttribute('data-revision'),beforeQueuedHit,'queued tap must not draw a hit');
     // Preserve the queued manual tap if a fast move is still on cooldown.
     for(let i=0;i<6;i++){
       if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
@@ -288,7 +295,21 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     assert.equal(stepActions.at(-1),'fast');
     for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
-    assert(await page.locator("#hit-spark").getAttribute("data-revision"),"confirmed fast move displays impact");
+    assert(await ownHit.getAttribute('data-revision'),'confirmed fast move displays impact');
+    assert.equal(await ownHit.getAttribute('data-move'),'STEEL_WING');
+    assert.equal(await ownHit.getAttribute('data-kind'),'fast');
+    assert((await ownHit.locator('.fast-fx-core').textContent()).length>0);
+    assert((await ownHit.locator('.fast-fx-name').textContent()).length>0);
+    assert.equal(await ownHit.getAttribute('aria-hidden'),'true');
+    const enemyHit=page.locator('#hit-own');
+    assert(await enemyHit.getAttribute('data-revision'),'opponent also shows a confirmed impact');
+    if(await enemyHit.getAttribute('data-kind')==='fast'){
+      assert.notEqual(await enemyHit.getAttribute('data-move'),await ownHit.getAttribute('data-move'));
+      assert(await enemyHit.locator('.fast-fx-core').count());
+    }
+    const fxMotion=await page.evaluate(()=>window.fastFxMotion);
+    if(width===320) assert.deepEqual(fxMotion,[],'reduced motion uses a static impact');
+    else assert(fxMotion.some(row=>row[0]==='hit-spark'&&row[1]==='STEEL_WING'&&row[3]===385));
     assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
     assert((await ringFill())>initialFill,'same gain increases the circle fill');
     assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
