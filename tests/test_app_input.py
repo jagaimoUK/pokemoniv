@@ -261,6 +261,9 @@ class AppInputTests(unittest.TestCase):
         self.assertEqual(job_species, ['pidgeot', 'pidgeot_mega'])
         self.assertNotIn('pidgey', job_species)
         self.assertNotIn('pidgeotto', job_species)
+        self.assertEqual(res['jobs'][0]['selection_basis'], '通常GL 82点')
+        self.assertEqual(res['jobs'][1]['selection_basis'], '通常形態 82点')
+        self.assertEqual(res['excluded_pre_evolutions'], ['ピジョン', 'ポッポ'])
 
         # Standalone unranked without evolutions still fails closed (kept).
         kept = parse_import('# 単体未掲載\n0,15,14 CP500 | 単体未掲載', catalog, rankings=rankings)

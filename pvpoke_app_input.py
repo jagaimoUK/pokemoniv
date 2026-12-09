@@ -321,6 +321,23 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     ivs, rows = bare_ivs, []
             yield sid, ivs, rows, bool(rows and part['moves'] is None)
 
+    def verdict_basis(sid):
+        if all_species_mode:
+            return '全種モードで対象'
+        v = verdicts.get(sid)
+        if not v:
+            return None
+        n_score = v.get('normal_gl_overall')
+        m_score = v.get('mega_gl_overall')
+        if n_score is not None and 'normal_gl' in v.get('matched_leagues', ()):
+            prefix = '通常形態' if is_mega_form(sid) else '通常GL'
+            return f'{prefix} {n_score:g}点'
+        if m_score is not None and 'mega_gl' in v.get('matched_leagues', ()):
+            return f'メガGL {m_score:g}点'
+        if v.get('reason') == 'ranking_unverified':
+            return 'ランキング未掲載のため保護'
+        return None
+
     for index, part in enumerate(sections):
         if not part['ivs']:
             if part['moves'] is not None:
@@ -410,9 +427,18 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             job['warnings'].append(f'重複する個体値{len(original)-len(unique)}件をまとめました')
         job.update(ivs='\n'.join(','.join(map(str, iv)) for iv in unique),
                    candidate_count=len(unique), batch_mode=mode)
+        basis = verdict_basis(job['candidate']['species'])
+        if basis:
+            job['selection_basis'] = basis
+    excluded_names = [
+        species[sid].get('name_ja') or species[sid].get('name') or sid
+        for sid in sorted(filtered)
+    ]
     values = list(jobs.values())
     output = {'jobs': values, 'group_count': len(values), 'batch_mode': mode,
               'total_candidate_count': sum(x['candidate_count'] for x in values), 'warnings': notices}
+    if excluded_names:
+        output['excluded_pre_evolutions'] = excluded_names
     if len(values) == 1:
         output.update(values[0])
     return output
