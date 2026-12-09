@@ -55,7 +55,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <header><div class="eyebrow">PVP IV SELECTION</div><div class="page-heading"><h1>役割から選ぶ、個体値厳選</h1><button id="selectionSettingsOpen" class="secondary settings-button" type="button" aria-controls="selectionSettings" aria-expanded="false" hidden>⚙ 設定</button></div><p>対戦計算からおすすめ・理由・検索式まで。アプリの自動推薦と、これまでのGPT評価を使い分けられます。</p></header>
 <section class="card" id="login"><h2>アプリに接続</h2><p class="note">初回だけ接続キー、または有効なアクセストークンを入力してください。APIキー自体は端末へ保存しません。</p><label for="credential">接続キー</label><input id="credential" type="password" autocomplete="off"><label class="checkline" for="remember"><input id="remember" type="checkbox" checked>このブラウザのログインを30日間維持する</label><p class="note">共有端末ではチェックを外してください。短期アクセストークンは元の期限まで有効です。ログアウトでこのブラウザのセッションを失効できます。</p><div class="actions"><button id="connect">接続する</button></div></section>
 <p class="note"><a href="/app/migration" style="color:#a4cdff">ブラウザ保存データのバックアップ・復元</a></p>
-<div id="message" class="status" role="status" aria-live="polite" hidden></div><div id="errorLogActions" class="actions" hidden><button id="copyErrorLog" class="secondary" type="button">エラーログをコピー</button></div><textarea id="errorLogFallback" readonly spellcheck="false" hidden></textarea>
+<div id="message" class="status" role="status" aria-live="polite" hidden></div><div id="errorLogActions" class="actions" hidden><button id="copyErrorLog" class="secondary" type="button">エラーログをコピー</button><button id="cancelPausedBatch" class="secondary" type="button" hidden>一時停止中の計算を中止</button></div><textarea id="errorLogFallback" readonly spellcheck="false" hidden></textarea>
 <dialog id="selectionSettings" class="card selection-settings" role="dialog" aria-modal="true" aria-labelledby="selectionSettingsTitle" hidden>
 <h2 id="selectionSettingsTitle">ポケモンごとの厳選設定</h2><p class="note">未設定は通常厳選（6条件）です。トグルをONにしたポケモンだけ詳細厳選（24条件）にします。ポケモン名をタップすると、計算に使う技構成を確認・追加できます。厳選モードと技構成は姿・シャドウごとに、このブラウザへ保存します。</p>
 <label for="selectionModeFilter">日本語・英語で検索</label><input id="selectionModeFilter" type="search" autocomplete="off" placeholder="例：サニーゴ / Corsola">
@@ -160,18 +160,34 @@ function buildErrorLog({messageText='',detail='',apiPath='',status=null}={}){
  if(messageText&&(!detail||!detail.includes(messageText)))lines.push('メッセージ: '+String(messageText).trim());
  return lines.filter(Boolean).join('\n');
 }
+function syncCancelControls(){
+ const paused=serverStatus?.state==='paused';
+ const canCancel=(active&&calculating)||paused;
+ if(el('cancelRun')){el('cancelRun').hidden=!canCancel;el('cancelRun').disabled=!canCancel||stopRequested;}
+ const canClearPaused=!active&&(paused||(!!batchState&&!batchState.server_id));
+ if(el('cancelPausedBatch')){el('cancelPausedBatch').hidden=!canClearPaused;el('cancelPausedBatch').disabled=false;}
+ if(el('errorLogActions'))el('errorLogActions').hidden=!lastErrorLog&&!canClearPaused;
+}
+function pausedReasonText(status,fallback){
+ const base=status?.error||fallback;
+ if(status?.error_detail&&String(status.error_detail).includes('計算版が途中で変わりました')){
+  return base+'\n（更新により計算版が変わったため再開できません。「一時停止中の計算を中止」を押すと新しい計算を開始できます）';
+ }
+ return base;
+}
 function showErrorLog(logText){
  lastErrorLog=String(logText||'').trim();
- if(el('errorLogActions'))el('errorLogActions').hidden=!lastErrorLog;
- if(el('copyErrorLog'))el('copyErrorLog').textContent='エラーログをコピー';
+ if(el('copyErrorLog')){el('copyErrorLog').hidden=!lastErrorLog;el('copyErrorLog').textContent='エラーログをコピー';}
  if(el('errorLogFallback')){el('errorLogFallback').hidden=true;el('errorLogFallback').value='';}
  if(el('calcDockCopyError'))el('calcDockCopyError').hidden=!lastErrorLog;
+ syncCancelControls();
 }
 function clearErrorLog(){
  lastErrorLog='';
- if(el('errorLogActions'))el('errorLogActions').hidden=true;
+ if(el('copyErrorLog'))el('copyErrorLog').hidden=true;
  if(el('errorLogFallback')){el('errorLogFallback').hidden=true;el('errorLogFallback').value='';}
  if(el('calcDockCopyError'))el('calcDockCopyError').hidden=true;
+ syncCancelControls();
 }
 async function copyErrorLogText(button){
  if(!lastErrorLog)return;
@@ -752,7 +768,7 @@ function setCandidate(p){inputPokemonStatus=null;currentLevelOverride=(typeof p?
 function setPreset(){const p=presets.find(x=>presetKey(x)===el('preset').value);if(p)setCandidate(p);}
 function resolveTypedSpecies(){const raw=el('species').value.normalize('NFKC').trim().toLowerCase();if(['gourgeist','pumpkaboo','パンプジン','バケッチャ'].includes(raw)){message('このポケモンはサイズごとに能力が異なります。こだましゅ/XS、ちゅうだましゅ/通常、おおだましゅ/XL、ギガだましゅ/XXLを指定してください。',true);return;}const found=Object.entries(catalog).filter(([sid,p])=>[sid,p.name,p.name_ja,...(p.aliases||[])].some(x=>x&&String(x).normalize('NFKC').trim().toLowerCase()===raw));if(found.length===1)el('species').value=found[0][0];else if(found.length>1)message('複数のフォルムが一致しました。サイズやフォルムを指定してください。',true);}
 
-function setBusy(value){active=value;for(const id of ['bulkNormal','bulkShadow','bulkPurified','bulkStatusUndo'])el(id).disabled=value;for(const id of ['run','resume','disconnect','importInput','singleForm','includeSaved','forceRecalculate','autoMoves','moveStrategy','moveThreshold','fast','charged1','charged2'])el(id).disabled=value;for(const id of ['preset','allSpecies','species','ivs'])el(id).disabled=value||!!importedJobs;el('metaFile').disabled=value;el('metaApply').disabled=value||!metaPending||metaWorking;el('run').textContent=value?'計算を確認中…':'計算して結果を表示';const canCancel=(value&&calculating)||serverStatus?.state==='paused';el('cancelRun').hidden=!canCancel;el('cancelRun').disabled=!canCancel||stopRequested;if(!el('selectionSettings').hidden)renderSelectionModes();syncMetaControls();if(!value&&readerImportPending&&!readerImportInFlight&&!batchState)Promise.resolve().then(autoImportReader);}
+function setBusy(value){active=value;for(const id of ['bulkNormal','bulkShadow','bulkPurified','bulkStatusUndo'])el(id).disabled=value;for(const id of ['run','resume','disconnect','importInput','singleForm','includeSaved','forceRecalculate','autoMoves','moveStrategy','moveThreshold','fast','charged1','charged2'])el(id).disabled=value;for(const id of ['preset','allSpecies','species','ivs'])el(id).disabled=value||!!importedJobs;el('metaFile').disabled=value;el('metaApply').disabled=value||!metaPending||metaWorking;el('run').textContent=value?'計算を確認中…':'計算して結果を表示';syncCancelControls();if(!el('selectionSettings').hidden)renderSelectionModes();syncMetaControls();if(!value&&readerImportPending&&!readerImportInFlight&&!batchState)Promise.resolve().then(autoImportReader);}
 function node(tag,text,parent,cls=''){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;parent.append(n);return n;}
 async function copy(text,button){try{await navigator.clipboard.writeText(text);button.textContent='コピーしました';}catch{const root=el('message');message('コピーできませんでした。下の欄から選択してコピーしてください。',true);const area=node('textarea',text,root);area.value=text;area.readOnly=true;area.focus();area.select();}}
 // Result labels are resolved against the active catalog, including form names.
@@ -2380,6 +2396,7 @@ function applyServerStatus(status){
  serverStatus=status;
  batchState.index=status.index;
  renderQueueActions();
+ syncCancelControls();
 }
 async function readServerStatus(includePlan=false){
  const bid=batchState.server_id;
@@ -2422,7 +2439,7 @@ async function restoreServerBatch(){
  if(status.state==='paused'){
   await readServerStatus();
   if(batchState.results.length)renderBatchResults();
-  const reason=status.error||'計算を一時停止しています。';
+  const reason=pausedReasonText(status,'計算を一時停止しています。');
   showErrorLog(buildErrorLog({messageText:reason,detail:status.error_detail||''}));
   message(reason,true);
  }
@@ -2475,7 +2492,7 @@ async function executeServerBatch(resume=false){
    continue;
   }
   if(status.state==='paused'){
-   const reason=status.error||'計算を一時停止しました。';
+   const reason=pausedReasonText(status,'計算を一時停止しました。');
    showErrorLog(buildErrorLog({messageText:reason,detail:status.error_detail||''}));
    message(reason,true);appDockFinish(false,'計算を一時停止しました',reason,false);
    el('resume').hidden=false;
@@ -2634,13 +2651,42 @@ function handleCalculationError(e){
  appDockFinish(false,'計算エラー',errMsg,false);
  el('resume').hidden=!(runRef||batchState);
 }
+async function cancelPausedOrPendingBatch(){
+ if(active)return;
+ if(batchState?.server_id&&serverStatus?.state==='paused'){
+  try{
+   if(el('cancelPausedBatch'))el('cancelPausedBatch').disabled=true;
+   const status=await api('batch-cancel',{batch_id:batchState.server_id});
+   applyServerStatus(status);
+   const text=status.index+' / '+status.total+'構成 完了。計算を中止しました。';
+   batchState=null;serverStatus=null;
+   try{localStorage.removeItem(durableBatchKey);}catch{}
+   sessionStorage.removeItem('pvpoke-app-batch');
+   el('resume').hidden=true;
+   syncCancelControls();
+   renderQueueActions();
+   message(text);
+   if(readerImportPending&&!readerImportInFlight)Promise.resolve().then(autoImportReader);
+  }catch(e){
+   if(el('cancelPausedBatch'))el('cancelPausedBatch').disabled=false;
+   message(e.message,true);
+  }
+  return;
+ }
+ if(batchState&&!batchState.server_id){
+  batchState=null;runRef=null;
+  sessionStorage.removeItem('pvpoke-app-run');sessionStorage.removeItem('pvpoke-app-batch');
+  el('resume').hidden=true;
+  syncCancelControls();
+  message('未完了の計算を中止しました。');
+  if(readerImportPending&&!readerImportInFlight)Promise.resolve().then(autoImportReader);
+ }
+}
+if(el('cancelPausedBatch'))el('cancelPausedBatch').onclick=cancelPausedOrPendingBatch;
 el('cancelRun').onclick=async()=>{
  if(stopRequested)return;
  if(!active&&serverStatus?.state==='paused'){
-  try{
-   applyServerStatus(await api('batch-cancel',{batch_id:batchState.server_id}));
-   await el('resume').onclick();
-  }catch(e){message(e.message,true);}
+  await cancelPausedOrPendingBatch();
   return;
  }
  if(!active||!calculating)return;
