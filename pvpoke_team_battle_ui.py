@@ -174,7 +174,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </fieldset>
 <button id="settings-close" type="button">閉じる</button></dialog>
 <p id="status" role="status" aria-live="polite"></p>
-<p id="disguise-model" hidden>ばけのかわの計算には仮仕様を使用します。</p>
+<p id="disguise-model" hidden></p>
 <section id="login" hidden><h2>ログイン</h2>
 <form id="login-form"><label for="key">接続キー</label><input id="key" type="password" required>
 <button>接続</button></form></section>
@@ -1247,7 +1247,12 @@ function renderBattle(view){
 }
 function render(){
   const view=current?.observation;
-  $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
+  const disguiseRule=$('disguise-model'), disguiseModel=current?.disguise_model;
+  disguiseRule.hidden=!disguiseModel;
+  disguiseRule.textContent=disguiseModel==='practice-disguise-v1'
+    ?t('ばけのかわ：盾で温存。発動時は1ダメージ（残りHP1ならひんし）。交代しても防御低下は残ります。',
+       'Disguise: a shield preserves it. Breaking it costs 1 HP (a knockout at 1 HP). The Defense drop persists after switching.')
+    :t('この対戦は別バージョンのばけのかわモデルを使用しています。','This battle uses a different Disguise model.');
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
