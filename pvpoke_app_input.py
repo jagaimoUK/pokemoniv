@@ -321,6 +321,22 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     ivs, rows = bare_ivs, []
             yield sid, ivs, rows, bool(rows and part['moves'] is None)
 
+    def verdict_basis(sid):
+        if all_species_mode:
+            return None
+        v = verdicts.get(sid)
+        if not v:
+            return None
+        n_score = v.get('normal_gl_overall')
+        m_score = v.get('mega_gl_overall')
+        if n_score is not None and 'normal_gl' in v.get('matched_leagues', ()):
+            if is_mega_form(sid):
+                return f'通常形態 {n_score:g}点（メガGL対象）'
+            return f'通常GL {n_score:g}点'
+        if m_score is not None and 'mega_gl' in v.get('matched_leagues', ()):
+            return f'メガGL {m_score:g}点'
+        return None
+
     for index, part in enumerate(sections):
         if not part['ivs']:
             if part['moves'] is not None:
@@ -410,9 +426,21 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             job['warnings'].append(f'重複する個体値{len(original)-len(unique)}件をまとめました')
         job.update(ivs='\n'.join(','.join(map(str, iv)) for iv in unique),
                    candidate_count=len(unique), batch_mode=mode)
+        basis = verdict_basis(job['candidate']['species'])
+        if basis:
+            job['selection_basis'] = basis
+    excluded_reasons = []
+    for sid in sorted(filtered):
+        name = species[sid].get('name_ja') or species[sid].get('name') or sid
+        reason = verdicts.get(sid, {}).get('reason')
+        excluded_reasons.append(
+            f'{name}（ランキング外）' if reason == 'unranked_pre_evolution' else f'{name}（70点未満）'
+        )
     values = list(jobs.values())
     output = {'jobs': values, 'group_count': len(values), 'batch_mode': mode,
               'total_candidate_count': sum(x['candidate_count'] for x in values), 'warnings': notices}
+    if excluded_reasons:
+        output['excluded_pre_evolutions'] = excluded_reasons
     if len(values) == 1:
         output.update(values[0])
     return output
