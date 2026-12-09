@@ -253,7 +253,7 @@ class AppInputTests(unittest.TestCase):
                              'default_moves': {'fast': 'TACKLE', 'charged1': 'BODY_SLAM', 'charged2': 'HYPER_BEAM'}},
         }
         rankings = ({'pidgeotto': 66.9, 'pidgeot': 82.0, 'low_ordinary': 55.0},
-                    {'pidgeotto': 67.6, 'pidgeot': 82.7, 'pidgeot_mega': 69.3})
+                    {'pidgeotto': 67.6, 'pidgeot': 82.7, 'pidgeot_mega': 69.3, 'low_ordinary': 60.0})
         catalog = {'species': species, 'presets': []}
 
         res = parse_import('# ポッポ\n0,15,14 CP123 | ポッポ', catalog, rankings=rankings)
