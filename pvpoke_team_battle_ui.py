@@ -110,6 +110,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
 .hit-spark[data-visible=true]{opacity:1}
+.hit-spark[data-kind=fast]{width:clamp(72px,25vw,112px);height:clamp(66px,22vw,95px);
+  display:grid;place-items:center;line-height:1;text-align:center;color:var(--fx-color,#ffefb4);
+  text-shadow:0 2px 2px #0b1728,0 0 12px currentColor}
+.fast-fx-core{font-size:clamp(32px,11vw,54px);grid-area:1/1}
+.fast-fx-trail{grid-area:1/1;font-size:clamp(17px,5vw,25px);opacity:.8;transform:translate(-27px,13px) rotate(-20deg)}
+.hit-spark[data-target=own] .fast-fx-trail{transform:translate(27px,-13px) rotate(20deg)}
+.fast-fx-name{position:absolute;bottom:-5px;max-width:100%;font-size:.64rem;font-weight:800;
+  color:#f4fafd;background:#111e32e8;padding:3px 5px;border-radius:6px;text-shadow:none;overflow-wrap:anywhere}
+#battle-tap[data-queued=true] span{outline:2px solid #ffe9a1}
 #hint-steps li{display:flex;align-items:center;gap:4px}
 .practice-head{display:flex;gap:8px;justify-content:space-between;align-items:center}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
@@ -873,17 +882,75 @@ function clearImpact(id){
   $(id).dataset.visible='false';
 }
 function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
+// Original visual motifs; no Pokémon GO art or audio assets.
+const fastFxProfiles={
+  SHADOW_CLAW:['╱╱╱','✦','ghost','claw'], HEX:['◈','◇','ghost','orbit'], ASTONISH:['✧','✷','ghost','burst'],
+  MUD_SHOT:['●','••','ground','shot'], MUD_SLAP:['◕','◔','ground','burst'],
+  WATER_GUN:['≋','·','water','shot'], BUBBLE:['◯°','◦','water','orbit'], WATERFALL:['≋','⋮','water','drop'],
+  DRAGON_BREATH:['≋','✦','dragon','wave'], DRAGON_TAIL:['⌁','◆','dragon','sweep'],
+  COUNTER:['✊','✧','fighting','strike'], KARATE_CHOP:['✋','╱','fighting','claw'],
+  CHARM:['♥','♡','fairy','orbit'], FAIRY_WIND:['❋','✦','fairy','wave'],
+  PECK:['››','·','flying','strike'], WING_ATTACK:['⌢⌢','✶','flying','sweep'],
+  THUNDER_SHOCK:['ϟ','✦','electric','shot'], VOLT_SWITCH:['ϟϟ','◇','electric','burst'],
+  BULLET_SEED:['•••','·','grass','shot'], VINE_WHIP:['⌁','❋','grass','sweep'],
+  INCINERATE:['▲','✺','fire','burst'], FIRE_SPIN:['✺','·','fire','orbit'],
+  POWDER_SNOW:['❄','❅','ice','drop'], ICE_SHARD:['◆','◇','ice','shot'],
+  LICK:['◑','~','ghost','sweep'], QUICK_ATTACK:['»','›','normal','strike'],
+};
+const fastFxTints={ghost:'#ddafff',ground:'#edc282',water:'#8bdbff',dragon:'#a5b7ff',
+  fighting:'#ffc28c',fairy:'#ffafe1',flying:'#c6edff',electric:'#ffe985',
+  grass:'#a6f197',fire:'#ffa97d',ice:'#c5f7ff',normal:'#fff2ce',dark:'#d8c0fa',
+  bug:'#c7e09a',rock:'#efd0a9',steel:'#d3e4ef',poison:'#f2aded',psychic:'#ffb7d6'};
+function fastFx(moveId){
+  let hash=0;
+  for(const ch of moveId||'') hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;
+  const glyphs=['✧','❋','✶','◆','🎯','◈','≋','⊙'];
+  const motion=['slide','orbit','burst','sweep','strike','wave','drop','shot'];
+  const fallback=[glyphs[hash%glyphs.length],glyphs[(hash>>>5)%glyphs.length],
+    String(moves[moveId]?.type||'normal').toLowerCase(),motion[(hash>>>9)%motion.length]];
+  const [symbol,trail,type,style]=Object.hasOwn(fastFxProfiles,moveId)?fastFxProfiles[moveId]:fallback;
+  return {symbol,trail,color:fastFxTints[type]||fastFxTints.normal,style,jitter:(hash%13)-6};
+}
+function fastFxFrames(effect,own){
+  const x=own?-1:1, y=own?1:-1, rev=effect.jitter;
+  const variants={
+    claw:[-28,16,24,1.52],orbit:[-13,-19,65,1.45],burst:[-5,0,12,1.75],
+    shot:[-34,11,0,1.32],drop:[0,-30,-6,1.35],wave:[-22,-9,18,1.46],
+    sweep:[-30,-4,52,1.58],strike:[-34,10,-10,1.48],slide:[-22,8,0,1.38],
+  };
+  const [dx,dy,rotation,scale]=variants[effect.style];
+  const at=(dx,dy,r,scale)=>'translate(-50%,50%) translate('+dx+'px,'+dy+'px) rotate('+r+'deg) scale('+scale+')';
+  return [{opacity:.75,transform:at(x*-dx,y*dy,rev,.65)},
+    {opacity:1,transform:at(0,0,x*rotation/3,scale),offset:.28},
+    {opacity:.90,transform:at(0,0,0,1),offset:.74},
+    {opacity:0,transform:at(x*7,-y*5,0,1.08)}];
+}
 function drawAttackImpact(event,revision){
   const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
   clearImpact(id);
   const charged=event.kind!=='fast';
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
   spark.dataset.outcome=event.shielded?'shield':'hit';
-  spark.textContent=event.shielded?'⬟':charged?'✷':'✴';
-  const duration=charged?330:200;
+  spark.dataset.kind=charged?'charged':'fast';
+  spark.dataset.move=event.move_id||'';
+  let frames;
+  if(charged){
+    delete spark.dataset.effect;
+    spark.textContent=event.shielded?'⬟':'✷';
+    frames=[{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
+      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}];
+  }else{
+    const effect=fastFx(event.move_id);
+    spark.dataset.effect=effect.style;
+    spark.style.setProperty('--fx-color',effect.color);
+    const nodes=[['fast-fx-core',effect.symbol],['fast-fx-trail',effect.trail],['fast-fx-name',move(event.move_id)]]
+      .map(([css,text])=>{const el=document.createElement('span');el.className=css;el.textContent=text;return el;});
+    spark.replaceChildren(...nodes);
+    frames=fastFxFrames(effect,event.actor==='self');
+  }
+  const duration=charged?330:385;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
-    ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
-      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
+    ?spark.animate(frames,{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
   const ms=moves[event.move_id]?.cooldown;
   const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
