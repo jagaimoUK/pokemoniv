@@ -18,6 +18,27 @@ vm.createContext(ctx);vm.runInContext(script,ctx);
  await assert.rejects(ctx.api('meta-preset-save',{action:'update'}),/Failed to fetch/);assert.equal(saves,1,'mutations must not be blindly replayed');
  let unauthorized=0;ctx.fetch=async()=>{unauthorized++;return {status:401}};
  await assert.rejects(ctx.api('result',{run_ref:'same-job'}),/有効期限/);assert.equal(unauthorized,1);
+ const diag=error=>ctx.buildErrorLog({messageText:error.message,apiPath:error.apiPath,status:error.status});
+ let statusCalls=0;
+ ctx.fetch=async()=>{statusCalls++;throw TypeError('Failed to fetch')};
+ await assert.rejects(ctx.api('batch-status',{batch_id:'not-for-diagnostics'}),error=>{
+  const log=diag(error);
+  assert.match(log,/API: \/app-api\/batch-status\n/);
+  assert.doesNotMatch(log,/HTTP|not-for-diagnostics/);
+  return true;
+ });
+ assert.equal(statusCalls,1,'status transport failure keeps existing retry policy');
+ ctx.fetch=async()=>({status:503,ok:false,json:async()=>({error:'Unavailable'})});
+ await assert.rejects(ctx.api('batch-status',{}),error=>{
+  assert.match(diag(error),/API: \/app-api\/batch-status \(HTTP 503\)/);
+  return true;
+ });
+ ctx.fetch=async()=>{const e=Error('Aborted');e.name='AbortError';throw e};
+ await assert.rejects(ctx.api('batch-status',{}),error=>{
+  assert.match(diag(error),/API: \/app-api\/batch-status\n/);
+  assert.doesNotMatch(diag(error),/HTTP/);
+  return true;
+ });
  assert.equal(ctx.normalizedRegionalSearch('Nidoran♀&0attack&cp100'),'Nidoran&female&0attack&cp100');
  ctx.fetch=async()=>{throw TypeError('Failed to fetch')};
  vm.runInContext("batchState={jobs:[{name:'Nidoran',candidate:{species:'nidoran_female',fast:'FAST',charged1:'A',charged2:'B'},ivs:'0,15,15'}],index:0,results:[],report_format:'app',policy:{},batch_mode:'simple'}",ctx);

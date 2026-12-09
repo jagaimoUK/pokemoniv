@@ -493,6 +493,8 @@ async function api(path,data={}){
    if(!r.ok){const e=Error(out.error||'通信エラー');e.status=r.status;e.apiPath=path;e.transient=[408,429,500,502,503,504].includes(r.status);throw e;}
    return out;
   }catch(e){
+   // A failed transport has no HTTP status, but the route is still known.
+   if(e && typeof e==='object' && !e.apiPath) e.apiPath=path;
    const temporary=e.transient||e.name==='TypeError'||e.name==='AbortError'||/failed to fetch|network|fetch failed/i.test(e.message);
    if(!safe||!temporary||attempt>=(path==='batch-start'?1:5))throw e;
    if(calculating)message('通信を再接続しています（'+(attempt+1)+' / 5）。完了済みの結果と実行中の計算は保持しています。');
