@@ -79,7 +79,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <details id="lowUnrankedReview" hidden><summary>ランキング未掲載の要確認候補（ゴチム等）</summary><div id="lowUnrankedNames" class="note" style="white-space:pre-wrap"></div></details>
 </section>
 <section class="card"><h2>まとめて貼り付け</h2><p class="guide-hint">👇 複数個体をまとめて取り込む場合はここに貼り付け</p><p class="note">ポケモン・技・個体値をまとめて取り込めます。読み取りCP付きの「0,11,12 CP717 | ヌオー」にも対応します。日本語の種名、技省略、複数の進化先を含む「個体値リスト」「個体値厳選」、CSVに対応します。</p><label for="importText">コマンドまたはCSV</label><textarea id="importText" spellcheck="false" placeholder="quagsire,MUD_SHOT,AQUA_TAIL,STONE_EDGE&#10;0,11,12&#10;3,13,8&#10;2,15,13"></textarea><label><input id="importAllSpecies" type="checkbox"> 全種モード（ランキングで絞り込まない）</label><div class="actions"><button id="importInput" class="secondary">貼り付けた内容を取り込む</button></div><p class="note">取り込み後、選択中のメタと種族ごとの設定で計算を開始します。</p></section>
-<section class="card" id="queuePanel" hidden><h2>連続計算するポケモン</h2><pre id="queuePreview"></pre><div id="queueSpecies"></div><div class="actions"><button id="queueRemove" class="secondary" type="button" disabled>選択対象を除外</button><button id="queueUndo" class="secondary" type="button" hidden>除外を元に戻す</button></div><p id="queueNotice" class="note" role="status"></p><button id="singleForm" class="secondary">単一種のフォームに戻す</button></section>
+<section class="card" id="queuePanel" hidden><h2>連続計算するポケモン</h2><p id="queueExclusionNote" class="note" hidden></p><pre id="queuePreview"></pre><div id="queueSpecies"></div><div class="actions"><button id="queueRemove" class="secondary" type="button" disabled>選択対象を除外</button><button id="queueUndo" class="secondary" type="button" hidden>除外を元に戻す</button></div><p id="queueNotice" class="note" role="status"></p><button id="singleForm" class="secondary">単一種のフォームに戻す</button></section>
 <section class="card" id="comparisonSettings" tabindex="-1"><h2>2. 比較と推薦の設定</h2>
 <div class="meta-presets"><div class="meta-current"><span class="meta-caption">使用中</span><p id="selectedMeta" class="meta-current-name" aria-live="polite">メタプリセットを読み込み中です。</p><span id="metaCurrentCount" class="meta-count"></span><span id="metaCurrentBadges" class="meta-badges"></span></div>
 <div class="meta-toolbar"><button id="metaChoose" class="secondary" aria-expanded="false" aria-controls="metaChooser">プリセットを選ぶ</button><button id="metaDownload" class="secondary" type="button">CSVをダウンロード</button><button id="metaCompact" class="secondary" type="button">自動追加を見直す</button><button id="metaExport" class="secondary" disabled>PvPoke用にコピー</button></div>
@@ -393,9 +393,12 @@ function queuePreviewText(jobs){
   const planned=job.moveset_group===undefined?[]:(batchState?.jobs||[]).filter(row=>row.moveset_group===job.moveset_group).map(row=>row.candidate);
   const profiles=planned.length?planned:auto?[job.candidate,...registered]:(registered.length?registered:[job.candidate]);
   const labels=[...new Set(profiles.map(planned.length?moveLabel:configuredMoveLabel))];
-  const heading=(i+1)+'. '+job.name+'：'+job.candidate_count+'個体 ｜ '+selectionModeLabel(sid);
+  const basis=job.selection_basis?(' ｜ '+job.selection_basis):'';
+  const heading=(i+1)+'. '+job.name+'：'+job.candidate_count+'個体 ｜ '+selectionModeLabel(sid)+basis;
   const source=planned.length?'計算に使う技':auto?'指定技（自動比較の候補を追加）':registered.length?'登録技':'入力の技';
-  return [heading,'   '+source+'：'+labels.join(' ｜ '),...(job.warnings||[])].join('\n');
+  const origins=[...new Set((job.source_records||[]).map(r=>r.species).filter(s=>s&&s!==sid))];
+  const originLine=origins.length?['   読み取り元：'+origins.map(s=>catalog[s]?.name_ja||catalog[s]?.name||s).join('、')+'（個体値のみ引き継ぎ）']:[];
+  return [heading,...originLine,'   '+source+'：'+labels.join(' ｜ '),...(job.warnings||[])].join('\n');
  }).join('\n\n');
 }
 let serverBatches=false,serverStatus=null,queueEditing=false;
@@ -2584,7 +2587,7 @@ el('charged1').onchange=el('charged2').onchange=()=>{
  updateExtraChargedMoveSummary();
 };
 if(el('megaLevel'))el('megaLevel').onchange=()=>{const smWrap=el('superMaxHypothesisWrap'),smSel=el('superMaxHypothesis');const show=el('megaLevel').value==='4'&&!el('megaMoveSettings')?.hidden;if(smWrap)smWrap.hidden=!show;if(!show&&smSel)smSel.value='none';};
-el('singleForm').onclick=()=>{if(!active&&!batchState){inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;setImportedJobs(null);message('単一種のフォームに切り替えました。貼り付けた元の入力は上の欄に残っています。');}};
+el('singleForm').onclick=()=>{if(!active&&!batchState){inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;if(el('queueExclusionNote')){el('queueExclusionNote').hidden=true;el('queueExclusionNote').textContent='';}setImportedJobs(null);message('単一種のフォームに切り替えました。貼り付けた元の入力は上の欄に残っています。');}};
 async function importInput(){
  if(active||batchState)return false;
  if(metaWorking||metaDraft){
@@ -2600,6 +2603,11 @@ async function importInput(){
   if(!jobs.length)throw Error('取り込む個体値がありません');
   setCandidate(jobs[0].candidate);el('ivs').value=jobs[0].ivs;
   setImportedJobs(jobs);bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;
+  if(el('queueExclusionNote')){
+   const excluded=parsed.excluded_pre_evolutions||[];
+   el('queueExclusionNote').hidden=!excluded.length;
+   el('queueExclusionNote').textContent=excluded.length?('※ '+excluded.join('、')+' は計算対象外とし、個体値のみ進化先へ引き継いでいます'):'';
+  }
   message([...jobs.map(j=>j.name+'：'+j.candidate_count+'個体'),...(parsed.warnings||[]),'取り込みました。計算を準備します。'].join('\n'));
   return true;
  }catch(e){message(e.message,true);return false;}finally{setBusy(false);}

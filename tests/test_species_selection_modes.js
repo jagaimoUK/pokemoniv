@@ -50,5 +50,7 @@ vm.runInContext("renderBatchResults=()=>{};batchState={jobs,index:0,results:[],r
  assert.equal(els.calcDockCopyError.hidden,false);
  await vm.runInContext("el('copyErrorLog').onclick()",context);
  assert(copiedLogs[0].includes('batch_id: test')&&copiedLogs[0].includes('/app-api/batch-resume'));
+ const previewTxt=vm.runInContext("catalog.pidgey={name:'Pidgey',name_ja:'ポッポ'};catalog.pidgeot={name:'Pidgeot',name_ja:'ピジョット'};catalog.pidgeot_mega={name:'Pidgeot (Mega)',name_ja:'ピジョット(メガ)'};queuePreviewText([{name:'ピジョット',candidate:{species:'pidgeot',fast:'F',charged1:'C1',charged2:'C2'},candidate_count:1,selection_basis:'通常GL 82点',source_records:[{species:'pidgey'}]},{name:'ピジョット(メガ)',candidate:{species:'pidgeot_mega',fast:'F',charged1:'C1',charged2:'C2'},candidate_count:1,selection_basis:'通常形態 82点（メガGL対象）',source_records:[{species:'pidgey'}]}])",context);
+ assert(previewTxt.includes('通常GL 82点')&&previewTxt.includes('通常形態 82点（メガGL対象）')&&previewTxt.includes('読み取り元：ポッポ（個体値のみ引き継ぎ）'));
  console.log('Species mode defaults, forms, persistence, settings UI, frozen mixed HTTP queue and legacy resume: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
