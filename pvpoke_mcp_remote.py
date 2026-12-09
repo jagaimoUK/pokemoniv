@@ -899,6 +899,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = batch.cancel(bid)
                 elif self.path == '/app-api/batch-resume':
                     result = batch.resume(bid)
+                elif 'species_modes' in args and args.get('species_modes') is not None:
+                    result = batch.update_selection_modes(bid, args.get('species_modes'))
                 else:
                     undo = args.get('undo', False)
                     if type(undo) is not bool:
