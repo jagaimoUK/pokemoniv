@@ -225,6 +225,22 @@ class AppGatewayTests(unittest.TestCase):
         self.assertEqual(result['reports']['default']['format'], 'decision-v2')
         self.assertNotIn('selection', result)
 
+    def test_batch_edit_routes_species_modes_update(self):
+        fake_batch = type('FakeBatch', (), {})()
+        called = {}
+        def update_selection_modes(bid, modes):
+            called['args'] = (bid, modes)
+            return {'batch_id': bid, 'state': 'running', 'plan_version': 2}
+        fake_batch.update_selection_modes = update_selection_modes
+        with patch.object(remote, 'durable_batch_runner', return_value=fake_batch):
+            status, body = self.request('/app-api/batch-edit', {
+                'batch_id': 'a' * 32,
+                'species_modes': {'quagsire': 'detailed'},
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(called['args'], ('a' * 32, {'quagsire': 'detailed'}))
+        self.assertEqual(json.loads(body)['plan_version'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

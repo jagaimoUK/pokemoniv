@@ -299,9 +299,21 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 if sid not in verdicts:
                     # Regular GL has no Mega entry. Use the corresponding normal
                     # form's score in that league and the exact form in Mega GL.
-                    verdicts[sid] = evaluate_gl_mega_score_70_or(
-                        normal_gl_overall=normal_scores.get(base_species_id(sid)),
-                        mega_gl_overall=mega_scores.get(sid))
+                    normal_score = normal_scores.get(base_species_id(sid))
+                    mega_score = mega_scores.get(sid)
+                    verdict = evaluate_gl_mega_score_70_or(
+                        normal_gl_overall=normal_score,
+                        mega_gl_overall=mega_score)
+                    if verdict['keep'] and verdict['reason'] == 'ranking_unverified' and normal_score is None and mega_score is None:
+                        if sid not in reachable:
+                            forms = discover_reachable_forms(sid, species, ())
+                            normal_forms = [sid, *forms['evolutions']]
+                            mega_forms = (m for base in normal_forms for m in mega_by_base.get(base, ())
+                                          if not is_shadow_form(sid))
+                            reachable[sid] = tuple(dict.fromkeys([*normal_forms, *mega_forms]))
+                        if any(target != sid for target in reachable[sid]):
+                            verdict = {**verdict, 'keep': False, 'reason': 'unranked_pre_evolution'}
+                    verdicts[sid] = verdict
                 if not verdicts[sid]['keep']:
                     filtered.add(sid)
                     if not bare_ivs or sid not in sids:

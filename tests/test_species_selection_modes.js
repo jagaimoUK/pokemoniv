@@ -33,5 +33,22 @@ vm.runInContext("renderBatchResults=()=>{};batchState={jobs,index:0,results:[],r
  assert.equal(Object.keys(vm.runInContext('readSelectionModes()',context)).length,0);
  saved.set('pvpoke-app-selection-modes-v1','not-json');assert.equal(Object.keys(vm.runInContext('readSelectionModes()',context)).length,0);
  assert(source.includes('role="dialog"'));assert(source.includes('ポケモンごとの厳選設定'));
+ // Mid-run settings toggle remains enabled during active calculation and updates local batchState
+ // (updating unstarted groups in place and appending re-queued jobs for started ones), plus error log copy.
+ vm.runInContext("active=true;batchState={jobs:[{name:'ヌオー',candidate:{species:'quagsire',fast:'F',charged1:'C1',charged2:'C2'},ivs:'0,11,12',batch_mode:'simple',moveset_group:0},{name:'サニーゴ',candidate:{species:'corsola',fast:'F',charged1:'C1',charged2:'C2'},ivs:'0,15,15',batch_mode:'simple',moveset_group:1}],index:0,results:[],compare_moves:false,batch_mode:'simple'}",context);
+ vm.runInContext("el('selectionSettingsOpen').onclick();el('selectionModeFilter').value='';el('selectionModeFilter').oninput()",context);
+ const corsolaToggle=vm.runInContext("el('species-mode-corsola')",context);
+ assert.equal(corsolaToggle.disabled,false,'toggle must stay editable during active calculation');
+ vm.runInContext("setSpeciesSelectionMode('corsola',true);setSpeciesSelectionMode('quagsire',true);",context);
+ assert.equal(vm.runInContext("batchState.jobs[1].batch_mode",context),'detailed');
+ assert.equal(vm.runInContext("batchState.jobs.length",context),3,'started species appends recalculation job');
+ assert.equal(vm.runInContext("batchState.jobs[2].candidate.species",context),'quagsire');
+ assert.equal(vm.runInContext("batchState.jobs[2].batch_mode",context),'detailed');
+ const copiedLogs=[];context.navigator={clipboard:{async writeText(t){copiedLogs.push(t);}}};
+ vm.runInContext("active=false;const err=Error('failed');err.status=503;err.apiPath='batch-resume';serverStatus={error_detail:'batch_id: test\\n対象: quagsire'};handleCalculationError(err)",context);
+ assert.equal(els.errorLogActions.hidden,false);
+ assert.equal(els.calcDockCopyError.hidden,false);
+ await vm.runInContext("el('copyErrorLog').onclick()",context);
+ assert(copiedLogs[0].includes('batch_id: test')&&copiedLogs[0].includes('/app-api/batch-resume'));
  console.log('Species mode defaults, forms, persistence, settings UI, frozen mixed HTTP queue and legacy resume: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1;});
