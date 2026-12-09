@@ -416,13 +416,19 @@ function recordRecall(state, catalogMoves, tracker){
   }
 }
 
-function matchupSnapshot(view,catalogMoves,tracker){
+function matchupSnapshot(view,catalogMoves,tracker,miniorStudy=false){
   const opponent=view.opponent, species=opponent.active_species;
-  const unsupported=/^minior(?:$|[_-])/.test(species);
-  if(species!=='cramorant'&&species!=='mimikyu'&&!unsupported) return null;
+  const isMinior=/^minior(?:$|[_-])/.test(species);
+  if(species!=='cramorant'&&species!=='mimikyu'&&!isMinior) return null;
   const visible=opponent.revealed.find(row=>row.species===species);
   if(!visible) return null;
-  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,charges:[],actions:[]};
+  // Only the approved pair, already revealed in the offline study, can be
+  // interpreted. A rounded HP reading is not proof of the current form.
+  const miniorForm=isMinior&&miniorStudy&&species==='minior_meteor'&&opponent.form===visible.form&&
+    ['minior_meteor','minior_core'].includes(opponent.form)?opponent.form:null;
+  const unsupported=isMinior&&!miniorForm;
+  const snapshot={species,turn:view.turn,phase:view.phase,unsupported,miniorForm,
+    canShieldLater:Number.isInteger(view.own.shields)&&view.own.shields>0,charges:[],actions:[]};
   if(unsupported) return snapshot;
   if(species==='mimikyu'&&['intact','busted'].includes(opponent.active_disguise)){
     snapshot.disguise=opponent.active_disguise;
@@ -459,7 +465,8 @@ function recordPracticeObservation(state,catalogMoves,tracker){
   const previous=tracker.revision;
   recordRecall(state,catalogMoves,tracker);
   if(tracker.revision===previous||tracker.startRevision===null) return;
-  const snapshot=tracker.currentMatchup=matchupSnapshot(state.observation,catalogMoves,tracker);
+  const snapshot=tracker.currentMatchup=matchupSnapshot(state.observation,catalogMoves,tracker,
+    state.info?.minior_model==='experimental-after-turn-v1');
   if(!snapshot) return;
   tracker.latestMatchup=snapshot;
   // Each step advances the public revision once. The replay reports the
@@ -512,11 +519,29 @@ function showMatchup(node,snapshot){
   const add=(tag,text,parent=node)=>{
     const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;
   };
-  const {species,turn,phase,unsupported,disguise,fast,turnsPerHit,observedHits,incomplete,charges}=snapshot;
+  const {species,turn,phase,unsupported,miniorForm,canShieldLater,actions,disguise,fast,turnsPerHit,observedHits,incomplete,charges}=snapshot;
   add('h4',t(turn+'ターン目','Turn '+turn)+' · '+name(species));
   if(unsupported){
     add('p',t('このフォームは3対3の練習対戦に未対応です。','This form is unsupported in 3 vs 3 practice.'));
     return;
+  }
+  if(miniorForm){
+    add('p',miniorForm==='minior_meteor'?t('流星フォルム（試験モデル）','Meteor Form (experimental model)')
+      :t('コアフォルム（試験モデル）','Core Form (experimental model)'));
+    if(phase==='turn'){
+      const canCharge=actions.some(({action})=>action.startsWith('charge_'));
+      if(canCharge&&actions.some(({action})=>action==='fast')&&miniorForm==='minior_meteor') add('p',t(
+        '今撃つ場合と、技1で変身をまたいでから撃つ場合を比較。変身では相手のゲージは消えません。',
+        'Compare charging now with using fast attacks to cross the form change first. Its energy does not reset.'));
+      if(miniorForm==='minior_core'&&charges.some(({hits})=>hits===0)){
+        add('p',t('観測済みのゲージ技が撃てる見込みです。','A seen charged attack may be ready.'));
+        if(actions.some(({action})=>action.startsWith('switch_'))) add('p',t(
+          '今は交代で受ける手も選べます。','Switching to take the attack is an option now.'));
+        if(canShieldLater) add('p',t(
+          '盾の判断が出たら、使う手と温存する手を比較。','If prompted to shield, compare using it with saving it.'));
+      }
+    }
+    add('p',t('GO実戦の処理順・ダメージは未検証','Live GO timing and damage are unverified')).className='matchup-note';
   }
   if(disguise) add('p',disguise==='intact'
     ?t('ばけのかわあり（暫定モデル）','Disguise intact (provisional model)')
