@@ -43,6 +43,7 @@ import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_trial_snapshot as tactical_candidate
+import pvpoke_tactical_farm_down as tactical_farm
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -833,7 +834,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
-            if operation == 'start' and payload.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE:
+            if operation == tactical_farm.COMPARE_OPERATION:
+                if not tactical_farm.fixed_problems_enabled():
+                    return self.respond(404, {'error': 'Tactical comparison is unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    result = tactical_farm.compare_fixed_request(payload)
+                finally:
+                    release_compute(token)
+            elif operation == 'start' and payload.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE:
                 if not tactical_candidate.candidate_session_enabled():
                     return self.respond(404, {'error': 'Tactical candidate is unavailable'})
                 token = try_reserve_compute('team_battle')
@@ -960,7 +971,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._trusted_local_host():
             return self.respond(403, {'error': 'Local host required'})
         path = urlparse(self.path).path
-        is_team_battle = path in team_battle.API_ROUTES
+        is_team_battle = path in team_battle.API_ROUTES or path == team_battle.API_PATH + tactical_farm.COMPARE_OPERATION
         if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
                         '/api/party/list','/api/party/get','/api/party/save',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',

@@ -1,7 +1,7 @@
 # 通常技だけで倒してゲージを残す試験（タスク86）
 
 12/3付の[通常スーパーリーグ用試験ファイル](tactical-practice-frontier.md#新しいデータの独立検証123-通常gl)を使う、
-独立した再現・検証コマンド。Web、保存、通常対戦、既存CPU、対戦エンジンには追加・変更しない。
+独立した再現・検証コマンド。通常対戦、保存、既存CPU、対戦エンジンは変更しない。
 
 ```sh
 python -m pvpoke_tactical_farm_down --snapshot-dir /path/to/isolated-trial --matchup wigglytuff-pangoro --seed 173
@@ -20,3 +20,21 @@ python -m pvpoke_tactical_farm_down --snapshot-dir /path/to/isolated-trial --mat
 
 対象は一部の意図的に選んだ合成編成、12/3版の公開PvPoke技データと、既存CPUに限定する。実際のPokémon GOの性能、
 遭遇率、別CPUでの最善手、本番、Android実機は確認していない。
+
+### 認証付きの固定比較試験
+
+通常対戦が有効な隔離環境でのみ、従来の `PVP_TACTICAL_TRIAL_ENABLED=1`、
+管理者が設定する `PVP_TACTICAL_CANDIDATE_DIR`、追加の `PVP_TACTICAL_FARM_DOWN_ENABLED=1`
+を揃える。追加設定は既定オフ。認証・同一オリジン・計算枠は既存練習対戦と同じ。
+`POST /app-api/team-battle/farm-down-compare` の JSON は次のいずれかのみ。
+
+- `{"problem_id":"wigglytuff-pangoro-v1"}`
+- `{"problem_id":"wigglytuff-scrafty-v1"}`
+
+URLからデータを取得せず、利用者からシード、履歴、編成、ファイルパスを受け取らない。
+指定した局面の公開署名、相手の自発交代と閉じた交代時計、2つの比較行動と次のゲージ技の発動を
+再検証する。ずれていれば別の局面に差し替えず失敗。対戦セッションも保存データも作らない。
+
+結果は自分のHP・ゲージ、倒すまでのターン差、演出込みの経過時計を別々に返す。
+「即ゲージ技」は検証した最初の合法手1通りであり、対戦全体の勝率・実GOの最善手を示さない。
+相手の未公開ゲージ・控え・交代時計を返さない。通常試合の操作画面、別CPU、実機、本番は未変更。
