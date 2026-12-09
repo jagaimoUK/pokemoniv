@@ -54,6 +54,9 @@ import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_trial_snapshot as tactical_candidate
+import pvpoke_tactical_farm_down as tactical_farm
+
+TEAM_BATTLE_APP_ROUTES = team_battle.APP_ROUTES | {team_battle.APP_PATH + tactical_farm.COMPARE_OPERATION}
 
 APP_ACCESS = AppAccess()
 
@@ -683,6 +686,9 @@ class Handler(BaseHTTPRequestHandler):
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
+            farm_card = farm_script = ''
+            if tactical_farm.fixed_problems_enabled():
+                from pvpoke_tactical_farm_ui import CARD as farm_card, SCRIPT as farm_script
             page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
                 '<button id="tactical-generated" type="button" hidden>'
                 '指定した編成でシールド練習を作る（試験）</button> '
@@ -695,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
                 '<button id="tactical-candidate-shield" type="button" hidden>12/3試験データで盾を練習</button> '
                 '<button id="tactical-candidate-banked" type="button" hidden>12/3試験データでゲージ温存交代</button>'
                 if tactical_candidate.candidate_session_enabled() else ""
-            )).replace("<!--TACTICAL_TRIAL_START-->", (
+            ) + farm_card).replace("<!--TACTICAL_TRIAL_START-->", (
                 '<section><button id="tactical-trial-start" type="button">'
                 '戦術練習（試験）：低HPの先発を残すか交代するか</button> '
                 '<button id="tactical-fast-finish" type="button">'
@@ -720,6 +726,8 @@ class Handler(BaseHTTPRequestHandler):
                 '戦術名・ヒントなしでランダム練習（試験）</button></section>'
                 if team_battle.tactical_trial_enabled() else ""
             ))
+            if farm_script:
+                page = page.replace('</body>', farm_script + '</body>', 1)
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
@@ -788,6 +796,8 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
+            if operation == tactical_farm.COMPARE_OPERATION and status in (404, 422):
+                return self.respond(status, {'error': '固定試験局面を確認できません'})
             if (operation == 'start' and args.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE
                     and status in (404, 422)):
                 return self.respond(status, {'error': '12/3試験を開始できませんでした。10/27同梱版は別に選べます。'})
@@ -796,7 +806,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def app_request(self, reader_instance=None, *, battle_scope=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
-        if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
+        if self.path not in TEAM_BATTLE_APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
                              '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
@@ -807,7 +817,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/battles/simulate', MISSING_APP_PATH, SANDBOX_APP_PATH,
                              WEB_SYNC_PATH, READER_SYNC_PATH) and self.path not in BATCH_PATHS:
             return self.respond(404, {'error': 'Not found'})
-        is_team_battle = self.path in team_battle.APP_ROUTES
+        is_team_battle = self.path in TEAM_BATTLE_APP_ROUTES
         origin = self.headers.get('Origin')
         if origin and origin not in (APP_ORIGIN, f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}', *EXTRA_ORIGINS):
             return self.respond(403, {'error': 'Origin not allowed'})
@@ -1206,14 +1216,15 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'tactical-fork')
+                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'tactical-fork',
+                                           team_battle.APP_PATH + tactical_farm.COMPARE_OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return
         if self.path in ('/app-api/session', '/app-api/visual-backup-token') and not self.rate_allowed('issue-owner', 12, 60):
             return
         battle_scope = None
-        if self.path in team_battle.APP_ROUTES:
+        if self.path in TEAM_BATTLE_APP_ROUTES:
             if bearer_ok:
                 credential = 'bearer:' + token
             else:

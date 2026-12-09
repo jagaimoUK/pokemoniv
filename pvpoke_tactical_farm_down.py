@@ -1,8 +1,10 @@
-"""Offline-only farm-down exercise verifier with explicit normal-GL data opt-in."""
+"""Farm-down exercise verifier with explicit, pinned normal-GL data opt-in."""
 import argparse
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+from types import MappingProxyType
 
 import pvpoke_tactical_trial_snapshot as source
 import pvpoke_team_battle as battle
@@ -37,6 +39,59 @@ class PublicFrontier:
     signature: str
     target: str
     switch_turn: int
+
+
+COMPARE_OPERATION = "farm-down-compare"
+ENABLE_FIXED_PROBLEMS = "PVP_TACTICAL_FARM_DOWN_ENABLED"
+_FIXED_SEED = 173
+_FIXED_OPENING = ("fast", "wait", "wait") * 3 + ("shield_yes", "wait")
+# Locked to a replayed public decision in the 12/3 normal-GL data. No search
+# or substitute problem is allowed if the published snapshot stops matching.
+FIXED_PROBLEMS = MappingProxyType({
+    "wigglytuff-pangoro-v1": ("wigglytuff-pangoro", PublicFrontier(
+        _FIXED_OPENING + ("fast", "wait", "wait") * 5 + ("fast", "shield_yes", "wait"),
+        "03085490225fbc2a65b22e673ef764fc7cc010c68e20d409387f9481cdfa21b4",
+        "pangoro", 17)),
+    "wigglytuff-scrafty-v1": ("wigglytuff-scrafty", PublicFrontier(
+        _FIXED_OPENING + ("fast", "wait", "wait") * 6 + ("fast", "wait", "shield_yes", "wait"),
+        "4a5a9ba475fdb75d414c146e9e9d5c92b035154fc44a397ae16e937600db70e3",
+        "scrafty", 15)),
+})
+
+
+def fixed_problems_enabled():
+    return os.environ.get(ENABLE_FIXED_PROBLEMS) == "1" and source.candidate_session_enabled()
+
+
+def compare_fixed_request(payload):
+    """Reveal only outcomes from a verified, synthetic case; create no session."""
+    if not fixed_problems_enabled():
+        raise battle.BattleRequestError(404, "Tactical comparison is unavailable")
+    if payload.keys() != {"problem_id"} or type(payload["problem_id"]) is not str:
+        raise battle.BattleRequestError(400, "Invalid tactical problem selector")
+    problem_id = payload["problem_id"]
+    selected = FIXED_PROBLEMS.get(problem_id)
+    if selected is None:
+        raise battle.BattleRequestError(400, "Invalid tactical problem selector")
+    matchup, frontier = selected
+    try:
+        result = _run(os.environ[source.SERVER_SNAPSHOT_DIRECTORY], matchup,
+                      lambda env: prove_frontier(env, _FIXED_SEED, frontier))
+    except (FarmTrialUnavailable, source.TrialSnapshotError, NativeStepError, battle.BattleRequestError) as error:
+        raise battle.BattleRequestError(422, "固定試験局面を確認できません") from error
+    own_fields = ("hp", "energy", "turn", "elapsed_ms")
+    return {
+        "schema": "farm-down-comparison-v1",
+        "problem_id": problem_id,
+        "snapshot_date": source.SNAPSHOT_DATE,
+        "revision": source.UPSTREAM_COMMIT,
+        "verification": "simulator_current_cpu_only",
+        "observed_usage": False,
+        "comparison": "fast_only_vs_first_legal_charge",
+        **{branch: {key: result[branch][key] for key in own_fields}
+           for branch in ("initial", "fast_only", "immediate_charge")},
+        **{key: result[key] for key in ("target", "extra_charge_executed", "cost_hp", "cost_ko_turns")},
+    }
 
 
 def _lead(view):
@@ -252,6 +307,10 @@ def _rows(rankings, species_ids):
 def run(directory, matchup, seed):
     if type(matchup) is not str or matchup not in MATCHUPS or type(seed) is not int or not 0 <= seed <= 2**32 - 1:
         raise FarmTrialUnavailable("Unknown trial matchup or seed")
+    return _run(directory, matchup, lambda env: generate(env, seed))
+
+
+def _run(directory, matchup, evaluate):
     raw = source._load_files(directory)
     ranks = {row["speciesId"]: row["moveset"] for row in reversed(json.loads(raw["rankings-1500.json"]))}
     own_lead, opposing_lead, reserve = MATCHUPS[matchup]
@@ -261,7 +320,7 @@ def run(directory, matchup, seed):
         raise FarmTrialUnavailable("Could not pin one GameMaster for both rosters")
     with pinned.staged() as gamemaster:
         with QuickPracticeEnvironment(gamemaster, own, cpu, ruleset_id=battle.RULESET) as env:
-            result = generate(env, seed)
+            result = evaluate(env)
     return {"source":"pvpoke_normal_gl_trial", "snapshot_date":source.SNAPSHOT_DATE,
             "revision":source.UPSTREAM_COMMIT, "matchup":matchup, "observed_usage":False,
             "verification":"simulator_current_cpu_only", **result}

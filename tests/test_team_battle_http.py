@@ -25,6 +25,7 @@ from pvpoke_http_security import RateBudget
 from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
 import pvpoke_tactical_trial_snapshot as candidate
+import pvpoke_tactical_farm_down as farm
 
 
 def candidate_test_files(directory, gm, opposing):
@@ -148,6 +149,32 @@ class TeamBattleHTTPTests(unittest.TestCase):
         with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
             self.assertEqual(get(battle.PAGE_PATH)[0], 404)
             self.assertNotIn(b'href="/app/team-battle"', get("/app/party")[2])
+
+    def test_fixed_farm_ui_has_no_default_markup_or_script(self):
+        def page():
+            connection = http.client.HTTPConnection(*self.gateway.server_address, timeout=5)
+            try:
+                connection.request("GET", battle.PAGE_PATH)
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                return response.getheader("Content-Security-Policy"), response.read()
+            finally:
+                connection.close()
+
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", candidate.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "0"}):
+            csp, plain = page()
+            self.assertNotIn(b'id="farm-down-card"', plain)
+            self.assertNotIn(b'/farm-down-compare', plain)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1"}):
+            enabled_csp, opt_in = page()
+            self.assertIn(b'id="farm-down-card"', opt_in)
+            self.assertIn(b'/farm-down-compare', opt_in)
+            self.assertEqual(enabled_csp.count("'sha256-"), csp.count("'sha256-") + 1)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1",
+                                    candidate.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            _, no_data = page()
+            self.assertNotIn(b'id="farm-down-card"', no_data)
 
     def test_cpu_modes_publish_six_movesets_and_keep_three_private(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
@@ -603,6 +630,51 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 self.assertNotIn("csv", start["tactical_meta"])
                 self.assertNotIn("encounter_rate", start)
                 self.assertEqual(self.step(start, "shield_no")["tactical_meta"], start["tactical_meta"])
+
+    def test_fixed_farm_down_auth_opt_in_and_fail_closed(self):
+        payload = {"problem_id": "wigglytuff-pangoro-v1"}
+        operation = farm.COMPARE_OPERATION
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                  candidate.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "0"}):
+            self.assertEqual(self.request(operation, payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1",
+                                    candidate.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            self.assertEqual(self.request(operation, payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1"}):
+            self.assertEqual(self.request(operation, payload, headers={})[0], 401)
+            self.assertEqual(self.request(operation, payload,
+                                         headers={**self.root, "Origin": "https://invalid.example"})[0], 403)
+            for rejected in ({"problem_id": "unknown"}, {"problem_id": []}, {},
+                             {**payload, "seed": 173}, {**payload, "snapshot_dir": "ignored"},
+                             {**payload, "own_members": self.rows[:3]}, {**payload, "prefix": []}):
+                self.assertEqual(self.request(operation, rejected)[0], 400)
+            code, output = self.request(operation, payload)
+            self.assertEqual(code, 422, output)
+            self.assertEqual(set(output), {"error"})
+            self.assertNotIn(str(self.work), json.dumps(output))
+            self.assertFalse(self.sessions._sessions)
+
+    def test_fixed_farm_down_only_serializes_comparison_fields(self):
+        stats = {"hp": 13, "energy": 25, "turn": 11, "elapsed_ms": 8000,
+                 "opponent_internal": "DO NOT RETURN"}
+        raw = {"initial": stats, "fast_only": stats, "immediate_charge": stats,
+               "target": "pangoro", "extra_charge_executed": "ICY_WIND",
+               "cost_hp": 7, "cost_ko_turns": 2, "next_target": "DO NOT RETURN",
+               "seed": 173, "opponent_clock": 20}
+        with (patch.dict(os.environ, {farm.ENABLE_FIXED_PROBLEMS: "1",
+                                     "PVP_TACTICAL_TRIAL_ENABLED": "1",
+                                     candidate.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}),
+              patch.object(farm, "_run", return_value=raw) as compare):
+            status, out = self.request(farm.COMPARE_OPERATION, {"problem_id": "wigglytuff-pangoro-v1"})
+            self.assertEqual(status, 200, out)
+            self.assertEqual(out["comparison"], "fast_only_vs_first_legal_charge")
+            self.assertFalse(out["observed_usage"])
+            self.assertEqual(set(out["fast_only"]), {"hp", "energy", "turn", "elapsed_ms"})
+            self.assertTrue({"seed", "opponent_clock", "next_target", "battle_id"}.isdisjoint(out))
+            self.assertNotIn("DO NOT RETURN", json.dumps(out))
+            self.assertFalse(self.sessions._sessions)
+            compare.assert_called_once()
 
     def test_new_meta_trial_requires_opt_in_and_never_changes_normal_responses(self):
         directory = self.work / "candidate"
