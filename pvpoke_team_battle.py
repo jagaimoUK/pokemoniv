@@ -23,7 +23,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -37,7 +37,9 @@ EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
 SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
-DISGUISE_MODEL = "provisional-v1"
+# Web practice has an approved ruleset. Keep the engine/RL and IV cache
+# model identifiers independent; this is not a live Pokémon GO parity claim.
+DISGUISE_MODEL = "practice-disguise-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
 
@@ -996,7 +998,7 @@ def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=Non
     return own_six, opponent_six, choose_cpu_three(scores, rng), notice
 
 
-def public_observation(view):
+def public_observation(view, fast_timing=()):
     """Keep the HTTP response on the engine's public observation contract."""
     def pick(row, keys):
         return {key: row[key] for key in keys.split()}
@@ -1029,6 +1031,8 @@ def public_observation(view):
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
+            "fast_timing": [pick(row, "actor turns left started_turn")
+                            for row in fast_timing],
             "recent_events": [{key: row[key] for key in event_fields if key in row}
                               for row in view["recent_events"]]}
 
@@ -1046,6 +1050,7 @@ class BattleSession:
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
+    scenario_result: dict | None = None
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
@@ -1080,13 +1085,13 @@ class BattleSessions:
             environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
-                               ordered_selection=ordered_selection))
+                               ordered_selection=ordered_selection, web_ui=True))
             seed = secrets.randbits(32)
             try:
                 view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
-                observation = public_observation(view)
+                observation = public_observation(view, environment.ui_fast_timing())
             except Exception:
                 environment.close()
                 raise
@@ -1133,8 +1138,10 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review"):
+        if operation in ("rematch", "review", "scenario-review"):
             fields = {"battle_id", "revision"}
+        if operation == "scenario-review":
+            fields |= {"include_hypothetical"}
         battle_id = payload.get("battle_id")
         if (payload.keys() != fields or type(battle_id) is not str or
                 not SESSION_ID.fullmatch(battle_id)):
@@ -1170,19 +1177,33 @@ class BattleSessions:
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.review_result)
+                elif operation == "scenario-review":
+                    if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
+                        raise BattleRequestError(400, "Explicit hypothetical review consent required")
+                    if payload["revision"] != session.revision or session.status != "terminated":
+                        raise BattleRequestError(409, "Scenario review requires the current KO result")
+                    if session.scenario_result is None:
+                        session.scenario_result = (
+                            session.environment.practice_scenarios(session.selection, session.review_actions,
+                                                                  session.result, session.seed)
+                            if session.selection and 0 < len(session.review_actions) <= 900
+                            else {"status": "unverified"}
+                        )
+                    return deepcopy(session.scenario_result)
                 elif operation == "rematch":
                     if type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
                     view, _ = session.environment.reset(seed=session.seed)
-                    session.observation = public_observation(view)
+                    session.observation = public_observation(view, session.environment.ui_fast_timing())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
+                    session.scenario_result = None
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)
@@ -1215,7 +1236,7 @@ class BattleSessions:
                 session.observation = None
                 session.environment.close()
             else:
-                session.observation = public_observation(view)
+                session.observation = public_observation(view, session.environment.ui_fast_timing())
                 session.status = "battle"
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the

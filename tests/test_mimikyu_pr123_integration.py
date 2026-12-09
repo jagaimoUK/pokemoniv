@@ -157,6 +157,8 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
     def test_team_battle_http_and_ui_handle_mimikyu_disguise(self):
         self.assertIn("ばけのかわ未発動", TEAM_BATTLE_HTML)
         self.assertIn("ばけのかわ発動済", TEAM_BATTLE_HTML)
+        self.assertIn("残りHP1ならひんし", TEAM_BATTLE_HTML)
+        self.assertIn("交代しても防御低下は残ります", TEAM_BATTLE_HTML)
 
         helper = http_helper.TeamBattleHTTPTests()
         helper.setUp()
@@ -186,7 +188,7 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
 
                 code, start = helper.request("start", {"party_id": party["id"]})
                 self.assertEqual(code, 200, start)
-                self.assertEqual(start["disguise_model"], "provisional-v1")
+                self.assertEqual(start["disguise_model"], "practice-disguise-v1")
                 helper.battles.append((start["battle_id"], None))
                 code, after_sel = helper.request("step", helper.step_payload(start, "0,1,2|0"))
                 self.assertEqual(code, 200, after_sel)
@@ -194,6 +196,13 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
                 self.assertEqual(own_lead["species"], "mimikyu")
                 self.assertEqual(own_lead["disguise"], "intact")
                 self.assertNotIn("buffs", after_sel["observation"]["opponent"])
+
+                code, quick = helper.request("start", {"quick_three": True,
+                                                      "own_members": party_rows[:3]})
+                self.assertEqual(code, 200, quick)
+                helper.battles.append((quick["battle_id"], None))
+                self.assertEqual(quick["disguise_model"], "practice-disguise-v1")
+                self.assertEqual(quick["observation"]["own"]["team"][0]["disguise"], "intact")
         finally:
             helper.doCleanups()
 
