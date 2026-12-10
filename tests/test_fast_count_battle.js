@@ -84,6 +84,17 @@ test("same-sequence alteration, unexpected fast move and reselection without swi
   }
 });
 
+test("native public schema is supported without accepting a mid-battle schema change", async () => {
+  const {createBattleCount} = await adapter;
+  const native = (events = []) => ({...observation(events), schema: "rl-native-3v3-v1"});
+  const nativeRun = createBattleCount(frame(0, native()), choose);
+  nativeRun.ingest(frame(1, native([hit(1), edge(2, "switch")])));
+  nativeRun.ingest(terminated(2));
+  assert.deepEqual(nativeRun.answer(1), {state: "graded", actual: 1, error: 0, correct: true});
+  const changed = createBattleCount(frame(0, native()), choose);
+  assert.deepEqual(changed.ingest(frame(1, observation([hit(1)]))), {state: "unverified"});
+});
+
 test("rejects unknown duration and unavailable combatants before starting", async () => {
   const {createBattleCount} = await adapter;
   assert.throws(() => createBattleCount(frame(0), {...choose, moveId: "BUBBLE"}), RangeError);

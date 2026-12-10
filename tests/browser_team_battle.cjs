@@ -458,6 +458,107 @@ async function checkWidth(browser, origin, party, opponent, width) {
   }
 }
 
+// Run the opt-in path through the same authenticated gateway and native engine.
+async function checkFastCount(browser, origin, width) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const prefix='/app-api/team-battle/';
+  const responseFor=op=>page.waitForResponse(r=>r.url()===origin+prefix+op);
+  async function respond(op,action) {
+    const [response]=await Promise.all([responseFor(op),action()]);
+    assert.equal(response.status(),200);
+    return response.json();
+  }
+  const click=(selector,operation)=>respond(operation,()=>page.locator(selector).click());
+  try {
+    const session=await context.request.post(origin+'/app-api/session',
+      {headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(session.status(),200);
+    await page.goto(origin+'/app/party');
+    await page.getByRole('link',{name:'練習対戦'}).click();
+    await page.locator('#setup').waitFor();
+    await page.locator('#practice-format').selectOption('quick');
+    const target=page.locator('#fast-count-side');
+    await page.locator('#fast-count-setup summary').click();
+    assert.equal(await target.inputValue(),'','exercise must default off');
+    for(const [i,species] of ['quagsire','clodsire','azumarill'].entries()){
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(species);
+      await slot.dispatchEvent('change');
+    }
+    const side=width===320?'self':'opponent';
+    await target.selectOption(side);
+    let starts=0;
+    page.on('request',request=>{if(request.url()===origin+prefix+'start') starts++;});
+    const fast=page.locator('#quick-own-slots .slot-fast').first();
+    await fast.selectOption('MUD_SHOT');
+    await page.locator('#quick-start').click();
+    await page.getByText(/練習対象の先発には1ターン/).waitFor();
+    assert.equal(starts,0,'invalid choice must not start a match');
+    await fast.selectOption('WATER_GUN');
+    await page.locator('#settings-open').click();
+    await page.locator('[data-show=counts]').check();
+    await page.locator('#settings-close').click();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+10000));
+    let state=await click('#quick-start','start');
+    assert.equal(starts,1);
+    assert.equal(state.status,'battle');
+    await page.locator('#battle').waitFor();
+    assert(await page.locator('#fast-count-result').isHidden(),'never show an answer during play');
+    assert(await page.locator('#enemy-count').isHidden(),'existing numeric counters do not reveal the quiz');
+    assert(await page.locator('.move-remaining').first().isHidden());
+    await page.locator('#autotap').check();
+    let cursor=0,hits=0,sealed=false;
+    for(let i=0;i<220&&state.status==='battle';i++){
+      await page.locator('#close:enabled').waitFor();
+      const {phase,legal_actions:legal}=state.observation;
+      const replace=legal.find(action=>action.startsWith('switch_'));
+      const charge=legal.find(action=>action.startsWith('charge_'));
+      if(phase==='shield'&&legal.includes('shield_no')){
+        state=await click('#actions button[data-action="shield_no"]','step');
+      }else if(phase==='replace'&&replace){
+        state=await click('#field-switch button[data-action="'+replace+'"]','step');
+      }else{
+        if(!sealed&&hits>0&&replace) await page.locator('#field-switch button[data-action="'+replace+'"]').click();
+        else if(charge) await page.locator('#actions button[data-action="'+charge+'"]').click();
+        state=await respond('step',()=>page.clock.fastForward(510));
+      }
+      if(!sealed&&state.observation){
+        for(const e of state.observation.recent_events.filter(e=>e.seq>cursor)){
+          cursor=e.seq;
+          if(e.kind!=='fast'){sealed=true;break;}
+          if(e.actor===side&&e.species==='quagsire'&&e.move_id==='WATER_GUN') hits++;
+        }
+        if(['shield','replace'].includes(state.observation.phase)) sealed=true;
+      }
+    }
+    assert.equal(state.status,'terminated');
+    assert(sealed&&hits>0,'the test must encounter both hits and a public boundary');
+    const form=page.locator('#fast-count-form');
+    await page.locator('#fast-count-result').waitFor();
+    await form.waitFor();
+    assert(await page.getByRole('button',{name:'勝ち方・もっと楽に勝つ手を調べる'}).isVisible());
+    assert.equal(await page.locator('#fast-count-feedback').textContent(),'');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.locator('#fast-count-guess').fill(String(hits+(width===390?2:0)));
+    await page.locator('#fast-count-submit').click();
+    const feedback=page.locator('#fast-count-feedback');
+    assert.equal(await feedback.textContent(),
+      (width===320?'正解！':'')+'実際の命中：'+hits+'回 · 誤差：'+(width===390?'+2':'0')+'回');
+    assert(await form.isHidden());
+    const again=await click('#rematch','rematch');
+    assert.equal(again.status,'battle');
+    assert(await page.locator('#fast-count-result').isHidden(),'rematch returns to normal battle');
+    await click('#close','close');
+    assert.equal(await target.inputValue(),'');
+    assert.deepEqual(errors,[]);
+    console.log(width+'px count '+side+': '+hits+' confirmed one-turn hits');
+  }finally{await context.close();}
+}
+
 async function main() {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
@@ -472,7 +573,10 @@ async function main() {
     assert(!ready.done, log);
     const [origin, party, opponent] = ready.value.split(' ');
     browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, width);
+    for (const width of [390, 320]) {
+      if (!process.argv.includes('--fast-count-only')) await checkWidth(browser, origin, party, opponent, width);
+      await checkFastCount(browser, origin, width);
+    }
   } catch (error) {
     console.error(log);
     throw error;

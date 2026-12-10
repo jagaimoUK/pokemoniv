@@ -2,12 +2,12 @@
  * Local, opt-in post-battle exercise. Consumes only the battle HTTP response's
  * public observations. Does not render, send events, or change battle state.
  */
-const OBSERVATION = "team-3v3-disguise-v1";
+const OBSERVATIONS = new Set(["team-3v3-disguise-v1", "rl-native-3v3-v1"]);
 const identifier = /^[a-zA-Z0-9_-]{1,100}$/;
 const validIdentifier = value => typeof value === "string" && identifier.test(value);
 const validInteger = value => Number.isSafeInteger(value) && value >= 0;
 const eventsOf = view => view &&
-  view.schema === OBSERVATION &&
+  OBSERVATIONS.has(view.schema) &&
   ["turn", "shield", "replace"].includes(view.phase) &&
   Array.isArray(view.recent_events) ? view.recent_events : null;
 const activeSpecies = (view, side) => side === "self"
@@ -48,6 +48,7 @@ export function createBattleCount(initial, {side, species, moveId, oneTurnMoveId
     throw new RangeError("Start with a public snapshot of the selected active combatant.");
   }
 
+  const schema = view.schema;
   let state = "observing", hits = 0, sealed = false;
   let revision = initial.revision;
   const confirmed = new Map(startingEvents.map(event => [event[0], JSON.stringify(event)]));
@@ -83,7 +84,7 @@ export function createBattleCount(initial, {side, species, moveId, oneTurnMoveId
     }
 
     const next = snapshot.observation;
-    const publicEvents = eventsOf(next);
+    const publicEvents = next?.schema === schema && eventsOf(next);
     const parsed = publicEvents && parseEvents(publicEvents);
     if (!parsed) return end("unverified");
     const frame = JSON.stringify([next.phase, activeSpecies(next, side), parsed]);
