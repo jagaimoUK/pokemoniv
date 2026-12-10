@@ -19,6 +19,7 @@ CARD = r"""
 <option value="wigglytuff-scrafty-v1">ズルズキンが交代で出たあと</option>
 </select>
 <button id="farm-down-run" type="button">2つの行動を比較する</button>
+<!--FARM_DOWN_REPLAY-->
 <p id="farm-down-status" role="status" aria-live="polite"></p>
 <div id="farm-down-result" hidden>
 <p id="farm-down-summary"></p>
@@ -32,11 +33,20 @@ CARD = r"""
 </details>
 """
 
+REPLAY_BUTTON = (
+    '<button id="farm-down-replay" type="button">この局面から操作する（試験）</button>'
+)
+
+
 SCRIPT = r"""
 <script>
 (() => {
   const byId = id => document.getElementById('farm-down-'+id);
   const select = byId('case'), button = byId('run'), status = byId('status'), result = byId('result');
+  const replay = byId('replay');
+  replay?.addEventListener('click', () => perform(async () => {
+    current = await api(route+'start', {farm_down_problem:select.value});
+  }));
   const seconds = ms => (ms/1000).toLocaleString('ja-JP',{maximumFractionDigits:3});
   function addLine(node,text) {
     const row=document.createElement('p');
@@ -60,6 +70,7 @@ SCRIPT = r"""
   button.addEventListener('click',async()=>{
     if(button.disabled) return;
     button.disabled=true;select.disabled=true;result.hidden=true;
+    if(replay) replay.disabled=true;
     status.textContent='同じ局面で2つの行動を確認中…';
     try {
       const outcome=await api('team-battle/farm-down-compare',{problem_id:select.value});
@@ -79,6 +90,7 @@ SCRIPT = r"""
         'この固定局面は確認できませんでした。別のデータには切り替えていません。';
     } finally {
       select.disabled=false;button.disabled=false;
+      if(replay) replay.disabled=false;
     }
   });
 })();

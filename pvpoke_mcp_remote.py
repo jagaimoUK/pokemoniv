@@ -689,6 +689,9 @@ class Handler(BaseHTTPRequestHandler):
             farm_card = farm_script = ''
             if tactical_farm.fixed_problems_enabled():
                 from pvpoke_tactical_farm_ui import CARD as farm_card, SCRIPT as farm_script
+                if tactical_farm.fixed_replay_enabled():
+                    from pvpoke_tactical_farm_ui import REPLAY_BUTTON
+                    farm_card = farm_card.replace('<!--FARM_DOWN_REPLAY-->', REPLAY_BUTTON)
             page = battle_html.replace("<!--TACTICAL_GENERATED_START-->", (
                 '<button id="tactical-generated" type="button" hidden>'
                 '指定した編成でシールド練習を作る（試験）</button> '
@@ -796,7 +799,8 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
-            if operation == tactical_farm.COMPARE_OPERATION and status in (404, 422):
+            if status in (404, 422) and (operation == tactical_farm.COMPARE_OPERATION or
+                    (operation == 'start' and tactical_farm.REPLAY_SELECTOR in args)):
                 return self.respond(status, {'error': '固定試験局面を確認できません'})
             if (operation == 'start' and args.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE
                     and status in (404, 422)):

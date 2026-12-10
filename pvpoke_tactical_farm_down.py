@@ -43,6 +43,8 @@ class PublicFrontier:
 
 COMPARE_OPERATION = "farm-down-compare"
 ENABLE_FIXED_PROBLEMS = "PVP_TACTICAL_FARM_DOWN_ENABLED"
+ENABLE_FIXED_REPLAY = "PVP_TACTICAL_FARM_REPLAY_ENABLED"
+REPLAY_SELECTOR = "farm_down_problem"
 _FIXED_SEED = 173
 _FIXED_OPENING = ("fast", "wait", "wait") * 3 + ("shield_yes", "wait")
 # Locked to a replayed public decision in the 12/3 normal-GL data. No search
@@ -61,6 +63,45 @@ FIXED_PROBLEMS = MappingProxyType({
 
 def fixed_problems_enabled():
     return os.environ.get(ENABLE_FIXED_PROBLEMS) == "1" and source.candidate_session_enabled()
+
+
+def fixed_replay_enabled():
+    return fixed_problems_enabled() and os.environ.get(ENABLE_FIXED_REPLAY) == "1"
+
+
+def start_fixed_replay(sessions, scope, payload):
+    """Play from a sealed fixed decision with the regular quick battle worker."""
+    if not fixed_replay_enabled():
+        raise battle.BattleRequestError(404, "Tactical replay is unavailable")
+    if payload.keys() != {REPLAY_SELECTOR} or type(payload[REPLAY_SELECTOR]) is not str:
+        raise battle.BattleRequestError(400, "Invalid tactical replay selector")
+    selected = FIXED_PROBLEMS.get(payload[REPLAY_SELECTOR])
+    if selected is None:
+        raise battle.BattleRequestError(400, "Invalid tactical replay selector")
+    matchup, frontier = selected
+    try:
+        pinned, own, cpu = _prepare_matchup(os.environ[source.SERVER_SNAPSHOT_DIRECTORY], matchup)
+    except (FarmTrialUnavailable, source.TrialSnapshotError, battle.BattleRequestError) as error:
+        raise battle.BattleRequestError(422, "固定試験局面を確認できません") from error
+
+    # Restore the legal opening and assert an exact public signature, including
+    # the visible voluntary switch and the legal initial decisions. Existing
+    # rematch repeats the same check. No import of HP/clock or client moves list.
+    base = battle.TacticalFrontier(_FIXED_SEED, frontier.prefix, "turn", ("fast", "wait"))
+    replay = battle.TacticalReplayPoint(base, (), frontier.signature, False)
+    provenance = {
+        "provider": "PvPoke", "league": "great", "cp_cap": 1500,
+        "retrieved": source.SNAPSHOT_DATE, "revision": source.UPSTREAM_COMMIT, "dataset": "pinned_candidate",
+    }
+    try:
+        return sessions.start(
+            scope, None, own, cpu, None, quick=True,
+            tactical_frontier=replay, generated_tactical=True, tactical_meta_provenance=provenance,
+            roster_notice="合成の固定局面から操作します。技1とゲージ技はどちらも選べます。",
+            _pinned_trial_master=pinned,
+        )
+    except NativeStepError as error:
+        raise battle.BattleRequestError(422, "固定試験局面を確認できません") from error
 
 
 def compare_fixed_request(payload):
@@ -310,7 +351,7 @@ def run(directory, matchup, seed):
     return _run(directory, matchup, lambda env: generate(env, seed))
 
 
-def _run(directory, matchup, evaluate):
+def _prepare_matchup(directory, matchup):
     raw = source._load_files(directory)
     ranks = {row["speciesId"]: row["moveset"] for row in reversed(json.loads(raw["rankings-1500.json"]))}
     own_lead, opposing_lead, reserve = MATCHUPS[matchup]
@@ -318,6 +359,11 @@ def _run(directory, matchup, evaluate):
     peer, cpu, _ = source._prepare_snapshot(directory, _rows(ranks, (opposing_lead, reserve, CPU_LAST)))
     if pinned.digest != peer.digest:
         raise FarmTrialUnavailable("Could not pin one GameMaster for both rosters")
+    return pinned, own, cpu
+
+
+def _run(directory, matchup, evaluate):
+    pinned, own, cpu = _prepare_matchup(directory, matchup)
     with pinned.staged() as gamemaster:
         with QuickPracticeEnvironment(gamemaster, own, cpu, ruleset_id=battle.RULESET) as env:
             result = evaluate(env)
