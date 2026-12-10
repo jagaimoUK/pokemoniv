@@ -48,3 +48,15 @@ URLからデータを取得せず、利用者からシード、履歴、編成�
 PVP_TACTICAL_CANDIDATE_DIR=/path/to/isolated-trial CHROME_BIN=/path/to/chromium \
   node tests/browser_farm_down_compare.cjs
 ```
+
+### 固定局面から自分で操作する（既定オフ）
+
+比較設定に加えて `PVP_TACTICAL_FARM_REPLAY_ENABLED=1` を有効にした隔離環境だけで、
+同じカードの「この局面から操作する（試験）」を表示する。試合開始は従来の認証付き
+`POST /app-api/team-battle/start` を使い、入力は `farm_down_problem` による固定2件の選択だけ。
+固定データのチェックサム・合法な手順・公開局面の署名が一致しなければ開始しない。
+通常対戦と同じ画面で技1・ゲージ技などの合法手を選べ、対戦終了後の再戦で同じ局面に戻る。
+開始前の比較カードは検証した2つの手の参考に留め、実際の操作結果・勝率とは区別する。
+
+合成データ、既存CPUのみ。実際のGBL対戦・スマートフォン実機・本番、任意の局面への分岐、
+練習履歴の永続化は対象外。通常対戦、対戦エンジン、対戦履歴・保存データは更新しない。

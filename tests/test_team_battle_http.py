@@ -655,6 +655,64 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertNotIn(str(self.work), json.dumps(output))
             self.assertFalse(self.sessions._sessions)
 
+    def test_fixed_farm_replay_only_accepts_a_pinned_named_case(self):
+        payload = {farm.REPLAY_SELECTOR: "wigglytuff-pangoro-v1"}
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  candidate.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_REPLAY: "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_REPLAY: "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            for invalid in ({farm.REPLAY_SELECTOR: []}, {farm.REPLAY_SELECTOR: "unknown"},
+                            {**payload, "seed": 173}, {**payload, "prefix": []},
+                            {**payload, "opponent_members": self.rows[:3]}):
+                self.assertEqual(self.request("start", invalid)[0], 400)
+            code, result = self.request("start", payload)
+            self.assertEqual(code, 422, result)
+            self.assertEqual(set(result), {"error"})
+            self.assertFalse(self.sessions._sessions)
+
+    def test_pinned_farm_replay_allows_both_actions_and_repeats_same_decision(self):
+        directory = os.environ.get(candidate.SERVER_SNAPSHOT_DIRECTORY)
+        if not directory:
+            self.skipTest("Supply the exact public 12/3 fixtures for the native replay test")
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  farm.ENABLE_FIXED_REPLAY: "1", candidate.SERVER_SNAPSHOT_DIRECTORY: directory}
+        with patch.dict(os.environ, config):
+            for problem, (_, frontier) in farm.FIXED_PROBLEMS.items():
+                for first in ("fast", "charge"):
+                    # A fresh fixture budget keeps the fast-forward matches independent.
+                    with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                        self._assert_farm_replay_branch(problem, frontier, first)
+
+    def _assert_farm_replay_branch(self, problem, frontier, first):
+        code, state = self.request("start", {farm.REPLAY_SELECTOR: problem})
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        initial = state["observation"]
+        self.assertEqual(battle._decision_signature(initial), frontier.signature)
+        self.assertEqual(initial["opponent"]["active_species"], frontier.target)
+        self.assertEqual(set(initial["opponent"]), {"active_species", "shields", "revealed"})
+        self.assertNotIn("seed", state)
+        self.assertNotIn("prefix", state)
+        action = first if first == "fast" else next(
+            a for a in initial["legal_actions"] if a.startswith("charge_"))
+        state = self.step(state, action)
+        self.assertEqual(state["revision"], 1)
+        self.assertNotEqual(state["observation"], initial)
+        for _ in range(500):
+            if state["status"] != "battle":
+                break
+            legal = state["observation"]["legal_actions"]
+            action = next((a for a in ("shield_yes", "fast", "wait") if a in legal), legal[0])
+            state = self.step(state, action)
+        self.assertIn(state["status"], ("terminated", "truncated"))
+        code, replay = self.request("rematch", {**self.reference(state), "revision": state["revision"]})
+        self.assertEqual(code, 200, replay)
+        self.assertEqual(replay["observation"], initial)
+        self.assertEqual(self.request("close", self.reference(replay))[0], 200)
+        self.battles.pop()
+
     def test_fixed_farm_down_only_serializes_comparison_fields(self):
         stats = {"hp": 13, "energy": 25, "turn": 11, "elapsed_ms": 8000,
                  "opponent_internal": "DO NOT RETURN"}

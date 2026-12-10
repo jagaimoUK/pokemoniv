@@ -844,6 +844,16 @@ class Handler(BaseHTTPRequestHandler):
                     result = tactical_farm.compare_fixed_request(payload)
                 finally:
                     release_compute(token)
+            elif operation == 'start' and tactical_farm.REPLAY_SELECTOR in payload:
+                if not tactical_farm.fixed_replay_enabled():
+                    return self.respond(404, {'error': 'Tactical replay is unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    result = tactical_farm.start_fixed_replay(TEAM_BATTLES, scope, payload)
+                finally:
+                    release_compute(token)
             elif operation == 'start' and payload.get('opponent_source') == tactical_candidate.CANDIDATE_OPPONENT_SOURCE:
                 if not tactical_candidate.candidate_session_enabled():
                     return self.respond(404, {'error': 'Tactical candidate is unavailable'})

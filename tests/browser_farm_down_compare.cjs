@@ -23,7 +23,8 @@ finally:
 async function check(browser, width, enabled) {
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
-      PVP_TACTICAL_TRIAL_ENABLED:enabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0'},
+      PVP_TACTICAL_TRIAL_ENABLED:enabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
+      PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -66,6 +67,20 @@ async function check(browser, width, enabled) {
       assert.match(await page.locator('#farm-down-summary').innerText(), /2ターン/);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     }
+    const start=page.waitForResponse(origin+'/app-api/team-battle/start');
+    await page.getByRole('button',{name:'この局面から操作する（試験）'}).click();
+    const started=await start;
+    assert.equal(started.status(),200,await started.text());
+    const session=await started.json();
+    assert.equal(session.status,'battle');
+    assert.equal(session.observation.opponent.active_species,'scrafty');
+    assert(session.observation.legal_actions.includes('fast'));
+    assert(session.observation.legal_actions.some(x=>x.startsWith('charge_')));
+    assert.equal(session.tactical_source,'synthetic_meta_snapshot');
+    assert.deepEqual(Object.keys(session.observation.opponent).sort(), ['active_species','revealed','shields']);
+    assert(!('seed' in session) && !('prefix' in session));
+    await page.locator('#battle').waitFor();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(errors,[]);
   } catch(error) {
     console.error(log);
@@ -83,7 +98,7 @@ async function main() {
   try {
     for(const width of [320,390]) {
       for(const enabled of [false,true]) await check(browser,width,enabled);
-      console.log(width+'px: opt-out, two native engine comparisons, and fit verified');
+      console.log(width+'px: opt-out, two native engine comparisons, playable fixed case, and fit verified');
     }
   } finally {await browser.close();}
 }
