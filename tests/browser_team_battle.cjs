@@ -559,7 +559,7 @@ async function checkFastCount(browser, origin, width) {
   }finally{await context.close();}
 }
 
-async function main() {
+async function withNativeGateway(check) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -567,24 +567,32 @@ async function main() {
   let log = '';
   server.stderr.on('data', chunk => { log = (log + chunk).slice(-8000); });
   const lines = createInterface({input: server.stdout});
-  let browser;
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
-    const [origin, party, opponent] = ready.value.split(' ');
-    browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) {
-      if (!process.argv.includes('--fast-count-only')) await checkWidth(browser, origin, party, opponent, width);
-      await checkFastCount(browser, origin, width);
-    }
+    await check(...ready.value.split(' '));
   } catch (error) {
     console.error(log);
     throw error;
   } finally {
-    if (browser) await browser.close();
     server.stdin.end();
     lines.close();
+    if(server.exitCode===null) await new Promise(resolve=>server.once('close',resolve));
   }
+}
+
+async function main() {
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
+  try{
+    // Keep production-like rate limits intact. Each rapidly simulated match
+    // needs a fresh isolated gateway budget, not a looser production limit.
+    for(const width of [390,320]){
+      if(!process.argv.includes('--fast-count-only')){
+        await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));
+      }
+      await withNativeGateway(origin=>checkFastCount(browser,origin,width));
+    }
+  }finally{await browser.close();}
 }
 
 main().catch(error => {console.error(error); process.exitCode = 1;});
