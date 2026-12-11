@@ -318,3 +318,56 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(result['unranked_review_count'], 81)
         self.assertIn(225, selected_dex(seed))
         self.assertEqual(len(result['items'][0]['search']), 656)
+
+
+class LatestRankingPersistenceTests(unittest.TestCase):
+    def test_restart_and_failed_refresh_preserve_snapshot(self):
+        import tempfile
+        from pathlib import Path
+        from pvpoke_cleanup_ranking import candidate_dex
+        seed = snapshot()
+        changed = snapshot(mega=[{'speciesId': 'b_mega', 'score': 69.9}])
+        changed['source_date'] = '2026-12-10'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'cache.json'
+            cache = RankingCache(seed, loader=lambda _: changed, clock=lambda: 100, storage=path)
+            result = cache.get(force=True)
+            self.assertEqual(result['candidate_query'], '4&!#curr')
+            self.assertEqual(result['candidate_count'], 1)
+            self.assertEqual(candidate_dex(seed), {1, 2, 4})
+            def offline(_):
+                raise OSError('offline')
+            restarted = RankingCache(seed, loader=offline, clock=lambda: 100, storage=path)
+            actual = restarted.get(force=True)
+            self.assertEqual(actual['source_date'], '2026-12-10')
+            self.assertEqual(actual['items'], result['items'])
+            self.assertEqual(actual['added_dex'], [1, 2])
+            self.assertEqual(actual['ranking_status'], 'fallback')
+
+    def test_corrupt_cache_and_failed_atomic_replace(self):
+        import tempfile
+        from pathlib import Path
+        from pvpoke_cleanup_persistence import load_cache, save_cache
+        seed = snapshot()
+        changed = snapshot()
+        changed['source_date'] = '2026-12-10'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'cache.json'
+            path.write_text('{')
+            self.assertEqual(load_cache(path, seed), (seed, None))
+            save_cache(path, seed, None)
+            with patch('pvpoke_cleanup_persistence.os.replace', side_effect=OSError('test')):
+                with self.assertRaises(OSError):
+                    save_cache(path, changed, seed)
+            self.assertEqual(load_cache(path, seed), (seed, None))
+            self.assertEqual(list(Path(d).iterdir()), [path])
+
+    def test_candidate_and_cleanup_are_disjoint_and_complete_for_seed(self):
+        import json
+        from pvpoke_cleanup_ranking import SEED, selected_dex, candidate_dex
+        seed = json.loads(SEED.read_text(encoding='utf-8'))
+        a, b = selected_dex(seed), candidate_dex(seed)
+        self.assertFalse(a & b)
+        self.assertEqual(a | b, {d for d, _, _, released in seed['rows'] if released})
+        self.assertNotIn(225, b)
+        self.assertLessEqual(len(payload(seed)['candidate_query']), 2000)

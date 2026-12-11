@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from pvpoke_cleanup_persistence import cache_path, load_cache, save_cache
 
 SEED = Path(__file__).with_name('data') / 'cleanup_rankings.json'
 EVOLUTIONS = SEED.with_name('pokemon_species_evolutions_20261019.json')
@@ -58,7 +59,7 @@ def build_snapshot(normal, mega, pokemon, evolution_nodes, commit, source_date):
             'edges': [[d, sorted(targets)] for d, targets in sorted(edges.items())]}
 
 
-def selected_dex(snapshot):
+def protected_dex(snapshot):
     edges = dict(snapshot['edges'])
     high = {d for d, a, b, _ in snapshot['rows'] if any(s is not None and s >= 70 for s in (a, b))}
     # Reverse reachability: all ancestors of any strong form are protected.
@@ -72,7 +73,17 @@ def selected_dex(snapshot):
             if parent not in protected:
                 protected.add(parent)
                 stack.append(parent)
+    return protected
+
+
+def selected_dex(snapshot):
+    protected = protected_dex(snapshot)
     return {d for d, _, _, released in snapshot['rows'] if released and d not in protected}
+
+
+def candidate_dex(snapshot):
+    protected = protected_dex(snapshot)
+    return {d for d, _, _, released in snapshot['rows'] if released and d in protected}
 
 
 def search_query(dexes):
@@ -91,12 +102,17 @@ def payload(snapshot, previous=None, status='saved'):
     query = search_query(dexes)
     if len(query) > 2000:
         raise ValueError('一括検索式が文字数制限を超えました')
+    candidates = candidate_dex(snapshot)
+    candidate_query = search_query(candidates)
+    if len(candidate_query) > 2000:
+        raise ValueError('厳選候補の一括検索式が文字数制限を超えました')
     old = selected_dex(previous) if previous else dexes
     return {'format': 'pokemoniv-search-queue-v1', 'mode': 'latest_overall', 'threshold': 70,
             'source_date': snapshot['source_date'], 'source_commit': snapshot['source_commit'],
             'ranking_status': status, 'excluded_favorites': False, 'excluded_xxl': False,
             'selected_count': len(dexes), 'unranked_review_count': len(unknown), 'unranked_dex': unknown,
             'added_dex': sorted(dexes - old), 'removed_dex': sorted(old - dexes),
+            'candidate_query': candidate_query, 'candidate_count': len(candidates),
             'single_query_complete': True, 'original_query_count': int(bool(query)),
             'optimized_query_count': int(bool(query)), 'main_query_species_count': len(dexes),
             'items': [{'search': query, 'confidence': 'unranked_review' if unknown else 'ranked'}] if query else [],
@@ -131,8 +147,10 @@ def fetch_snapshot(previous, fetch=get_json):
 
 
 class RankingCache:
-    def __init__(self, seed, loader=fetch_snapshot, clock=time.monotonic):
-        self.current, self.previous = seed, None
+    def __init__(self, seed, loader=fetch_snapshot, clock=time.monotonic, storage=None):
+        self.storage = storage
+        self.current, self.previous = load_cache(storage, seed)
+        self.dirty = False
         self.loader, self.clock = loader, clock
         self.lock = threading.Lock()
         self.last_attempt = None
@@ -142,10 +160,21 @@ class RankingCache:
     def _refresh(self):
         try:
             candidate = self.loader(self.current)
+            # Validate the entire response before publishing, including both queries.
+            payload(candidate)
+            previous = self.current if candidate != self.current else self.previous
+            status = 'checked'
+            dirty = self.dirty or candidate != self.current
+            if self.storage is not None and dirty:
+                try:
+                    save_cache(self.storage, candidate, previous)
+                    dirty = False
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    logging.warning('Cleanup ranking cache save failed: %s', type(exc).__name__)
+                    status = 'checked_memory'
             with self.lock:
-                if candidate != self.current:
-                    self.previous, self.current = self.current, candidate
-                self.status = 'checked'
+                self.previous, self.current = previous, candidate
+                self.dirty, self.status = dirty, status
         except Exception as exc:
             logging.warning('Cleanup ranking refresh failed: %s', type(exc).__name__)
             with self.lock:
@@ -179,5 +208,5 @@ def latest_cleanup_payload(force=False):
     with _init_lock:
         if _cache is None:
             seed = json.loads(SEED.read_text(encoding='utf-8'))
-            _cache = RankingCache(seed)
+            _cache = RankingCache(seed, storage=cache_path())
     return _cache.get(force=force)

@@ -70,6 +70,11 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <p id="lowLatestStatus" class="note" aria-live="polite">ランキングを読み込んでいます。</p>
 <label for="lowLatestQuery">一括検索式</label><textarea id="lowLatestQuery" readonly spellcheck="false"></textarea>
 <p id="lowLatestChanges" class="note"></p>
+<h3>厳選対象（70点以上・進化元を含む）</h3>
+<p id="lowCandidateCount" class="note">ランキングを読み込んでいます。</p>
+<p class="note">図鑑番号単位の候補検索です。別フォルムも含まれます。CP制限なし・currタグ除外。個体値や保有状況による優先付けは未対応です。</p>
+<label for="lowCandidateQuery">厳選対象検索式</label><textarea id="lowCandidateQuery" readonly spellcheck="false"></textarea>
+<div class="actions"><button id="lowCandidateCopy" type="button" disabled>厳選対象をコピー</button></div>
 <details><summary>従来の判定内訳（診断）</summary>
 <p class="note">読み取りアプリの「⋯ → 非厳選を取得・コピー」から直接検索式を生成・コピーします。この画面は除外理由の確認専用で、検索式の手動転送は不要です。候補は博士送りの保証ではありません。</p>
 <div class="low-score-tools"><div><label for="lowMode">判定基準</label><select id="lowMode"><option value="practical">推奨：総合＋実戦5役割すべて70未満</option><option value="overall">総合スコアだけ70未満</option><option value="battle">総合＋先発・終盤・交代すべて70未満</option><option value="strict">全7項目すべて70未満</option></select></div>
@@ -521,19 +526,24 @@ async function loadLatestCleanup(refresh=false){
   const query=result.items?.[0]?.search||'';
   el('lowLatestQuery').value=query;
   el('lowLatestCopy').disabled=!query;
-  const state={checked:'上流確認済み',refreshing:'更新確認中・保存版を使用',fallback:'更新取得失敗・保存版を使用',saved:'保存版'}[result.ranking_status]||'取得状態不明';
+  el('lowCandidateQuery').value=result.candidate_query||'';
+  el('lowCandidateCopy').disabled=!result.candidate_query;
+  el('lowCandidateCount').textContent=(result.candidate_count??0)+'種類';
+  const state={checked:'上流確認済み',checked_memory:'上流確認済み・保存失敗（今回のみ）',refreshing:'更新確認中・保存版を使用',fallback:'更新取得失敗・保存版を使用',saved:'保存版'}[result.ranking_status]||'取得状態不明';
   status.textContent='ランキング '+result.source_date+' / '+state+' / '+result.selected_count+'種類（未掲載 '+result.unranked_review_count+'種類）';
   el('lowLatestChanges').textContent='前回の更新との差分：追加 '+(result.added_dex||[]).join(',')+' / 除外 '+(result.removed_dex||[]).join(',');
  }catch(e){status.textContent='ランキング取得に失敗しました。前の検索式は保持します：'+e.message;}
  finally{button.disabled=false;}
 }
 el('lowLatestRefresh').onclick=()=>loadLatestCleanup(true);
-el('lowLatestCopy').onclick=async()=>{
- const field=el('lowLatestQuery');
+async function copyRankingQuery(id){
+ const field=el(id);
  if(!field.value)return;
  try{await navigator.clipboard.writeText(field.value);el('lowLatestStatus').textContent+=' / コピー済み';}
  catch{field.focus?.();field.select?.();}
-};
+}
+el('lowLatestCopy').onclick=()=>copyRankingQuery('lowLatestQuery');
+el('lowCandidateCopy').onclick=()=>copyRankingQuery('lowCandidateQuery');
 async function loadLowScores(){
  const button=el('lowSearchRun');button.disabled=true;button.textContent='確認中…';
  try{
