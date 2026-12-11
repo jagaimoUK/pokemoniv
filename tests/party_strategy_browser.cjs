@@ -100,6 +100,11 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=compose]');
  await launch('#autoComplete');await done();
  assert((await page.textContent('#swapAdvice')).includes('自動補完の最終候補'));
+ const matchupBrief=page.locator('#weakResult [data-matchup-brief]');
+ assert.equal(await matchupBrief.count(),1);
+ assert((await matchupBrief.textContent()).includes('相手の実際の技が不明なら結果は変わります'));
+ assert((await matchupBrief.textContent()).includes('3対3勝率や交代成功の保証ではありません'));
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
  assert((await page.textContent('#weakResult')).includes('一次探索'));
  assert((await page.textContent('#weakResult')).includes('通常技の圧力'));
