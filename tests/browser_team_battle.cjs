@@ -94,15 +94,30 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.locator('#own-source').selectOption('custom');
       await page.locator('#copy-own-saved').click();
       const ownCards = page.locator('#own-custom-slots .slot-species');
-      await ownCards.first().waitFor({state: 'visible'});
+      await ownCards.first().waitFor({state: 'attached'});
       await page.waitForFunction(()=>[...document.querySelectorAll('#own-custom-slots .slot-species')].every(input=>input.value));
       const unsavedSix = await ownCards.evaluateAll(inputs=>inputs.map(input=>input.value));
       assert.equal(unsavedSix.length, 6);
       assert(unsavedSix.every(Boolean));
+      assert.equal(await page.locator('#own-custom-slots .slot-title').count(), 6);
+      assert(!(await ownCards.first().isVisible()));
+      const firstSummary=page.locator('#own-custom-slots .slot-head').first();
+      assert(!((await firstSummary.textContent()).includes('ポケモンを選ぶ')));
+      await firstSummary.click();
+      assert(await ownCards.first().isVisible());
+      await firstSummary.click();
+      await page.fill('#save-six-name','Six from battle');
+      const savedSix=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-six-party');
+      const sixResult=await savedSix;
+      assert.equal(sixResult.status(),200,await sixResult.text());
+      assert.equal(sixResult.request().postDataJSON().members.length,6);
+      await page.waitForFunction(()=>document.querySelector('#six-party-status').textContent.includes('新規保存'));
       await viewportFits();
       await page.locator('#cpu-mode').selectOption('random');
       assert(await page.locator('#cpu-fixed-wrap').isVisible());
       await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-slots .slot-head').first().click();
       await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
       await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
       assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
@@ -460,9 +475,24 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const quick = page.locator('#quick-own-slots .slot-species');
       assert.equal(await quick.count(),3);
       for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+        await page.locator('#quick-own-slots .slot-head').nth(i).click();
         await quick.nth(i).fill(row.species);
         await quick.nth(i).dispatchEvent('change');
       }
+      await page.fill('#save-three-name','Three from battle');
+      const savedThree=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-three-party');
+      const threeResult=await savedThree;
+      assert.equal(threeResult.status(),200,await threeResult.text());
+      assert.equal(threeResult.request().postDataJSON().members.length,3);
+      const threeId=(await threeResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#quick-saved-party').value===id,threeId);
+      assert.equal(await page.locator('#own option[value="'+threeId+'"]').count(),0);
+      await page.click('#quick-load-party');
+      await page.waitForFunction(()=>document.querySelector('#quick-party-status').textContent.includes('読み込み'));
+      assert.deepEqual(await quick.evaluateAll(inputs=>inputs.map(x=>x.value)),
+        initial.observation.own_six.slice(0,3).map(x=>x.species));
+      assert(!(await quick.first().isVisible()));
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
