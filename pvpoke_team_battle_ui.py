@@ -192,6 +192,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="own-custom-wrap" hidden>
 <div class="helper-row"><button id="copy-own-saved" class="ghost" type="button">選択中の保存パーティをコピー</button></div>
 <div id="own-custom-slots" class="builder-list"></div>
+<div class="helper-row"><label for="save-six-name">パーティ名（6体）</label><input id="save-six-name" maxlength="60" placeholder="例：大会用">
+<button id="save-six-party" type="button">6体を新規保存</button></div>
+<p id="six-party-status" role="status"></p>
 </div>
 <label for="cpu-mode">CPUの編成モード</label>
 <select id="cpu-mode" aria-describedby="cpu-description">
@@ -223,7 +226,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="start">見せ合いを始める</button></div>
 <div id="three-setup" hidden>
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
+<label for="quick-saved-party">保存済みの3体</label><select id="quick-saved-party"></select>
+<button id="quick-load-party" type="button" class="ghost">3体を読み込む</button>
 <div id="quick-own-slots" class="builder-list"></div>
+<div class="helper-row"><label for="save-three-name">パーティ名（3体）</label><input id="save-three-name" maxlength="60" placeholder="例：GBL用">
+<button id="save-three-party" type="button">3体を新規保存</button></div>
+<p id="quick-party-status" role="status"></p>
 <label for="quick-opponent">相手の3体</label>
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
@@ -445,11 +453,13 @@ function fillMoveSelect(sel, pool, chosen){
 function syncSlotCard(card, slotObj, allowEmpty){
   const input=card.querySelector('.slot-species');
   const info=card.querySelector('.slot-resolved');
+  const title=card.querySelector('.slot-title');
   const fSel=card.querySelector('.slot-fast');
   const c1Sel=card.querySelector('.slot-c1');
   const c2Sel=card.querySelector('.slot-c2');
   const raw=input.value.trim();
   const sid=resolveSpecies(raw);
+  title.textContent=sid?name(sid):title.dataset.empty;
   if(!raw){
     slotObj.species='';slotObj.fast='';slotObj.charged1='';slotObj.charged2='';
     info.textContent=allowEmpty?'未指定（自動補完）':'ポケモンを指定してください';
@@ -486,17 +496,18 @@ function syncSlotCard(card, slotObj, allowEmpty){
 function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
   const root=$(containerId);
   root.replaceChildren(...slots.map((slotObj,i)=>{
-    const card=document.createElement('div');
+    const card=document.createElement('details');
     card.className='builder-slot';
-    const head=document.createElement('div');
+    const head=document.createElement('summary');
     head.className='slot-head';
     const title=document.createElement('strong');
-    title.textContent=labelPrefix+' '+(i+1)+'体目';
+    title.className='slot-title';
+    title.dataset.empty=labelPrefix+' '+(i+1)+'体目：ポケモンを選ぶ';
     const clearBtn=document.createElement('button');
     clearBtn.type='button';
     clearBtn.className='ghost slot-clear';
     clearBtn.textContent='クリア';
-    head.append(title,clearBtn);
+    head.append(title);
 
     const spInput=document.createElement('input');
     spInput.type='search';
@@ -529,7 +540,7 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
     };
     spInput.addEventListener('change',refresh);
     spInput.addEventListener('input',()=>{
-      if(!spInput.value.trim() || resolveSpecies(spInput.value)) refresh();
+      refresh();
     });
     clearBtn.addEventListener('click',()=>{
       spInput.value='';
@@ -547,14 +558,14 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
     });
     c2W.s.addEventListener('change',()=>{slotObj.charged2=c2W.s.value;updateSetupControls();});
 
-    card.append(head,spInput,resolved,moveGrid);
+    card.append(head,spInput,resolved,moveGrid,clearBtn);
     syncSlotCard(card,slotObj,allowEmpty);
     return card;
   }));
 }
 function applyRowsToEditor(containerId, slots, rows, allowEmpty){
   const cards=[...$(containerId).querySelectorAll('.builder-slot')];
-  for(let i=0;i<6;i++){
+  for(let i=0;i<slots.length;i++){
     const src=rows[i]||{};
     const sid=String(src.species||'').trim().toLowerCase();
     slots[i].species=sid;
@@ -565,6 +576,7 @@ function applyRowsToEditor(containerId, slots, rows, allowEmpty){
     if(card){
       card.querySelector('.slot-species').value=sid;
       syncSlotCard(card,slots[i],allowEmpty);
+      card.open=false;
     }
   }
   updateSetupControls();
@@ -596,6 +608,9 @@ function updateSetupControls(){
   $('quick-cpu-slots').hidden=mirror;
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
+  $('save-six-party').disabled=busy;
+  $('save-three-party').disabled=busy;
+  $('quick-load-party').disabled=busy||!$('quick-saved-party').value;
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1309,13 +1324,25 @@ async function perform(task,{quiet=false}={}){
   catch(error){message(error.message);}
   finally{busy=false;render();}
 }
-async function loadParties(){
+async function refreshPartyOptions({target=null,id=null}={}){
   const {items}=await api('party/list');
-  const options=()=>items.map(party=>new Option(party.name,party.id));
-  $('own').replaceChildren(new Option('選択してください',''),...options());
-  $('opponent').replaceChildren(new Option('自分のパーティに保存した相手',''),...options());
+  const six=items.filter(p=>p.member_count===6||p.member_count==null);
+  const three=items.filter(p=>p.member_count===3);
+  const options=parties=>parties.map(party=>new Option(party.name,party.id));
+  for(const [select,label,parties] of [
+    ['own','選択してください',six],['opponent','自分のパーティに保存した相手',six],
+    ['quick-saved-party','保存済みの3体を選ぶ',three],
+  ]){
+    const el=$(select),keep=target===select?id:el.value;
+    el.replaceChildren(new Option(label,''),...options(parties));
+    if(parties.some(p=>p.id===keep))el.value=keep;
+  }
+  return six.length;
+}
+async function loadParties(){
+  const count=await refreshPartyOptions();
   loaded=true;
-  if(!items.length){
+  if(!count){
     $('own-source').value='custom';
     message('保存パーティがありません。「自由編成（6体）」でそのまま対戦できます。');
   }
@@ -1376,6 +1403,34 @@ $('own-source').addEventListener('change',updateSetupControls);
 $('opponent').addEventListener('change',updateSetupControls);
 $('opponent-source').addEventListener('change',updateSetupControls);
 $('cpu-mode').addEventListener('change',updateSetupControls);
+function saveCustomParty(size){return perform(async()=>{
+  const three=size===3,tag=three?'three':'six';
+  const status=$(three?'quick-party-status':'six-party-status');
+  status.textContent='';
+  const valid=validateCustomRoster(three?quickOwnSlots:ownSlots,{requireAll:true});
+  const label=$('save-'+tag+'-name');
+  const partyName=label.value.trim();
+  if(!valid.ok){status.textContent=valid.reason;return;}
+  if(!partyName){status.textContent='パーティ名を入力してください。';label.focus();return;}
+  try{
+    const result=await api('party/save',{name:partyName,revision:0,members:valid.members});
+    status.textContent='「'+partyName+'」を新規保存しました。';
+    try{await refreshPartyOptions({target:three?'quick-saved-party':'own',id:result.id});}
+    catch{status.textContent+=' 一覧は再読み込み後に更新されます。';}
+  }catch(error){status.textContent='保存できませんでした。編成はそのままです：'+error.message;}
+});}
+$('save-six-party').addEventListener('click',()=>saveCustomParty(6));
+$('save-three-party').addEventListener('click',()=>saveCustomParty(3));
+$('quick-saved-party').addEventListener('change',updateSetupControls);
+$('quick-load-party').addEventListener('click',()=>perform(async()=>{
+  const id=$('quick-saved-party').value;
+  if(!id)return;
+  const result=await api('party/get',{id});
+  const rows=(result.members||[]).filter(item=>item?.species);
+  if(rows.length!==3)throw Error('3体の保存パーティを選んでください。');
+  applyRowsToEditor('quick-own-slots',quickOwnSlots,rows,false);
+  $('quick-party-status').textContent='「'+result.name+'」を読み込みました。';
+}));
 $('copy-own-saved').addEventListener('click',()=>perform(async()=>{
   const id=$('own').value;
   if(!id) return;
