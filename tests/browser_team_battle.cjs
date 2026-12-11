@@ -18,6 +18,8 @@ try:
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
         test.catalog[row["species"]]["default_moves"] = {k: row[k] for k in battle.MOVE_FIELDS}
+    import pvpoke_web as web
+    web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
         print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
@@ -26,10 +28,37 @@ finally:
 `;
 
 async function checkWidth(browser, origin, party, opponent, width) {
-  const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true});
+  const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
+    reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    const animate=Element.prototype.animate;
+    window.fighterMotion=[];
+    window.fastFxMotion=[];
+    window.hitAudio=0;
+    window.attackGainPeaks=[];
+    const ramp=AudioParam.prototype.linearRampToValueAtTime;
+    AudioParam.prototype.linearRampToValueAtTime=function(value,...args){window.attackGainPeaks.push(value);return ramp.call(this,value,...args);};
+    window.attackAudioContexts=[];
+    const Audio=window.AudioContext;
+    window.AudioContext=class extends Audio {
+      constructor(){super();window.attackAudioContexts.push(this);}
+    };
+    const start=OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
+    Element.prototype.animate=function(...args){
+      if(this.classList.contains('hit-spark')&&this.dataset.kind==='fast'){
+        window.fastFxMotion.push([this.id,this.dataset.move,this.dataset.effect,args[1].duration]);
+      }
+      if(this.classList.contains('fighter-body')){
+        const {motionKind,motionRevision}=this.parentElement.dataset;
+        window.fighterMotion.push([this.parentElement.id,motionKind,Number(motionRevision)]);
+      }
+      return animate.apply(this,args);
+    };
+  });
   const prefix = '/app-api/team-battle/';
   const viewportFits = async () => assert(await page.evaluate(
     () => document.documentElement.scrollWidth <= innerWidth));
@@ -65,15 +94,40 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.locator('#own-source').selectOption('custom');
       await page.locator('#copy-own-saved').click();
       const ownCards = page.locator('#own-custom-slots .slot-species');
-      await ownCards.first().waitFor({state: 'visible'});
+      await ownCards.first().waitFor({state: 'attached'});
       await page.waitForFunction(()=>[...document.querySelectorAll('#own-custom-slots .slot-species')].every(input=>input.value));
       const unsavedSix = await ownCards.evaluateAll(inputs=>inputs.map(input=>input.value));
       assert.equal(unsavedSix.length, 6);
       assert(unsavedSix.every(Boolean));
+      assert.equal(await page.locator('#own-custom-slots .slot-title').count(), 6);
+      assert(!(await ownCards.first().isVisible()));
+      const firstSummary=page.locator('#own-custom-slots .slot-head').first();
+      assert(!((await firstSummary.textContent()).includes('ポケモンを選ぶ')));
+      await firstSummary.click();
+      assert(await ownCards.first().isVisible());
+      await firstSummary.click();
+      await page.fill('#save-six-name','Six from battle');
+      const savedSix=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-six-party');
+      const sixResult=await savedSix;
+      assert.equal(sixResult.status(),200,await sixResult.text());
+      assert.equal(sixResult.request().postDataJSON().members.length,6);
+      await page.waitForFunction(()=>document.querySelector('#six-party-status').textContent.includes('新規保存'));
+      const sixId = (await sixResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,sixId);
+      await firstSummary.click();
+      await page.locator('#own-custom-slots .slot-clear').first().click();
+      assert.equal(await ownCards.first().inputValue(),'');
+      const loadedSix = page.waitForResponse(r=>r.url().endsWith('/app-api/party/get')&&r.request().postDataJSON().id===sixId);
+      await page.click('#copy-own-saved');
+      assert.equal((await loadedSix).status(),200);
+      await page.waitForFunction(expected=>
+        [...document.querySelectorAll('#own-custom-slots .slot-species')].every((input,index)=>input.value===expected[index]),unsavedSix);
       await viewportFits();
       await page.locator('#cpu-mode').selectOption('random');
       assert(await page.locator('#cpu-fixed-wrap').isVisible());
-      await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-wrap > summary').click();
+      await page.locator('#cpu-fixed-slots .slot-head').first().click();
       await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
       await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
       assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
@@ -156,6 +210,29 @@ async function checkWidth(browser, origin, party, opponent, width) {
       [4, 1, 0].map(i => initial.observation.own_six[i].species));
     await page.locator('#battle').waitFor();
     await viewportFits();
+    const ownFighter=page.locator('#fighter-own'), enemyFighter=page.locator('#fighter-enemy');
+    const [ownBox,enemyBox,hudBox,actionsBox]=await Promise.all([
+      ownFighter.boundingBox(),enemyFighter.boundingBox(),
+      page.locator('.battle-hud').boundingBox(),page.locator('#actions').boundingBox(),
+    ]);
+    assert(ownBox.y>enemyBox.y && ownBox.x<enemyBox.x && ownBox.width>enemyBox.width);
+    assert(hudBox.y+hudBox.height<=enemyBox.y+4);
+    assert(actionsBox.y>ownBox.y);
+    assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
+    assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
+    assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
+    assert.equal(await page.locator('#enemy-shields i[data-live=true]').count(),2);
+    await page.locator('#fighter-own[data-motion-kind=enter]').waitFor();
+    const motion = () => page.evaluate(() => window.fighterMotion);
+    if(width===390) assert((await motion()).some(row=>row[0]==='fighter-own'&&row[1]==='enter'));
+    else assert.deepEqual(await motion(),[]);
+    assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
+    const switchRail=page.getByRole('group',{name:'交代',exact:true});
+    assert(await switchRail.isVisible());
+    const switchBox=await switchRail.boundingBox();
+    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    assert.equal(await switchRail.locator('button:visible').count(),2);
+    assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
     const stepActions = [];
     page.on('request', req => {if(req.url().endsWith(prefix+'step')) stepActions.push(req.postDataJSON().action);});
@@ -168,24 +245,175 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
+    const openingClock=await page.locator('#clock').textContent();
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
+    await page.clock.runFor(1500);
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 1 秒/);
+    assert.equal(await page.locator('#clock').textContent(),openingClock);
+    assert.equal(stepActions.length,0,'no CPU/clock turn during opening countdown');
     state=await advanceClock(510);
+    assert.equal(await page.locator('#prompt').textContent(),'');
     assert.equal(state.revision,firstRevision+1);
-    assert.equal(stepActions.at(-1),'fast');
+    assert.equal(stepActions.at(-1),'wait');
+    assert.equal(await page.locator('#autotap').isChecked(),false);
     assert.equal(await page.locator('#actions button[data-action=wait]').count(),0);
-    await page.locator('#autotap').uncheck();
+    await page.locator('#settings-open').click();
+    await page.locator('#battle-sound').uncheck();
+    await page.locator('#settings-close').click();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
+    const beforeInfo=(await motion()).length;
+    const countsOpt=page.locator('[data-show=counts]');
+    await page.locator('#settings-open').click();
+    const beforeLanguage=stepActions.length;
+    await page.locator('#practice-language').selectOption('en');
+    assert.match(await page.locator('#settings-title').textContent(),/Battle Settings/);
+    assert.equal(await page.locator('html').getAttribute('lang'),'en');
+    await page.clock.fastForward(1000);
+    assert.equal(stepActions.length,beforeLanguage,'settings must pause the battle');
+    await page.locator('#practice-language').selectOption('ja');
+    assert.equal(await page.locator('html').getAttribute('lang'),'ja');
+    const hpOpt=page.locator('[data-show=hp]'), energyOpt=page.locator('[data-show=energy]');
+    const charge=page.locator('[data-action=charge_0]');
+    assert(await page.locator('#own-hp-number').isHidden());
+    assert(await page.locator('#enemy-count').isHidden());
+    assert(await charge.locator('.move-energy').isHidden());
+    assert(await charge.locator('.move-remaining').isHidden());
+    const ring=charge.locator('.move-gauge');
+    assert(await ring.isVisible());
+    const ringStyle=await ring.evaluate(el=>{const style=getComputedStyle(el);return [style.width,style.height,style.borderRadius,style.backgroundImage];});
+    assert.equal(ringStyle[0],ringStyle[1]);
+    assert.equal(ringStyle[2],'50%');
+    assert.match(ringStyle[3],/conic-gradient/);
+    await countsOpt.check();
+    await hpOpt.check();
+    await energyOpt.check();
+    assert.match(await page.locator('#enemy-count').textContent(),/直近に見えた通常技/);
+    assert(await page.locator('#enemy-count').isVisible());
+    assert(await page.locator('#own-hp-number').isVisible());
+    assert(await page.locator('#enemy-hp-number').isVisible());
+    assert(await charge.locator('.move-energy').isVisible());
+    assert(await charge.locator('.move-remaining').isVisible());
+    await hpOpt.uncheck();
+    assert(await page.locator('#own-hp-number').isHidden());
+    assert(await page.locator('#enemy-count').isVisible());
+    await energyOpt.uncheck();
+    await countsOpt.uncheck();
+    assert(await charge.locator('.move-energy').isHidden());
+    await page.locator('#settings-close').click();
+    assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
+    const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
+    const gauge=page.locator('[data-action=charge_0] .move-energy');
+    const ownHit=page.locator('#hit-spark');
+    const beforeQueuedHit=await ownHit.getAttribute('data-revision');
+    const initialGauge=await gauge.textContent();
+    const ringFill=()=>ring.evaluate(el=>parseFloat(el.style.getPropertyValue('--charge-fill')));
+    const initialFill=await ringFill();
+    await tap.tap();
+    assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
+    assert.equal(await ownHit.getAttribute('data-revision'),beforeQueuedHit,'queued tap must not draw a hit');
+    // Preserve the queued manual tap if a fast move is still on cooldown.
+    for(let i=0;i<6;i++){
+      if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
+      state=await advanceClock(510);
+      if(stepActions.at(-1)==='fast') break;
+    }
+    assert.equal(stepActions.at(-1),'fast');
+    for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
+    assert(await ownHit.getAttribute('data-revision'),'confirmed fast move displays impact');
+    assert.equal(await ownHit.getAttribute('data-move'),'STEEL_WING');
+    assert.equal(await ownHit.getAttribute('data-kind'),'fast');
+    assert((await ownHit.locator('.fast-fx-core').textContent()).length>0);
+    assert((await ownHit.locator('.fast-fx-name').textContent()).length>0);
+    assert.equal(await ownHit.getAttribute('aria-hidden'),'true');
+    const enemyHit=page.locator('#hit-own');
+    assert(await enemyHit.getAttribute('data-revision'),'opponent also shows a confirmed impact');
+    if(await enemyHit.getAttribute('data-kind')==='fast'){
+      assert.notEqual(await enemyHit.getAttribute('data-move'),await ownHit.getAttribute('data-move'));
+      assert(await enemyHit.locator('.fast-fx-core').count());
+    }
+    const fxMotion=await page.evaluate(()=>window.fastFxMotion);
+    if(width===320) assert.deepEqual(fxMotion,[],'reduced motion uses a static impact');
+    else assert(fxMotion.some(row=>row[0]==='hit-spark'&&row[1]==='STEEL_WING'&&row[3]===385));
+    assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
+    assert((await ringFill())>initialFill,'same gain increases the circle fill');
+    assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
+    assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
+    await page.locator('#settings-open').click();
+    await page.locator('#battle-sound').check();
+    assert.equal(await page.locator('#enemy-sound').isChecked(),false);
+    await page.locator('#settings-close').click();
     await page.locator('#autotap').check();
+    for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
+    await page.waitForFunction(()=>window.hitAudio===1);
+    assert.deepEqual(await page.evaluate(()=>window.attackGainPeaks),[.20]);
+    assert.equal(await page.evaluate(()=>window.attackAudioContexts.length),1);
+    if(width===390){
+      await page.evaluate(async()=>{await window.attackAudioContexts[0].suspend();});
+      const resume=page.locator('#audio-resume');
+      await resume.waitFor({state:'visible'});
+      await resume.tap();
+      await resume.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>window.attackAudioContexts[0].state),'running');
+      assert.equal(await page.evaluate(()=>window.hitAudio),1,'old attacks must not replay after audio recovery');
+    }
+    const requestCount=stepActions.length, clock=await page.locator('#clock').textContent();
+    await page.getByRole('button',{name:'技のカウント',exact:true}).click();
+    await page.getByRole('dialog').waitFor();
+    assert((await page.locator('#hint-choice').textContent()).length>0);
+    assert(await page.locator('#hint-steps li').count()>=2);
+    assert.match(await page.locator('#hint-steps li').first().textContent(),/技1 ×|今押せる|次に動けるとき/);
+    await page.getByText(/最善手や勝敗は計算していません/).waitFor();
+    const beforeHint=(await motion()).length;
+    await page.clock.fastForward(20000);
+    assert.equal(stepActions.length,requestCount);
+    assert.equal(await page.evaluate(()=>window.hitAudio),1,'pausing does not replay hit audio');
+    assert.equal((await motion()).length,beforeHint,'pause must not replay motion');
+    assert.equal(await page.locator('#clock').textContent(),clock);
+    const paused=await context.request.post(origin+prefix+'state',{
+      headers: width===390?{Authorization:'Bearer '+key}:{}, data:{battle_id:state.battle_id},
+    });
+    assert.equal(paused.status(),200);
+    assert.equal((await paused.json()).revision,state.revision);
+    await page.getByRole('button',{name:'閉じて対戦を再開'}).click();
+    await page.getByRole('dialog').waitFor({state:'hidden'});
+    state=await advanceClock(510);
+    if(width===390){
+      await page.locator('#settings-open').click();
+      await page.locator('#battle-sound').uncheck();
+      await page.locator('#enemy-sound').check();
+      await page.locator('#settings-close').click();
+      const beforeEnemySound=await page.evaluate(()=>window.hitAudio);
+      for(let i=0;i<8&&state.observation.phase==='turn'&&(await page.evaluate(()=>window.hitAudio))===beforeEnemySound;i++){
+        state=await advanceClock(510);
+      }
+      assert((await page.evaluate(()=>window.hitAudio))>beforeEnemySound,'opponent-only audio plays on confirmed opponent attack');
+    }
 
-    let sawPrompt=false, sawCharge=false;
+    const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
+    let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
+    let sawOwnTempo=false, sawEnemyTempo=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
       const revision = state.revision;
+      const prior=state;
+      const maxSeq=Math.max(-1,...prior.observation.recent_events.map(e=>e.seq));
       const action = legal.find(a => a==='shield_yes') || (state.observation.phase==='replace' && legal.find(a=>a.startsWith('switch_')));
       if(action) {
         await page.locator('#prompt').getByText(/残り/).waitFor();
         sawPrompt=true;
-        state=await clickAndRead('#actions button[data-action="'+action+'"]','step');
+        if(!pausedPrompt){
+          pausedPrompt=true;
+          const countdown=await page.locator('#prompt').textContent();
+          const beforePrompt=stepActions.length;
+          await page.locator('#hint-open').click();
+          await page.clock.fastForward(12000);
+          assert.equal(await page.locator('#prompt').textContent(),countdown);
+          assert.equal(stepActions.length,beforePrompt);
+          await page.locator('#hint-close').click();
+          await page.getByRole('dialog').waitFor({state:'hidden'});
+        }
+        state=await clickAndRead('button[data-action="'+action+'"]','step');
       } else {
         const charge=legal.find(a=>a.startsWith('charge_'));
         if(charge) {
@@ -198,9 +426,30 @@ async function checkWidth(browser, origin, party, opponent, width) {
         if(charge) assert.equal(stepActions.at(-1),charge);
       }
       assert.equal(state.revision, revision + 1);
+      for(const timing of state.observation?.fast_timing??[]){
+        assert.deepEqual(Object.keys(timing).sort(),['actor','left','started_turn','turns']);
+        assert(timing.turns>=1&&timing.turns<=5&&timing.left>=1&&timing.left<=timing.turns);
+        if(timing.actor==='self') sawOwnTempo=true;
+        if(timing.actor==='opponent') sawEnemyTempo=true;
+      }
+      const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
+      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
+        await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
+        sawFastDamage||=events.some(e=>e.kind==='fast');
+        sawChargedDamage||=events.some(e=>e.kind==='charged');
+      }
     }
-    assert(sawPrompt && sawCharge);
+    assert(sawPrompt && sawCharge && pausedPrompt);
+    assert(sawFastDamage&&sawChargedDamage,'engine logs both attack types reducing opponent HP');
+    assert(sawOwnTempo&&sawEnemyTempo,'ongoing attacks expose both sides without moveset data');
     assert.equal(state.status, 'terminated', JSON.stringify(state));
+    const observations=await motion();
+    if(width===390){
+      assert(observations.some(row=>row[1]==='fast'),'new attack from public events animates');
+      assert(observations.some(row=>row[1]==='charge'||row[1]==='hit'),'charge or damage animates');
+      const keys=observations.map(row=>row.join(':'));
+      assert.equal(new Set(keys).size,keys.length,'do not repeat effects for a rendered revision');
+    }else assert.deepEqual(observations,[],'reduced motion keeps static cues');
     const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
     await page.locator('#result').waitFor();
     assert.equal(await page.locator('#result').textContent(), labels[state.result.outcome]);
@@ -212,6 +461,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(report.tested>0);
     await page.locator('#review-output').getByText(/同じCPUと乱数/).waitFor();
     assert(!Object.hasOwn(report,'handoff'));
+    const scenario=await clickAndRead('#scenario-review','scenario-review');
+    assert.equal(scenario.actual.outcome,state.result.outcome);
+    assert.equal(scenario.patterns.length,2);
+    await page.locator('#scenario-output').getByRole('heading',{name:'相手が盾を温存'}).waitFor();
+    assert.equal(await page.locator('#scenario-output .scenario-card').count(),2);
+    assert(await page.locator('#scenario-output .scenario-card li').count()>0);
+    await viewportFits();
     const again=await clickAndRead('#rematch','rematch');
     assert.equal(again.battle_id,state.battle_id);
     assert.equal(again.revision,state.revision+1);
@@ -229,15 +485,53 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const quick = page.locator('#quick-own-slots .slot-species');
       assert.equal(await quick.count(),3);
       for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+        await page.locator('#quick-own-slots .slot-head').nth(i).click();
         await quick.nth(i).fill(row.species);
         await quick.nth(i).dispatchEvent('change');
       }
+      await page.fill('#save-three-name','Three from battle');
+      const savedThree=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-three-party');
+      const threeResult=await savedThree;
+      assert.equal(threeResult.status(),200,await threeResult.text());
+      assert.equal(threeResult.request().postDataJSON().members.length,3);
+      const threeId=(await threeResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#quick-saved-party').value===id,threeId);
+      assert.equal(await page.locator('#own option[value="'+threeId+'"]').count(),0);
+      await page.click('#quick-load-party');
+      await page.waitForFunction(()=>document.querySelector('#quick-party-status').textContent.includes('読み込み'));
+      assert.deepEqual(await quick.evaluateAll(inputs=>inputs.map(x=>x.value)),
+        initial.observation.own_six.slice(0,3).map(x=>x.species));
+      assert(!(await quick.first().isVisible()));
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
       assert(await page.locator('#preview').isHidden());
-      await page.locator('#active-own').getByText(/盾/).waitFor({state:'visible'});
+      await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
+      assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
+      const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
+      assert(next);
+      const target=page.locator('#field-switch button[data-action="'+next+'"]');
+      assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
+      await target.click();
+      const beforeOpeningSwitch=stepActions.length;
+      await page.clock.runFor(1500);
+      assert.equal(stepActions.length,beforeOpeningSwitch,'opening input is queued and does not advance CPU');
+      const switched=await advanceClock(510);
+      assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
+      const previous=page.locator('#field-switch button[data-action="switch_0"]');
+      await previous.and(page.locator('[data-switch-state=cooldown]')).waitFor({state:'visible'});
+      assert(await previous.isDisabled());
+      const fill=()=>previous.evaluate(btn=>parseFloat(btn.style.getPropertyValue('--switch-fill')));
+      const justSwitched=await fill();
+      await advanceClock(510);
+      await page.waitForFunction(last=>parseFloat(document.querySelector('#field-switch [data-action="switch_0"]').style.getPropertyValue('--switch-fill'))>last,justSwitched);
+      await page.locator('#hint-open').click();
+      const pausedFill=await fill();
+      await page.clock.fastForward(3000);
+      assert.equal(await fill(),pausedFill,'pause freezes the switch ring');
+      await page.locator('#hint-close').click();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
     }

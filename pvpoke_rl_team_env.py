@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pvpoke_rl_step_client import ROOT, NativeStepError, _NativeWorkerTransport
 from pvpoke_rl_team_preview import SixToThreeSelection
+from pvpoke_team_battle_scenario_plan import analyze_practice_scenarios
 
 SCHEMA = "rl-native-3v3-v1"
 ACTIONS = frozenset(("wait", "fast", "charge_0", "charge_1",
@@ -38,19 +39,25 @@ def verified_6v3_return(reward, terminated, truncated, info):
 class ThreeVThreeEnvironment(_NativeWorkerTransport):
     """One persistent native worker, with a CPU using only its own view."""
 
-    def __init__(self, gamemaster, *, source=ROOT / "vendor/pvpoke", timeout=10.0):
+    def __init__(self, gamemaster, *, source=ROOT / "vendor/pvpoke", timeout=10.0, web_ui=False):
         super().__init__(source, timeout=timeout)
         self._gamemaster = Path(gamemaster).resolve(strict=True)
         if not self._gamemaster.is_file():
             raise ValueError("GameMaster must be a file")
         self._observation = None
+        self._fast_timing = []
+        self._web_ui = web_ui
 
     def close(self):
         super().close()
         self._observation = None
+        self._fast_timing = []
 
     def observe(self):
         return deepcopy(self._observation)
+
+    def ui_fast_timing(self):
+        return deepcopy(self._fast_timing)
 
     def legal_actions(self):
         return tuple(self._observation["legal_actions"]) if self._observation else ()
@@ -73,6 +80,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                         type(outcome) is str and OUTCOME_REWARD.get(outcome) == reward or
                         truncated and reward is None and outcome in ("timeout", "unsupported")):
                     self._observation = None
+                    self._fast_timing = []
                     return None, reward, terminated, truncated, info
                 if (not terminated and not truncated and reward is None and outcome is None
                         and type(observation) is dict and observation.get("schema") == SCHEMA
@@ -81,6 +89,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                         and all(type(action) is str and action in ACTIONS
                                 for action in observation["legal_actions"])):
                     self._observation = observation
+                    self._fast_timing = result.get("ui_fast_timing", []) if self._web_ui else []
                     return self.observe(), None, False, False, info
         self.close()
         raise InvalidNativeTeamResult("Invalid native team result")
@@ -94,6 +103,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
         observation, _, terminated, truncated, info = self._read_result(self._rpc({
             "op": "team_reset", "handoff": handoff, "gamemaster_path": str(self._gamemaster),
             "seed": seed, "horizon": horizon,
+            **({"web_ui": True} if self._web_ui else {}),
         }))
         return observation, {**info, "terminated": terminated, "truncated": truncated}
 
@@ -112,6 +122,15 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                 "actions": actions, "expected": result,
             })["review"]
 
+    def evaluate_practice_scenarios(self, handoff, actions, result, seed):
+        # Keep the counterfactual anchored at a decision with an observable choice.
+        index = next((i for i, action in enumerate(actions)
+                      if action.startswith(("charge_", "shield_", "switch_"))), 0)
+        return analyze_practice_scenarios(
+            handoff, self._gamemaster, seed=seed, own_actions=actions, expected=result,
+            decision_index=index, include_had_full_setup=True,
+        )
+
     def private_replay(self):
         """Trusted two-sided history, RNG draws and native resource snapshots."""
         if self._proc is None:
@@ -124,12 +143,12 @@ class SixToThreeEnvironment:
 
     def __init__(self, gamemaster, own_six, opponent_public_six, opponent_private_six,
                  opponent_chosen_three, opponent_lead, *, ruleset_id, ordered_selection=False,
-                 source=ROOT / "vendor/pvpoke", timeout=10.0):
+                 source=ROOT / "vendor/pvpoke", timeout=10.0, web_ui=False):
         self._rosters = deepcopy((own_six, opponent_public_six, opponent_private_six,
                                   opponent_chosen_three, opponent_lead))
         self._ruleset_id = ruleset_id
         self._ordered_selection = ordered_selection
-        self._battle = ThreeVThreeEnvironment(gamemaster, source=source, timeout=timeout)
+        self._battle = ThreeVThreeEnvironment(gamemaster, source=source, timeout=timeout, web_ui=web_ui)
         self._selection = None
         self._chosen_action = None
 
@@ -162,6 +181,9 @@ class SixToThreeEnvironment:
             return self._selection.observe()
         return self._battle.observe()
 
+    def ui_fast_timing(self):
+        return self._battle.ui_fast_timing() if self._chosen_action is not None else []
+
     def legal_actions(self):
         if self._selection is None:
             return ()
@@ -191,6 +213,13 @@ class SixToThreeEnvironment:
         replay.choose(selection)
         return self._battle.evaluate_practice_transcript(replay._private_engine_input(), actions, result, seed)
 
+    def practice_scenarios(self, selection, actions, result, seed):
+        replay = SixToThreeSelection(*self._rosters, ruleset_id=self._ruleset_id,
+                                     ordered_selection=self._ordered_selection)
+        replay.choose(selection)
+        return self._battle.evaluate_practice_scenarios(
+            replay._private_engine_input(), actions, result, seed)
+
     def private_replay(self):
         if self._chosen_action is None:
             raise NativeStepError("No committed selection to replay")
@@ -201,7 +230,7 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
     """A lead-first 3v3 that doesn't invent a six-member preview."""
 
     def __init__(self, gamemaster, own, opponent, *, ruleset_id):
-        super().__init__(gamemaster)
+        super().__init__(gamemaster, web_ui=True)
         self._handoff = {"schema": "rl-private-3v3-handoff-v1", "ruleset_id": ruleset_id,
                          "own_team": deepcopy(own), "opponent_team": deepcopy(opponent)}
 
@@ -210,3 +239,7 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
 
     def practice_review(self, selection, actions, result, seed):
         return self.evaluate_practice_transcript(self._handoff, actions, result, seed)
+
+
+    def practice_scenarios(self, selection, actions, result, seed):
+        return self.evaluate_practice_scenarios(self._handoff, actions, result, seed)

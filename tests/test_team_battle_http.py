@@ -133,6 +133,29 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(get(battle.PAGE_PATH)[0], 404)
             self.assertNotIn(b'href="/app/team-battle"', get("/app/party")[2])
 
+    def test_free_party_save_and_reload_use_existing_authenticated_store(self):
+        def party_request(action, payload, authorized=True):
+            connection = http.client.HTTPConnection(*self.gateway.server_address, timeout=10)
+            try:
+                connection.request("POST", "/app-api/party/" + action, json.dumps(payload),
+                                   {"Content-Type": "application/json", **(self.root if authorized else {})})
+                r = connection.getresponse()
+                raw = r.read()
+                return r.status, json.loads(raw) if raw else {}
+            finally:
+                connection.close()
+        original = self.store.get_party(self.party["id"])
+        self.assertEqual(party_request("save", {"name":"No access","members":self.rows}, False)[0], 401)
+        for size in (3, 6):
+            rows = self.rows[:size]
+            code, saved = party_request("save", {"name":f"Free {size}", "members":rows,"revision":0})
+            self.assertEqual(code, 200, saved)
+            self.assertNotEqual(saved["id"], original["id"])
+            self.assertEqual(party_request("get", {"id":saved["id"]})[1]["members"], rows)
+            summaries = party_request("list", {})[1]["items"]
+            self.assertEqual(next(row for row in summaries if row["id"]==saved["id"])["member_count"],size)
+        self.assertEqual(self.store.get_party(original["id"]), original)
+
     def test_cpu_modes_publish_six_movesets_and_keep_three_private(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
         for row in ROWS:
@@ -403,6 +426,20 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("handoff", json.dumps(report))
         with patch.object(battle.SixToThreeEnvironment, "practice_review", side_effect=AssertionError):
             self.assertEqual(self.request("review", payload), (200, report))
+        consent = {**payload, "include_hypothetical": True}
+        self.assertEqual(self.request("scenario-review", payload)[0], 400)
+        self.assertEqual(self.request("scenario-review", {**payload, "include_hypothetical": False})[0], 400)
+        self.assertEqual(self.request("scenario-review", consent, {})[0], 401)
+        code, scenario = self.request("scenario-review", consent)
+        self.assertEqual(code, 200, scenario)
+        self.assertIn(scenario["status"], ("sampled", "budget_exhausted"), scenario)
+        self.assertEqual(scenario["actual"]["outcome"], state["result"]["outcome"])
+        self.assertEqual([row["id"] for row in scenario["patterns"]],
+                         ["current_cpu", "shield_conserving"])
+        for private_key in ("handoff", "seed", "opponent_team", "own_team", "energy_points"):
+            self.assertNotIn(f'"{private_key}":', json.dumps(scenario))
+        with patch.object(battle.SixToThreeEnvironment, "practice_scenarios", side_effect=AssertionError):
+            self.assertEqual(self.request("scenario-review", consent), (200, scenario))
         code, restarted = self.request("rematch", payload)
         self.assertEqual(code, 200, restarted)
         self.assertEqual(restarted["status"], "select_three")
@@ -410,6 +447,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(restarted["observation"], first["observation"])
         self.assertEqual(self.request("rematch", payload)[0], 409)
         self.assertEqual(self.request("review", payload)[0], 409)
+        self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
@@ -476,6 +514,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("state", reference, forged_headers)[0], 404)
         self.assertEqual(self.request("step", self.step_payload(state, "0,1,2|0"), forged_headers)[0], 404)
         self.assertEqual(self.request("close", reference, forged_headers)[0], 404)
+        scenario = {**reference, "revision": state["revision"], "include_hypothetical": True}
+        self.assertEqual(self.request("scenario-review", scenario, forged_headers)[0], 404)
+        self.assertEqual(self.request("scenario-review", scenario, first)[0], 409)
         self.assertEqual(self.request("state", reference, self.root)[0], 404)
         self.assertEqual(self.request("state", reference, {**first, "Cookie": first["Cookie"] + "; test=one"}), (200, state))
         other = self.start(second)

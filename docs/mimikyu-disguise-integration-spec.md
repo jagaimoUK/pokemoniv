@@ -75,6 +75,16 @@ ChatGPTに接続されたPvPoke MCPは、調査・開発・検証・接続確認
 - https://pokemongohub.net/post/meta/mimikyu-pvp-battle-mechanic-in-pokemon-go-explained/
 - https://www.reddit.com/r/TheSilphArena/comments/1xt4bhw/mimikyu_shield_ko/
 
+### 練習対戦の採用仕様（2026-12-09 JST）
+
+練習3対3・6→3では、以下をユーザー承認済みとし、実GO・録画との照合を採用の前提にしない。
+
+1. 「ばけのかわ」がゲージ技を受けて発動すると被ダメージは1。残りHP1ならひんし。
+2. 通常のシールドを使うと「ばけのかわ」は温存できる。
+3. 発動済みの状態と「ばけのかわ」由来の防御低下は交代後も残る。通常の一時的な能力変化とは分ける。
+
+練習HTTPの表示契約は `practice-disguise-v1`。この承認は実GOでの検証済みという意味ではなく、他の未確認条件・厳選やキャッシュ・既存RLのモデル番号は変更しない。
+
 ### 3.2 詳細検証
 
 | ID | 検証内容 |
