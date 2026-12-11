@@ -113,10 +113,20 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(sixResult.status(),200,await sixResult.text());
       assert.equal(sixResult.request().postDataJSON().members.length,6);
       await page.waitForFunction(()=>document.querySelector('#six-party-status').textContent.includes('新規保存'));
+      const sixId = (await sixResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,sixId);
+      await firstSummary.click();
+      await page.locator('#own-custom-slots .slot-clear').first().click();
+      assert.equal(await ownCards.first().inputValue(),'');
+      const loadedSix = page.waitForResponse(r=>r.url().endsWith('/app-api/party/get')&&r.request().postDataJSON().id===sixId);
+      await page.click('#copy-own-saved');
+      assert.equal((await loadedSix).status(),200);
+      await page.waitForFunction(expected=>
+        [...document.querySelectorAll('#own-custom-slots .slot-species')].every((input,index)=>input.value===expected[index]),unsavedSix);
       await viewportFits();
       await page.locator('#cpu-mode').selectOption('random');
       assert(await page.locator('#cpu-fixed-wrap').isVisible());
-      await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-wrap > summary').click();
       await page.locator('#cpu-fixed-slots .slot-head').first().click();
       await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
       await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
