@@ -335,6 +335,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </section>
 <p id="tactical-source" role="note" hidden></p>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<section id="farm-observed-card" class="subbox" hidden aria-labelledby="farm-observed-title">
+<h3 id="farm-observed-title"></h3>
+<p id="farm-observed-note"></p>
+<ul id="farm-observed-values"></ul>
+</section>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
@@ -1382,6 +1387,39 @@ function renderTacticalPoint(show){
     own.can_switch?t('任意交代できる','Can switch'):t('この時点では交代不可','Cannot switch at this point');
   $('point-clock').textContent=clock+' · '+state;
 }
+function renderFarmObserved(review){
+  $('farm-observed-card').hidden=!review;
+  const values=$('farm-observed-values');
+  values.replaceChildren();
+  if(!review) return;
+  $('farm-observed-title').textContent=t('今回の操作結果（固定局面）','Played result (fixed position)');
+  const observed=review.status==='observed';
+  $('farm-observed-note').textContent=observed?
+    t('この合成練習で実際に操作した結果です。開始前の固定シミュレーションの参考値は、対象を倒した時点の比較です。',
+      'This is the synthetic practice match you played. The fixed simulation shown before play compares the branches at the target knockout.'):
+    t('対戦が決着していないか、終了時の記録が揃っていません。',
+      'The match did not reach a KO result, or its final record is incomplete.');
+  if(!observed) return;
+  const action=review.first_action;
+  const slot=Number(action.at(-1));
+  const first=action==='fast'?t('通常技','Fast move'):action==='wait'?t('待機','Wait'):
+    action.startsWith('charge_')?t('ゲージ技 '+(slot+1),'Charged move '+(slot+1)):
+    t('交代（枠 '+(slot+1)+'）','Switch (slot '+(slot+1)+')');
+  const own=review.own_active;
+  const target=name(review.target);
+  for(const copy of [
+    t('最初に選んだ手：','First choice: ')+first,
+    t('終了時の場：','Active at finish: ')+name(own.species)+' · HP '+own.hp+'/'+own.max_hp+
+      t(' · 残ゲージ ',' · Energy left ')+own.energy_points+'/100',
+    review.target_ko_turn===null?t(target+'のKOなし','No KO against '+target):
+      t(target+'をKO：'+review.target_ko_turn+'ターン目',target+' KO: turn '+review.target_ko_turn),
+    t('対戦全体：'+review.turns+'ターン','Whole battle: '+review.turns+' turns'),
+  ]){
+    const row=document.createElement('li');
+    row.textContent=copy;
+    values.append(row);
+  }
+}
 function render(){
   const view=current?.observation;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
@@ -1390,6 +1428,7 @@ function render(){
   $('preview').hidden=current?.status!=='select_three';
   $('battle').hidden=current?.status!=='battle';
   $('end').hidden=!current||!!view;
+  renderFarmObserved(current?.result?.farm_review);
   $('controls').hidden=!current;
   $('refresh').hidden=!stale;
   $('refresh').disabled=busy;

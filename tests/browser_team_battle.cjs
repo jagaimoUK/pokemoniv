@@ -656,6 +656,8 @@ async function checkWidth(browser, origin, party, opponent, width, suite) {
     const labels = {self_ko_win: '勝利', opponent_ko_win: '敗北', simultaneous_ko: '引き分け（同時KO）'};
     await page.locator('#result').waitFor();
     assert.equal(await page.locator('#result').textContent(), labels[state.result.outcome]);
+    assert.equal(state.result.farm_review,undefined);
+    assert(await page.locator('#farm-observed-card').isHidden());
     assert(await page.locator('#actions').isHidden());
     await viewportFits();
     const report=await clickAndRead('#review','review');

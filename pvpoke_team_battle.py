@@ -20,6 +20,7 @@ from pvpoke_app_input import load_gl_import_rankings
 import pvpoke_meta_presets as meta_presets
 from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
+from pvpoke_rl_step_client import NativeStepError
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 from pvpoke_tactical_frontier import (
@@ -1324,6 +1325,49 @@ class TacticalReplayPoint:
         return view
 
 
+def _fixed_farm_observed_review(session):
+    """Extract the allowlisted final values from the completed live worker."""
+    unavailable = {"status": "unavailable"}
+    if session.status != "terminated" or not session.review_actions:
+        return unavailable
+    try:
+        replay = session.environment.private_replay()
+        terminal = replay["result"]
+        state = replay["state"]
+        own = state["sides"][0]
+        slot = own["active_slot"]
+        if type(slot) is not int or not 0 <= slot < len(own["team"]):
+            return unavailable
+        active = own["team"][slot]
+        first = replay["decisions"][len(session.tactical_frontier.prefix)]
+        events = replay["events"]
+        action = session.review_actions[0]
+        hp, max_hp, energy = (active[k] for k in ("hp", "max_hp", "energy_points"))
+        start_turn = first["turn"]
+        turns = session.result["turns"]
+        if (terminal["terminated"] is not True or terminal["truncated"] is not False
+                or terminal["outcome"] != session.result["outcome"] or state["turn"] != turns + 1
+                or first["actions"][0] != action or type(start_turn) is not int
+                or not 0 <= start_turn <= state["turn"]
+                or any(type(value) is not int for value in (hp, max_hp, energy))
+                or max_hp <= 0 or not 0 <= hp <= max_hp or not 0 <= energy <= 100
+                or not isinstance(active["species"], str) or not active["species"]
+                or not isinstance(events, list) or not events
+                or any(event["seq"] != index or type(event["turn"]) is not int
+                       for index, event in enumerate(events, 1))):
+            return unavailable
+        target = session.fixed_farm_target
+        knockouts = [event["turn"] for event in events
+                     if event["kind"] == "faint" and event["actor"] == 1
+                     and event["species"] == target and start_turn <= event["turn"] <= state["turn"]]
+    except (NativeStepError, KeyError, IndexError, TypeError, ValueError):
+        return unavailable
+    return {"status": "observed", "first_action": action, "target": target,
+            "target_ko_turn": min(knockouts, default=None), "turns": turns,
+            "own_active": {"species": active["species"], "hp": hp, "max_hp": max_hp,
+                           "energy_points": energy}}
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1342,6 +1386,7 @@ class BattleSession:
     tactical_meta_provenance: dict | None = None
     trial_master: PinnedTrialMaster | None = field(default=None, repr=False)
     trial_files: ExitStack | None = field(default=None, repr=False)
+    fixed_farm_target: str | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1424,7 +1469,7 @@ class BattleSessions:
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
               roster_notice=None, quick=False, tactical_frontier=None, tactical_lesson_id=None,
               generated_tactical=False, tactical_meta_provenance=None, tactical_goal=None,
-              _pinned_trial_master=None):
+              _pinned_trial_master=None, _fixed_farm_target=None):
         if _pinned_trial_master is not None and (
                 not isinstance(_pinned_trial_master, PinnedTrialMaster) or gamemaster is not None or
                 not generated_tactical or not tactical_meta_provenance or not quick):
@@ -1493,6 +1538,7 @@ class BattleSessions:
                                     generated_tactical=generated_tactical,
                                     tactical_meta_provenance=deepcopy(tactical_meta_provenance),
                                     trial_master=_pinned_trial_master,
+                                    fixed_farm_target=_fixed_farm_target,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
             try:
@@ -1695,6 +1741,8 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
+                if session.fixed_farm_target is not None:
+                    session.result["farm_review"] = _fixed_farm_observed_review(session)
                 session.observation = None
                 session.environment.close()
             else:

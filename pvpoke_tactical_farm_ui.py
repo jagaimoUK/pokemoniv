@@ -22,6 +22,7 @@ CARD = r"""
 <!--FARM_DOWN_REPLAY-->
 <p id="farm-down-status" role="status" aria-live="polite"></p>
 <div id="farm-down-result" hidden>
+<p><strong>固定シミュレーションの参考値（対象のKO時点）</strong></p>
 <p id="farm-down-summary"></p>
 <div class="farm-comparison">
 <div class="farm-branch" id="farm-down-fast"><h3>技1のみ</h3></div>

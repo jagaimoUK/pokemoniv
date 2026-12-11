@@ -697,7 +697,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("prefix", state)
         action = first if first == "fast" else next(
             a for a in initial["legal_actions"] if a.startswith("charge_"))
+        chosen = action
         state = self.step(state, action)
+        self.assertIsNone(state["result"])
         self.assertEqual(state["revision"], 1)
         self.assertNotEqual(state["observation"], initial)
         for _ in range(500):
@@ -706,12 +708,51 @@ class TeamBattleHTTPTests(unittest.TestCase):
             legal = state["observation"]["legal_actions"]
             action = next((a for a in ("shield_yes", "fast", "wait") if a in legal), legal[0])
             state = self.step(state, action)
-        self.assertIn(state["status"], ("terminated", "truncated"))
+        self.assertEqual(state["status"], "terminated", state)
+        review = state["result"]["farm_review"]
+        self.assertEqual(set(review), {"status", "first_action", "target", "target_ko_turn", "turns", "own_active"})
+        self.assertEqual((review["status"], review["first_action"], review["target"]),
+                         ("observed", chosen, frontier.target))
+        self.assertEqual(review["turns"], state["result"]["turns"])
+        self.assertEqual(set(review["own_active"]), {"species", "hp", "max_hp", "energy_points"})
+        self.assertIn(review["own_active"]["energy_points"], range(101))
+        self.assertIsInstance(review["target_ko_turn"], int)
+        self.assertGreaterEqual(review["target_ko_turn"], initial["turn"])
+        code, refreshed = self.request("state", self.reference(state))
+        self.assertEqual(code, 200, refreshed)
+        self.assertEqual(refreshed["result"]["farm_review"], review)
         code, replay = self.request("rematch", {**self.reference(state), "revision": state["revision"]})
         self.assertEqual(code, 200, replay)
         self.assertEqual(replay["observation"], initial)
+        self.assertIsNone(replay["result"])
         self.assertEqual(self.request("close", self.reference(replay))[0], 200)
         self.battles.pop()
+
+    def test_farm_review_missing_timeout_and_close_never_supply_observed_values(self):
+        directory = os.environ.get(candidate.SERVER_SNAPSHOT_DIRECTORY)
+        if not directory:
+            self.skipTest("Supply the exact public 12/3 fixtures for the native replay test")
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  farm.ENABLE_FIXED_REPLAY: "1", candidate.SERVER_SNAPSHOT_DIRECTORY: directory}
+        with patch.dict(os.environ, config):
+            for outcome in ("self_ko_win", "timeout", "close"):
+                with self.subTest(outcome=outcome):
+                    code, state = self.request("start", {farm.REPLAY_SELECTOR: "wigglytuff-pangoro-v1"})
+                    self.assertEqual(code, 200, state)
+                    self.assertIsNone(state["result"])
+                    if outcome != "close":
+                        session = self.sessions._sessions[state["battle_id"]]
+                        ended = outcome == "self_ko_win"
+                        info = {"outcome": outcome, "turns": 40, "elapsed_ms": 20000}
+                        with (patch.object(session.environment, "step",
+                                           return_value=(None, 1 if ended else None, ended, not ended, info)),
+                              patch.object(session.environment, "private_replay", return_value={}) as record):
+                            terminal = self.step(state, "fast")
+                        self.assertEqual(record.call_count, int(ended))
+                        self.assertEqual(terminal["result"]["farm_review"], {"status": "unavailable"})
+                    code, closed = self.request("close", self.reference(state))
+                    self.assertEqual(code, 200, closed)
+                    self.assertNotIn("farm_review", closed)
 
     def test_fixed_farm_down_only_serializes_comparison_fields(self):
         stats = {"hp": 13, "energy": 25, "turn": 11, "elapsed_ms": 8000,

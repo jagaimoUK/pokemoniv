@@ -52,6 +52,7 @@ async function check(browser, width, enabled) {
     await page.locator('#quick-start').waitFor();
     if(!enabled) {
       assert.equal(await page.locator('#farm-down-card').count(),0);
+      assert(await page.locator('#farm-observed-card').isHidden());
       return;
     }
     await page.locator('#farm-down-card summary').click();
@@ -80,7 +81,34 @@ async function check(browser, width, enabled) {
     assert.deepEqual(Object.keys(session.observation.opponent).sort(), ['active_species','revealed','shields']);
     assert(!('seed' in session) && !('prefix' in session));
     await page.locator('#battle').waitFor();
+    const card=page.locator('#farm-observed-card');
+    assert(await card.isHidden());
+    const terminal=await page.evaluate(async initial=>{
+      stopBattleClock();
+      let state=initial;
+      for(let i=0;i<400&&state.status==='battle';i++){
+        const legal=state.observation.legal_actions;
+        const action=['shield_yes','fast','wait'].find(choice=>legal.includes(choice))??legal[0];
+        state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+      }
+      await perform(()=>syncState(state.battle_id));
+      return state.result;
+    },session);
+    assert.equal(terminal.farm_review.status,'observed');
+    await card.waitFor();
+    const actual=await card.innerText();
+    assert.match(actual,/今回の操作結果.*固定局面/);
+    assert.match(actual,/最初に選んだ手：通常技/);
+    assert.match(actual,/終了時の場：.*HP.*残ゲージ/);
+    assert.match(actual,/KO：.*ターン目/);
+    assert.match(actual,/固定シミュレーションの参考値/);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.locator('#rematch').click();
+    await page.locator('#battle').waitFor();
+    assert(await card.isHidden());
+    await page.locator('#close').click();
+    await page.locator('#setup').waitFor();
+    assert(await card.isHidden());
     assert.deepEqual(errors,[]);
   } catch(error) {
     console.error(log);
