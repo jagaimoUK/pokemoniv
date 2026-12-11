@@ -147,6 +147,11 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 
 ### 進行中の開発指示書
 
+- **レイド・MAX厳選／おまかせ厳選統合（全10問確定・5段階）**：
+  - 正本（main反映前）：https://github.com/jagaimoUK/pokemoniv/blob/docs/raid-max-selection-spec-20261211/docs/raid-max-selection-integration-spec.md
+  - main反映後予定：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/raid-max-selection-integration-spec.md
+  - 関連：PR #221 / `feature/cleanup-latest-rankings-20261211`。Web・Androidの種族評価、IV評価、保存数、PvE詳細計算、検索/読み取り統合。着手前に本書と最新PR引き継ぎを確認し既存更新基盤を再利用する。関連マージ・本番・APKは別途承認。PR #123 Draft維持。
+
 - **練習対戦（操作→振り返り・再戦→強化学習→練習メニュー）**：[開発順と受け入れ条件](docs/team-practice-training-roadmap.md)。現段階は `release/ce-practice-live-rematch-20261206`。本番配備の承認と Draft #123 の保護を維持する。
 
 - **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
