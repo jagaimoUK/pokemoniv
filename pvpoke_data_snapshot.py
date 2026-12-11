@@ -3,9 +3,9 @@ import hashlib
 import tempfile
 from pathlib import Path
 
-COMMIT = '797820327642f49deb8e9706492090ccac680bc7'
+COMMIT = '1f32c43c31d7beb7c88889c9f1bd7504921d6a80'
 FILES = {
-    'gamemaster.json': ('data/gamemaster.json', 'd8e690f82c24d4037e3bb15ff664b63ff7a11005e8255e40c903e1b01712009b'),
+    'gamemaster.json': ('data/gamemaster.json', '72df6221a7f40a9335965ea28e9d86804ad291ab06201ce8c0279284384dddcc'),
     'Pokemon.js': ('js/pokemon/Pokemon.js', 'a3646035edfe30e8136e8121ed3981aec2bcf094dca582354234b79eca34321e'),
 }
 SEED = Path(__file__).with_name('data') / 'pvpoke_runtime'
