@@ -5,7 +5,7 @@ const {createInterface}=require('node:readline');
 const assert=require('node:assert/strict');
 
 (async()=>{
- const server=spawn('python',['tests/party_strategy_fixture_server.py'],{stdio:['ignore','pipe','inherit']});
+ const server=spawn(process.env.PYTHON_BIN||'python',['tests/party_strategy_fixture_server.py'],{stdio:['ignore','pipe','inherit']});
  let browser;
  try{
   const line=await new Promise((resolve,reject)=>{
@@ -14,7 +14,8 @@ const assert=require('node:assert/strict');
   });
   const cfg=JSON.parse(line);
   browser=await chromium.launch({executablePath:process.env.STRATEGY_CHROMIUM_PATH||undefined,args:['--no-sandbox']});
-  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const width=Number(process.argv[2]||390);
+  const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true});
   await page.goto(cfg.url+'/app/party');
   await page.fill('#key',cfg.key);
   await page.click('#login');
@@ -47,7 +48,7 @@ const assert=require('node:assert/strict');
   assert.equal(await page.inputValue('#partyName'),'Still editing');
   assert.deepEqual(await page.locator('#members summary').allTextContents(),labels);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  console.log('Party save: 390px, names/details, real save despite weights 503, conflict feedback, data kept');
+  console.log('Party save: '+width+'px, names/details, real save despite weights 503, conflict feedback, data kept');
  }finally{
   if(browser)await browser.close();
   server.kill();

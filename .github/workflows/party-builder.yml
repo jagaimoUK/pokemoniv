@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - "pvpoke_party_*"
+      - "pvpoke_meta_investment*.py"
+      - "data/pvpoke_meta_investment_reference.json"
       - "pvpoke_battle_policy.js"
       - "pvpoke_node_matrix.js"
       - "pvpoke_direct_backend.py"
@@ -13,6 +15,8 @@ on:
       - "pvpoke_mcp_remote.py"
       - "pvpoke_app_ui.py"
       - "tests/test_party*"
+      - "tests/test_meta_investment.py"
+      - "tests/meta_investment_browser.cjs"
       - "tests/party_save_feedback_browser.cjs"
       - "tests/test_battle_policy.cjs"
       - "tests/fixtures/strategy*"
@@ -42,6 +46,7 @@ jobs:
           node --check pvpoke_battle_policy.js
           node tests/test_party_input.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
+          python -m unittest discover -s tests -p 'test_meta_investment.py' -v
       - name: Verify embedded Party UI JavaScript syntax
         run: |
           python -c 'import pvpoke_party_ui as p; from pathlib import Path; Path("/tmp/party-ui.js").write_text(p.HTML.split("<script>",1)[1].split("</script>",1)[0])'
@@ -63,7 +68,14 @@ jobs:
       - name: Isolated Mega importance and manual swap browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_mega_importance_and_swap_browser.cjs
+      - name: Mobile investment list, detail and recalculation
+        run: |
+          for width in 320 390; do
+            docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/meta_investment_browser.cjs "$width"
+          done
 
       - name: Isolated party save error and recovery feedback
         run: |
-          docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_save_feedback_browser.cjs
+          for width in 320 390; do
+            docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_save_feedback_browser.cjs "$width"
+          done
