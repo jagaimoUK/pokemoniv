@@ -923,7 +923,7 @@ function individualSearches(result,iv){
  const matches=(result.source_records||[]).filter(r=>r.ivs===iv.ivs);
  // A size-group slot represents one owned Pokémon when the reader supplies CP.
  const records=result.gourgeist_group?matches.slice(0,1):matches;
- return records.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,result.pokemon_status)),cp:r.cp,species:r.species})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
+ return records.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,r.pokemon_status||result.pokemon_status)),cp:r.cp,species:r.species})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
 }
 function overlayExport(results){
  recommendationExportText(results); // Validate every pair before writing anything.
@@ -1884,7 +1884,7 @@ function statusJob(job,status){
   candidate={...candidate,fast:fallback.fast,charged1:fallback.charged1,charged2:fallback.charged2};
   warnings.push('区分変更に伴い技を変更：'+[candidate.fast,candidate.charged1,candidate.charged2].join(' / '));
  }
- const records=(job.source_records||[]).map(r=>({...r,species:variantSpecies(r.species,status),search_string:statusSearch(r.search_string,status)}));
+ const records=(job.source_records||[]).map(r=>({...r,species:variantSpecies(r.species,status),pokemon_status:status,search_string:statusSearch(r.search_string,status)}));
  return {...job,candidate,name:(p.name_ja||p.name||target)+'［'+statusLabel(status)+'］',pokemon_status:status,source_records:records,warnings};
 }
 function applyBulkStatus(status){
@@ -2851,7 +2851,7 @@ function readerDiscardQueries(results,keep=[]){
  // Fail closed: every applicable evolution/moveset must explicitly dominate the IV.
  const sources=new Map();
  for(const r of results)for(const source of r.source_records||[]){
-  const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,r.pokemon_status)));
+  const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status)));
   if(protectedSearches.has(q))continue;
   if(q.split('&').some(t=>t.trim().toLowerCase()==='!xxl'))continue; // Ambiguous size-dependent forms require review; never widen their identity.
   if(!q||/[;,|\n\r]/.test(q)||!/(?:^|&)cp[0-9]+(?:&|$)/i.test(q))continue;
