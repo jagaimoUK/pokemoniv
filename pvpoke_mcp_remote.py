@@ -49,7 +49,7 @@ from pvpoke_sandbox_workspace import OBSERVED_ACTIONS, observed_enabled
 from pvpoke_app_access import AppAccess, BrowserLogin
 from pvpoke_app_input import parse_import
 from pvpoke_score_search import search_low_scores
-from pvpoke_reader_cleanup import reader_cleanup_payload
+from pvpoke_cleanup_ranking import latest_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
@@ -560,13 +560,9 @@ if AUTH0_ENABLED:
     for t in TOOLS:
         t['securitySchemes'] = [{'type':'oauth2', 'scopes':[OAUTH_SCOPE] if OAUTH_SCOPE else []}]
 
-@lru_cache(maxsize=1)
 def cached_reader_cleanup():
-    """Fixed snapshot / nonpersonal response. Do not cache user sessions."""
-    catalog = backend._request('/api/catalog')
-    if not catalog.get('ready'):
-        raise ValueError('図鑑データを準備中です')
-    return reader_cleanup_payload(catalog.get('species'))
+    """Search-only public ranking cache; never cache user sessions."""
+    return latest_cleanup_payload()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -864,6 +860,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(503, {'error':'バックアップ保存先を準備中です'})
                 return self.respond(200, {'connection':'pivbackup1.' + BACKUP_TOKENS.issue()})
             if self.path == '/app-api/low-score':
+                if args.get('mode') == 'latest_overall':
+                    return self.respond(200, latest_cleanup_payload(force=args.get('refresh') is True))
                 ranking_catalog = backend._request('/api/catalog')
                 if not ranking_catalog.get('ready'):
                     raise ValueError('英語名の図鑑データを準備中です。少し待ってから再実行してください')
@@ -1035,7 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/flashcards', '/app/party', '/app/migration', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
                          SANDBOX_PAGE_PATH + '?observed=1'):
             return self.app_page()
-        # This one read-only route contains only global, fixed PvP rankings
+        # This one read-only route contains only global, public PvP rankings
         # transformed into GO search terms. Do not expose private app APIs,
         # user IVs, stored presets, or credentials without authentication.
         if self.path == '/reader-api/v1/cleanup':

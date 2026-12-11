@@ -255,3 +255,119 @@ class BooleanCompactionTests(unittest.TestCase):
                         before = any(matched(r["query"],name,shadow,alola,cp) for r in rows)
                         after = any(matched(r["query"],name,shadow,alola,cp) for r in result)
                         self.assertEqual(before, after, (name, shadow, alola, cp))
+
+
+# Latest one-query contract: the historical multi-query diagnostics above remain
+# available for comparison; the public reader endpoint uses this new contract.
+from pvpoke_cleanup_ranking import build_snapshot, payload, RankingCache, search_query
+
+def snapshot(normal=None, mega=None):
+    gm = [{'speciesId': 'a', 'dex': 1, 'released': True, 'family': {'evolutions': ['b']}},
+          {'speciesId': 'b', 'dex': 2, 'released': True},
+          {'speciesId': 'b_mega', 'dex': 2, 'released': True},
+          {'speciesId': 'c', 'dex': 3, 'released': True},
+          {'speciesId': 'd', 'dex': 4, 'released': True},
+          {'speciesId': 'delibird', 'dex': 225, 'released': True},
+          {'speciesId': 'future', 'dex': 226, 'released': False}]
+    return build_snapshot(normal or [{'speciesId': 'a', 'score': 40}, {'speciesId': 'c', 'score': 69.9}, {'speciesId': 'd', 'score': 70}],
+                          mega or [{'speciesId': 'b_mega', 'score': 70}], gm, [], 'a'*40, '2026-12-09')
+
+
+class CleanupTests(unittest.TestCase):
+    def test_query_includes_unranked_and_curr_only(self):
+        result = payload(snapshot())
+        self.assertEqual(result['items'], [{'search': '3,225&!#curr', 'confidence': 'unranked_review'}])
+        self.assertEqual(result['unranked_dex'], [225])
+        self.assertEqual(result['selected_count'], 2)
+        self.assertEqual(search_query([3, 4, 5, 225]), '3-5,225&!#curr')
+
+    def test_invalid_ranking(self):
+        for row in [{'speciesId': 'a', 'score': float('nan')}, {'speciesId': 'a', 'score': True}, {'speciesId': 'bad', 'score': 1}]:
+            with self.assertRaises(ValueError):
+                snapshot(normal=[row])
+
+    def test_failure_retains_old_snapshot(self):
+        def bad(_):
+            raise OSError('offline')
+        cache = RankingCache(snapshot(), loader=bad, clock=lambda: 100)
+        result = cache.get(force=True)
+        self.assertEqual(result['ranking_status'], 'fallback')
+        self.assertEqual(result['items'], payload(snapshot())['items'])
+
+    def test_update_and_rate_limit(self):
+        calls = []
+        changed = snapshot(mega=[{'speciesId': 'b_mega', 'score': 69.9}])
+        def load(_):
+            calls.append(1)
+            return changed
+        cache = RankingCache(snapshot(), loader=load, clock=lambda: 100)
+        result = cache.get(force=True)
+        self.assertEqual(result['added_dex'], [1, 2])
+        self.assertEqual(result['items'][0]['search'], '1-3,225&!#curr')
+        cache.get(force=True)
+        self.assertEqual(len(calls), 1)
+
+    def test_bundled_latest_seed(self):
+        import json
+        from pvpoke_cleanup_ranking import SEED, selected_dex
+        seed = json.loads(SEED.read_text(encoding='utf-8'))
+        result = payload(seed)
+        self.assertEqual(seed['source_date'], '2026-12-09')
+        self.assertEqual(seed['counts'], [1157, 1221])
+        self.assertEqual(len(selected_dex(seed)), 233)
+        self.assertEqual(result['unranked_review_count'], 81)
+        self.assertIn(225, selected_dex(seed))
+        self.assertEqual(len(result['items'][0]['search']), 656)
+
+
+class LatestRankingPersistenceTests(unittest.TestCase):
+    def test_restart_and_failed_refresh_preserve_snapshot(self):
+        import tempfile
+        from pathlib import Path
+        from pvpoke_cleanup_ranking import candidate_dex
+        seed = snapshot()
+        changed = snapshot(mega=[{'speciesId': 'b_mega', 'score': 69.9}])
+        changed['source_date'] = '2026-12-10'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'cache.json'
+            cache = RankingCache(seed, loader=lambda _: changed, clock=lambda: 100, storage=path)
+            result = cache.get(force=True)
+            self.assertEqual(result['candidate_query'], '4&!#curr')
+            self.assertEqual(result['candidate_count'], 1)
+            self.assertEqual(candidate_dex(seed), {1, 2, 4})
+            def offline(_):
+                raise OSError('offline')
+            restarted = RankingCache(seed, loader=offline, clock=lambda: 100, storage=path)
+            actual = restarted.get(force=True)
+            self.assertEqual(actual['source_date'], '2026-12-10')
+            self.assertEqual(actual['items'], result['items'])
+            self.assertEqual(actual['added_dex'], [1, 2])
+            self.assertEqual(actual['ranking_status'], 'fallback')
+
+    def test_corrupt_cache_and_failed_atomic_replace(self):
+        import tempfile
+        from pathlib import Path
+        from pvpoke_cleanup_persistence import load_cache, save_cache
+        seed = snapshot()
+        changed = snapshot()
+        changed['source_date'] = '2026-12-10'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'cache.json'
+            path.write_text('{')
+            self.assertEqual(load_cache(path, seed), (seed, None))
+            save_cache(path, seed, None)
+            with patch('pvpoke_cleanup_persistence.os.replace', side_effect=OSError('test')):
+                with self.assertRaises(OSError):
+                    save_cache(path, changed, seed)
+            self.assertEqual(load_cache(path, seed), (seed, None))
+            self.assertEqual(list(Path(d).iterdir()), [path])
+
+    def test_candidate_and_cleanup_are_disjoint_and_complete_for_seed(self):
+        import json
+        from pvpoke_cleanup_ranking import SEED, selected_dex, candidate_dex
+        seed = json.loads(SEED.read_text(encoding='utf-8'))
+        a, b = selected_dex(seed), candidate_dex(seed)
+        self.assertFalse(a & b)
+        self.assertEqual(a | b, {d for d, _, _, released in seed['rows'] if released})
+        self.assertNotIn(225, b)
+        self.assertLessEqual(len(payload(seed)['candidate_query']), 2000)
