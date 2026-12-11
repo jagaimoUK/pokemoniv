@@ -255,3 +255,66 @@ class BooleanCompactionTests(unittest.TestCase):
                         before = any(matched(r["query"],name,shadow,alola,cp) for r in rows)
                         after = any(matched(r["query"],name,shadow,alola,cp) for r in result)
                         self.assertEqual(before, after, (name, shadow, alola, cp))
+
+
+# Latest one-query contract: the historical multi-query diagnostics above remain
+# available for comparison; the public reader endpoint uses this new contract.
+from pvpoke_cleanup_ranking import build_snapshot, payload, RankingCache, search_query
+
+def snapshot(normal=None, mega=None):
+    gm = [{'speciesId': 'a', 'dex': 1, 'released': True, 'family': {'evolutions': ['b']}},
+          {'speciesId': 'b', 'dex': 2, 'released': True},
+          {'speciesId': 'b_mega', 'dex': 2, 'released': True},
+          {'speciesId': 'c', 'dex': 3, 'released': True},
+          {'speciesId': 'd', 'dex': 4, 'released': True},
+          {'speciesId': 'delibird', 'dex': 225, 'released': True},
+          {'speciesId': 'future', 'dex': 226, 'released': False}]
+    return build_snapshot(normal or [{'speciesId': 'a', 'score': 40}, {'speciesId': 'c', 'score': 69.9}, {'speciesId': 'd', 'score': 70}],
+                          mega or [{'speciesId': 'b_mega', 'score': 70}], gm, [], 'a'*40, '2026-12-09')
+
+
+class CleanupTests(unittest.TestCase):
+    def test_query_includes_unranked_and_curr_only(self):
+        result = payload(snapshot())
+        self.assertEqual(result['items'], [{'search': '3,225&!#curr', 'confidence': 'unranked_review'}])
+        self.assertEqual(result['unranked_dex'], [225])
+        self.assertEqual(result['selected_count'], 2)
+        self.assertEqual(search_query([3, 4, 5, 225]), '3-5,225&!#curr')
+
+    def test_invalid_ranking(self):
+        for row in [{'speciesId': 'a', 'score': float('nan')}, {'speciesId': 'a', 'score': True}, {'speciesId': 'bad', 'score': 1}]:
+            with self.assertRaises(ValueError):
+                snapshot(normal=[row])
+
+    def test_failure_retains_old_snapshot(self):
+        def bad(_):
+            raise OSError('offline')
+        cache = RankingCache(snapshot(), loader=bad, clock=lambda: 100)
+        result = cache.get(force=True)
+        self.assertEqual(result['ranking_status'], 'fallback')
+        self.assertEqual(result['items'], payload(snapshot())['items'])
+
+    def test_update_and_rate_limit(self):
+        calls = []
+        changed = snapshot(mega=[{'speciesId': 'b_mega', 'score': 69.9}])
+        def load(_):
+            calls.append(1)
+            return changed
+        cache = RankingCache(snapshot(), loader=load, clock=lambda: 100)
+        result = cache.get(force=True)
+        self.assertEqual(result['added_dex'], [1, 2])
+        self.assertEqual(result['items'][0]['search'], '1-3,225&!#curr')
+        cache.get(force=True)
+        self.assertEqual(len(calls), 1)
+
+    def test_bundled_latest_seed(self):
+        import json
+        from pvpoke_cleanup_ranking import SEED, selected_dex
+        seed = json.loads(SEED.read_text(encoding='utf-8'))
+        result = payload(seed)
+        self.assertEqual(seed['source_date'], '2026-12-09')
+        self.assertEqual(seed['counts'], [1157, 1221])
+        self.assertEqual(len(selected_dex(seed)), 233)
+        self.assertEqual(result['unranked_review_count'], 81)
+        self.assertIn(225, selected_dex(seed))
+        self.assertEqual(len(result['items'][0]['search']), 656)

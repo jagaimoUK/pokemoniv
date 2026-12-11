@@ -41,6 +41,7 @@ COPY pvpoke_meta_opponents.csv /app/pvpoke_meta_opponents.csv
 # Low-score CP1500 snapshot is a build-time immutable asset, not the Railway /data volume.
 COPY data/cp1500_role_scores_20261015.json /app/data/cp1500_role_scores_20261015.json
 COPY data/pvpoke_gl_overall_79782032.json /app/data/pvpoke_gl_overall_79782032.json
+COPY data/cleanup_rankings.json /app/data/cleanup_rankings.json
 COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evolutions_20261019.json
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
