@@ -99,6 +99,7 @@ def start_fixed_replay(sessions, scope, payload):
             tactical_frontier=replay, generated_tactical=True, tactical_meta_provenance=provenance,
             roster_notice="合成の固定局面から操作します。技1とゲージ技はどちらも選べます。",
             _pinned_trial_master=pinned,
+            _fixed_farm_target=frontier.target,
         )
     except NativeStepError as error:
         raise battle.BattleRequestError(422, "固定試験局面を確認できません") from error
