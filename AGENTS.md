@@ -173,3 +173,9 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 ## 旧Railway連携の再確認省略（2026-12-02）
 
 - ユーザーは旧RailwayのGitHub連携を解除済みと報告し、今後の再確認は不要と明示した。旧Railwayに関する定例確認・プラグイン接続要求・解除確認待ちを省略する（上記の旧Railway再確認に関するルールに優先）。ただし、新たな連携再開を示す具体的な情報が出た場合は報告する。本番デプロイの承認・現行環境の安全確認・データ保護は維持する。
+
+
+## 練習対戦・GBL対戦記録・マッチング研究・Android連携（2026-12-07）
+
+- 確定13問・追加要望・技術検証: `docs/gbl-practice-battle-records-design.md`。main反映後の正本: https://github.com/jagaimoUK/pokemoniv/blob/main/docs/gbl-practice-battle-records-design.md 。未反映時: https://github.com/jagaimoUK/pokemoniv/blob/release/ce-docs-gbl-practice-20261207/docs/gbl-practice-battle-records-design.md 。
+- 対象は厳選アプリの練習対戦・パーティ・RL・対戦記録と、読み取りアプリの対戦読み取り/録画兼用。既存ロードマップ・メガ連携設計・各PRの最新引き継ぎと照合し、重複実装を避ける。#123 Draft維持、#178等の配備候補は変更しない。本番配備とマージは別途承認。
