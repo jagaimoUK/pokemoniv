@@ -42,6 +42,7 @@ import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_farm_down as tactical_farm
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -832,7 +833,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
-            if operation == 'start':
+            replay = operation == 'start' and tactical_farm.REPLAY_SELECTOR in payload
+            if operation == tactical_farm.COMPARE_OPERATION or replay:
+                if not (tactical_farm.fixed_replay_enabled() if replay else tactical_farm.fixed_problems_enabled()):
+                    return self.respond(404, {'error': 'Fixed exercise is unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    result = (tactical_farm.start_fixed_replay(TEAM_BATTLES, scope, payload) if replay
+                              else tactical_farm.compare_fixed_request(payload))
+                finally:
+                    release_compute(token)
+            elif operation == 'start':
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:

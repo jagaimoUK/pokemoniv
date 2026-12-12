@@ -53,6 +53,7 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_farm_down as tactical_farm
 
 APP_ACCESS = AppAccess()
 
@@ -699,6 +700,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
             page = battle_html
+            if tactical_farm.fixed_problems_enabled():
+                from pvpoke_tactical_farm_ui import CARD, REPLAY_BUTTON, SCRIPT
+                card = CARD.replace('<!--FARM_DOWN_REPLAY-->',
+                                    REPLAY_BUTTON if tactical_farm.fixed_replay_enabled() else '')
+                page = page.replace('<!--FARM_DOWN_CARD-->', card).replace('</body>', SCRIPT + '</body>', 1)
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
@@ -767,6 +773,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
+            if status in (404, 422) and (operation == tactical_farm.COMPARE_OPERATION or
+                    (operation == 'start' and tactical_farm.REPLAY_SELECTOR in args)):
+                return self.respond(status, {'error': '固定試験局面を確認できません'})
             return self.respond(status, {'error': messages[status]})
         return self.respond(200, result)
 
@@ -1199,7 +1208,8 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review')
+                                           team_battle.APP_PATH + 'scenario-review',
+                                           team_battle.APP_PATH + tactical_farm.COMPARE_OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

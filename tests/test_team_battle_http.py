@@ -23,6 +23,7 @@ from pvpoke_auth_store import CredentialStore
 from pvpoke_http_security import RateBudget
 from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
+import pvpoke_tactical_farm_down as farm
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -426,6 +427,132 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("review", payload)[0], 409)
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_fixed_farm_down_auth_opt_in_and_fail_closed(self):
+        payload = {"problem_id": "wigglytuff-pangoro-v1"}
+        operation = farm.COMPARE_OPERATION
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1",
+                  farm.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "0"}):
+            self.assertEqual(self.request(operation, payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1",
+                                    farm.SERVER_SNAPSHOT_DIRECTORY: ""}):
+            self.assertEqual(self.request(operation, payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_PROBLEMS: "1"}):
+            self.assertEqual(self.request(operation, payload, headers={})[0], 401)
+            self.assertEqual(self.request(operation, payload,
+                                         headers={**self.root, "Origin": "https://invalid.example"})[0], 403)
+            for rejected in ({"problem_id": "unknown"}, {"problem_id": []}, {},
+                             {**payload, "seed": 173}, {**payload, "snapshot_dir": "ignored"},
+                             {**payload, "own_members": self.rows[:3]}, {**payload, "prefix": []}):
+                self.assertEqual(self.request(operation, rejected)[0], 400)
+            code, output = self.request(operation, payload)
+            self.assertEqual(code, 422, output)
+            self.assertEqual(set(output), {"error"})
+            self.assertNotIn(str(self.work), json.dumps(output))
+            self.assertFalse(self.sessions._sessions)
+
+    def test_fixed_farm_replay_only_accepts_a_pinned_named_case(self):
+        payload = {farm.REPLAY_SELECTOR: "wigglytuff-pangoro-v1"}
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  farm.SERVER_SNAPSHOT_DIRECTORY: str(self.work)}
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_REPLAY: "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {**config, farm.ENABLE_FIXED_REPLAY: "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            for invalid in ({farm.REPLAY_SELECTOR: []}, {farm.REPLAY_SELECTOR: "unknown"},
+                            {**payload, "seed": 173}, {**payload, "prefix": []},
+                            {**payload, "opponent_members": self.rows[:3]}):
+                self.assertEqual(self.request("start", invalid)[0], 400)
+            code, result = self.request("start", payload)
+            self.assertEqual(code, 422, result)
+            self.assertEqual(set(result), {"error"})
+            self.assertFalse(self.sessions._sessions)
+
+    def test_pinned_farm_replay_allows_both_actions_and_repeats_same_decision(self):
+        directory = os.environ.get(farm.SERVER_SNAPSHOT_DIRECTORY)
+        if not directory:
+            self.skipTest("Supply the exact public 12/3 fixtures for the native replay test")
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  farm.ENABLE_FIXED_REPLAY: "1", farm.SERVER_SNAPSHOT_DIRECTORY: directory}
+        with patch.dict(os.environ, config):
+            for problem, (_, frontier) in farm.FIXED_PROBLEMS.items():
+                for first in ("fast", "charge"):
+                    # A fresh fixture budget keeps the fast-forward matches independent.
+                    with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                        self._assert_farm_replay_branch(problem, frontier, first)
+
+    def _assert_farm_replay_branch(self, problem, frontier, first):
+        code, state = self.request("start", {farm.REPLAY_SELECTOR: problem})
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        initial = state["observation"]
+        self.assertEqual(initial["opponent"]["active_species"], frontier.target)
+        self.assertEqual(set(initial["opponent"]), {"active_species", "shields", "revealed"})
+        self.assertNotIn("seed", state)
+        self.assertNotIn("prefix", state)
+        self.assertEqual(state["mode"], "fixed_farm")
+        for row in initial["opponent"]["revealed"]:
+            self.assertLessEqual(set(row), {"species", "fainted", "hp_bucket_5pct", "seen_moves"})
+        self.assertNotIn("toxapex", [row["species"] for row in initial["opponent"]["revealed"]])
+        action = first if first == "fast" else next(
+            a for a in initial["legal_actions"] if a.startswith("charge_"))
+        chosen = action
+        state = self.step(state, action)
+        self.assertIsNone(state["result"])
+        self.assertEqual(state["revision"], 1)
+        self.assertNotEqual(state["observation"], initial)
+        for _ in range(500):
+            if state["status"] != "battle":
+                break
+            legal = state["observation"]["legal_actions"]
+            action = next((a for a in ("shield_yes", "fast", "wait") if a in legal), legal[0])
+            state = self.step(state, action)
+        self.assertEqual(state["status"], "terminated", state)
+        review = state["result"]["farm_review"]
+        self.assertEqual(set(review), {"status", "first_action", "target", "target_ko_turn", "turns", "own_active"})
+        self.assertEqual((review["status"], review["first_action"], review["target"]),
+                         ("observed", chosen, frontier.target))
+        self.assertEqual(review["turns"], state["result"]["turns"])
+        self.assertEqual(set(review["own_active"]), {"species", "hp", "max_hp", "energy_points"})
+        self.assertIn(review["own_active"]["energy_points"], range(101))
+        self.assertIsInstance(review["target_ko_turn"], int)
+        self.assertGreaterEqual(review["target_ko_turn"], initial["turn"])
+        code, refreshed = self.request("state", self.reference(state))
+        self.assertEqual(code, 200, refreshed)
+        self.assertEqual(refreshed["result"]["farm_review"], review)
+        code, replay = self.request("rematch", {**self.reference(state), "revision": state["revision"]})
+        self.assertEqual(code, 200, replay)
+        self.assertEqual(replay["observation"], initial)
+        self.assertIsNone(replay["result"])
+        self.assertEqual(self.request("close", self.reference(replay))[0], 200)
+        self.battles.pop()
+
+    def test_farm_review_missing_timeout_and_close_never_supply_observed_values(self):
+        directory = os.environ.get(farm.SERVER_SNAPSHOT_DIRECTORY)
+        if not directory:
+            self.skipTest("Supply the exact public 12/3 fixtures for the native replay test")
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", farm.ENABLE_FIXED_PROBLEMS: "1",
+                  farm.ENABLE_FIXED_REPLAY: "1", farm.SERVER_SNAPSHOT_DIRECTORY: directory}
+        with patch.dict(os.environ, config):
+            for outcome in ("self_ko_win", "timeout", "close"):
+                with self.subTest(outcome=outcome):
+                    code, state = self.request("start", {farm.REPLAY_SELECTOR: "wigglytuff-pangoro-v1"})
+                    self.assertEqual(code, 200, state)
+                    self.assertIsNone(state["result"])
+                    if outcome != "close":
+                        session = self.sessions._sessions[state["battle_id"]]
+                        ended = outcome == "self_ko_win"
+                        info = {"outcome": outcome, "turns": 40, "elapsed_ms": 20000}
+                        with (patch.object(session.environment, "step",
+                                           return_value=(None, 1 if ended else None, ended, not ended, info)),
+                              patch.object(session.environment, "private_replay", return_value={}) as record):
+                            terminal = self.step(state, "fast")
+                        self.assertEqual(record.call_count, int(ended))
+                        self.assertEqual(terminal["result"]["farm_review"], {"status": "unavailable"})
+                    code, closed = self.request("close", self.reference(state))
+                    self.assertEqual(code, 200, closed)
+                    self.assertNotIn("farm_review", closed)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
