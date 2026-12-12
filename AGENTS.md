@@ -146,6 +146,7 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 - 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
 
 ### 進行中の開発指示書
+- **読み取り個体の区分連携**：[観測区分の引き継ぎと配布順](docs/reader-observed-status.md)。対象ブランチは `fix/observed-pokemon-status-20261211` とAndroidの `fix/box-status-history-20261211`。
 
 - **練習対戦（操作→振り返り・再戦→強化学習→練習メニュー）**：[開発順と受け入れ条件](docs/team-practice-training-roadmap.md)。現段階は `release/ce-practice-live-rematch-20261206`。本番配備の承認と Draft #123 の保護を維持する。
 

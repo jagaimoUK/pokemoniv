@@ -58,11 +58,14 @@ class DurableSelectionBatch:
             request_hash TEXT NOT NULL, payload TEXT NOT NULL,
             state TEXT NOT NULL, idx INTEGER NOT NULL DEFAULT 0,
             attempt INTEGER NOT NULL DEFAULT 0, revision TEXT,
-            error TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+            error TEXT, error_detail TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
             lease_owner TEXT, lease_until REAL NOT NULL DEFAULT 0,
             created INTEGER NOT NULL, updated INTEGER NOT NULL,
             started INTEGER NOT NULL DEFAULT 0, plan_version INTEGER NOT NULL DEFAULT 0,
             undo_jobs TEXT)""")
+            cols = {r["name"] for r in db.execute("PRAGMA table_info(batches)")}
+            if "error_detail" not in cols:
+                db.execute("ALTER TABLE batches ADD COLUMN error_detail TEXT")
             db.execute("""CREATE TABLE IF NOT EXISTS batch_results(
                 batch_id TEXT NOT NULL, idx INTEGER NOT NULL, content BLOB NOT NULL,
                 PRIMARY KEY(batch_id,idx),
@@ -199,6 +202,7 @@ class DurableSelectionBatch:
             )
             result = {"batch_id": bid, "state": row["state"], "index": row["idx"],
                       "total": len(plan["jobs"]), "error": row["error"],
+                      "error_detail": row["error_detail"],
                       "cancel_requested": bool(row["cancel_requested"]),
                       "updated_at": row["updated"], "plan_version": row["plan_version"],
                       "elapsed_seconds": max(0, (time.time() if row["state"] == "running" else row["updated"])
@@ -268,6 +272,165 @@ class DurableSelectionBatch:
             self._spawn(bid)
         return self.status(bid, include_plan=True)
 
+    @staticmethod
+    def _origin_key(job):
+        return _json([
+            job["candidate"]["species"],
+            job.get("ivs", ""),
+            job.get("source_sections") or [],
+            job.get("source_records") or [],
+            job.get("pokemon_status"),
+        ])
+
+    @staticmethod
+    def _moveset_key(cand):
+        return (
+            cand.get("fast", ""),
+            cand.get("charged1", ""),
+            cand.get("charged2", ""),
+            cand.get("charged3") or "",
+            cand.get("mega_level"),
+            cand.get("level_override"),
+        )
+
+    def update_selection_modes(self, batch_id, species_modes):
+        bid = self._valid_id(batch_id)
+        if (not isinstance(species_modes, dict) or not species_modes or len(species_modes) > MAX_JOBS
+                or any(not isinstance(k, str) or not 1 <= len(k) <= 100 or v not in ("simple", "detailed")
+                       for k, v in species_modes.items())):
+            raise ValueError("厳選モードの更新指定が不正です")
+        with self._lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
+            if row is None or row["state"] == "cancelled" or row["cancel_requested"]:
+                raise ValueError("この計算の設定は変更できません")
+            plan = json.loads(row["payload"])
+            cutoff = row["idx"] + row["started"]
+            prefix = list(plan["jobs"][:cutoff])
+            pending = list(plan["jobs"][cutoff:])
+            used_groups = {
+                str(j["moveset_group"])
+                for j in plan["jobs"]
+                if "moveset_group" in j and j["moveset_group"] is not None
+            }
+            next_group_num = max(
+                (int(j["moveset_group"]) for j in plan["jobs"]
+                 if isinstance(j.get("moveset_group"), int) and not isinstance(j.get("moveset_group"), bool)),
+                default=-1,
+            ) + 1
+            next_pos = max((j.get("position", i) for i, j in enumerate(plan["jobs"])), default=-1) + 1
+
+            def alloc_group():
+                nonlocal next_group_num
+                while str(next_group_num) in used_groups:
+                    next_group_num += 1
+                gid = next_group_num
+                used_groups.add(str(gid))
+                next_group_num += 1
+                return gid
+
+            changed = False
+            for sid, target_mode in species_modes.items():
+                all_jobs = [(i, j) for i, j in enumerate(prefix + pending) if j["candidate"]["species"] == sid]
+                if not all_jobs:
+                    continue
+                by_origin = {}
+                for pos_idx, j in all_jobs:
+                    okey = self._origin_key(j)
+                    gid = j["moveset_group"] if j.get("moveset_group") is not None else f"__pos_{pos_idx}"
+                    by_origin.setdefault(okey, []).append((pos_idx, gid, j))
+
+                for okey, items in by_origin.items():
+                    groups = {}
+                    group_order = []
+                    for pos_idx, gid, j in items:
+                        gkey = str(gid)
+                        if gkey not in groups:
+                            groups[gkey] = []
+                            group_order.append(gkey)
+                        groups[gkey].append((pos_idx, j))
+                    latest_gkey = group_order[-1]
+                    latest_items = groups[latest_gkey]
+                    started_items = [(pos_idx, j) for pos_idx, j in latest_items if pos_idx < cutoff]
+                    unstarted_items = [(pos_idx, j) for pos_idx, j in latest_items if pos_idx >= cutoff]
+
+                    if not started_items:
+                        earlier_same = False
+                        for prev_gkey in reversed(group_order[:-1]):
+                            prev_items = groups[prev_gkey]
+                            if all(pos_idx < cutoff for pos_idx, _ in prev_items) and not any(
+                                j.get("superseded") for _, j in prev_items
+                            ):
+                                prev_mode = prev_items[0][1].get("batch_mode", plan.get("batch_mode", "simple"))
+                                if prev_mode == target_mode:
+                                    earlier_same = True
+                                break
+                        if earlier_same:
+                            drop_ids = {id(j) for _, j in unstarted_items}
+                            pending = [j for j in pending if id(j) not in drop_ids]
+                            changed = True
+                        else:
+                            for _, j in unstarted_items:
+                                if j.get("batch_mode", plan.get("batch_mode", "simple")) != target_mode:
+                                    j["batch_mode"] = target_mode
+                                    changed = True
+                        continue
+
+                    started_mode = started_items[0][1].get("batch_mode", plan.get("batch_mode", "simple"))
+                    if started_mode == target_mode:
+                        for _, j in unstarted_items:
+                            if j.get("batch_mode", plan.get("batch_mode", "simple")) != target_mode:
+                                j["batch_mode"] = target_mode
+                                changed = True
+                        continue
+
+                    for _, j in started_items:
+                        if not j.get("superseded"):
+                            j["superseded"] = True
+                            changed = True
+                    if unstarted_items:
+                        drop_ids = {id(j) for _, j in unstarted_items}
+                        pending = [j for j in pending if id(j) not in drop_ids]
+                        changed = True
+
+                    seen_moves = set()
+                    new_gid = alloc_group() if "moveset_group" in latest_items[0][1] else None
+                    for _, orig in latest_items:
+                        mkey = self._moveset_key(orig["candidate"])
+                        if mkey in seen_moves:
+                            continue
+                        seen_moves.add(mkey)
+                        cloned = json.loads(_json(orig))
+                        cloned.pop("superseded", None)
+                        cloned["batch_mode"] = target_mode
+                        cloned["position"] = next_pos
+                        next_pos += 1
+                        if new_gid is not None:
+                            cloned["moveset_group"] = new_gid
+                        pending.append(cloned)
+                        changed = True
+
+            if len(prefix) + len(pending) > MAX_JOBS:
+                raise ValueError(f"計算対象は合計{MAX_JOBS}構成までです")
+
+            state = row["state"]
+            if changed:
+                plan["jobs"] = prefix + pending
+                plan["queue_edited"] = True
+                if state == "done" and len(plan["jobs"]) > cutoff:
+                    other = db.execute("SELECT id FROM batches WHERE state IN ('running','paused')").fetchone()
+                    if other:
+                        raise ValueError("別の計算が終了してから再計算を追加してください")
+                    state = "running"
+                db.execute(
+                    """UPDATE batches SET payload=?, state=?, error=NULL, error_detail=NULL,
+                       updated=?, plan_version=plan_version+1 WHERE id=?""",
+                    (_json(plan), state, int(time.time()), bid),
+                )
+        if changed and state == "running":
+            self._spawn(bid)
+        return self.status(bid, include_plan=True)
+
     def cancel(self, batch_id):
         bid = self._valid_id(batch_id)
         with self._lock, self._db() as db:
@@ -289,7 +452,7 @@ class DurableSelectionBatch:
             row = db.execute("SELECT state FROM batches WHERE id=?", (bid,)).fetchone()
             if row is None or row["state"] != "paused":
                 raise ValueError("再開できる一時停止中の計算ではありません")
-            db.execute("""UPDATE batches SET state='running',error=NULL,
+            db.execute("""UPDATE batches SET state='running',error=NULL,error_detail=NULL,
                 cancel_requested=0,lease_owner=NULL,lease_until=0,updated=? WHERE id=?""",
                        (int(time.time()), bid))
         self._spawn(bid)
@@ -316,12 +479,50 @@ class DurableSelectionBatch:
                 (time.time() + LEASE_SECONDS, bid, self._owner))
             return cursor.rowcount == 1
 
-    def _mark(self, bid, state, error=None):
+    def _mark(self, bid, state, error=None, error_detail=None):
         with self._lock, self._db() as db:
-            db.execute("""UPDATE batches SET state=?,error=?,lease_owner=NULL,
+            db.execute("""UPDATE batches SET state=?,error=?,error_detail=?,lease_owner=NULL,
                 lease_until=0,updated=? WHERE id=? AND lease_owner=?""",
-                (state, error, int(time.time()), bid, self._owner))
+                (state, error, error_detail, int(time.time()), bid, self._owner))
             self._workers.pop(bid, None)
+
+    @staticmethod
+    def _sanitize_error_text(value):
+        text = str(value or "")
+        text = re.sub(r"https?://\S+", "[url]", text)
+        text = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "[path]", text)
+        text = re.sub(r"/(?:[\w.\-]+/)+[\w.\-]*", "[path]", text)
+        text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b", "[host]", text)
+        text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+", r"\1[redacted]", text)
+        text = " ".join(text.split())
+        return text[:240]
+
+    @classmethod
+    def _format_error_detail(cls, bid, row, plan, exc, attempts):
+        index = row["idx"]
+        jobs = plan.get("jobs") or []
+        job = jobs[index] if 0 <= index < len(jobs) else {}
+        cand = job.get("candidate") or {}
+        moves = " / ".join(x for x in (
+            cand.get("fast"), cand.get("charged1"), cand.get("charged2"), cand.get("charged3")
+        ) if x)
+        mode = job.get("batch_mode", plan.get("batch_mode", "simple"))
+        rules = job.get("rules", plan.get("rules"))
+        cup = rules.get("cup_id") if isinstance(rules, dict) else None
+        meta_sha = (plan.get("meta_sha256") or "")[:8]
+        meta_id = plan.get("meta_preset_id") or "-"
+        ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        lines = [
+            f"時刻: {ts}",
+            f"batch_id: {bid}",
+            f"進行位置: {index + 1} / {len(jobs)}（完了 {index}件・試行 {attempts}回）",
+            f"対象: {job.get('name') or '-'} ({cand.get('species') or '-'})",
+            f"技: {moves or '-'}",
+            f"条件: mode={mode} / cup={cup or 'default'} / meta={meta_id} ({meta_sha})",
+            f"エラー種別: {type(exc).__name__}",
+            f"詳細: {cls._sanitize_error_text(exc)}",
+        ]
+        return "\n".join(lines)
 
     def _failed_attempt(self, bid):
         with self._db() as db:
@@ -395,7 +596,11 @@ class DurableSelectionBatch:
             self._mark(bid, "cancelled")
             return False
         if response.get("state") != "done" or not response.get("complete"):
-            raise RuntimeError("計算エンジンが完了できませんでした")
+            extra = self._sanitize_error_text(response.get("error")) if response.get("error") else ""
+            msg = f"計算エンジンが完了できませんでした (state={response.get('state')}, complete={response.get('complete')})"
+            if extra:
+                msg += f": {extra}"
+            raise RuntimeError(msg)
         if response.get("meta_sha256") != plan["meta_sha256"]:
             raise ValueError("計算結果のメタが指定条件と一致しません。結果の混在を防いで停止しました")
         for key, source in (("display_name", "name"), ("source_sections", "source_sections"),
@@ -440,8 +645,10 @@ class DurableSelectionBatch:
                     if isinstance(exc, ValueError):
                         attempts = 3
                     if attempts >= 3:
+                        detail = self._format_error_detail(bid, row, plan, exc, attempts)
                         self._mark(bid, "paused",
-                                   "計算エンジンの処理に失敗しました。完了分は保存済みです。再開できます")
+                                   "計算エンジンの処理に失敗しました。完了分は保存済みです。再開できます",
+                                   detail)
                         return
                     if not self._renew(bid):
                         return

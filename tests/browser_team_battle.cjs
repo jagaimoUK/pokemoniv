@@ -481,6 +481,17 @@ async function checkWidth(browser, origin, party, opponent, width) {
           sample(recall,1,b,sequence,shown);
           if(recall.question) throw Error('unknown information must not produce a question');
         }
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,2,a,events.slice(0,3),visible);
+        sample(recall,3,b,events,visible);
+        if(recall.question) throw Error('a skipped revision must not produce a question');
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,0,a,[],[]);
+        sample(recall,2,b,events,visible);
+        if(recall.question?.energy!==1) throw Error('out-of-order duplicate must not invalidate proven observation');
         recall.question=question;
         current={mode:'quick_three',status:'terminated',result:{outcome:'self_ko_win',turns:9,elapsed_ms:4500}};
         render();

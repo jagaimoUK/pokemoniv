@@ -338,8 +338,13 @@ def _attach_sandbox_matchups(selection, candidate, matrices, report):
         matchups = []
         seen = set()
         for evidence in (*row.get('comparison_differences', ()), *row['evidence']):
-            mode, pos = evidence['mode'], evidence['opponent_index']
-            if len(opponents[mode]) != len(matrices[mode].opponents) or (mode, pos) in seen:
+            mode = evidence.get('mode')
+            pos = evidence.get('opponent_index')
+            if (mode not in opponents or mode not in matrices
+                    or not isinstance(pos, int) or isinstance(pos, bool)
+                    or not 0 <= pos < len(opponents[mode])
+                    or len(opponents[mode]) != len(matrices[mode].opponents)
+                    or (mode, pos) in seen):
                 continue
             opponent = opponents[mode][pos]
             if not eligible(opponent.get('species')):

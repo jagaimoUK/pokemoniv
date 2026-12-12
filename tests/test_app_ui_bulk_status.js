@@ -28,3 +28,9 @@ assert.equal(vm.runInContext('individualSearches({pokemon_status:"normal"},iv)[0
 vm.runInContext('active=true;applyBulkStatus("normal")',c);assert.equal(vm.runInContext('inputPokemonStatus',c),'purified');
 console.log('Bulk status: normal/shadow/purified, undo, atomic failure, source CP, exports, busy guard: PASS');
 
+
+c.result={source_records:[
+ {species:'wooper',ivs:'1/2/3',cp:500,pokemon_status:'normal',search_string:'Wooper&cp500&!shadow&!purified'},
+ {species:'wooper',ivs:'1/2/3',cp:500,pokemon_status:'purified',search_string:'Wooper&cp500&purified'}]};
+assert.deepEqual(Array.from(vm.runInContext('individualSearches(result,iv).map(x=>x.search)',c)),
+ ['Wooper&cp500&!shadow&!purified','Wooper&cp500&purified']);

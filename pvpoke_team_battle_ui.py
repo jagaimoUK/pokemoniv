@@ -360,8 +360,12 @@ function resetRecall(){
 // the review service, the CPU roster, or the engine's energy/HP state.
 function recordRecall(state, catalogMoves, tracker){
   const view=state?.observation;
-  if(state?.mode!=='quick_three'||state.status!=='battle'||!view||state.revision===tracker.revision) return;
+  if(state?.mode!=='quick_three'||state.status!=='battle'||!view||!Number.isInteger(state.revision)) return;
+  if(tracker.revision!==null&&state.revision<=tracker.revision) return;
   const consecutive=tracker.revision!==null&&tracker.revision+1===state.revision;
+  // A reconnect can skip the observation in which the bench HP was sampled.
+  // Keep already proven historical questions, but do not build new ones from a discontinuity.
+  if(tracker.revision!==null&&!consecutive) tracker.complete=false;
   tracker.revision=state.revision;
   const events=view.recent_events.filter(event=>event.seq>tracker.seq);
   const latestSwitch=events.findLast(event=>event.actor==='opponent'&&event.kind==='switch');
@@ -423,7 +427,7 @@ $('recall-form').addEventListener('submit',event=>{
   if(!question||current?.status!=='terminated') return;
   const correct=Number($('recall-energy').value)===question.energy&&
     Number($('recall-hp').value)===Math.max(1,Math.ceil(question.hp/5));
-  const hpText=question.hp===0?t('5%未満','<5%'):t('約','about ')+question.hp*5+'%';
+  const hpText=question.hp===0?t('約0～2.5%（ひんしではない）','About 0–2.5% (not fainted)'):t('約','about ')+question.hp*5+'%';
   $('recall-feedback').textContent=(correct?t('正解。','Correct. '):t('答え合わせ。','Answer. '))+
     t('通常技 ','Fast attacks worth: ')+question.energy+t('回分・HP ',' · HP ')+hpText;
   const bar=$('recall-hp-bar');

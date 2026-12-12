@@ -200,6 +200,85 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual(app.status(bid)["state"], "done")
         self.assertEqual(app.latest()["batch_id"], bid)
 
+    def test_update_selection_modes_updates_unstarted_and_requeues_started_or_done(self):
+        started, finish = threading.Event(), threading.Event()
+
+        class BlockingFirstRunner(Runner):
+            def run(self, **kwargs):
+                if not self.calls:
+                    started.set()
+                    if not finish.wait(3):
+                        raise AssertionError("first job did not finish")
+                return super().run(**kwargs)
+
+        worker = BlockingFirstRunner()
+        app = DurableSelectionBatch(worker, self.path, retry_delay=0)
+        payload = plan(3)
+        # Job 0 & 1 share moveset_group "0" (quagsire); job 2 is unstarted group "1" (clefable).
+        payload["jobs"][0]["moveset_group"] = 0
+        payload["jobs"][1] = {
+            "candidate": dict(CAND, charged2="MUD_BOMB"), "ivs": "0,11,12", "name": "ヌオー",
+            "batch_mode": "simple", "moveset_group": 0,
+        }
+        payload["jobs"][2] = {
+            "candidate": {"species": "clefable", "fast": "FAIRY_WIND", "charged1": "MOONBLAST", "charged2": "SWIFT"},
+            "ivs": "0,15,15", "name": "ピクシー", "batch_mode": "simple", "moveset_group": 1,
+        }
+        bid = app.start(payload)["batch_id"]
+        try:
+            self.assertTrue(started.wait(3))
+            # Flip unstarted clefable -> detailed, and already-started quagsire -> detailed.
+            updated = app.update_selection_modes(bid, {"clefable": "detailed", "quagsire": "detailed"})
+            jobs = updated["plan"]["jobs"]
+            # Job 0 stays simple (started), old pending job 1 dropped, clefable flipped in place,
+            # and 2 new detailed quagsire jobs appended in a new moveset_group.
+            self.assertEqual(jobs[0]["batch_mode"], "simple")
+            self.assertTrue(jobs[0].get("superseded"))
+            self.assertEqual(jobs[1]["candidate"]["species"], "clefable")
+            self.assertEqual(jobs[1]["batch_mode"], "detailed")
+            requeued = [j for j in jobs[2:] if j["candidate"]["species"] == "quagsire"]
+            self.assertEqual(len(requeued), 2)
+            self.assertTrue(all(j["batch_mode"] == "detailed" for j in requeued))
+            self.assertNotEqual(requeued[0]["moveset_group"], 0)
+        finally:
+            finish.set()
+        done = self.settled(app, bid, "done")
+        self.assertEqual(done["index"], 4)
+        self.assertEqual([c["batch_mode"] for c in worker.calls], ["simple", "detailed", "detailed", "detailed"])
+
+        # After completion, switching clefable back to simple queues a fresh recalculation and respawns.
+        restarted = app.update_selection_modes(bid, {"clefable": "simple"})
+        self.assertEqual(restarted["state"], "running")
+        done2 = self.settled(app, bid, "done")
+        self.assertEqual(done2["index"], 5)
+        self.assertEqual(worker.calls[-1]["candidate"]["species"], "clefable")
+        self.assertEqual(worker.calls[-1]["batch_mode"], "simple")
+
+    def test_failed_engine_records_sanitized_error_detail_and_clears_on_resume(self):
+        class LeakyErrorRunner(Runner):
+            def run(self, **kwargs):
+                raise RuntimeError(
+                    r"crash at C:\secret\pvpoke_worker.js calling https://10.0.0.5:8080/internal Authorization: Bearer topsecret123"
+                )
+
+        worker = LeakyErrorRunner()
+        app = DurableSelectionBatch(worker, self.path, retry_delay=0)
+        bid = app.start(plan(1))["batch_id"]
+        paused = self.settled(app, bid, "paused")
+        detail = paused["error_detail"]
+        self.assertIsNotNone(detail)
+        self.assertIn(bid, detail)
+        self.assertIn("quagsire", detail)
+        self.assertIn("MUD_SHOT", detail)
+        self.assertIn("[path]", detail)
+        self.assertIn("[url]", detail)
+        self.assertIn("[redacted]", detail)
+        self.assertNotIn("topsecret123", detail)
+        self.assertNotIn("C:\\secret", detail)
+        resumed = app.resume(bid)
+        self.assertIsNone(resumed["error_detail"])
+        self.settled(app, bid, "paused")
+
 
 if __name__ == "__main__":
     unittest.main()
