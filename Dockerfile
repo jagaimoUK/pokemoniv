@@ -20,6 +20,7 @@ COPY requirements.lock /app/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
+COPY practice/fast-count/battle-count.mjs /app/practice/fast-count/battle-count.mjs
 COPY tools/cloud_migration_backup.py /app/tools/cloud_migration_backup.py
 # Fetch and verify the approved data while building, not on each container start.
 RUN python -c "from pathlib import Path; from pvpoke_data_snapshot import install_snapshot, SEED; from pvpoke_batch_v2 import urlget; install_snapshot(SEED, urlget)"
@@ -31,6 +32,7 @@ COPY pvpoke_sandbox_runner.js pvpoke_observed_native_runner.js /app/
 COPY pvpoke_rl_step_worker.js pvpoke_rl_stateful_native.js pvpoke_rl_team_native.js pvpoke_team_practice_review.js pvpoke_team_battle_scenario_plan.js /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
+COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_strategy_ui.js pvpoke_party_input.js /app/
 COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Node loads this module at startup for *every* matrix, not just Minior.
