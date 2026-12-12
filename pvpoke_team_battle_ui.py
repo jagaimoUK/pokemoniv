@@ -1,5 +1,8 @@
 """Mobile web client for saved-party and free-roster practice battles."""
 
+from pathlib import Path
+
+
 HTML = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>練習対戦</title><style>
@@ -227,6 +230,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="quick-opponent">相手の3体</label>
 <select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option></select>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
+<details class="subbox" id="fast-count-setup">
+<summary id="fast-count-label">1ターン技を数える練習（任意）</summary>
+<label id="fast-count-side-label" for="fast-count-side">どちらの先発の技1を数えるか</label>
+<select id="fast-count-side" autocomplete="off">
+<option id="fast-count-off" value="">練習なし（通常対戦）</option>
+<option id="fast-count-self" value="self">自分の先発</option>
+<option id="fast-count-opponent" value="opponent">相手の先発</option></select>
+<p id="fast-count-rules">指定した先発の1ターン技の命中を数えます。最初のゲージ技・交代・ひんしなどまで。回答は対戦終了後です。</p>
+<p><a id="fast-count-solo" href="/practice/fast-count/" target="_blank" rel="noopener">光と音だけの基礎練習を開く（別タブ）</a></p>
+</details>
 <button id="quick-start">3対3を始める</button>
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
@@ -311,6 +324,17 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </dialog>
 </section>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<div id="fast-count-result" class="subbox" hidden>
+  <h3 id="fast-count-title">1ターン技のカウント結果</h3>
+  <p id="fast-count-target"></p>
+  <form id="fast-count-form" hidden>
+    <label id="fast-count-guess-label" for="fast-count-guess">命中は何回？</label>
+    <input id="fast-count-guess" type="number" inputmode="numeric" min="0" max="10000" step="1" required autocomplete="off">
+    <button type="submit" id="fast-count-submit">採点する</button>
+    <button type="button" class="ghost" id="fast-count-skip">スキップ</button>
+  </form>
+  <p id="fast-count-feedback" role="status"></p>
+</div>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
@@ -327,6 +351,11 @@ const $ = id => document.getElementById(id);
 let language='ja';
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
+const createFastCount=(()=>{
+/*FAST_COUNT_ADAPTER*/
+return createBattleCount;
+})();
+let fastCountExercise=null;
 
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
@@ -1016,7 +1045,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 function displayOptions(){
   for(const box of document.querySelectorAll('[data-show]'))
-    for(const field of document.querySelectorAll('[data-info="'+box.dataset.show+'"]')) field.hidden=!box.checked;
+    for(const field of document.querySelectorAll('[data-info="'+box.dataset.show+'"]')) field.hidden=!box.checked||(box.dataset.show==='counts'&&!!fastCountExercise);
 }
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
@@ -1112,8 +1141,23 @@ const translatedAttributes={
   'field-switch':['aria-label','交代','Switch'],
   'prompt':['aria-label','対戦中の選択猶予','Decision time remaining'],
 };
+const fastCountLabels={
+  'fast-count-label':['1ターン技を数える練習（任意）','One-turn fast attack counting (optional)'],
+  'fast-count-side-label':['どちらの先発の技1を数えるか','Choose which lead’s fast attacks to count'],
+  'fast-count-off':['練習なし（通常対戦）','Off (standard battle)'],
+  'fast-count-self':['自分の先発','Your lead'],
+  'fast-count-opponent':['相手の先発','Opponent lead'],
+  'fast-count-rules':['指定した先発の1ターン技の命中を数えます。最初のゲージ技・交代・ひんしなどまで。回答は対戦終了後です。',
+    'Count confirmed one-turn fast hits by the chosen lead until the first charged attack, switch, knockout, or other boundary. Answer after the battle.'],
+  'fast-count-solo':['光と音だけの基礎練習を開く（別タブ）','Open the light and sound drill (new tab)'],
+  'fast-count-title':['1ターン技のカウント結果','One-turn fast attack counting result'],
+  'fast-count-guess-label':['命中は何回？','How many hits?'],
+  'fast-count-submit':['採点する','Check answer'],
+  'fast-count-skip':['スキップ','Skip'],
+};
 function applyLanguage(){
   document.documentElement.lang=language;
+  for(const [id,labels] of Object.entries(fastCountLabels)) $(id).textContent=t(...labels);
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
@@ -1186,7 +1230,7 @@ function renderBattle(view){
   if(pausedAt!==null) updateHint(view,active);
   const showHp=document.querySelector('[data-show="hp"]').checked;
   const showEnergy=document.querySelector('[data-show="energy"]').checked;
-  const showCounts=document.querySelector('[data-show="counts"]').checked;
+  const showCounts=!fastCountExercise&&document.querySelector('[data-show="counts"]').checked;
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?t('場：','Active: '):'')+name(row.species)+
     (showHp?' · HP '+row.hp+'/'+row.max_hp:'')+(showEnergy?t(' · ゲージ ',' · Energy ')+row.energy_points:'')+disguiseText(row.disguise)));
   list('enemy-team',opponent.revealed.map(row=>(row.species===opponent.active_species?t('場：','Active: '):'')+
@@ -1245,6 +1289,43 @@ function renderBattle(view){
   }
   displayOptions();
 }
+function renderFastCount(){
+  const ex=fastCountExercise;
+  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current);
+  const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
+  $('fast-count-result').hidden=!finished;
+  if(!finished) return;
+  const state=ex.collector?.current().state??'unverified';
+  $('fast-count-target').textContent=t(...fastCountLabels['fast-count-'+ex.side])+' · '+name(ex.species)+' / '+move(ex.moveId);
+  $('fast-count-form').hidden=state!=='answer';
+  let feedback='';
+  if(state==='unverified') feedback=t('命中を確認できない区間があるため、採点しません。','Not scored: the hit count could not be verified.');
+  if(state==='cancelled') feedback=t('採点をスキップしました。','Scoring skipped.');
+  if(state==='graded'){
+    const {actual,error,correct}=ex.grade;
+    const signed=error>0?'+'+error:String(error);
+    feedback=t((correct?'正解！':'')+'実際の命中：'+actual+'回 · 誤差：'+signed+'回',
+      (correct?'Correct! ':'')+'Confirmed hits: '+actual+' · Error: '+signed);
+  }
+  if($('fast-count-feedback').textContent!==feedback) $('fast-count-feedback').textContent=feedback;
+}
+function resetFastCount(){
+  fastCountExercise=null;
+  $('fast-count-guess').value='';
+  $('fast-count-side').value='';
+}
+$('fast-count-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const input=$('fast-count-guess');
+  if(!input.reportValidity()) return;
+  const grade=fastCountExercise?.collector?.answer(input.valueAsNumber);
+  if(grade?.state==='graded'&&Number.isSafeInteger(grade.actual)) fastCountExercise.grade=grade;
+  renderFastCount();
+});
+$('fast-count-skip').addEventListener('click',()=>{
+  fastCountExercise?.collector?.cancel();
+  renderFastCount();
+});
 function render(){
   const view=current?.observation;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
@@ -1280,6 +1361,7 @@ function render(){
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  renderFastCount();
   $('review-wrap').hidden=current?.status!=='terminated';
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
@@ -1292,6 +1374,7 @@ function render(){
   }
 }
 function clearBattle(){
+  resetFastCount();
   current=null;
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
@@ -1400,7 +1483,17 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     if(!opponent.ok) throw Error(opponent.reason);
     payload.opponent_members=opponent.members;
   }
+  const side=$('fast-count-side').value;
+  const lead=side==='opponent'?(payload.opponent_members||payload.own_members)[0]:payload.own_members[0];
+  if(side&&moves[lead.fast]?.cooldown!==TURN_MS) throw Error(t(
+    '練習対象の先発には1ターンの技1を指定してください。通常対戦は「練習なし」で始められます。',
+    'Select a one-turn fast attack for the chosen lead, or turn counting off for a standard battle.'));
   current=await api(route+'start',payload);
+  if(side){
+    const ex={side,species:lead.species,moveId:lead.fast,battleId:current.battle_id};
+    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId]});}catch{}
+    fastCountExercise=ex;
+  }
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
@@ -1444,6 +1537,7 @@ $('rematch').addEventListener('click',()=>perform(async()=>{
     picks.length=0;resetSelectionTimer();
   }
   if(current?.status==='select_three'||current?.status==='battle'){
+    resetFastCount();
     $('review-output').replaceChildren();$('scenario-output').replaceChildren();
   }
 }));
@@ -1535,3 +1629,9 @@ $('close').addEventListener('click',()=>perform(async()=>{
 }));
 perform(loadParties);
 </script></body></html>'''
+
+
+_ADAPTER = (Path(__file__).resolve().parent / "practice" / "fast-count" / "battle-count.mjs")
+HTML = HTML.replace("/*FAST_COUNT_ADAPTER*/",
+                    _ADAPTER.read_text(encoding="utf-8").replace("export function createBattleCount(",
+                                                                "function createBattleCount("))
