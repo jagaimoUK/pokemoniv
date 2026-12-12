@@ -37,6 +37,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
     window.hitAudio=0;
+    window.attackGainPeaks=[];
+    const ramp=AudioParam.prototype.linearRampToValueAtTime;
+    AudioParam.prototype.linearRampToValueAtTime=function(value,...args){window.attackGainPeaks.push(value);return ramp.call(this,value,...args);};
     window.attackAudioContexts=[];
     const Audio=window.AudioContext;
     window.AudioContext=class extends Audio {
@@ -213,7 +216,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
+    const openingClock=await page.locator('#clock').textContent();
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
+    await page.clock.runFor(1500);
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 1 秒/);
+    assert.equal(await page.locator('#clock').textContent(),openingClock);
+    assert.equal(stepActions.length,0,'no CPU/clock turn during opening countdown');
     state=await advanceClock(510);
+    assert.equal(await page.locator('#prompt').textContent(),'');
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -240,7 +250,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(await page.locator('#enemy-count').isHidden());
     assert(await charge.locator('.move-energy').isHidden());
     assert(await charge.locator('.move-remaining').isHidden());
-    assert(await charge.locator('.move-gauge').isVisible());
+    const ring=charge.locator('.move-gauge');
+    assert(await ring.isVisible());
+    const ringStyle=await ring.evaluate(el=>{const style=getComputedStyle(el);return [style.width,style.height,style.borderRadius,style.backgroundImage];});
+    assert.equal(ringStyle[0],ringStyle[1]);
+    assert.equal(ringStyle[2],'50%');
+    assert.match(ringStyle[3],/conic-gradient/);
     await countsOpt.check();
     await hpOpt.check();
     await energyOpt.check();
@@ -261,6 +276,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
     const gauge=page.locator('[data-action=charge_0] .move-energy');
     const initialGauge=await gauge.textContent();
+    const ringFill=()=>ring.evaluate(el=>parseFloat(el.style.getPropertyValue('--charge-fill')));
+    const initialFill=await ringFill();
     await tap.tap();
     assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
     // Preserve the queued manual tap if a fast move is still on cooldown.
@@ -273,6 +290,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
     assert(await page.locator("#hit-spark").getAttribute("data-revision"),"confirmed fast move displays impact");
     assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
+    assert((await ringFill())>initialFill,'same gain increases the circle fill');
     assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
     assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
     await page.locator('#settings-open').click();
@@ -282,6 +300,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#autotap').check();
     for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
     await page.waitForFunction(()=>window.hitAudio===1);
+    assert.deepEqual(await page.evaluate(()=>window.attackGainPeaks),[.20]);
     assert.equal(await page.evaluate(()=>window.attackAudioContexts.length),1);
     if(width===390){
       await page.evaluate(async()=>{await window.attackAudioContexts[0].suspend();});
@@ -433,7 +452,11 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
+      assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
       await target.click();
+      const beforeOpeningSwitch=stepActions.length;
+      await page.clock.runFor(1500);
+      assert.equal(stepActions.length,beforeOpeningSwitch,'opening input is queued and does not advance CPU');
       const switched=await advanceClock(510);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');

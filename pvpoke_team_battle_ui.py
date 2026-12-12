@@ -91,15 +91,21 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions{display:grid;gap:5px;margin:6px 0 0}
 .action-lane{min-width:0;display:flex;justify-content:center;gap:5px}
 .action-lane button{min-width:0;max-width:100%;min-height:44px;flex:0 1 10rem}
-#actions button[data-action^=charge_]{border-radius:40px;border-width:2px;min-height:52px;line-height:1.18;font-size:.77rem;
-  background:#172f41;display:grid;gap:3px;text-align:left;padding:6px 12px}
+#actions button[data-action^=charge_]{border-radius:16px;border-width:2px;min-height:60px;line-height:1.18;font-size:.77rem;
+  background:#172f41;display:grid;grid-template-columns:38px minmax(0,1fr);align-items:center;gap:2px 6px;
+  text-align:left;padding:5px 7px}
+#actions .move-title{overflow-wrap:anywhere}
+#actions .move-label{display:grid;gap:2px;min-width:0}
 #actions .move-readiness{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:.67rem;color:#d6e9ef}
 #actions .move-readiness b{font-variant-numeric:tabular-nums;white-space:nowrap}
-#actions .move-gauge{display:block;height:7px;overflow:hidden;background:#0a1c2a;border-radius:8px;border:1px solid #91afbe}
-#actions .move-gauge i{display:block;height:100%;width:var(--readiness,0%);background:#61d8d2;transition:width 150ms ease-out}
-#actions [data-full=true] .move-gauge i{background:#f5cd78}
+@property --charge-fill{syntax:"<percentage>";inherits:false;initial-value:0%}
+#actions .move-gauge{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;color:#c9efed;
+  background:radial-gradient(circle,#132c3c 55%,transparent 58%),
+    conic-gradient(var(--charge-color,#61d8d2) var(--charge-fill,0%),#465f70 0);
+  transition:--charge-fill 150ms ease-out}
+#actions [data-full=true] .move-gauge{--charge-color:#f5cd78;color:#fff3bf}
 #actions [data-full=true]:not(:disabled){border-color:#f5cd78;box-shadow:inset 0 0 0 1px #f5cd78;background:#244758}
-#actions [data-reset=true] .move-gauge i{transition:none}
+#actions [data-reset=true] .move-gauge{transition:none}
 #battle-tap[data-queued=true] span{background:#234c59;color:#fff2be}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
@@ -119,7 +125,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hud-tempo[data-cast=true]{filter:drop-shadow(0 0 4px #ffd087)}
 .hit-spark[data-target=own]{left:30%;bottom:25%;color:#ffbe98}
 .hit-spark[data-outcome=shield]{color:#8de9ff}
-@media(prefers-reduced-motion:reduce){#actions .move-gauge i{transition:none}}
+@media(prefers-reduced-motion:reduce){#actions .move-gauge{transition:none}}
 #actions button[data-action^=charge_]:disabled{opacity:1;color:#bfced6;border-color:#87a0ac}
 #field-switch{position:absolute;right:4px;bottom:7px;z-index:3;display:grid;gap:4px;max-width:29%;justify-items:stretch}
 #field-switch button{display:grid;justify-items:center;align-content:center;gap:2px;width:100%;min-width:52px;min-height:52px;
@@ -332,10 +338,11 @@ const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 const picks = [];
 let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
-const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
+const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
 // The native and disguise 3v3 engines both use 45000 ms and accept a swap from <= one turn.
 const SWITCH_MS=45000;
 $('autotap').checked=false;
+let openingBattleId=null, openingPending=false;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
 const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
@@ -347,15 +354,16 @@ for(const action of visibleActions){
   if(action.startsWith('charge_')){
     const title=document.createElement('strong'),readiness=document.createElement('span');
     const energy=document.createElement('b'),remaining=document.createElement('span');
-    const gauge=document.createElement('span'),state=document.createElement('span');
+    const gauge=document.createElement('span'),state=document.createElement('span'),label=document.createElement('span');
+    label.className='move-label';
     state.className='move-state';
     title.className='move-title';readiness.className='move-readiness';
     energy.dataset.info='energy';energy.hidden=true;
     remaining.dataset.info='counts';remaining.hidden=true;
     energy.className='move-energy';remaining.className='move-remaining';
     gauge.className='move-gauge';gauge.setAttribute('aria-hidden','true');
-    gauge.append(document.createElement('i'));readiness.append(energy,remaining);
-    button.append(title,gauge,state,readiness);
+    gauge.textContent='◆';readiness.append(energy,remaining);
+    label.append(title,state,readiness);button.append(gauge,label);
   }else if(action.startsWith('switch_')){
     const face=document.createElement('span'), status=document.createElement('span');
     const title=document.createElement('strong'), hp=document.createElement('span');
@@ -845,12 +853,14 @@ function emitAttackSound(who, turns, charged){
     const now=battleAudio.currentTime;
     const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
     tone.type=charged?'sine':'triangle';
-    const length=charged?.20:.07+Math.max(1,turns)*.014;
-    const pitch=(own?470:250)-(turns-1)*19;
-    tone.frequency.setValueAtTime(charged?pitch*1.28:pitch,now);
-    tone.frequency.exponentialRampToValueAtTime(pitch*.43,now+length*.8);
+    // A stronger, lower, rounded hit instead of a high sweep on every tap.
+    // The two sides' peak gains sum to less than 1 even on a simultaneous hit.
+    const length=charged?.15:.062+Math.max(1,turns)*.009;
+    const pitch=(own?350:230)-(turns-1)*12;
+    tone.frequency.setValueAtTime(charged?pitch*1.12:pitch,now);
+    tone.frequency.exponentialRampToValueAtTime(pitch*.67,now+length*.8);
     volume.gain.setValueAtTime(.001,now);
-    volume.gain.linearRampToValueAtTime(own?.1:.065,now+.008);
+    volume.gain.linearRampToValueAtTime(own?(charged?.26:.20):(charged?.19:.135),now+.012);
     volume.gain.exponentialRampToValueAtTime(.001,now+length);
     tone.connect(volume);volume.connect(battleAudio.destination);
     tone.onended=()=>{tone.disconnect();volume.disconnect();};
@@ -968,7 +978,8 @@ function stopBattleClock({reset=false}={}){
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s')
+    :openingPending&&nextTickAt?t('開始まで ','Starts in ')+Math.max(1,Math.ceil((nextTickAt-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
 }
 function scheduleBattle(){
   stopBattleClock();
@@ -993,12 +1004,15 @@ function scheduleBattle(){
     },Math.max(0,promptUntil-now));
     return;
   }
-  promptKind='';promptUntil=0;drawPrompt();
+  promptKind='';promptUntil=0;
   // Wait for the next 500 ms turn without ever batching catch-up requests.
   // One request in flight preserves the authoritative revision under lag.
-  if(nextTickAt<now) nextTickAt=now+TURN_MS;
+  if(!nextTickAt||nextTickAt<now) nextTickAt=now+(openingPending?OPENING_MS:TURN_MS);
+  drawPrompt();
+  if(openingPending) promptTimer=setInterval(drawPrompt,250);
   battleTimer=setTimeout(()=>{
     if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
+    openingPending=false;
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
     const action=legal.includes(requested)?requested
       : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
@@ -1203,7 +1217,7 @@ function renderBattle(view){
     button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
-    button.style.setProperty('--readiness',percent+'%');
+    button.querySelector('.move-gauge').style.setProperty('--charge-fill',percent+'%');
     const title=move(charged.move_id);
     const state=full?(ready?t('発動可','Ready'):t('充填済み','Charged')):'';
     const remaining=!full&&hits!==null?t('技1あと'+hits+'回',hits+' fast attacks to go'):'';
@@ -1268,8 +1282,14 @@ function render(){
   updateSetupControls();
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
-  if(current?.status==='battle') renderBattle(view);
-  else{
+  if(current?.status==='battle'){
+    if(openingBattleId!==current.battle_id){
+      openingBattleId=current.battle_id;openingPending=true;
+      stopBattleClock({reset:true});
+    }
+    renderBattle(view);
+  }else{
+    openingBattleId=null;openingPending=false;
     resetVisual();
     if(pausedAt!==null){
       pausedAt=null;
