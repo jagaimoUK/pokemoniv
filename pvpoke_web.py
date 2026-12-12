@@ -886,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
-                        own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
+                        own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
                         result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
                     finally:
                         release_compute(token)
