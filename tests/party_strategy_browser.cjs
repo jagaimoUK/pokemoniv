@@ -239,6 +239,63 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  if(await chooseSensitivity.count()){
   await chooseSensitivity.click();assert((await page.textContent('#status')).includes('再分析'));
  }
+ await page.click('[data-tab=selection]');
+ await page.locator('details').filter({has:page.locator('#enemy')}).locator('summary').evaluate(el=>el.parentNode.open=true);
+ await page.fill('#enemy',csv);await page.locator('#enemy').blur();
+ await launch('#select');await done();
+ assert.equal(await page.locator('#opponent-pattern-top li').count(),3);
+ await page.locator('#opponent-pattern-top li').first().locator('summary').click();
+ assert.match(await page.locator('#opponent-pattern-top li').first().innerText(),/盾2対2の初手：.*対面Rating.*3体全体の保守的な比較値/s);
+ assert.match(await page.locator('#selectionResult').innerText(),/大会での実選出や使用率は未反映/);
+
+ const options=page.locator('#opponent-pattern-details');
+ await options.locator('summary').click();
+ await page.waitForFunction(()=>document.querySelectorAll('#opponent-pattern-list li').length===20);
+ await page.selectOption('#opponent-pattern-kind','ordered');
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),120);
+ await page.selectOption('#opponent-pattern-lead',{index:1});
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),20);
+ await page.selectOption('#opponent-pattern-kind','group');
+ assert.equal(await page.locator('#opponent-pattern-list li').count(),10);
+ const picks=page.locator('#opponent-pattern-list input[type=checkbox]');
+ const compare=page.locator('#opponent-pattern-compare-grid');
+ const cards=compare.locator('article');
+ for(let i=0;i<3;i++) await picks.nth(i).check();
+ assert.equal(await cards.count(),3);
+ assert.equal(await picks.nth(3).isDisabled(),true,'Only three candidates can be compared');
+ const cardLabels=await cards.locator('h5').allTextContents();
+ assert.equal(new Set(cardLabels).size,3,'Filtered groups have distinct member sets');
+ assert.match(await cards.first().innerText(),/脅威スコア.*対面Rating.*3体全体の保守的な比較値/s);
+ // Contradictory filters never change scores or lose chosen candidates.
+ const leadValue=await page.inputValue('#opponent-pattern-lead');
+ await page.selectOption('#opponent-pattern-exclude',leadValue);
+ assert.equal(await picks.count(),0);
+ assert.match(await options.innerText(),/絞り込みに一致する候補がありません/);
+ assert.deepEqual(await cards.locator('h5').allTextContents(),cardLabels);
+ const other=await page.locator('#opponent-pattern-exclude option').evaluateAll((rows,lead)=>rows.find(x=>x.value&&x.value!==lead).value,leadValue);
+ await page.selectOption('#opponent-pattern-exclude',other);
+ assert.equal(await picks.count(),6,'Lead fixed + one exclusion leaves six trios');
+ await page.selectOption('#opponent-pattern-kind','ordered');
+ assert.equal(await picks.count(),12,'Both indistinguishable bench orders stay available');
+ await page.selectOption('#opponent-pattern-member',other);
+ assert.equal(await picks.count(),0,'Conflicting inclusion and exclusion show zero candidates');
+ await page.selectOption('#opponent-pattern-member','');
+ await page.selectOption('#opponent-pattern-kind','group');
+ await page.selectOption('#opponent-pattern-exclude','');
+ assert.equal(await picks.nth(0).isChecked(),true);
+ assert.deepEqual(await cards.locator('h5').allTextContents(),cardLabels);
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Selection details fit mobile width');
+  assert.equal(await compare.evaluate(el=>el.scrollWidth>el.clientWidth),true,'Comparison scrolls locally on narrow screens');
+  assert.equal(await cards.evaluateAll(rows=>new Set(rows.map(row=>Math.round(row.getBoundingClientRect().top))).size),1,'Cards stay side by side');
+ }
+ await cards.nth(1).getByRole('button',{name:/比較から外す/}).click();
+ assert.equal(await cards.count(),2);
+ assert.equal(await picks.nth(1).isChecked(),false);
+ await page.locator('#opponent-pattern-clear').click();
+ await compare.waitFor({state:'hidden'});
+ assert.equal(await page.locator('#opponent-pattern-list input:checked').count(),0);
  assert.equal(errors.length,0,errors.join('\n'));
  const out=process.env.STRATEGY_SCREENSHOT_DIR;
  if(out){fs.mkdirSync(out,{recursive:true});await page.screenshot({path:out+'/strategy-mobile.png',fullPage:true});}

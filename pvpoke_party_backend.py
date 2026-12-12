@@ -614,7 +614,8 @@ class PartyBuilder:
             ids, [p["id"] for p in enemy], matrix,
             clause=clause, mega_ids=own_mega_ids, max_megas=max_megas_3,
             enemy_clause={p["id"]: p["roster_clause_id"] for p in enemy},
-            enemy_mega_ids=enemy_mega_ids, enemy_max_megas=max_megas_3)
+            enemy_mega_ids=enemy_mega_ids, enemy_max_megas=max_megas_3,
+            include_opponent_patterns=args["mode"] == "select")
                   if enemy else {"status": "相手6体が未指定"})
         labels = {p["id"]: {"species": p["species"],
                   "moves": [p["fast"], p["charged1"], p["charged2"]],

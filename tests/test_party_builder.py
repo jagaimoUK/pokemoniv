@@ -98,6 +98,55 @@ class PartyCoreTests(unittest.TestCase):
         self.assertIsNone(core.static_bounds(own, enemy, m))
         self.assertNotIn("probability", core.EVALUATION_VERSION)
 
+    def test_show_six_reports_every_legal_order_without_claiming_probabilities(self):
+        own, enemy = list("abc"), list("uvwxyz")
+        matrix = {(o, e, shields): 310 + (i * 197 + j * 67) % 460
+                  for i, o in enumerate(own) for j, e in enumerate(enemy)
+                  for shields in core.ALL_SHIELDS}
+        baseline = core.choose_three(own, enemy, matrix)
+        enriched = core.choose_three(own, enemy, matrix, include_opponent_patterns=True)
+        details = enriched.pop("opponent_patterns")
+        self.assertEqual(enriched, baseline)
+        self.assertEqual(details["score_kind"], "static_threat")
+        self.assertFalse(details["backline_order_scored"])
+        self.assertEqual(len(details["groups"]), 20)
+        self.assertEqual(len(details["ordered"]), 120)
+        orders = {tuple(r["selection"]):r["threat_score"] for r in details["ordered"]}
+        self.assertEqual(len(orders), 120)
+        self.assertGreater(len(set(orders.values())), 1)
+        for row in details["ordered"]:
+            evidence = row["evidence"]
+            self.assertEqual(evidence["enemy_lead"], row["selection"][0])
+            self.assertEqual(evidence["own_lead"], details["reference_own_selection"][0])
+            self.assertEqual(evidence["own_lead_rating_2_2"],
+                             matrix[evidence["own_lead"], evidence["enemy_lead"], (2, 2)])
+            self.assertEqual(evidence["own_static_floor"], -row["threat_score"])
+        for (lead, a, b), score in orders.items():
+            self.assertEqual(orders[(lead, b, a)], score)
+            self.assertEqual(-core.static_bounds(details["reference_own_selection"],
+                                                 (lead, a, b), matrix)[0], score)
+        for group in details["groups"]:
+            self.assertEqual(group["threat_score"], max(score for order, score in orders.items()
+                                                       if set(order) == set(group["members"])))
+
+    def test_unknown_and_illegal_candidates_do_not_get_scored(self):
+        own, enemy = list("abc"), list("uvwxyz")
+        clauses = dict(zip(enemy, ("same", "same", "w", "x", "y", "z")))
+        result = core.choose_three(own, enemy, {}, enemy_clause=clauses,
+                                   enemy_mega_ids={"z"}, enemy_max_megas=0,
+                                   include_opponent_patterns=True)
+        details = result["opponent_patterns"]
+        self.assertEqual(result["status"], "未計算")
+        self.assertEqual(details["score_kind"], "not_evaluated")
+        self.assertIsNone(details["reference_own_selection"])
+        self.assertEqual(len(details["groups"]), 7)
+        self.assertEqual(len(details["ordered"]), 42)
+        for row in details["ordered"]:
+            self.assertIsNone(row["threat_score"])
+            self.assertIsNone(row["evidence"])
+            self.assertNotIn("z", row["selection"])
+            self.assertFalse({"u", "v"} <= set(row["selection"]))
+
     def test_build_respects_locks_and_clause(self):
         own = list("abcdefg")
         opponents = ["x"]
