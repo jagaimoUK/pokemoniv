@@ -138,7 +138,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         section['ivs'].append(triple)
         return triple
 
-    def add_record(iv, cp, source, line, status=None):
+    def add_record(iv, cp, source, line, status=None, tallest=False):
         if not re.fullmatch(r'\d{1,5}', str(cp)) or not 1 <= int(cp) <= 10000:
             raise ValueError(f'{line}行目: 読み取りCPは1〜10000です')
         sid = resolve(source)
@@ -155,10 +155,19 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                   'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}' + suffix}
         if status is not None:
             record['pokemon_status'] = status
+        if tallest:
+            record['tallest'] = True
         section['records'].append(record)
 
     def record_identity(record):
         return (record['species'], record['cp'], record['ivs'], record.get('pokemon_status'))
+    def unique_records(records):
+        unique = {}
+        for row in records:
+            key = record_identity(row)
+            if key not in unique or row.get('tallest'):
+                unique[key] = row
+        return list(unique.values())
     text = unicodedata.normalize('NFKC', text).replace('\ufeff', '').replace('、', ',')
     # Hyphens separated by whitespace are list/paragraph separators, never a
     # negative-IV sign or the export spelling "_shadow-shadow".
@@ -179,8 +188,12 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         observed = re.fullmatch(r'(' + iv_pattern + r')\s+CP\s*(\d+)\s*\|\s*(.+)', line, re.I)
         if observed:
             iv = add_iv(re.split(r'\s*[,/]\s*', observed[1]), number)
-            source, sep, status = observed[3].partition('|')
-            add_record(iv, observed[2], source.strip(), number, normalized(status) if sep else None)
+            fields = [x.strip() for x in observed[3].split('|')]
+            tallest = len(fields) == 3 and normalized(fields[2]) == 'tallest'
+            if len(fields) > 2 and not tallest:
+                raise ValueError(f'{number}行目: 読み取り属性が不正です')
+            status = normalized(fields[1]) if len(fields) > 1 else None
+            add_record(iv, observed[2], fields[0], number, None if tallest and not status else status, tallest)
             continue
         groups = re.findall(iv_pattern, line)
         if groups and not re.sub(iv_pattern, '', line).strip():
@@ -300,7 +313,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     # target. Only newly inferred targets require family links.
                     assigned[sid].append(row)
         for sid, rows in assigned.items():
-            rows = list({record_identity(r): r for r in rows}.values())
+            rows = unique_records(rows)
             ivs = [tuple(map(int, row['ivs'].split('/'))) for row in rows]
             if sid in sids:
                 ivs = [*bare_ivs, *ivs]
@@ -423,12 +436,13 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
     if filtered:
         notices.append('ランキング70点未満の評価対象: ' + '、'.join(
             species[sid].get('name_ja') or species[sid].get('name') or sid for sid in sorted(filtered)))
-    if not jobs and filtered:
+    tallest = unique_records(record for part in sections for record in part['records'] if record.get('tallest'))
+    if not jobs and filtered and not tallest:
         raise ValueError('ランキング判定で計算対象がありません。全種モードで再取り込みできます')
-    if not jobs:
+    if not jobs and not tallest:
         raise ValueError('個体値がありません。攻撃,防御,HPの順に貼り付けてください')
     for job in jobs.values():
-        job['source_records'] = list({record_identity(r): r for r in job['source_records']}.values())
+        job['source_records'] = unique_records(job['source_records'])
         original = job.pop('_ivs')
         unique = list(dict.fromkeys(original))
         if len(unique) > MAX_CANDIDATES:
@@ -450,6 +464,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
     values = list(jobs.values())
     output = {'jobs': values, 'group_count': len(values), 'batch_mode': mode,
               'total_candidate_count': sum(x['candidate_count'] for x in values), 'warnings': notices}
+    if tallest:
+        output['tallest_records'] = tallest
     if excluded_reasons:
         output['excluded_pre_evolutions'] = excluded_reasons
     if len(values) == 1:
