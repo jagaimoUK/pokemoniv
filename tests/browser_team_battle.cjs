@@ -36,7 +36,11 @@ async function checkWidth(browser, origin, party, opponent, width) {
   await page.addInitScript(() => {
     const animate=Element.prototype.animate;
     window.fighterMotion=[];
+    window.fastFxMotion=[];
     window.hitAudio=0;
+    window.attackGainPeaks=[];
+    const ramp=AudioParam.prototype.linearRampToValueAtTime;
+    AudioParam.prototype.linearRampToValueAtTime=function(value,...args){window.attackGainPeaks.push(value);return ramp.call(this,value,...args);};
     window.attackAudioContexts=[];
     const Audio=window.AudioContext;
     window.AudioContext=class extends Audio {
@@ -45,6 +49,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const start=OscillatorNode.prototype.start;
     OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
     Element.prototype.animate=function(...args){
+      if(this.classList.contains('hit-spark')&&this.dataset.kind==='fast'){
+        window.fastFxMotion.push([this.id,this.dataset.move,this.dataset.effect,args[1].duration]);
+      }
       if(this.classList.contains('fighter-body')){
         const {motionKind,motionRevision}=this.parentElement.dataset;
         window.fighterMotion.push([this.parentElement.id,motionKind,Number(motionRevision)]);
@@ -87,15 +94,40 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.locator('#own-source').selectOption('custom');
       await page.locator('#copy-own-saved').click();
       const ownCards = page.locator('#own-custom-slots .slot-species');
-      await ownCards.first().waitFor({state: 'visible'});
+      await ownCards.first().waitFor({state: 'attached'});
       await page.waitForFunction(()=>[...document.querySelectorAll('#own-custom-slots .slot-species')].every(input=>input.value));
       const unsavedSix = await ownCards.evaluateAll(inputs=>inputs.map(input=>input.value));
       assert.equal(unsavedSix.length, 6);
       assert(unsavedSix.every(Boolean));
+      assert.equal(await page.locator('#own-custom-slots .slot-title').count(), 6);
+      assert(!(await ownCards.first().isVisible()));
+      const firstSummary=page.locator('#own-custom-slots .slot-head').first();
+      assert(!((await firstSummary.textContent()).includes('ポケモンを選ぶ')));
+      await firstSummary.click();
+      assert(await ownCards.first().isVisible());
+      await firstSummary.click();
+      await page.fill('#save-six-name','Six from battle');
+      const savedSix=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-six-party');
+      const sixResult=await savedSix;
+      assert.equal(sixResult.status(),200,await sixResult.text());
+      assert.equal(sixResult.request().postDataJSON().members.length,6);
+      await page.waitForFunction(()=>document.querySelector('#six-party-status').textContent.includes('新規保存'));
+      const sixId = (await sixResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,sixId);
+      await firstSummary.click();
+      await page.locator('#own-custom-slots .slot-clear').first().click();
+      assert.equal(await ownCards.first().inputValue(),'');
+      const loadedSix = page.waitForResponse(r=>r.url().endsWith('/app-api/party/get')&&r.request().postDataJSON().id===sixId);
+      await page.click('#copy-own-saved');
+      assert.equal((await loadedSix).status(),200);
+      await page.waitForFunction(expected=>
+        [...document.querySelectorAll('#own-custom-slots .slot-species')].every((input,index)=>input.value===expected[index]),unsavedSix);
       await viewportFits();
       await page.locator('#cpu-mode').selectOption('random');
       assert(await page.locator('#cpu-fixed-wrap').isVisible());
-      await page.locator('#cpu-fixed-wrap summary').click();
+      await page.locator('#cpu-fixed-wrap > summary').click();
+      await page.locator('#cpu-fixed-slots .slot-head').first().click();
       await page.locator('#cpu-fixed-slots .slot-species').first().fill('fearow');
       await page.locator('#cpu-fixed-slots .slot-species').first().dispatchEvent('change');
       assert.match(await page.locator('#cpu-fixed-summary').textContent(), /固定 1 体/);
@@ -213,7 +245,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
+    const openingClock=await page.locator('#clock').textContent();
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
+    await page.clock.runFor(1500);
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 1 秒/);
+    assert.equal(await page.locator('#clock').textContent(),openingClock);
+    assert.equal(stepActions.length,0,'no CPU/clock turn during opening countdown');
     state=await advanceClock(510);
+    assert.equal(await page.locator('#prompt').textContent(),'');
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -240,7 +279,12 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(await page.locator('#enemy-count').isHidden());
     assert(await charge.locator('.move-energy').isHidden());
     assert(await charge.locator('.move-remaining').isHidden());
-    assert(await charge.locator('.move-gauge').isVisible());
+    const ring=charge.locator('.move-gauge');
+    assert(await ring.isVisible());
+    const ringStyle=await ring.evaluate(el=>{const style=getComputedStyle(el);return [style.width,style.height,style.borderRadius,style.backgroundImage];});
+    assert.equal(ringStyle[0],ringStyle[1]);
+    assert.equal(ringStyle[2],'50%');
+    assert.match(ringStyle[3],/conic-gradient/);
     await countsOpt.check();
     await hpOpt.check();
     await energyOpt.check();
@@ -260,9 +304,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal((await motion()).length,beforeInfo,'display settings must not replay combat events');
     const tap=page.getByRole('button',{name:'対戦フィールドをタップして通常技'});
     const gauge=page.locator('[data-action=charge_0] .move-energy');
+    const ownHit=page.locator('#hit-spark');
+    const beforeQueuedHit=await ownHit.getAttribute('data-revision');
     const initialGauge=await gauge.textContent();
+    const ringFill=()=>ring.evaluate(el=>parseFloat(el.style.getPropertyValue('--charge-fill')));
+    const initialFill=await ringFill();
     await tap.tap();
     assert.match(await page.locator('#tap-caption').textContent(),/入力済み/);
+    assert.equal(await ownHit.getAttribute('data-revision'),beforeQueuedHit,'queued tap must not draw a hit');
     // Preserve the queued manual tap if a fast move is still on cooldown.
     for(let i=0;i<6;i++){
       if(!state.observation.legal_actions.includes('fast')) assert(state.observation.legal_actions.includes('wait'));
@@ -271,8 +320,23 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     assert.equal(stepActions.at(-1),'fast');
     for(let i=0;i<6&&!(await page.locator("#hit-spark").getAttribute("data-revision"));i++) state=await advanceClock(510);
-    assert(await page.locator("#hit-spark").getAttribute("data-revision"),"confirmed fast move displays impact");
+    assert(await ownHit.getAttribute('data-revision'),'confirmed fast move displays impact');
+    assert.equal(await ownHit.getAttribute('data-move'),'STEEL_WING');
+    assert.equal(await ownHit.getAttribute('data-kind'),'fast');
+    assert((await ownHit.locator('.fast-fx-core').textContent()).length>0);
+    assert((await ownHit.locator('.fast-fx-name').textContent()).length>0);
+    assert.equal(await ownHit.getAttribute('aria-hidden'),'true');
+    const enemyHit=page.locator('#hit-own');
+    assert(await enemyHit.getAttribute('data-revision'),'opponent also shows a confirmed impact');
+    if(await enemyHit.getAttribute('data-kind')==='fast'){
+      assert.notEqual(await enemyHit.getAttribute('data-move'),await ownHit.getAttribute('data-move'));
+      assert(await enemyHit.locator('.fast-fx-core').count());
+    }
+    const fxMotion=await page.evaluate(()=>window.fastFxMotion);
+    if(width===320) assert.deepEqual(fxMotion,[],'reduced motion uses a static impact');
+    else assert(fxMotion.some(row=>row[0]==='hit-spark'&&row[1]==='STEEL_WING'&&row[3]===385));
     assert.notEqual(await gauge.textContent(),initialGauge,'confirmed fast move increases the gauge');
+    assert((await ringFill())>initialFill,'same gain increases the circle fill');
     assert.match(await page.locator('[data-action=charge_0] .move-remaining').textContent(),/技1あと[0-9]+回|充填済み|発動可/);
     assert.equal(await page.evaluate(()=>window.hitAudio),0,'mute skips synthesized hit');
     await page.locator('#settings-open').click();
@@ -282,6 +346,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#autotap').check();
     for(let i=0;i<10&&!(await page.evaluate(()=>window.hitAudio));i++) state=await advanceClock(510);
     await page.waitForFunction(()=>window.hitAudio===1);
+    assert.deepEqual(await page.evaluate(()=>window.attackGainPeaks),[.20]);
     assert.equal(await page.evaluate(()=>window.attackAudioContexts.length),1);
     if(width===390){
       await page.evaluate(async()=>{await window.attackAudioContexts[0].suspend();});
@@ -420,9 +485,24 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const quick = page.locator('#quick-own-slots .slot-species');
       assert.equal(await quick.count(),3);
       for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+        await page.locator('#quick-own-slots .slot-head').nth(i).click();
         await quick.nth(i).fill(row.species);
         await quick.nth(i).dispatchEvent('change');
       }
+      await page.fill('#save-three-name','Three from battle');
+      const savedThree=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+      await page.click('#save-three-party');
+      const threeResult=await savedThree;
+      assert.equal(threeResult.status(),200,await threeResult.text());
+      assert.equal(threeResult.request().postDataJSON().members.length,3);
+      const threeId=(await threeResult.json()).id;
+      await page.waitForFunction(id=>document.querySelector('#quick-saved-party').value===id,threeId);
+      assert.equal(await page.locator('#own option[value="'+threeId+'"]').count(),0);
+      await page.click('#quick-load-party');
+      await page.waitForFunction(()=>document.querySelector('#quick-party-status').textContent.includes('読み込み'));
+      assert.deepEqual(await quick.evaluateAll(inputs=>inputs.map(x=>x.value)),
+        initial.observation.own_six.slice(0,3).map(x=>x.species));
+      assert(!(await quick.first().isVisible()));
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
@@ -433,7 +513,11 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
+      assert.match(await page.locator('#prompt').textContent(),/開始まで 2 秒/);
       await target.click();
+      const beforeOpeningSwitch=stepActions.length;
+      await page.clock.runFor(1500);
+      assert.equal(stepActions.length,beforeOpeningSwitch,'opening input is queued and does not advance CPU');
       const switched=await advanceClock(510);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');
