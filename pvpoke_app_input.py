@@ -138,7 +138,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         section['ivs'].append(triple)
         return triple
 
-    def add_record(iv, cp, source, line):
+    def add_record(iv, cp, source, line, status=None):
         if not re.fullmatch(r'\d{1,5}', str(cp)) or not 1 <= int(cp) <= 10000:
             raise ValueError(f'{line}行目: 読み取りCPは1〜10000です')
         sid = resolve(source)
@@ -146,9 +146,19 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             raise ValueError(f'{line}行目: CPを読み取った元のポケモンを特定できません: {source}')
         name = species[sid].get('name', sid).removesuffix(' (Shadow)')
         iv_text = '/'.join(map(str, iv))
-        shadow = 'shadow' in sid
-        section['records'].append({'ivs': iv_text, 'cp': int(cp), 'species': sid,
-            'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}'})
+        shadow = is_shadow_form(sid)
+        if status is not None and (status not in ('normal', 'shadow', 'purified') or
+                                   shadow != (status == 'shadow')):
+            raise ValueError(f'{line}行目: 読み取った元のポケモンと区分が矛盾しています')
+        suffix = {'normal': '&!shadow&!purified', 'purified': '&purified'}.get(status, '')
+        record = {'ivs': iv_text, 'cp': int(cp), 'species': sid,
+                  'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}' + suffix}
+        if status is not None:
+            record['pokemon_status'] = status
+        section['records'].append(record)
+
+    def record_identity(record):
+        return (record['species'], record['cp'], record['ivs'], record.get('pokemon_status'))
     text = unicodedata.normalize('NFKC', text).replace('\ufeff', '').replace('、', ',')
     # Hyphens separated by whitespace are list/paragraph separators, never a
     # negative-IV sign or the export spelling "_shadow-shadow".
@@ -169,7 +179,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         observed = re.fullmatch(r'(' + iv_pattern + r')\s+CP\s*(\d+)\s*\|\s*(.+)', line, re.I)
         if observed:
             iv = add_iv(re.split(r'\s*[,/]\s*', observed[1]), number)
-            add_record(iv, observed[2], observed[3], number)
+            source, sep, status = observed[3].partition('|')
+            add_record(iv, observed[2], source.strip(), number, normalized(status) if sep else None)
             continue
         groups = re.findall(iv_pattern, line)
         if groups and not re.sub(iv_pattern, '', line).strip():
@@ -289,7 +300,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     # target. Only newly inferred targets require family links.
                     assigned[sid].append(row)
         for sid, rows in assigned.items():
-            rows = list({(r['species'], r['cp'], r['ivs']): r for r in rows}.values())
+            rows = list({record_identity(r): r for r in rows}.values())
             ivs = [tuple(map(int, row['ivs'].split('/'))) for row in rows]
             if sid in sids:
                 ivs = [*bare_ivs, *ivs]
@@ -417,7 +428,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
     if not jobs:
         raise ValueError('個体値がありません。攻撃,防御,HPの順に貼り付けてください')
     for job in jobs.values():
-        job['source_records'] = list({(r['ivs'], r['species'], r['cp']): r for r in job['source_records']}.values())
+        job['source_records'] = list({record_identity(r): r for r in job['source_records']}.values())
         original = job.pop('_ivs')
         unique = list(dict.fromkeys(original))
         if len(unique) > MAX_CANDIDATES:
