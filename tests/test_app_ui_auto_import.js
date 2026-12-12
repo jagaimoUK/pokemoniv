@@ -5,6 +5,8 @@ const el=id=>els[id]??=element();el('workspace').hidden=true;
 let authorized=false,importFail=false,imports=0,starts=0;
 let plan,megaJobs=[];
 const raw='# ヌオー\n0,11,12 CP717 | ウパー';
+const stats={atk:100,def:100,hp:100};
+const cpms=[Math.sqrt(717.1/(100*Math.sqrt(111*112)/10))];
 const job={candidate:{species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'},ivs:'0,11,12',candidate_count:1,name:'ヌオー',warnings:[],source_records:[{ivs:'0/11/12',cp:717,species:'wooper',search_string:'Wooper&0attack&3defense&3hp&cp717'}],source_sections:[1]};
 const megaCatalog={
  clefable_mega:{name:'Mega Clefable',tags:['mega','supermega'],fastMoves:['FAIRY_WIND'],chargedMoves:['MOONBLAST','METEOR_MASH']},
@@ -14,7 +16,7 @@ const megaCatalog={
 const context={URLSearchParams,Uint8Array,TextDecoder,TextEncoder,crypto,atob,location:{hash:'#ivdata='+Buffer.from(raw).toString('base64url'),pathname:'/app',search:''},history:{replaceState(){context.location.hash=''}},window:{addEventListener:(name,fn)=>listeners[name]=fn},document:{getElementById:el,createElement:element},sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},localStorage:{getItem:()=>null,setItem(){}},fetch:async(path,opts)=>{
  calls.push(path);const data=JSON.parse(opts.body);
  if(!authorized)return {status:401};
- if(path.endsWith('/catalog'))return {ok:true,json:async()=>({ready:true,server_selection_batches:true,species:{quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']},...megaCatalog},app_presets:[job.candidate]})};
+ if(path.endsWith('/catalog'))return {ok:true,json:async()=>({ready:true,server_selection_batches:true,cpms,species:{wooper:{name:'Wooper',baseStats:stats},quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',baseStats:stats,fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']},...megaCatalog},app_presets:[job.candidate]})};
  if(path.endsWith('/meta-presets'))return {ok:true,json:async()=>({items:[{id:'legacy',name:'標準',rows:10,default:true,sha256:'a'.repeat(64)}],default_id:'legacy'})};
  if(path.endsWith('/import')){imports++;assert.equal(data.text,el('importText').value);
   assert.equal(data.registered_movesets.quagsire.length,1,'Only enabled browser configurations are sent');
