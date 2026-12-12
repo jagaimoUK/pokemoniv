@@ -341,6 +341,21 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   <button id="scenario-review" type="button">相手の方針別に比較する</button>
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
+  <details id="recall-wrap" hidden>
+    <summary id="recall-title">控えのゲージとHPを思い出す</summary>
+    <form id="recall-form">
+      <p id="recall-pokemon"></p>
+      <label id="recall-energy-label" for="recall-energy">残りゲージ（通常技何回分・端数切り捨て）</label>
+      <input id="recall-energy" type="number" min="0" max="100" step="1" inputmode="numeric" required>
+      <label id="recall-hp-label" for="recall-hp">交代時のおおよその残りHP</label>
+      <select id="recall-hp" required></select>
+      <button id="recall-submit" type="submit">答え合わせ</button>
+      <button id="recall-skip" type="button">スキップ</button>
+    </form>
+    <p id="recall-feedback" role="status"></p>
+    <meter id="recall-hp-bar" min="0" max="100" hidden></meter>
+    <ul id="recall-moves"></ul>
+  </details>
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
@@ -359,6 +374,101 @@ let fastCountExercise=null;
 
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
+let recall;
+
+function resetRecall(){
+  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
+  $('recall-wrap').open=false;
+  $('recall-form').reset();
+  $('recall-feedback').textContent='';
+  $('recall-moves').replaceChildren();
+  $('recall-hp-bar').hidden=true;
+}
+
+// All inputs are from responses already visible during the battle. Never read
+// the review service, the CPU roster, or the engine's energy/HP state.
+function recordRecall(state, catalogMoves, tracker){
+  const view=state?.observation;
+  if(state?.mode!=='quick_three'||state.status!=='battle'||!view||!Number.isInteger(state.revision)) return;
+  if(tracker.revision!==null&&state.revision<=tracker.revision) return;
+  const consecutive=tracker.revision!==null&&tracker.revision+1===state.revision;
+  // A reconnect can skip the observation in which the bench HP was sampled.
+  // Keep already proven historical questions, but do not build new ones from a discontinuity.
+  if(tracker.revision!==null&&!consecutive) tracker.complete=false;
+  tracker.revision=state.revision;
+  const events=view.recent_events.filter(event=>event.seq>tracker.seq);
+  const latestSwitch=events.findLast(event=>event.actor==='opponent'&&event.kind==='switch');
+  for(const event of events){
+    if(event.seq!==tracker.seq+1) tracker.complete=false;
+    tracker.seq=event.seq;
+    if(!tracker.complete||event.actor!=='opponent') continue;
+    if(event.kind==='fast'||event.kind==='charged'){
+      const id=event.species;
+      if(!tracker.opponents.has(id)){
+        // Some forms use special energy rules. Omit them from this drill.
+        tracker.opponents.set(id,{points:0,gain:0,fast:null,known:!id.startsWith('aegislash'),moves:[]});
+      }
+      const member=tracker.opponents.get(id), move=catalogMoves[event.move_id];
+      if(!member.known) continue;
+      if(event.kind==='fast'){
+        const gain=move?.energyGain;
+        member.known=Number.isInteger(gain)&&gain>0&&(!member.fast||member.fast===event.move_id);
+        if(!member.known) continue;
+        member.gain=gain;
+        member.fast=event.move_id;
+        member.points=Math.min(100,member.points+gain);
+      }else{
+        const cost=move?.energy;
+        member.known=Number.isInteger(cost)&&cost>0&&cost<=member.points;
+        if(!member.known) continue;
+        member.points-=cost;
+      }
+      member.moves.push(event.move_id);
+      if(member.moves.length>4) member.moves.shift();
+    }else if(event===latestSwitch&&consecutive&&event.forced===false&&event.species===view.opponent.active_species){
+      const id=event.previous_species;
+      const member=tracker.opponents.get(id);
+      const visible=view.opponent.revealed.find(row=>row.species===id);
+      const hp=visible?.hp_bucket_5pct;
+      if(member?.known&&member.fast&&visible?.seen_moves.includes(member.fast)&&!visible.fainted&&
+         Number.isInteger(hp)&&hp>=0&&hp<=20){
+        tracker.question={species:id,turn:event.turn,energy:Math.floor(member.points/member.gain),hp,moves:[...member.moves]};
+      }
+    }
+  }
+}
+
+function showRecallQuestion(){
+  const question=recall.question;
+  if(!question) return;
+  $('recall-pokemon').textContent=t(question.turn+'ターン目に控えへ','Switched out on turn '+question.turn)+' · '+name(question.species);
+  if(!$('recall-hp').options.length){
+    $('recall-hp').replaceChildren(...['', '1', '2', '3', '4'].map((value,i)=>
+      new Option([t('選択してください','Select'), '0–25%', '>25–50%', '>50–75%', '>75–100%'][i],value)));
+  }
+}
+resetRecall();
+$('recall-wrap').addEventListener('toggle',()=>{if($('recall-wrap').open) showRecallQuestion();});
+$('recall-skip').addEventListener('click',()=>{$('recall-wrap').open=false;});
+$('recall-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const question=recall.question;
+  if(!question||current?.status!=='terminated') return;
+  const correct=Number($('recall-energy').value)===question.energy&&
+    Number($('recall-hp').value)===Math.max(1,Math.ceil(question.hp/5));
+  const hpText=question.hp===0?t('約0～2.5%（ひんしではない）','About 0–2.5% (not fainted)'):t('約','about ')+question.hp*5+'%';
+  $('recall-feedback').textContent=(correct?t('正解。','Correct. '):t('答え合わせ。','Answer. '))+
+    t('通常技 ','Fast attacks worth: ')+question.energy+t('回分・HP ',' · HP ')+hpText;
+  const bar=$('recall-hp-bar');
+  bar.value=question.hp*5;
+  bar.setAttribute('aria-label',t('交代時の概算HP','Approximate HP when switching out'));
+  bar.hidden=false;
+  $('recall-moves').replaceChildren(...question.moves.map(id=>{
+    const row=document.createElement('li');
+    row.textContent=move(id);
+    return row;
+  }));
+});
 const picks = [];
 let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
 const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
@@ -1157,6 +1267,12 @@ const fastCountLabels={
 };
 function applyLanguage(){
   document.documentElement.lang=language;
+  for(const [id,ja,en] of [
+    ['recall-title','控えのゲージとHPを思い出す','Recall the bench Pokémon’s energy and HP'],
+    ['recall-energy-label','残りゲージ（通常技何回分・端数切り捨て）','Remaining energy (whole fast attacks, rounded down)'],
+    ['recall-hp-label','交代時のおおよその残りHP','Approximate HP when switching out'],
+    ['recall-submit','答え合わせ','Check answer'],['recall-skip','スキップ','Skip'],
+  ]) $(id).textContent=t(ja,en);
   for(const [id,labels] of Object.entries(fastCountLabels)) $(id).textContent=t(...labels);
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
@@ -1328,6 +1444,8 @@ $('fast-count-skip').addEventListener('click',()=>{
 });
 function render(){
   const view=current?.observation;
+  recordRecall(current,moves,recall);
+  $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
@@ -1376,6 +1494,7 @@ function render(){
 function clearBattle(){
   resetFastCount();
   current=null;
+  resetRecall();
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
@@ -1531,7 +1650,7 @@ $('start').addEventListener('click',()=>{
 $('select-three').addEventListener('click',()=>step(selectionAction()));
 $('rematch').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current;
-  try{current=await api(route+'rematch',{battle_id,revision});}
+  try{current=await api(route+'rematch',{battle_id,revision});resetRecall();}
   catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
   if(current?.status==='select_three'){
     picks.length=0;resetSelectionTimer();
