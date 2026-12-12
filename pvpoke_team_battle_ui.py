@@ -241,6 +241,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p><a id="fast-count-solo" href="/practice/fast-count/" target="_blank" rel="noopener">光と音だけの基礎練習を開く（別タブ）</a></p>
 </details>
 <button id="quick-start">3対3を始める</button>
+<!--FARM_DOWN_CARD-->
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
@@ -335,6 +336,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   </form>
   <p id="fast-count-feedback" role="status"></p>
 </div>
+<section id="farm-observed-card" class="subbox" hidden aria-labelledby="farm-observed-title">
+<h3 id="farm-observed-title"></h3>
+<p id="farm-observed-note"></p>
+<ul id="farm-observed-values"></ul>
+</section>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
@@ -1442,6 +1448,39 @@ $('fast-count-skip').addEventListener('click',()=>{
   fastCountExercise?.collector?.cancel();
   renderFastCount();
 });
+function renderFarmObserved(review){
+  $('farm-observed-card').hidden=!review;
+  const values=$('farm-observed-values');
+  values.replaceChildren();
+  if(!review) return;
+  $('farm-observed-title').textContent=t('今回の操作結果（固定局面）','Played result (fixed position)');
+  const observed=review.status==='observed';
+  $('farm-observed-note').textContent=observed?
+    t('この合成練習で実際に操作した結果です。開始前の固定シミュレーションの参考値は、対象を倒した時点の比較です。',
+      'This is the synthetic practice match you played. The fixed simulation shown before play compares the branches at the target knockout.'):
+    t('対戦が決着していないか、終了時の記録が揃っていません。',
+      'The match did not reach a KO result, or its final record is incomplete.');
+  if(!observed) return;
+  const action=review.first_action;
+  const slot=Number(action.at(-1));
+  const first=action==='fast'?t('通常技','Fast move'):action==='wait'?t('待機','Wait'):
+    action.startsWith('charge_')?t('ゲージ技 '+(slot+1),'Charged move '+(slot+1)):
+    t('交代（枠 '+(slot+1)+'）','Switch (slot '+(slot+1)+')');
+  const own=review.own_active;
+  const target=name(review.target);
+  for(const copy of [
+    t('局面からの初手：','First action: ')+first,
+    t('終了時の場：','Active at finish: ')+name(own.species)+' · HP '+own.hp+'/'+own.max_hp+
+      t(' · 残ゲージ ',' · Energy left ')+own.energy_points+'/100',
+    review.target_ko_turn===null?t(target+'のKOなし','No KO against '+target):
+      t(target+'をKO：'+review.target_ko_turn+'ターン目',target+' KO: turn '+review.target_ko_turn),
+    t('対戦全体：'+review.turns+'ターン','Whole battle: '+review.turns+' turns'),
+  ]){
+    const row=document.createElement('li');
+    row.textContent=copy;
+    values.append(row);
+  }
+}
 function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
@@ -1452,6 +1491,7 @@ function render(){
   $('preview').hidden=current?.status!=='select_three';
   $('battle').hidden=current?.status!=='battle';
   $('end').hidden=!current||!!view;
+  renderFarmObserved(current?.result?.farm_review);
   $('controls').hidden=!current;
   $('refresh').hidden=!stale;
   $('refresh').disabled=busy;
@@ -1478,9 +1518,10 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  $('rematch').textContent=current?.mode==='fixed_farm'?t('同じ固定局面から再戦','Rematch from the same position'):
+    current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount();
-  $('review-wrap').hidden=current?.status!=='terminated';
+  $('review-wrap').hidden=current?.status!=='terminated'||current.mode==='fixed_farm';
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
