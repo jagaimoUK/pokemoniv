@@ -560,6 +560,22 @@ if AUTH0_ENABLED:
     for t in TOOLS:
         t['securitySchemes'] = [{'type':'oauth2', 'scopes':[OAUTH_SCOPE] if OAUTH_SCOPE else []}]
 
+FAST_COUNT_PATH = '/practice/fast-count/'
+FAST_COUNT_ASSETS = {
+    FAST_COUNT_PATH: ('index.html', 'text/html'),
+    FAST_COUNT_PATH + 'practice.css': ('practice.css', 'text/css'),
+    FAST_COUNT_PATH + 'practice.js': ('practice.js', 'text/javascript'),
+}
+
+
+@lru_cache(maxsize=len(FAST_COUNT_ASSETS))
+def fast_count_asset(filename):
+    data = (Path(__file__).resolve().parent / 'practice' / 'fast-count' / filename).read_bytes()
+    if filename == 'index.html':
+        data = data.replace(b'../../data/flashcard_catalog.json', b'/reader-api/v1/flashcards')
+    return data
+
+
 @lru_cache(maxsize=1)
 def cached_reader_cleanup():
     """Fixed snapshot / nonpersonal response. Do not cache user sessions."""
@@ -1018,6 +1034,20 @@ class Handler(BaseHTTPRequestHandler):
             limit = 300 if is_app_shell else 120
             if not self.rate_allowed(bucket, limit, 60):
                 return
+        if self.path in FAST_COUNT_ASSETS:
+            filename, media_type = FAST_COUNT_ASSETS[self.path]
+            data = fast_count_asset(filename)
+            self.send_response(200)
+            self.send_header('Content-Type', media_type + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            if filename == 'index.html':
+                self.send_header('Content-Security-Policy',
+                                 "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                 "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == '/reader-api/v1/flashcards':
             tag = flashcards.etag()
             if self.headers.get('If-None-Match') == tag:
