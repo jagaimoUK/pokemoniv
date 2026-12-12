@@ -6,11 +6,32 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from array import array
 from unittest.mock import patch
 
-from tools.battle_video_features import analyse, get_audio
+from tools.battle_video_features import analyse, audio_features, get_audio
 
 CLI = Path(__file__).resolve().parents[1] / "tools" / "battle_video_features.py"
+
+
+class AudioTimelineTests(unittest.TestCase):
+    def test_gap_never_creates_an_onset_or_fills_missing_cells(self):
+        def info(n, t):
+            return (f"[Parsed_ashowinfo_2 @ synthetic] n:{n} pts:{t} "
+                    "fmt:s16 channels:1 chlayout:mono rate:48000 nb_samples:1920")
+
+        # Each 40 ms decoded frame splits into two 20 ms observations. A
+        # silence-to-audio transition across a 60 ms missing region is not a cue.
+        log = "\n".join((info(0, 1_000_000), info(1, 1_100_000)))
+        pcm = array("h", [0] * 1920 + [16_000] * 1920)
+        output = audio_features(log, pcm, 1_000_000, 0, 150_000)
+        self.assertEqual(output["status"], "present")
+        self.assertEqual([x["t_us"] for x in output["frames"]], [0, 20_000, 100_000, 120_000])
+        self.assertTrue(output["frames"][2]["gap_before"])
+        self.assertEqual(output["candidates_t_us"], [])
+        self.assertEqual(audio_features(log, pcm[:-1], 1_000_000, 0, 150_000)["status"], "failed")
+        self.assertEqual(audio_features(info(0, "NOPTS"), array("h"),
+                                        1_000_000, 0, 150_000)["status"], "failed")
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires local FFmpeg")

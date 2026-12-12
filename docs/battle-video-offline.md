@@ -95,7 +95,11 @@ python tools/battle_video_features.py recording.mp4 --start-ms 1800 --end-ms 530
   interpolated; this is not a fixed-rate transcode. Interval cap: 120 seconds;
   image export cap: 1,800 frames per call. Existing output paths are refused.
 - `battle_video_features_v1` records one shared video-origin timebase in µs,
-  adjacent-frame luminance changes, audio RMS and candidate increases.
+  adjacent-frame luminance changes, audio RMS and candidate increases. Audio
+  RMS windows span at most 20 ms within each native decoded frame; this avoids
+  reporting a long codec frame's whole loudness at its first timestamp.
+  Audio timestamps come from native PTS plus sample offsets. Gaps are not
+  interpolated or scored as onsets.
   `no_track`, `silent`, `no_samples_in_window`, `failed`, and `present` are
   separate outcomes. The thresholds are heuristic; BGM/dialogue/overlaps can
   produce candidates. Listed offsets are coincidences, not confirmed A/V
@@ -119,3 +123,43 @@ python -m unittest discover -s tests -p 'test_battle_video_*.py' -v
 Use separately supplied, consented recordings only on a local machine.
 Compare a small manually labeled time window without changing the source or
 promoting tentative output into practice tasks 160/168 or CPU evaluation 166.
+
+
+### Synthetic ground-truth integration, not real-video accuracy
+
+`test_one_turn_truth_with_independent_audio_and_false_visual_cues` generates a
+2.65 s local 360×800 MP4 and runs all three CLIs. The fixture defines the three
+landed 1-turn hits, three audio-cue start times shifted +80 ms, one unrelated
+flash and tone, and a masked switch interval. It checks that the original is
+unchanged. Timing errors measure the start of a detected visual/audio feature
+window against a synthetic cue; they are **not** battle-action start-time errors.
+A flash's ending edge can count as an extra candidate even when its start matches.
+
+One local run (Python 3.12.16 / FFmpeg 7.1.6 / Node 24.24.0), in the
+order self HP, opponent HP, charge 1, charge 2:
+
+- HP/charge: 172/172 eligible values reported; all 40 excluded values left
+  unknown. Maximum differences: 0.159 / 0.061 / 0.429 / 0.455 percentage points.
+- Landed Water Gun count: 3/3 in the calibrated window (error 0). Inference
+  kept the switch window unresolved and rejected an impossible clock budget.
+- Visual candidates: 3/3 matched within ±20 ms, maximum absolute error 0 ms,
+  5 extra candidates. Audio: 3/3 within ±25 ms, maximum absolute error 16 ms,
+  1 extra candidate. The regression prior to bounding audio windows missed
+  all three audio onsets at that tolerance (44–68 ms early).
+- Offline CLI wall time including process startup and optional native frame
+  extraction: measurement ≈0.38 s, inference ≈0.14 s, features ≈0.49 s; these
+  depend on machine/codec and do not estimate Android or real-match performance.
+
+### Later connection to match records and review
+
+First independently label short source intervals, hold back a recording from
+calibration, and compare both hits/misses and extra cues by device and capture
+conditions before considering a specialized recognition model. Keep the
+#162 post-recording extraction path optional, preserve the original media and
+its timebase, and keep win/loss unknown when the result is not visible.
+If this clears real-video validation, preview time ranges as candidate
+bookmarks beside a match record without writing it or promoting candidates
+automatically. A user-confirmed label can link to a review clip; a replay
+would additionally require an explicit compatible battle state and should
+not synthesize hidden roster information, a winner, or move start times.
+Storage, review/replay integration and training remain out of scope here.

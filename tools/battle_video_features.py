@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from array import array
 from bisect import bisect_left, bisect_right
 import json
 import math
@@ -95,40 +96,67 @@ def get_visual(source, window, origin_us):
 def get_audio(source, streams, origin_us, start_us, end_us):
     if not any(stream["codec_type"] == "audio" for stream in streams):
         return {"status": "no_track", "frames": [], "candidates_t_us": []}
-    # Preserve original timestamps. astats annotates decoded audio frames with RMS.
+    # Preserve the native PTS of each decoded frame, then split its PCM for
+    # <=20 ms RMS windows. Large codec frames (e.g. 4096 ALAC samples) otherwise
+    # place the entire frame's RMS at its start, up to ~85 ms before actual sound.
+    # Build cells within a frame only; merging across frames could hide a gap.
     start, end = origin_us + start_us - 200_000, origin_us + end_us + 200_000
     trim = f"atrim=start={start / 1e6:.6f}:end={end / 1e6:.6f}"
-    # Only the target section is analysed; keep a small leading margin for comparison.
-    filt = (trim + ",asettb=1/1000000,astats=metadata=1:reset=1,"
-            "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-")
+    filt = trim + ",aformat=sample_fmts=s16,asettb=1/1000000,ashowinfo"
     try:
-        log = run("ffmpeg", source, ["-v", "error", "-nostdin", "-copyts"],
-                  ["-map", "0:a:0", "-vn", "-af", filt, "-f", "null", "-"]).stdout.decode()
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+        decoded = run("ffmpeg", source, ["-v", "info", "-nostdin", "-copyts"],
+                      ["-map", "0:a:0", "-vn", "-af", filt, "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
+        pcm = array("h")
+        pcm.frombytes(decoded.stdout)
+        if sys.byteorder != "little":
+            pcm.byteswap()
+    except (OSError, subprocess.SubprocessError, ValueError):
         return {"status": "failed", "frames": [], "candidates_t_us": []}
+    return audio_features(decoded.stderr.decode(errors="replace"), pcm, origin_us, start_us, end_us)
+
+
+def audio_features(log, pcm, origin_us, start_us, end_us):
     rows, candidates = [], []
-    previous_db = -100.0
-    previous_t = None
-    entries = re.findall(r"pts:\s*(-?\d+)\s+pts_time:[^\s]+\s+lavfi\.astats\.Overall\.RMS_level=([^\s]+)", log)
-    for p, value in entries:
-        t = int(p) - origin_us
-        db = float(value)
-        if not math.isfinite(db):
-            db = -100.0
-        if previous_t is not None and t <= previous_t:
+    previous_db, previous_t, previous_end = -100.0, None, None
+    consumed = 0
+    for line in log.splitlines():
+        if "Parsed_ashowinfo_" not in line or not re.search(r"\bn:\s*\d+", line):
+            continue
+        fields = dict(re.findall(r"\b(pts|channels|rate|nb_samples):\s*(-?\d+|NOPTS)", line))
+        if (len(fields) != 4 or fields["pts"] == "NOPTS"
+                or any(not fields[key].isdigit() or int(fields[key]) <= 0
+                       for key in ("channels", "rate", "nb_samples"))):
             return {"status": "failed", "frames": [], "candidates_t_us": [],
-                    "reason": "non_increasing_audio_pts"}
-        valid_predecessor = previous_t is not None and t - previous_t <= 100_000
-        if start_us <= t < end_us:
-            rows.append({"t_us": t, "rms_dbfs": round(db, 3),
-                         "gap_before": previous_t is not None and not valid_predecessor})
-            if valid_predecessor and db >= -45 and db - previous_db >= 12:
-                candidates.append(t)
-        previous_db, previous_t = db, t
+                    "reason": "missing_decoded_audio_metadata"}
+        pts = int(fields["pts"]) - origin_us
+        channels, rate, count = (int(fields[k]) for k in ("channels", "rate", "nb_samples"))
+        if consumed + channels * count > len(pcm):
+            return {"status": "failed", "frames": [], "candidates_t_us": [],
+                    "reason": "decoded_audio_sample_count_mismatch"}
+        width = max(1, rate // 50)
+        for offset in range(0, count, width):
+            stop = min(offset + width, count)
+            t = pts + round(offset * 1e6 / rate)
+            if previous_t is not None and t <= previous_t:
+                return {"status": "failed", "frames": [], "candidates_t_us": [],
+                        "reason": "non_increasing_audio_pts"}
+            block = pcm[consumed + channels * offset:consumed + channels * stop]
+            power = sum(v * v for v in block) / (len(block) * 32768**2)
+            db = max(-100.0, 10 * math.log10(power)) if power else -100.0
+            # Small container/decoder timestamp rounding is not a source gap.
+            gap = previous_end is not None and abs(t - previous_end) > 2_000
+            if start_us <= t < end_us:
+                rows.append({"t_us": t, "rms_dbfs": round(db, 3), "gap_before": gap})
+                if previous_t is not None and not gap and db >= -45 and db - previous_db >= 12:
+                    candidates.append(t)
+            previous_db, previous_t = db, t
+            previous_end = pts + round(stop * 1e6 / rate)
+        consumed += channels * count
+    if consumed != len(pcm):
+        return {"status": "failed", "frames": [], "candidates_t_us": [],
+                "reason": "decoded_audio_sample_count_mismatch"}
     status = ("no_samples_in_window" if not rows else
               "silent" if max(row["rms_dbfs"] for row in rows) <= -60 else "present")
-    if not entries and log.strip():
-        status = "failed"
     return {"status": status, "frames": rows, "candidates_t_us": candidates}
 
 
