@@ -28,6 +28,9 @@ textarea{min-height:95px;resize:vertical}summary{cursor:pointer;min-height:44px;
 footer{position:fixed;bottom:0;left:0;right:0;background:#172d2cf5;border-top:1px solid #638276;padding:10px}
 footer .tools{max-width:700px;margin:auto}footer button{flex:1}
 .result{padding-top:10px;border-top:1px solid #557769;margin-top:10px}li{padding:4px 0}
+#opponent-pattern-compare-grid{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(136px,1fr);gap:8px;overflow-x:auto;max-width:100%;padding:0 0 5px}
+#opponent-pattern-compare-grid[hidden]{display:none}
+.opponent-pattern-card{padding:9px;border:1px solid #557769;border-radius:12px;min-width:0;overflow-wrap:anywhere}.opponent-pattern-card p{margin:6px 0}.opponent-pattern-pick{display:flex;align-items:center;gap:6px;min-height:44px;margin:0;overflow-wrap:anywhere}
 .completion-card{padding:12px;margin:10px 0;border:1px solid #6a9586;border-radius:16px;background:#29413f}
 dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:0;background:#122126;color:#e2f1e9;overflow-y:auto;overscroll-behavior:contain;font-size:16px}
 .party-comparison::backdrop{background:#122126}
@@ -568,6 +571,116 @@ function showUncertainty(result,root){
  }
  addLine(panel,'詳細セル再利用 '+r.cache.hits+' / 同一ジョブ内再利用 '+r.cache.memory_hits+' / 新規対戦 '+r.cache.new_battles);
 }
+function showOpponentPatterns(root,patterns,labels){
+ const label=id=>name(labels[id]?.species||id);
+ const score=row=>row.threat_score==null?'未計算':'脅威スコア '+row.threat_score.toFixed(3);
+ root.append(node('h3','相手の選出候補'));
+ addLine(root,patterns.score_kind==='static_threat'?
+  '自分の推奨1案に対する簡易評価。大きいほど要警戒。実際の選出率・勝率ではありません。':
+  '比較に必要なデータが不足しています。合法な候補だけ表示し、順位や確率は推定しません。');
+ if(patterns.reference_own_selection) addLine(root,'比較基準：'+patterns.reference_own_selection.map(label).join(' → '));
+ addLine(root,'使用データ：入力された6体・技と既存の静的対面比較。大会での実選出や使用率は未反映です。');
+ const title=(row,ordered)=>(ordered?row.selection:row.members).map(label).join(ordered?' → ':' / ');
+ function evidence(parent,e){
+  if(!e){addLine(parent,'比較に必要なデータが不足しています。');return;}
+  addLine(parent,'比較した初手：自分 '+label(e.own_lead)+' ／ 相手 '+label(e.enemy_lead));
+  if(e.own_lead_rating_2_2!=null){
+   const rating=e.own_lead_rating_2_2;
+   const edge=rating<500?'相手有利':rating>500?'自分有利':'互角';
+   addLine(parent,'盾2対2の初手：'+edge+'（自分の対面Rating '+rating+'）');
+  }
+  addLine(parent,'3体全体の保守的な比較値：'+e.own_static_floor.toFixed(3)+'。初手の相性だけで順位を決めていません。');
+ }
+ function patternLine(row,ordered){
+  const headline=title(row,ordered)+' · '+score(row);
+  const li=node('li');
+  if(!row.evidence){li.textContent=headline;return li;}
+  const detail=node('details');detail.append(node('summary',headline));
+  evidence(detail,row.evidence);
+  li.append(detail);return li;
+ }
+ if(patterns.score_kind==='static_threat'){
+  const top=node('ol');top.id='opponent-pattern-top';
+  for(const row of patterns.groups.slice(0,3))top.append(patternLine(row,false));
+  root.append(top);
+ }
+ const detail=node('details');detail.id='opponent-pattern-details';
+ detail.append(node('summary','全'+patterns.groups.length+'組・'+patterns.ordered.length+'順を見る'));
+ const controls=node('div',null,'tools');
+ function field(title,options){
+  const outer=node('label',title+' '),input=node('select');
+  options.forEach(([value,text])=>{const opt=node('option',text);opt.value=value;input.append(opt)});
+  outer.append(input);controls.append(outer);return input;
+ }
+ const ids=[...new Set(patterns.ordered.flatMap(row=>row.selection))];
+ const any=[['','指定なし'],...ids.map(id=>[id,label(id)])];
+ const kind=field('表示',[['group','3体の組み合わせ'],['ordered','順序付き']]);
+ const lead=field('初手',any),member=field('含むポケモン',any),exclude=field('除くポケモン',any);
+ lead.id='opponent-pattern-lead';kind.id='opponent-pattern-kind';member.id='opponent-pattern-member';
+ exclude.id='opponent-pattern-exclude';
+ const count=node('p');count.setAttribute('aria-live','polite');
+ const note=node('p','控え2体の順序を区別する根拠がないため、逆順のスコアは同じです。絞り込みは表示だけを変更し、スコアは再計算しません。');
+ const compare=node('div'),picked=node('p'),grid=node('div'),clear=node('button','比較を解除');
+ clear.type='button';clear.id='opponent-pattern-clear';
+ compare.id='opponent-pattern-compare';grid.id='opponent-pattern-compare-grid';
+ grid.setAttribute('role','region');grid.setAttribute('aria-label','選出候補の並び比較');grid.tabIndex=0;grid.hidden=true;
+ picked.setAttribute('aria-live','polite');
+ compare.append(node('h4','選んだ候補を比較'),picked,clear,grid);
+ const rows=node('ol');rows.id='opponent-pattern-list';detail.append(controls,note,count,compare,rows);root.append(detail);
+ const selected=new Map(),limit=3;
+ let visiblePicks=[];
+ function updateComparison(){
+  picked.textContent=selected.size+'件 / 最大'+limit+'件。候補の「比較に追加」を選択。絞り込み後も選択は保持します。';
+  clear.disabled=!selected.size;
+  for(const [key,input] of visiblePicks){
+   input.checked=selected.has(key);input.disabled=!input.checked&&selected.size>=limit;
+  }
+  grid.replaceChildren(...[...selected].map(([key,{row,ordered}])=>{
+   const card=node('article',null,'opponent-pattern-card'),labelText=title(row,ordered);
+   card.append(node('h5',labelText));addLine(card,score(row));evidence(card,row.evidence);
+   const remove=node('button','外す');remove.type='button';
+   remove.setAttribute('aria-label','比較から外す：'+labelText+(row.lead?'（初手 '+label(row.lead)+'）':''));
+   remove.addEventListener('click',()=>{
+    selected.delete(key);updateComparison();
+    (visiblePicks.find(([id])=>id===key)?.[1]||detail.firstElementChild).focus();
+   });
+   card.append(remove);return card;
+  }));
+  grid.hidden=!selected.size;
+ }
+ clear.addEventListener('click',()=>{selected.clear();updateComparison();detail.firstElementChild.focus();});
+ const allowed=row=>(!lead.value||row.selection[0]===lead.value)&&(!member.value||row.selection.includes(member.value))
+  &&(!exclude.value||!row.selection.includes(exclude.value));
+ function render(){
+  if(!detail.open)return;
+  const ordered=kind.value==='ordered';
+  const filtered=patterns.ordered.filter(allowed);
+  const seen=new Set();
+  const data=ordered?filtered:(lead.value?filtered.flatMap(row=>{
+   const members=[...row.selection].sort(),key=JSON.stringify(members);
+   if(seen.has(key))return [];
+   seen.add(key);return [{members,lead:row.selection[0],threat_score:row.threat_score,evidence:row.evidence}];
+  }):patterns.groups.filter(row=>(!member.value||row.members.includes(member.value))
+    &&(!exclude.value||!row.members.includes(exclude.value))));
+  count.textContent=data.length?data.length+(ordered?'順':'組'):'絞り込みに一致する候補がありません。';
+  visiblePicks=[];
+  rows.replaceChildren(...data.map(row=>{
+   const li=patternLine(row,ordered);
+   const key=JSON.stringify(ordered?['order',row.selection]:['group',row.members,row.lead]);
+   const choice=node('label',null,'opponent-pattern-pick'),input=node('input');
+   input.type='checkbox';input.setAttribute('aria-label','比較に追加：'+title(row,ordered)+(row.lead?'（初手 '+label(row.lead)+'）':''));
+   input.addEventListener('change',()=>{
+    if(!input.checked)selected.delete(key);
+    else if(selected.size<limit)selected.set(key,{row,ordered});
+    updateComparison();
+   });
+   choice.append(input,node('span','比較に追加'));li.append(choice);visiblePicks.push([key,input]);return li;
+  }));
+  updateComparison();
+ }
+ for(const input of [kind,lead,member,exclude])input.addEventListener('change',render);
+ detail.addEventListener('toggle',render);
+}
 function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.search){const fixed=new Set(result.search.locked||[]);
  renderMon(result.roster.map(id=>{const p=result.labels[id];return {
@@ -599,6 +712,7 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.mega_policy)addLine(root,'大会ルール上限: 6体登録メガ最大'+result.mega_policy.max_megas_in_six+'体 / 3体選出メガ最大'+result.mega_policy.max_megas_in_three+'体');
  const triples=node('ul');result.triples.forEach(x=>triples.append(node('li',x.members.map(label).join(' / ')+' D0 '+pct(x.summary.d0)+' D1 '+pct(x.summary.d1))));root.append(triples);
  const sel=$('selectionResult');sel.replaceChildren();if(result.selection.status==='計算済み'){sel.append(node('h3','推奨選出（先頭が初手）'));result.selection.recommendations.forEach((x,i)=>{const b=node('div',null,'result');b.append(node('strong',(i+1)+'案: '+x.selection.map(label).join(' → ')));addLine(b,'保守的な静的比較値 '+x.worst+' / 危険な相手選出 '+x.worst_opponent.map(label).join(' / '));sel.append(b)})}else addLine(sel,result.selection.missing_condition||result.selection.status);
+ if(result.selection.opponent_patterns)showOpponentPatterns(sel,result.selection.opponent_patterns,result.labels);
  $('result').replaceChildren(node('p','キャッシュ再利用 '+result.cache.hits+' / 新規セル '+result.cache.computed+' / '+result.elapsed_seconds+'秒'),
  node('p','未計算: '+result.not_calculated.join('、')));
  const proposed=!!(result.optimization||result.recommendations||result.search);
