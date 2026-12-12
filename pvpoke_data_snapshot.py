@@ -11,18 +11,18 @@ FILES = {
 SEED = Path(__file__).with_name('data') / 'pvpoke_runtime'
 
 
-def install_snapshot(target, fetch, refresh=False, seed=None):
+def install_snapshot(target, fetch, refresh=False, seed=None, *, commit=COMMIT, files=FILES):
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
     seed = Path(seed) if seed is not None else SEED
-    for name, (source, expected) in FILES.items():
+    for name, (source, expected) in files.items():
         path = target / name
         if not refresh and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == expected:
             continue
         bundled = seed / name
         data = bundled.read_bytes() if bundled.is_file() else None
         if data is None or hashlib.sha256(data).hexdigest() != expected:
-            data = fetch(f'https://raw.githubusercontent.com/pvpoke/pvpoke/{COMMIT}/src/{source}')
+            data = fetch(f'https://raw.githubusercontent.com/pvpoke/pvpoke/{commit}/src/{source}')
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError(f'Approved PvPoke snapshot hash mismatch: {name}')
         # Concurrent readers never see partial data or share a temporary filename.
