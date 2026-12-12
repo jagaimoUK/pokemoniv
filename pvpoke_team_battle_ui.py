@@ -1291,7 +1291,7 @@ function renderBattle(view){
 }
 function renderFastCount(){
   const ex=fastCountExercise;
-  if(ex?.battleId===current?.battle_id&&current&&ex.collector) ex.collector.ingest(current);
+  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current);
   const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
   $('fast-count-result').hidden=!finished;
   if(!finished) return;
