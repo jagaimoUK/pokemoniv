@@ -2831,7 +2831,7 @@ async function startSelection(){
   if(!eligible.length){
    resetResults();el('results').hidden=false;
    if(readerAutomation)returnReaderAutomation([]);
-   else message('実測CP・進化後CPを確認した結果、このルールで計算できる個体がありません。');
+   else message('実測CPまたは進化後CPが上限超過・未確定のため、このルールで計算できる個体がありません。');
    return;
   }
   const jobs=planMovesets(eligible,mode);
