@@ -37,7 +37,7 @@ run_stage() {
   docker run -d --name "$container" --network none \
     -v "$volume:/rehearsal" \
     -e RAILWAY_VOLUME_MOUNT_PATH=/rehearsal \
-    -e PVP_ARCHIVE_DIR=/rehearsal/pvpoke_archives \
+    -e PVP_ARCHIVE_DIR=/rehearsal \
     -e PVP_API_KEY=synthetic-rehearsal-only-not-a-secret-228 "$image" >/dev/null
   test "$(docker inspect --format '{{.Image}}' "$container")" = "$image"
   docker exec -i --user appuser "$container" python - "$stage" < "$probe"

@@ -61,7 +61,11 @@ except HTTPError as rejected:
 else:
     raise AssertionError("unauthenticated app request accepted")
 
-legacy, = imports("# キバニア\n1,2,3 CP100 | carvanha")
+# With the bundled game catalog, all-species import also plans eligible evolutions.
+legacy, = [
+    job for job in imports("# キバニア\n1,2,3 CP100 | carvanha")
+    if job["candidate"]["species"] == "carvanha"
+]
 record, = legacy["source_records"]
 assert record["cp"] == 100
 if stage == "seed":
