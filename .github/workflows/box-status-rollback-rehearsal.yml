@@ -1,0 +1,42 @@
+name: BOX status rollback rehearsal (no deployment)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/box-status-rollback-rehearsal.yml'
+      - 'tools/box_status_rollback_rehearsal.sh'
+      - 'tools/box_status_docker_rehearsal.sh'
+      - 'tools/box_status_docker_rehearsal_probe.py'
+permissions:
+  contents: read
+jobs:
+  synthetic-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASELINE_SHA: 1a458450fe7f6bfe5331481630d264d0e601e4e3
+      CANDIDATE_SHA: 41a69d565d29f1e8f0636a98a6f2d376751bbe00
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: old
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Rehearse against synthetic data only
+        run: |
+          bash -n harness/tools/box_status_rollback_rehearsal.sh
+          bash harness/tools/box_status_rollback_rehearsal.sh old candidate "$BASELINE_SHA" "$CANDIDATE_SHA"
+      - name: Rehearse production images with synthetic data and no live access
+        if: github.event.pull_request.number == 230
+        run: |
+          bash -n harness/tools/box_status_docker_rehearsal.sh
+          python -m py_compile harness/tools/box_status_docker_rehearsal_probe.py
+          bash harness/tools/box_status_docker_rehearsal.sh old candidate "$BASELINE_SHA" "$CANDIDATE_SHA"
