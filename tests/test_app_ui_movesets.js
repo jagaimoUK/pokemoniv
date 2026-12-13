@@ -28,8 +28,8 @@ assert.equal(combined.selection.recommendations[0].chosen_moves.charged2,'SWIFT'
 assert.equal(combined.selection.total_ratings_checked,72);
 ctx.combined=combined;
 const nick=vm.runInContext('nicknameFor(combined,combined.selection.recommendations[0])',ctx);
-assert(nick.text.endsWith('ScTPSw')&&nick.text.length<=12,nick.text);
-assert(nick.description.includes('THUNDER_PUNCH')&&nick.description.includes('SWIFT'));
+assert.equal(nick.text,'tedd0FF');
+assert(nick.description.includes('teddiursa'));
 // Consecutive move abbreviations can form a blocked word on their own.
 const blockedMoves={...combined.selection.recommendations[0],evidence:[],
  chosen_moves:{species:'ursaluna_shadow',fast:'AIR_SLASH',charged1:'SLUDGE_BOMB',charged2:'SWIFT'}};
@@ -37,7 +37,7 @@ ctx.blockedMoves=blockedMoves;
 assert.equal(vm.runInContext('moveAliases(blockedMoves.chosen_moves).AIR_SLASH',ctx),'AS');
 assert.equal(vm.runInContext('moveAliases(blockedMoves.chosen_moves).SLUDGE_BOMB',ctx),'SB');
 const safeMoveNick=vm.runInContext('nicknameFor(combined,blockedMoves)',ctx);
-assert(safeMoveNick.description.includes('代替ニックネーム'));
+assert.equal(safeMoveNick.text,nick.text);
 assert(vm.runInContext('validNickname('+JSON.stringify(safeMoveNick.text)+')',ctx));
 
 ctx.low=[result('HIGH_HORSEPOWER',400,'100'),result('SWIFT',390,'010')];

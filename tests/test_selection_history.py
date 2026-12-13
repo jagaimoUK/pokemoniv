@@ -96,6 +96,34 @@ class SelectionHistoryTests(unittest.TestCase):
         self.assertIsNone(self.latest('quagsire', foreign))
         self.assertEqual(self.history(foreign)['items'], [])
 
+    def test_saved_nickname_flags_and_grade_survive_reopen_without_legacy_mutation(self):
+        old_revision = self.operation(self.payload())['revision']
+        payload = self.payload('save-2')
+        nickname = dict(grade='A', nickname='Quag0BC', nickname_options=dict(grade=False, opponent=False))
+        payload['candidates'][0].update(nickname)
+        self.assertEqual(self.operation(payload), self.operation(payload))
+        reopened = BattleStore(self.store.path)
+        latest = self.latest('quagsire', reopened)['candidates'][0]
+        self.assertEqual({key: latest[key] for key in nickname}, nickname)
+        history = self.history(reopened)['items']
+        self.assertEqual(history[0]['evaluation']['evidence'], ['Synthetic shield matchup'])
+        self.assertEqual(history[1]['revision'], old_revision)
+        self.assertNotIn('nickname', history[1]['evaluation'])
+        links = self.operation(dict(action='selection_pool', species_ids=['quagsire']))['snapshots']['quagsire']['links']
+        self.assertEqual(links[0]['nickname'], nickname['nickname'])
+        self.assertEqual(links[0]['nickname_options'], nickname['nickname_options'])
+        foreign = BattleStore(self.store.path, owner_scope='another-owner')
+        self.assertIsNone(self.latest('quagsire', foreign))
+        for invalid in ('bad nick', 'X' * 13, 'ASS1'):
+            bad = self.payload('bad-nickname')
+            bad['candidates'][0].update(nickname, nickname=invalid)
+            with self.assertRaises(ValueError):
+                self.operation(bad)
+        bad = self.payload('bad-flags')
+        bad['candidates'][0].update(nickname, nickname_options={'grade': 'true', 'opponent': True})
+        with self.assertRaises(ValueError):
+            self.operation(bad)
+
     def test_backend_route_saves_and_reads_without_computation(self):
         def post(payload, token):
             handler = Mock()
