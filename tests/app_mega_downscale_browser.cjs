@@ -54,7 +54,7 @@ function createMockResult(rules, candidate) {
           role: '本命',
           needs_power_up: false,
           mega_downscaled: true,
-          search_string: '334&cp1800',
+          search_string: '334&cp1678',
           evidence: [],
           equivalent_candidates: []
         }
@@ -97,7 +97,7 @@ const server = http.createServer(async (req, res) => {
         candidate_count: 1,
         candidate: { species: 'altaria_mega', fast: 'DRAGON_BREATH', charged1: 'SKY_ATTACK', charged2: 'MOONBLAST', mega_level: 3, level_override: 35.0 },
         ivs: '0,14,15',
-        source_records: [{ ivs: '0/14/15', cp: 1800, species: 'altaria', search_string: '334&cp1800', level_override: 35.0 }],
+        source_records: [{ ivs: '0/14/15', cp: 1678, species: 'altaria', search_string: '334&cp1678', level_override: 35.0 }],
         source_sections: ['手持ち'],
         pokemon_status: 'normal'
       }]
@@ -139,7 +139,7 @@ const server = http.createServer(async (req, res) => {
     await page.goto(`http://127.0.0.1:${port}/app`);
     await page.waitForSelector('#workspace:not([hidden])');
 
-    // Import an owned Altaria at CP 1800 (exceeds 1500 cap)
+    // Import an owned Altaria at CP 1678 (exceeds 1500 cap)
     await page.fill('#importText', '個体値厳選\n\n# チルタリス\n0,14,15');
     // Set Mega GL before the import starts calculation.
     await page.selectOption('#battleRuleset', 'great_mega');
@@ -156,7 +156,7 @@ const server = http.createServer(async (req, res) => {
     const megaText = await page.textContent('#results');
     assert.match(megaText, /追加ゲージ技（3つ目）：ムーンフォース＋/);
     assert.ok(megaText.includes('一時ダウンスケーリング適用（参加可）'), `Expected downscaled badge, got: ${megaText}`);
-    assert.ok(megaText.includes('実CP1800'), `Expected source CP1800 in notes, got: ${megaText}`);
+    assert.ok(megaText.includes('実CP1678'), `Expected source CP1678 in notes, got: ${megaText}`);
     assert.ok(megaText.includes('対戦CP14'), `Expected downscaled battle CP around 14xx in notes, got: ${megaText}`);
 
     // 2. Switch to Standard GL (allow_cp_downscaling = false) and rerun
@@ -164,17 +164,11 @@ const server = http.createServer(async (req, res) => {
     await page.selectOption('#charged3', '');
     await page.selectOption('#battleRuleset', 'cp1500-lv50');
     await page.click('#run');
-    await page.waitForFunction(() => document.querySelector('#results').textContent.includes('CP上限超過'));
-
-    assert.strictEqual(lastRunRules.cup_id, 'all');
-    assert.strictEqual(lastRunRules.allow_cp_downscaling, false);
-    assert.strictEqual(lastRunCandidate.level_override, 35.0);
-    assert.strictEqual(lastRunCandidate.charged3, undefined);
-
-    const strictText = await page.textContent('#results');
-    assert.match(strictText, /追加ゲージ技（3つ目）：なし/);
-    assert.ok(strictText.includes('CP上限超過（無補正不可）'), `Expected strict ineligible badge, got: ${strictText}`);
-    assert.ok(strictText.includes('無補正ルールでは参加不可（実CP1800）'), `Expected strict ineligible note, got: ${strictText}`);
+    await page.waitForFunction(() => document.querySelector('#message').textContent.includes('計算対象がありません'));
+    assert.strictEqual(lastRunRules.cup_id, 'great_mega', 'Strict mode must not start a lower-level simulation');
+    assert.strictEqual(lastRunRules.allow_cp_downscaling, true);
+    assert.strictEqual(lastRunCandidate.charged3, 'MOONBLAST_PLUS');
+    assert.ok(await page.locator('#results').isHidden(), 'Previous Mega recommendations must not remain actionable');
 
     console.log('App Mega GL downscaling browser test PASS: Mega GL downscaling vs Strict GL cap check verified successfully');
   } finally {

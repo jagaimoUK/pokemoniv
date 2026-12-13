@@ -79,7 +79,8 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <details id="lowUnrankedReview" hidden><summary>ランキング未掲載の要確認候補（ゴチム等）</summary><div id="lowUnrankedNames" class="note" style="white-space:pre-wrap"></div></details>
 </section>
 <section class="card"><h2>まとめて貼り付け</h2><p class="guide-hint">👇 複数個体をまとめて取り込む場合はここに貼り付け</p><p class="note">ポケモン・技・個体値をまとめて取り込めます。読み取りCP付きの「0,11,12 CP717 | ヌオー」にも対応します。日本語の種名、技省略、複数の進化先を含む「個体値リスト」「個体値厳選」、CSVに対応します。</p><label for="importText">コマンドまたはCSV</label><textarea id="importText" spellcheck="false" placeholder="quagsire,MUD_SHOT,AQUA_TAIL,STONE_EDGE&#10;0,11,12&#10;3,13,8&#10;2,15,13"></textarea><label><input id="importAllSpecies" type="checkbox"> 全種モード（ランキングで絞り込まない）</label><div class="actions"><button id="importInput" class="secondary">貼り付けた内容を取り込む</button></div><p class="note">取り込み後、選択中のメタと種族ごとの設定で計算を開始します。</p></section>
-<section class="card" id="queuePanel" hidden><h2>連続計算するポケモン</h2><p id="queueExclusionNote" class="note" hidden></p><pre id="queuePreview"></pre><div id="queueSpecies"></div><div class="actions"><button id="queueRemove" class="secondary" type="button" disabled>選択対象を除外</button><button id="queueUndo" class="secondary" type="button" hidden>除外を元に戻す</button></div><p id="queueNotice" class="note" role="status"></p><button id="singleForm" class="secondary">単一種のフォームに戻す</button></section>
+<p id="queueExclusionNote" class="note" hidden></p>
+<section class="card" id="queuePanel" hidden><h2>連続計算するポケモン</h2><pre id="queuePreview"></pre><div id="queueSpecies"></div><div class="actions"><button id="queueRemove" class="secondary" type="button" disabled>選択対象を除外</button><button id="queueUndo" class="secondary" type="button" hidden>除外を元に戻す</button></div><p id="queueNotice" class="note" role="status"></p><button id="singleForm" class="secondary">単一種のフォームに戻す</button></section>
 <section class="card" id="comparisonSettings" tabindex="-1"><h2>2. 比較と推薦の設定</h2>
 <div class="meta-presets"><div class="meta-current"><span class="meta-caption">使用中</span><p id="selectedMeta" class="meta-current-name" aria-live="polite">メタプリセットを読み込み中です。</p><span id="metaCurrentCount" class="meta-count"></span><span id="metaCurrentBadges" class="meta-badges"></span></div>
 <div class="meta-toolbar"><button id="metaChoose" class="secondary" aria-expanded="false" aria-controls="metaChooser">プリセットを選ぶ</button><button id="metaDownload" class="secondary" type="button">CSVをダウンロード</button><button id="metaCompact" class="secondary" type="button">自動追加を見直す</button><button id="metaExport" class="secondary" disabled>PvPoke用にコピー</button></div>
@@ -593,7 +594,7 @@ function computeCpForSpecies(sid,ivsObj,lvl){
  const def=Number(stats.def)+Number(ivsObj.defense);
  const hp=Number(stats.hp)+Number(ivsObj.hp);
  if(![atk,def,hp].every(Number.isFinite))return null;
- return Math.max(10,Math.floor((atk*Math.sqrt(def)*Math.sqrt(hp)*cpm*cpm)/10));
+ return Math.max(10,Math.floor((atk*Math.sqrt(def)*Math.sqrt(hp)*(cpm**2))/10));
 }
 function maxLevelForCap(sid,ivsObj,cpCap=1500,maxLvl=50){
  if(!catalog[sid]?.baseStats||!Array.isArray(cpms)||!cpms.length||!ivsObj)return null;
@@ -918,11 +919,59 @@ function xxlProtectedSearch(search){
  if(/^(Pumpkaboo|Gourgeist)$/i.test(parts[0])&&['!xxs','!xs','!xl'].every(x=>parts.includes(x)))return search;
  return parts.filter(term=>term.trim().toLowerCase()!=='!xxl').join('&');
 }
+// A persisted result may predate observed-CP screening. Recheck it against
+// the owned form; an ideal simulated level cannot prove an evolution is legal.
+function observedTargetMax(record,sid){
+ if(record.species===sid)return Number(record.cp);
+ if(Number.isInteger(record.target_cp_max))return record.target_cp_max;
+ const iv=parseIvsText(record.ivs);
+ if(!iv||!catalog[record.species]?.baseStats||!catalog[sid]?.baseStats||!cpms.length)return null;
+ let lo=2,hi=Math.min(102,cpms.length+1);
+ while(lo<=hi){
+  const mid=(lo+hi)>>1;
+  if(computeCpForSpecies(record.species,iv,mid/2)<=record.cp)lo=mid+1;
+  else hi=mid-1;
+ }
+ return hi>=2&&computeCpForSpecies(record.species,iv,hi/2)===record.cp?computeCpForSpecies(sid,iv,hi/2):null;
+}
+function heldForCp(record,sid,rules){
+ if(!sid)return false;
+ if(!cpms.length&&!Number.isInteger(record.target_cp_max)&&!catalog[sid]?.baseStats)return !!record.cp_review;
+ const cp=observedTargetMax(record,sid);
+ return !Number.isFinite(cp)||(cp>(rules?.cp_cap??1500)&&!(isMegaSpeciesId(sid)&&rules?.allow_cp_downscaling===true));
+}
+function cpReviewRequired(result){
+ return (result.source_records||[]).some(r=>heldForCp(r,result.candidate?.species,result.rules));
+}
+function cpEligibleJobs(jobs,rules){
+ const held=new Set();
+ const scope=r=>String(r.search_string||r.species).split('&')[0].toLowerCase()+':'+r.cp;
+ const filtered=jobs.flatMap(job=>{
+  const records=job.source_records||[],sid=job.candidate.species;
+  if(!records.length)return [job];
+  const active=job.reader_mega&&rules.cup_id==='all'?{...rules,allow_cp_downscaling:true}:rules;
+  const keep=records.filter(r=>{
+   if(!heldForCp(r,sid,active))return true;
+   held.add(scope(r));return false;
+  });
+  if(keep.length===records.length)return [job];
+  const missing=new Set(records.map(r=>r.ivs));
+  for(const r of keep)missing.delete(r.ivs);
+  const lines=job.ivs.split(/\r?\n/).filter(line=>!missing.has(line.replaceAll(',','/')));
+  if(!lines.length)return [];
+  return [{...job,ivs:lines.join('\n'),candidate_count:lines.length,source_records:keep}];
+ });
+ if(!filtered.length)throw Error('現在のCP・進化後CPが上限を超えるか確認できないため計算対象がありません。');
+ if(!held.size)return filtered;
+ return filtered.map(j=>({...j,source_records:(j.source_records||[]).map(r=>held.has(scope(r))?{...r,cp_review:true}:r)}));
+}
 function individualSearches(result,iv){
  if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
  const matches=(result.source_records||[]).filter(r=>r.ivs===iv.ivs);
  // A size-group slot represents one owned Pokémon when the reader supplies CP.
- const records=result.gourgeist_group?matches.slice(0,1):matches;
+ const eligible=matches.filter(r=>!heldForCp(r,result.candidate?.species,result.rules));
+ if(matches.length&&!eligible.length)return [];
+ const records=result.gourgeist_group?eligible.slice(0,1):eligible;
  return records.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,r.pokemon_status||result.pokemon_status)),cp:r.cp,species:r.species})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
 }
 function overlayExport(results){
@@ -1372,12 +1421,13 @@ function computeMegaDownscaleStatus(row,result){
  const matches=(result?.source_records||[]).filter(r=>r.ivs===row?.ivs);
  const sourceCps=matches.map(r=>Number(r.cp)).filter(Number.isFinite);
  const maxSourceCp=sourceCps.length?Math.max(...sourceCps):null;
- const exceedsSource=maxSourceCp!==null&&maxSourceCp>cpCap;
+ const targetCps=matches.map(r=>observedTargetMax(r,sid)).filter(Number.isFinite);
+ const exceedsSource=targetCps.length?targetCps.some(cp=>cp>cpCap):maxSourceCp!==null&&maxSourceCp>cpCap;
  const level50Cp=(ivs&&catalog[sid]?.baseStats&&cpms.length)?computeCpForSpecies(sid,ivs,50):null;
  const exceedsCap=exceedsSource||!!row?.mega_downscaled||(level50Cp!==null&&level50Cp>cpCap&&maxSourceCp!==null&&maxSourceCp>cpCap);
  if(!exceedsSource&&!row?.mega_downscaled){
   // Also check if owned source_record at its current CP would exceed cap upon mega evolution
-  if(maxSourceCp!==null&&ivs&&catalog[sid]?.baseStats&&cpms.length){
+  if(!targetCps.length&&maxSourceCp!==null&&ivs&&catalog[sid]?.baseStats&&cpms.length){
    const capAt=maxLevelForCap(sid,ivs,cpCap,maxLvl);
    const baseSid=sid.replace(/_(mega|primal)(?:_[xy])?$/,'');
    if(capAt&&catalog[baseSid]?.baseStats){
@@ -2346,7 +2396,11 @@ function renderGourgeist(group,pending,root){
 }
 function renderSelectionResults(results,pending=false){
  if(!results.length&&!pending)return;
- resetResults();const root=el('results'),group=results.filter(r=>isGourgeist(r.candidate?.species)&&r.selection);
+ resetResults();const root=el('results');
+ const checked=results.filter(r=>!cpReviewRequired(r));
+ if(checked.length!==results.length)node('p','進化後CPの上限超過または未確認の個体を含む旧結果は保留しました。元の入力から再計算してください。',root,'note');
+ results=checked;
+ const group=results.filter(r=>isGourgeist(r.candidate?.species)&&r.selection);
  for(const result of results)if(!group.includes(result))render(result,true);
  if(group.length||pending)renderGourgeist(group,pending,root);
  root.hidden=false;updateAllCopy();refreshNicknames();
@@ -2604,9 +2658,10 @@ async function importInput(){
   setCandidate(jobs[0].candidate);el('ivs').value=jobs[0].ivs;
   setImportedJobs(jobs);bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;
   if(el('queueExclusionNote')){
-   const excluded=parsed.excluded_pre_evolutions||[];
-   el('queueExclusionNote').hidden=!excluded.length;
-   el('queueExclusionNote').textContent=excluded.length?('※ '+excluded.join('、')+' は計算対象外とし、個体値のみ進化先へ引き継いでいます'):'';
+   const excluded=parsed.excluded_pre_evolutions||[],notes=[...(parsed.cp_notices||[])];
+   if(excluded.length)notes.unshift('※ '+excluded.join('、')+' は計算対象外とし、個体値のみ進化先へ引き継いでいます');
+   el('queueExclusionNote').hidden=!notes.length;
+   el('queueExclusionNote').textContent=notes.join('。');
   }
   message([...jobs.map(j=>j.name+'：'+j.candidate_count+'個体'),...(parsed.warnings||[]),'取り込みました。計算を準備します。'].join('\n'));
   return true;
@@ -2772,7 +2827,7 @@ async function startSelection(){
   const policy={meaningful_win_lead:Number(el('lead').value)};
   const force_recalculate=el('forceRecalculate').checked===true;
   const compareSaved=!readerAutomation&&savedSelectionsEnabled()&&el('includeSaved').checked===true;
-  const frozen=freezeSelectionModes(inputJobs);
+  const frozen=freezeSelectionModes(cpEligibleJobs(inputJobs,rules));
   const candidates=compareSaved?await includeSavedCandidates(frozen):frozen;
   const jobs=planMovesets(candidates,mode).map(job=>{
    if(!job.reader_mega)return job;
@@ -2848,6 +2903,10 @@ function isProvisionalOrUnexploredResult(r){
 function readerDiscardQueries(results,keep=[]){
  // A search sent as a keep candidate must never also be sent for cleanup.
  const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
+ if(typeof cpReviewRequired==='function'&&results.some(cpReviewRequired))return [];
+ for(const r of results)for(const source of r.source_records||[]){
+  if(source.cp_review)protectedSearches.add(discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status))));
+ }
  // Fail closed: every applicable evolution/moveset must explicitly dominate the IV.
  const sources=new Map();
  for(const r of results)for(const source of r.source_records||[]){
