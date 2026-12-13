@@ -483,10 +483,10 @@ function renderSelectionModes(){
  }
  el('selectionModeMore').hidden=ids.length<=selectionModeLimit;
 }
-const rankingQuotaKey='pokemoniv-ranking-quota-v1';
+const rankingQuotaStorageName='pokemoniv-ranking-quota-v1';
 const defaultRankingQuotaBands=[[95,4],[90,3],[80,2],[70,1],[0,0]];
 function readRankingQuota(){
- try {return JSON.parse(localStorage.getItem(rankingQuotaKey)||'null');} catch {return null;}
+ try {return JSON.parse(localStorage.getItem(rankingQuotaStorageName)||'null');} catch {return null;}
 }
 function showRankingQuotaSettings(){
  const settings=readRankingQuota();
@@ -517,7 +517,7 @@ function parseRankingQuotaSettings(){
 }
 if(el('rankingQuotaSave'))el('rankingQuotaSave').onclick=()=>{
  try{
-  localStorage.setItem(rankingQuotaKey,JSON.stringify(parseRankingQuotaSettings()));
+  localStorage.setItem(rankingQuotaStorageName,JSON.stringify(parseRankingQuotaSettings()));
   el('rankingQuotaStatus').textContent='保存済み。次の厳選で使います。';
  }catch(e){el('rankingQuotaStatus').textContent=e.message;}
 };
