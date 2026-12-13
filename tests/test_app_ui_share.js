@@ -19,13 +19,13 @@ function flatten(e){return [e,...e.children.flatMap(flatten)];}
  assert.equal(buttons.length,3, 'Two single-result buttons and one all-results button are present');
  await buttons[1].onclick();
  assert.equal(shared.length,1);
- const expected='Quagsire&0attack&3defense&3hp\nAQuag>Cor01\nQuagsire&1attack&3defense&3hp\nAQuag>Cor01';
+ const expected='Quagsire&0attack&3defense&3hp\nQuag0BC\nQuagsire&1attack&3defense&3hp\nQuag1BC';
  const payload=JSON.parse(shared[0].text);assert.equal(payload.format,'pokemoniv-overlay-v2');assert.equal(payload.items.length,2);assert.equal(payload.items[0].ivs,'0/11/12');assert.equal(payload.items.map(x=>x.search+'\n'+x.nickname).join('\n'),expected);
  assert.equal(shared[0].title,'厳選コピーリスト');
  assert.equal(copied.length,0);
  await elements.allCopyActions.children.find(x=>x.textContent==='Androidへ送る').onclick();
  assert.equal(shared.length,2);
- assert.equal(JSON.parse(shared[1].text).items.map(x=>x.search+'\n'+x.nickname).join('\n'),expected+'\nQuagsire&0attack&3defense&3hp\nAQuag>Cor01');
+ assert.equal(JSON.parse(shared[1].text).items.map(x=>x.search+'\n'+x.nickname).join('\n'),expected+'\nQuagsire&0attack&3defense&3hp\nQuag0BC');
  assert.equal(JSON.parse(shared[1].text).items.length,3);
  navigator.share=undefined;
  await buttons[1].onclick();
@@ -66,11 +66,11 @@ function flatten(e){return [e,...e.children.flatMap(flatten)];}
  const third={...first,candidate:{species:'swampert'}};
  first.selection.recommendations[0].evidence=[{opponent:'Quagsire',rating:650,mode:'default',shield:'s1'}];
  context.third=third;
- vm.runInContext("catalog.swampert={name:'Swampert',nickname_code:'Swa'};prepareLabels();displayedResults=[first,evolved,third]",context);
+ vm.runInContext("catalog.swampert={name:'Swampert',nickname_code:'Swa'};prepareLabels();displayedResults=[first,evolved,third];setNicknameSettings({opponent:true})",context);
  const threeStage=JSON.parse(vm.runInContext('overlayExport(displayedResults)',context));
  const sharedNick=threeStage.items.filter(item=>item.ivs==='0/11/12').map(item=>item.nickname);
  assert.equal(new Set(sharedNick).size,1);
- assert(sharedNick[0].length<=12&&sharedNick[0].endsWith('>Qua11'));
+ assert(sharedNick[0].length<=12&&sharedNick[0].endsWith('>Qua'));
  // Old results may have no usable matchup or catalog abbreviation.
  const fallback=result([{...row('0/11/12','Quagsire&0attack&3defense&3hp'),evidence:[]},
   {...row('1/11/12','Quagsire&1attack&3defense&3hp'),evidence:[]}]);

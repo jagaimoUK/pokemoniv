@@ -44,7 +44,7 @@ def _species(value):
 
 def _candidate(value):
     _object(value, 'selection candidate', ('ivs', 'role', 'moves', 'evidence'),
-            ('instance_id', 'goal', 'owned_species_id'))
+            ('instance_id', 'goal', 'owned_species_id', 'grade', 'nickname', 'nickname_options'))
     ivs = _id(value['ivs'], IV)
     if value['role'] not in ('important', 'alternative'):
         raise ValueError('Invalid selection role')
@@ -60,6 +60,22 @@ def _candidate(value):
                instance_id=instance_id, goal=goal)
     if value.get('owned_species_id') is not None:
         row['owned_species_id'] = _species(value['owned_species_id'])
+    if 'grade' in value:
+        if value['grade'] not in ('', 'S', 'A'):
+            raise ValueError('Invalid selection grade')
+        row['grade'] = value['grade']
+    if 'nickname' in value or 'nickname_options' in value:
+        nick = value.get('nickname')
+        flags = value.get('nickname_options')
+        if type(nick) is not str or re.fullmatch(r'[A-Za-z0-9><=]{1,12}', nick) is None:
+            raise ValueError('Invalid selection nickname')
+        if re.search(r'anal|ass|bitch|cunt|dick|fuck|nazi|porn|sex|shit|slut',
+                     re.sub(r'[^A-Za-z]', '', nick), re.I):
+            raise ValueError('Invalid selection nickname')
+        _object(flags, 'nickname options', ('grade', 'opponent'))
+        if any(type(flag) is not bool for flag in flags.values()):
+            raise ValueError('Invalid nickname options')
+        row.update(nickname=nick, nickname_options=flags)
     return row
 
 
@@ -181,7 +197,8 @@ def _pool(db, owner, species_ids, current_context=None):
         entry = {
             'revision': row[0],
             'ivs': list(dict.fromkeys(candidate['ivs'] for candidate in candidates)),
-            'links': [{key: candidate[key] for key in ('ivs', 'instance_id', 'goal')}
+            'links': [{key: candidate[key] for key in
+                       ('ivs', 'instance_id', 'goal', 'nickname', 'nickname_options') if key in candidate}
                       for candidate in candidates if candidate['instance_id'] is not None],
         }
         if current_context is not None:
