@@ -60,6 +60,10 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <h2 id="selectionSettingsTitle">ポケモンごとの厳選設定</h2><p class="note">未設定は通常厳選（6条件）です。トグルをONにしたポケモンだけ詳細厳選（24条件）にします。ポケモン名をタップすると、計算に使う技構成を確認・追加できます。厳選モードと技構成は姿・シャドウごとに、このブラウザへ保存します。</p>
 <label for="selectionModeFilter">日本語・英語で検索</label><input id="selectionModeFilter" type="search" autocomplete="off" placeholder="例：サニーゴ / Corsola">
 <p id="selectionModeStatus" class="note" aria-live="polite"></p><div id="selectionModeRows"></div><button id="selectionModeMore" class="secondary" type="button" hidden>さらに50件を表示</button>
+<fieldset><legend>ニックネームの追加情報</legend>
+<label class="checkline"><input id="nicknameIncludeGrade" type="checkbox">評価を付ける</label>
+<label class="checkline"><input id="nicknameIncludeOpponent" type="checkbox">有利相手も付ける</label>
+<p class="note">両方OFFなら、種族の略号と個体値だけの短い名前になります。設定はこのブラウザに保存し、GO内の既存名は変更しません。</p></fieldset>
 <div class="actions"><button id="selectionSettingsClose" type="button">閉じる</button></div></dialog>
 <div id="workspace" hidden>
 <div class="guide-banner" role="note"><strong>👉 全体の流れ：</strong><span class="step-pill">Step 1</span>下の「ポケモン名・個体値」を入力 ➜ <span class="step-pill">Step 2</span>「計算して推薦を表示」をタップ</div>
@@ -829,68 +833,48 @@ function nicknameGrade(row){
  return grade==='S'||grade==='A'?grade:'';
 }
 function nicknameSpecies(sid){return catalog[sid]?.name_ja||catalog[sid]?.name||sid;}
-function fallbackNickname(member,ivs){
+const NICKNAME_SETTINGS_KEY='pvpoke-app-nickname-v1';
+function readNicknameSettings(){
+ try{
+  const parsed=JSON.parse(localStorage.getItem(NICKNAME_SETTINGS_KEY)||'{}');
+  return {grade:parsed?.grade===true,opponent:parsed?.opponent===true};
+ }catch{return {grade:false,opponent:false};}
+}
+let nicknameSettings=readNicknameSettings();
+function setNicknameSettings(settings){
+ nicknameSettings={grade:settings.grade===true,opponent:settings.opponent===true};
+ try{localStorage.setItem(NICKNAME_SETTINGS_KEY,JSON.stringify(nicknameSettings));}catch{}
+ refreshNicknames();
+}
+for(const [id,key] of [['nicknameIncludeGrade','grade'],['nicknameIncludeOpponent','opponent']]){
+ const input=el(id);input.checked=nicknameSettings[key];
+ input.onchange=()=>setNicknameSettings({...nicknameSettings,[key]:input.checked});
+}
+function nicknameFor(result,row,ivs=row.ivs,ownedSpecies=null,settings=nicknameSettings){
  if(!/^(?:[0-9]|1[0-5])\/(?:[0-9]|1[0-5])\/(?:[0-9]|1[0-5])$/.test(ivs||''))return null;
+ const members=nicknameMembers(result,row,ivs);
+ const sources=[...new Set(members.flatMap(m=>(m.result.source_records||[])
+  .filter(r=>r.ivs===ivs&&r.species).map(r=>r.species)))];
+ const sid=ownedSpecies||(sources.length===1?sources[0]:null)||
+  members.map(m=>m.sid).sort()[0];
  const ivCode=ivs.split('/').map(value=>Number(value).toString(16).toUpperCase()).join('');
- const grade=nicknameGrade(member.row);
- for(const code of [...codeChoices(member.sid,4),...codeChoices(member.sid,3),'IV']){
-  const text=grade+code+ivCode;
-  if(validNickname(text))return {text,description:'代替ニックネーム / '+nicknameSpecies(member.sid)+' / 個体値 '+ivs};
+ const grade=settings.grade?members.map(m=>nicknameGrade(m.row)).sort().at(-1)||'':'';
+ const wins=settings.opponent?members.flatMap(m=>(m.row.evidence||[])
+  .filter(e=>Number.isFinite(e.rating)&&e.rating>500&&opponentLabel(e.opponent).sid))
+  .sort((a,b)=>b.rating-a.rating||String(a.opponent).localeCompare(String(b.opponent))):[];
+ for(const code of [...codeChoices(sid,4),...codeChoices(sid,3),'IV']){
+  const base=code+ivCode;
+  if(!validNickname(base))continue;
+  const prefix=grade&&validNickname(grade+base)?grade:'';
+  const best=wins[0], opponent=best?opponentLabel(best.opponent):null;
+  const text=prefix+base;
+  const capacity=12-text.length-1;
+  const suffix=opponent&&capacity>0?codeChoices(opponent.sid,Math.min(3,capacity))
+   .map(name=>'>'+name).find(part=>validNickname(text+part))||'':'';
+  return {text:text+suffix,description:nicknameSpecies(sid)+' / 個体値 '+ivs+
+   (prefix?' / 評価 '+prefix:'')+(suffix?' / 有利相手 '+opponent.name+'（Rating '+best.rating+'）':'')};
  }
  return null;
-}
-function nicknameFor(result,row,ivs=row.ivs){
- const members=nicknameMembers(result,row,ivs);
- const withMoves=members.find(member=>member.row.chosen_moves);
- if(withMoves){
-  const nick=movesetNickname(withMoves,members);
-  if(nick)return nick;
- }
- // Only documented PvPoke evidence is compared; unseen battles are not inferred.
- const matches=members.flatMap(member=>(member.row.evidence||[])
-  .filter(e=>Number.isFinite(e.rating)&&opponentLabel(e.opponent).sid&&shieldCode(e.shield))
-  .map(e=>({member,e,opponent:opponentLabel(e.opponent)})))
-  .sort((a,b)=>(b.e.rating>500)-(a.e.rating>500)||b.e.rating-a.e.rating||
-    Number(nicknameGrade(b.member.row)==='S')-Number(nicknameGrade(a.member.row)==='S'));
- const best=matches[0];
- if(best&&members.length<=3){
-  const grade=nicknameGrade(best.member.row);
-  const prefix=members.length===3?'':grade;
-  const sign=best.e.rating>500?'>':best.e.rating===500?'=':'<';
-  const opponentCodes=new Set([best.opponent.code,...[3,2,1].map(width=>best.opponent.code?.slice(0,width))]);
-  for(const width of [4,3,2,1])for(const code of codeChoices(best.opponent.sid,width))opponentCodes.add(code);
-  for(const opponentCode of opponentCodes){
-   if(!opponentCode)continue;
-   const suffix=sign+opponentCode+shieldCode(best.e.shield);
-   const labelBudget=12-prefix.length-suffix.length;
-   // Keep two characters per secondary stage; use a shorter opponent code when needed.
-   if(labelBudget<members.length*2)continue;
-   const widths=members.length===1?[Math.min(4,labelBudget,String(catalog[members[0].sid]?.nickname_code||'').length||4)]:
-    members.length===2?members.map(m=>m===best.member?Math.min(3,labelBudget-2):2):[2,2,2];
-   const candidates=members.map((m,i)=>codeChoices(m.sid,widths[i]));
-   function select(i,codes){
-    if(i===members.length){
-     if(new Set(codes.map(x=>x.toLowerCase())).size!==codes.length)return null;
-     const text=prefix+codes.join('')+suffix;
-     return validNickname(text)?{text,codes}:null;
-    }
-    for(const code of candidates[i]){
-     const picked=select(i+1,[...codes,code]);
-     if(picked)return picked;
-    }
-    return null;
-   }
-   const picked=select(0,[]);
-   if(picked){
-    const stages=members.map((m,i)=>picked.codes[i]+'＝'+nicknameSpecies(m.sid));
-    return {text:picked.text,description:(grade?grade+'＝優先候補評価 / ':'')+stages.join(' / ')+
-     ' / '+sign+'＝'+outcome(best.e)+' / '+opponentCode+'＝'+best.opponent.name+
-     ' / '+conditionLabel(best.e)+' / Rating '+best.e.rating+
-     (members.length>1?'（同じ個体値・同じ入力区間の'+members.length+'種類を比較）':'')};
-   }
-  }
- }
- return fallbackNickname(withMoves||best?.member||members[0],ivs);
 }
 // Source records describe the physical Pokemon before powering up/evolving.
 // Repair old saved selection results too, without changing the source CP or IV.
@@ -931,7 +915,7 @@ function overlayExport(results){
   [row,...(row.equivalent_candidates||[])].flatMap(iv=>individualSearches(result,iv).map(source=>{
    const isMega=!!(result.candidate?.species?.endsWith('_mega')||result.candidate?.mega_level||row.mega_level);
    const item={
-    search:source.search,nickname:nicknameFor(result,row,iv.ivs).text,ivs:iv.ivs,
+    search:source.search,nickname:nicknameFor(result,row,iv.ivs,source.species).text,ivs:iv.ivs,
     cp:source.cp||null,species:source.species||result.candidate.species,
     target_species:result.candidate.species,
     target_name:catalog[result.candidate.species]?.name_ja||result.display_name||catalog[result.candidate.species]?.name||result.candidate.species
@@ -952,11 +936,11 @@ function recommendationExport(result){
  return (result.selection?.recommendations||[]).flatMap(row=>
   [row,...(row.equivalent_candidates||[])].flatMap(iv=>{
    if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
-   const nick=nicknameFor(result,row,iv.ivs);
-   if(!nick)throw Error('ニックネームの生成に必要な個体値を確認できません。結果を再取得してください。');
    if(!iv.search_string)throw Error('検索式を確認できない個体があります。結果を再取得してください。');
    return individualSearches(result,iv).map(source=>{
     if(!source.search)throw Error('検索式が欠けています。再度取り込んでください。');
+    const nick=nicknameFor(result,row,iv.ivs,source.species);
+    if(!nick)throw Error('ニックネームの生成に必要な個体値を確認できません。結果を再取得してください。');
     return source.search+'\n'+nick.text;
    });
   })).join('\n');
@@ -1046,7 +1030,8 @@ function isOrdinarySelectionForm(species){
  return Boolean(species);
 }
 function savedBuildText(row){
- return row.ivs+'｜'+(row.role==='important'?'重要個体':'代替候補');
+ return row.ivs+'｜'+(row.role==='important'?'重要個体':'代替候補')+
+  (row.grade?'｜評価 '+row.grade:'')+(row.nickname?'｜'+row.nickname:'');
 }
 function freshnessNoticeText(saved){
  const stale=saved?.freshness?.needs_reevaluation||saved?.needs_reevaluation;
@@ -1255,9 +1240,10 @@ function renderSaveSelection(result,parent){
   const chosen=row.chosen_moves||result.candidate;
   const moves=[chosen.fast,chosen.charged1,chosen.charged2];
   const evidence=summaryEvidence(row).map(item=>evidenceText(item).slice(0,240));
-  builds.set(row.ivs,{ivs:row.ivs,role:'important',moves,evidence});
+  const grade=nicknameGrade(row);
+  builds.set(row.ivs,{ivs:row.ivs,role:'important',moves,evidence,grade,nicknameRow:row});
   for(const item of row.equivalent_candidates||[]){
-   if(!builds.has(item.ivs))builds.set(item.ivs,{ivs:item.ivs,role:'alternative',moves,evidence});
+   if(!builds.has(item.ivs))builds.set(item.ivs,{ivs:item.ivs,role:'alternative',moves,evidence,grade,nicknameRow:row});
   }
  }
  const savedLinks=new Map();
@@ -1272,14 +1258,23 @@ function renderSaveSelection(result,parent){
   const goalLabel=node('label','育成目標（任意）',group);
   const goal=node('input','',goalLabel);goal.maxLength=400;
   if(link){id.value=link.instance_id;goal.value=link.goal;}
-  return {row,id,goal};
+  return {row,id,goal,link};
  }));
  const save=node('button','最新結果として保存',details);
  let previous='',requestId='';
  save.onclick=async()=>{
   save.disabled=true;
   try{
-   const candidates=fields.map(({row,id,goal})=>({...row,instance_id:id.value.trim()||null,goal:goal.value.trim()}));
+   const candidates=fields.map(({row,id,goal,link})=>{
+    const {nicknameRow,...saved}=row;
+    const instance_id=id.value.trim()||null;
+    // Keep the saved suggestion only when an explicit confirmed individual ID
+    // still matches. Equal IVs alone are never evidence of a previously named Pokemon.
+    const keepName=instance_id&&link?.instance_id===instance_id&&link.nickname&&link.nickname_options;
+    const nickname=keepName?{text:link.nickname}:nicknameFor(result,nicknameRow,row.ivs);
+    return {...saved,...(nickname?{nickname:nickname.text,nickname_options:{...(keepName?link.nickname_options:nicknameSettings)}}:{}),
+     instance_id,goal:goal.value.trim()};
+   });
    const fingerprint=JSON.stringify(candidates);
    if(fingerprint!==previous){
     requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),part=>part.toString(16).padStart(2,'0')).join('');
@@ -1293,6 +1288,7 @@ function renderSaveSelection(result,parent){
    const disguiseModel=result.disguise_model||result.selection?.disguise_model||((['mimikyu','mimikyu_busted'].includes(String(species).toLowerCase())||result.selection?.provisional_disguise_opponent===true)?activeSelectionContext?.disguise_model:null);
    if(disguiseModel)savePayload.disguise_model=disguiseModel;
    const data=await api('missing-analysis',savePayload);
+   candidates.forEach((candidate,i)=>{fields[i].link=candidate.instance_id?candidate:null;});
    message('重要個体の結果を保存しました（保存版 '+data.revision+'）。');
   }catch(e){message(e.message,true);}
   finally{save.disabled=false;}
