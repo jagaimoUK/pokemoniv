@@ -86,6 +86,37 @@ function flatten(e){return [e,...e.children.flatMap(flatten)];}
  assert.equal(vm.runInContext('recommendationExport(fallback)',context),
   fallbackItems.map(item=>item.search+'\n'+item.nickname).join('\n'));
 
+ // Old saved batches contain unfiltered observations. A stale recommendation
+ // must not become a generic IV search, an Android operation, or a discard.
+ const cpmText=fs.readFileSync('vendor/pvpoke/src/js/pokemon/Pokemon.js','utf8').match(/var\s+cpms\s*=\s*\[([^\]]+)\]/)[1];
+ context.table=cpmText.split(',').map(Number);
+ vm.runInContext("cpms=table;catalog.wooper={baseStats:{atk:75,def:66,hp:146}};catalog.quagsire.baseStats={atk:152,def:143,hp:216}",context);
+ const observed=cp=>({species:'wooper',ivs:'0/15/15',cp,search_string:'Wooper&0attack&4defense&4hp&cp'+cp});
+ const before=result([row('0/15/15','Quagsire&0attack&4defense&4hp')]);
+ before.source_records=[observed(435),observed(443)];
+ before.ivs='0,15,15';
+ before.rules={cp_cap:1500,cup_id:'all',allow_cp_downscaling:false};
+ const [screened]=context.cpEligibleJobs([before],before.rules);
+ assert.deepEqual(Array.from(screened.source_records,x=>x.cp),[435]);
+ assert.deepEqual(JSON.parse(context.overlayExport([screened])).items.map(x=>x.cp),[435]);
+ assert.equal(before.source_records.length,2,'Do not mutate stored observations');
+ const blocked={...before,source_records:[observed(443)]};
+ assert.throws(()=>context.cpEligibleJobs([blocked],before.rules),/計算対象がありません/);
+ assert.equal(context.individualSearches(blocked,blocked.selection.recommendations[0]).length,0);
+ context.renderSelectionResults([blocked]);
+ assert.equal(vm.runInContext('displayedResults.length',context),0);
+ assert(flatten(elements.results).some(x=>x.textContent.includes('進化後CP')));
+ const dominated={...before,candidate:{species:'wooper'},source_records:[{...observed(443),cp_review:true},observed(435)],
+  selection:{complete:true,recommendations:[],dominated_by:{'0/15/15':['1/14/14']}}};
+ assert.deepEqual(Array.from(context.readerDiscardQueries([dominated])),[observed(435).search_string]);
+ assert.equal(context.readerDiscardQueries([dominated,blocked]).length,0);
+ const scaled={...before.rules,cup_id:'great_mega',allow_cp_downscaling:true};
+ assert.throws(()=>context.cpEligibleJobs([blocked],scaled),/計算対象がありません/,'Mega rules do not downscale ordinary forms');
+ const mega={...blocked,candidate:{species:'altaria_mega'},source_records:[{...observed(443),target_cp_max:1900}]};
+ assert.equal(context.cpEligibleJobs([mega],scaled).length,1);
+ assert.throws(()=>context.cpEligibleJobs([mega],before.rules),/計算対象がありません/);
+ assert.equal(context.cpEligibleJobs([{...mega,reader_mega:true}],before.rules).length,1);
+
  console.log('Android Web Share: exact pairs, multi-result, duplicate, fallback, cancel, error: PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
