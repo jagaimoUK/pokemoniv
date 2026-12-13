@@ -677,7 +677,8 @@ def run(refresh=False, shield_set='all', rules=None):
             try:
                 if node_client is None:
                     node_client = direct_backend.DirectMatrixClient(
-                        gamemaster=DATA / 'gamemaster.json', log_dir=DIR)
+                        gamemaster=DATA / 'gamemaster.json', log_dir=DIR,
+                        gamemaster_sha256=gamemaster_hash)
                 started = time.monotonic()
                 rows = (node_client.simulate(crows, orows, pair, cp_cap=effective_cp_cap)
                         if effective_cp_cap != CP_CAP

@@ -117,13 +117,28 @@ def read_config_rules(path: Path) -> dict | None:
 def generate_rows(meta: list[dict], species: dict, cpms: list, *, full_modes=MODES,
                   cp_cap=engine.CP_CAP, level_cap=engine.MAX_LEVEL):
     rows, report, errors = [], [], []
+    full_modes = tuple(full_modes)
+    ranked_modes = tuple(mode for mode in full_modes if mode != 'default')
+    ranked_by_species_floor = {}
     for mode in full_modes:
         for idx, opponent in enumerate(meta):
             try:
                 sid = opponent['species']
-                ivs = iv_modes.select_opponent_ivs(species[sid], cpms, mode,
-                    moves=[opponent['fast'], opponent['charged1'], opponent['charged2']],
-                    cp_cap=cp_cap, level_cap=level_cap)
+                pokemon = species[sid]
+                moves = (opponent['fast'], opponent['charged1'], opponent['charged2'])
+                if mode == 'default':
+                    ivs = iv_modes.select_opponent_ivs(pokemon, cpms, mode, moves=moves,
+                                                      cp_cap=cp_cap, level_cap=level_cap)
+                else:
+                    # Different movesets can share a ranking only when their
+                    # effective IV floors (notably RETURN) also agree.
+                    floor = iv_modes.species_iv_floor(pokemon, moves)
+                    key = (sid, floor)
+                    if key not in ranked_by_species_floor:
+                        ranked_by_species_floor[key] = iv_modes.select_ranked_opponent_ivs(
+                            pokemon, cpms, ranked_modes, floor=floor,
+                            cp_cap=cp_cap, level_cap=level_cap)
+                    ivs = ranked_by_species_floor[key][mode]
                 iv_row = {**opponent, **dict(zip(IV_FIELDS, ivs[:3])), 'level_override': ivs[3]}
                 prepared = engine.optimize([iv_row], species, cpms, f'{sid}/{mode}', cp_cap=cp_cap)[0]
                 rows.append(iv_row)

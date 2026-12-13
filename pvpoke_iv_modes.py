@@ -74,17 +74,38 @@ def select_opponent_ivs(pokemon, cpms, mode, moves=(), cp_cap=1500, level_cap=50
             raise ValueError(f'{pokemon["speciesId"]}: デフォルトCPが{cp_cap}を超えています')
         return (*ivs, level)
 
-    floor = species_iv_floor(pokemon, moves)
+    return _best_opponent_ivs(pokemon, levels, species_iv_floor(pokemon, moves),
+                              (mode,), cp_cap)[mode]
 
-    best, best_score = None, -1.0
-    # PvPoke enumerates HP, DEF and ATK in descending IV order.
-    for hp in range(15, floor - 1, -1):
-        for defense in range(15, floor - 1, -1):
-            for attack in range(15, floor - 1, -1):
+
+def select_ranked_opponent_ivs(pokemon, cpms, modes, *, floor, cp_cap=1500, level_cap=50):
+    """Reuse the same exact CP/level search across the requested ranking modes."""
+    modes = tuple(dict.fromkeys(modes))
+    if not modes or any(mode not in ("rank1", "attack", "defense") for mode in modes):
+        raise ValueError("ランキング個体値モードは rank1 / attack / defense です")
+    return _best_opponent_ivs(pokemon, _levels(pokemon, cpms, level_cap), floor, modes, cp_cap)
+
+
+def _best_opponent_ivs(pokemon, levels, floor, modes, cp_cap):
+    base = pokemon["baseStats"]
+    values = range(15, floor - 1, -1)
+    hp_roots = {iv: math.sqrt(base["hp"] + iv) for iv in values}
+    defense_roots = {iv: math.sqrt(base["def"] + iv) for iv in values}
+    attack_stats = {iv: base["atk"] + iv for iv in values}
+    cpm_squared = [cpm ** 2 for _, cpm in levels]
+    shedinja = pokemon.get("dex") == 292
+    best = {}
+    best_scores = dict.fromkeys(modes, -1.0)
+    # Preserve descending HP, DEF, ATK tie order, plus the original
+    # multiplication order before flooring CP at a league boundary.
+    for hp in values:
+        for defense in values:
+            for attack in values:
+                cp_base = attack_stats[attack] * defense_roots[defense] * hp_roots[hp]
                 lo, hi, selected = 0, len(levels) - 1, -1
                 while lo <= hi:
                     mid = (lo + hi) // 2
-                    if _cp(base, levels[mid][1], attack, defense, hp) <= cp_cap:
+                    if max(10, math.floor(cp_base * cpm_squared[mid] / 10)) <= cp_cap:
                         selected = mid
                         lo = mid + 1
                     else:
@@ -92,19 +113,20 @@ def select_opponent_ivs(pokemon, cpms, mode, moves=(), cp_cap=1500, level_cap=50
                 if selected == -1:
                     continue
                 level, cpm = levels[selected]
-                actual_atk = (base["atk"] + attack) * cpm
+                actual_atk = attack_stats[attack] * cpm
                 actual_def = (base["def"] + defense) * cpm
-                actual_hp = max(10, math.floor((base["hp"] + hp) * cpm))
-                if pokemon.get("dex") == 292:
-                    actual_hp = 10
-                if mode == "rank1":
+                if "rank1" in best_scores:
+                    actual_hp = 10 if shedinja else max(10, math.floor((base["hp"] + hp) * cpm))
                     score = actual_atk * actual_def * actual_hp
-                elif mode == "attack":
-                    score = actual_atk
-                else:
-                    score = actual_def
-                if score > best_score:
-                    best, best_score = (attack, defense, hp, level), score
-    if best is None:
+                    if score > best_scores["rank1"]:
+                        best_scores["rank1"] = score
+                        best["rank1"] = (attack, defense, hp, level)
+                if "attack" in best_scores and actual_atk > best_scores["attack"]:
+                    best_scores["attack"] = actual_atk
+                    best["attack"] = (attack, defense, hp, level)
+                if "defense" in best_scores and actual_def > best_scores["defense"]:
+                    best_scores["defense"] = actual_def
+                    best["defense"] = (attack, defense, hp, level)
+    if not best:
         raise ValueError(f'{pokemon["speciesId"]}: CP{cp_cap}以下に適合する個体値がありません')
     return best

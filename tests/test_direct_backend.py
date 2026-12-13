@@ -1,3 +1,6 @@
+import hashlib
+from contextlib import closing
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -57,6 +60,33 @@ class DirectMatrixTests(unittest.TestCase):
     def test_node_protocol_error_is_not_treated_as_success(self):
         with self.assertRaisesRegex(DirectMatrixError,"failed"):
             matrix_from_response({"ok":False,"error":"simulation failed"},self.cands,self.opps)
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for real matrix protocol")
+class PinnedMatrixTests(unittest.TestCase):
+    def test_verified_matrix_stays_on_one_snapshot_and_new_session_rejects_mismatch(self):
+        source = Path(__file__).resolve().parent.parent / "vendor/pvpoke"
+        approved = (Path(__file__).parent / "fixtures/strategy_gamemaster.json").read_bytes()
+        digest = hashlib.sha256(approved).hexdigest()
+        own = dict(species="azumarill", level=43, cp=1499, atk=4, hp=13,
+                   fast="BUBBLE", charged1="ICE_BEAM", charged2="PLAY_ROUGH", **{"def": 15})
+        opp = dict(species="clodsire", level=29.5, cp=1500, atk=4, hp=10,
+                   fast="POISON_STING", charged1="STONE_EDGE", charged2="EARTHQUAKE", **{"def": 14})
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            master = folder / "gamemaster.json"
+            master.write_bytes(approved)
+            with closing(DirectMatrixClient(gamemaster=master, log_dir=folder, source=source)) as live:
+                expected = live.simulate([own], [opp], (1, 1))
+            with closing(DirectMatrixClient(gamemaster=master, log_dir=folder, source=source,
+                                    gamemaster_sha256=digest)) as pinned:
+                self.assertEqual(pinned.simulate([own], [opp], (1, 1)), expected)
+                master.write_text('{}', encoding='utf-8')
+                self.assertEqual(pinned.simulate([own], [opp], (1, 1)), expected)
+            with closing(DirectMatrixClient(gamemaster=master, log_dir=folder, source=source,
+                                    gamemaster_sha256=digest)) as fresh:
+                with self.assertRaises(DirectMatrixError):
+                    fresh.simulate([own], [opp], (1, 1))
 
 
 class DirectMemoryTelemetryTests(unittest.TestCase):
