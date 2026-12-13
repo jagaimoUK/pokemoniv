@@ -9,8 +9,9 @@ assert(content.includes('top:44vh'),'Desktop return-to-top should be near the mi
 assert(content.includes('top:58vh;bottom:auto'),
   'Mobile return button should stay at the current thumb-height position');
 assert(content.includes('min-height:48px;min-width:48px'),'Touch target must remain comfortably tappable');
-const receiver=content.match(/function receiveReaderInput\(\)\{[\s\S]*?\n\}\nconst access=/);
+const receiver=content.match(/function receiveReaderInput\(\)\{[\s\S]*?\n\}/);
 assert(receiver,'Reader receiver must be defined before access handling');
+assert(content.indexOf(receiver[0])<content.indexOf('const access=new URLSearchParams'));
 const values={importText:{value:''}};
 let hash='',url='',notice='',error=false;
 const ctx={configureReaderAutomation(){},URLSearchParams,Uint8Array,TextDecoder,atob,active:false,readerInputText:null,readerImportPending:false,
@@ -20,7 +21,7 @@ const ctx={configureReaderAutomation(){},URLSearchParams,Uint8Array,TextDecoder,
   message:(s,b)=>{notice=s;error=Boolean(b)}
 };
 vm.createContext(ctx);
-vm.runInContext(receiver[0].replace(/\nconst access=$/,''),ctx);
+vm.runInContext(receiver[0],ctx);
 const raw='# ヌオー\n0,11,12 CP717 | ウパー';
 const encoded=Buffer.from(raw,'utf8').toString('base64url');
 hash='#ivdata='+encoded;

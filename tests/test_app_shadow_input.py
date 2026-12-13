@@ -81,6 +81,27 @@ class ShadowInputTests(unittest.TestCase):
             with self.subTest(annotation=annotation), self.assertRaisesRegex(ValueError, '区分'):
                 parse_import('# キバニア\n1,2,3 CP100 | ' + annotation, catalog(), all_species_mode=True)
 
+    def test_tallest_metadata_survives_duplicates_and_legacy_status(self):
+        text = ('# Carvanha\n1/2/3 CP1500 | carvanha | normal\n'
+                '1/2/3 CP1501 | carvanha | | tallest\n'
+                '1/2/3 CP1501 | carvanha')
+        data = parse_import(text, catalog(), all_species_mode=True)
+        original = next(job for job in data['jobs'] if job['candidate']['species'] == 'carvanha')
+        by_cp = {row['cp']: row for row in original['source_records']}
+        self.assertEqual(original['candidate_count'], 1)
+        self.assertEqual(by_cp[1500]['pokemon_status'], 'normal')
+        self.assertNotIn('tallest', by_cp[1500])
+        self.assertNotIn('pokemon_status', by_cp[1501])
+        self.assertEqual(data['tallest_records'], [by_cp[1501]])
+        self.assertTrue(by_cp[1501]['tallest'])
+        self.assertIn('&cp1501', by_cp[1501]['search_string'])
+
+    def test_tallest_is_returned_when_ranking_excludes_all_jobs(self):
+        data = parse_import('# Carvanha\n1,2,3 CP1501 | carvanha | normal | tallest',
+                            catalog(), rankings=({'carvanha': 40}, {'carvanha': 45}))
+        self.assertEqual(data['jobs'], [])
+        self.assertEqual([record['cp'] for record in data['tallest_records']], [1501])
+
     def test_unrecognized_shadow_annotation_is_rejected(self):
         with self.assertRaises(ValueError):
             parse_import('# キバニア (シャドウ不明)\n1,2,3', catalog())

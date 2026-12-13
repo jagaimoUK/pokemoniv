@@ -34,3 +34,37 @@ c.result={source_records:[
  {species:'wooper',ivs:'1/2/3',cp:500,pokemon_status:'purified',search_string:'Wooper&cp500&purified'}]};
 assert.deepEqual(Array.from(vm.runInContext('individualSearches(result,iv).map(x=>x.search)',c)),
  ['Wooper&cp500&!shadow&!purified','Wooper&cp500&purified']);
+
+const execute=code=>vm.runInContext(code,c);
+const observed=(cp,tallest=false)=>({species:'wooper',ivs:'1/2/3',cp,tallest,
+ search_string:'Wooper&1attack&1defense&1hp&cp'+cp});
+c.boundary=[observed(1500,true),observed(1501,true)];
+c.keepRow={ivs:'1/2/3',search_string:'Wooper&1attack&1defense&1hp',grade:'A候補',evidence:[]};
+execute(`
+ catalog.wooper.baseStats={atk:100,def:100,hp:100};
+ catalog.quagsire.baseStats={atk:202,def:100,hp:100};
+ catalog.wooper_mega={tags:['mega']};
+ cpms=[Math.sqrt(600.1/(101*Math.sqrt(102*103)/10)),
+       Math.sqrt(751.1/(101*Math.sqrt(102*103)/10))];
+ const regular={cp_cap:1500,cup_id:'all',max_level:50};
+ const mega={...regular,cup_id:'great_mega',allow_cp_downscaling:true};
+ const mixed={candidate:{species:'wooper'},ivs:'1,2,3',source_records:boundary,rules:regular,
+              selection:{recommendations:[keepRow]}};
+`);
+assert.deepEqual(Array.from(execute('readerEligibleJob(mixed,regular).source_records.map(r=>r.cp)')),[1500]);
+assert.deepEqual(Array.from(execute('individualSearches(mixed,keepRow).map(r=>r.cp)')),[1500]);
+const sharedBoundary=JSON.parse(execute('overlayExport([mixed])')).items;
+assert.equal(sharedBoundary.length,1);
+assert.equal(sharedBoundary[0].cp,1500);
+assert.equal(sharedBoundary[0].tallest,true,'An independently recommended individual retains its height observation');
+assert.deepEqual(Array.from(execute('individualSearches({...mixed,source_records:[boundary[1]]},keepRow)')),[]);
+assert.equal(execute('eligibleReaderRecommendations({...mixed,source_records:[boundary[1]]}).selection.recommendations.length'),0);
+assert(!execute('readerSourceEligible(boundary[1],"wooper",mega)'));
+assert(execute('readerSourceEligible(boundary[1],"wooper_mega",mega)'));
+assert(!execute('readerSourceEligible(boundary[1],"wooper_mega",regular)'));
+c.evolution=[observed(600),observed(751)];
+assert.deepEqual(Array.from(execute('readerEligibleJob({...mixed,candidate:{species:"quagsire"},source_records:evolution},regular).source_records.map(r=>r.cp)')),[600]);
+assert.deepEqual(Array.from(execute('individualSearches({...mixed,candidate:{species:"quagsire"},source_records:evolution},keepRow).map(r=>r.cp)')),[600]);
+assert.equal(execute('individualSearches({...mixed,source_records:[{...boundary[0],cp:undefined}]},keepRow)[0].cp'),1500);
+assert.equal(execute('readerEligibleJob({...mixed,source_records:[]},regular).ivs'),'1,2,3');
+console.log('Measured CP 1500/1501, same IV, evolved CP, Mega downscaling, TALLEST overlap, legacy data: PASS');

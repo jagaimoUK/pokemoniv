@@ -7,6 +7,16 @@ const navigator={clipboard:{async writeText(value){copied.push(value)}},async sh
 const context={document:{getElementById(k){return elements[k]??=node()},createElement:node},navigator,URLSearchParams,location:{hash:''}};
 vm.createContext(context);vm.runInContext(script,context);
 vm.runInContext("catalog={quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag'},corviknight:{name:'Corviknight',name_ja:'アーマーガア',nickname_code:'Cor'}};prepareLabels()",context);
+vm.runInContext(`
+ const shareStats={atk:100,def:100,hp:100};
+ catalog.wooper={baseStats:shareStats};catalog.wooper_paldean={baseStats:shareStats};
+ catalog.quagsire.baseStats=shareStats;
+ cpms=[
+  Math.sqrt(458.1/(113*Math.sqrt(108*111)/10)),
+  Math.sqrt(625.1/(100*Math.sqrt(111*112)/10)),
+  Math.sqrt(717.1/(100*Math.sqrt(111*112)/10))
+ ];
+`,context);
 const row=(ivs,search)=>({ivs,rank:1,grade:'A候補',role:'対応型',search_string:search,evidence:[{opponent:'Corviknight',rating:515,mode:'default',shield:'i0y1',next_best:480}],equivalent_candidates:[]});
 const result=(rows)=>({candidate:{species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'},selection:{recommendations:rows,unmatched_focus:[],excluded:0,dominated_by:{},review_candidates:[]}});
 const first=result([row('0/11/12','Quagsire&0attack&3defense&3hp'),row('1/11/12','Quagsire&1attack&3defense&3hp')]);
@@ -56,7 +66,7 @@ function flatten(e){return [e,...e.children.flatMap(flatten)];}
   assert.equal(fixed,name.split(' (')[0]+'&'+region+'&1attack');
  }
  context.evolved={...first,candidate:{...first.candidate,species:'clodsire'},source_sections:['same-source']};
- vm.runInContext("catalog.clodsire={name:'Clodsire',name_ja:'ドオー',nickname_code:'Clod'};first.source_sections=['same-source'];displayedResults=[first,evolved]",context);
+ vm.runInContext("catalog.clodsire={name:'Clodsire',name_ja:'ドオー',nickname_code:'Clod',baseStats:shareStats};first.source_sections=['same-source'];displayedResults=[first,evolved]",context);
  const branches=JSON.parse(vm.runInContext('overlayExport([first,evolved])',context));
  assert.deepEqual([...new Set(branches.items.map(x=>x.target_name))],['ヌオー','ドオー']);
  assert(branches.items.every(x=>x.ivs&&x.nickname&&x.search));
@@ -66,7 +76,7 @@ function flatten(e){return [e,...e.children.flatMap(flatten)];}
  const third={...first,candidate:{species:'swampert'}};
  first.selection.recommendations[0].evidence=[{opponent:'Quagsire',rating:650,mode:'default',shield:'s1'}];
  context.third=third;
- vm.runInContext("catalog.swampert={name:'Swampert',nickname_code:'Swa'};prepareLabels();displayedResults=[first,evolved,third]",context);
+ vm.runInContext("catalog.swampert={name:'Swampert',nickname_code:'Swa',baseStats:shareStats};prepareLabels();displayedResults=[first,evolved,third]",context);
  const threeStage=JSON.parse(vm.runInContext('overlayExport(displayedResults)',context));
  const sharedNick=threeStage.items.filter(item=>item.ivs==='0/11/12').map(item=>item.nickname);
  assert.equal(new Set(sharedNick).size,1);

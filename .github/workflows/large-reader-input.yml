@@ -26,3 +26,4 @@ jobs:
       - run: python3 -m unittest discover -s tests -p test_iv_workflow.py
       - run: python3 -m unittest discover -s tests -p test_pvpoke_24_workflow.py
       - run: node tests/test_app_ui_reader_bridge.js && node tests/test_app_ui_queue.js && node tests/test_app_ui_share.js && node tests/test_app_ui_bulk_status.js
+      - run: node tests/test_app_ui_auto_import.js && node tests/test_reader_automation.js

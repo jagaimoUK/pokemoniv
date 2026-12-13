@@ -918,12 +918,50 @@ function xxlProtectedSearch(search){
  if(/^(Pumpkaboo|Gourgeist)$/i.test(parts[0])&&['!xxs','!xs','!xl'].every(x=>parts.includes(x)))return search;
  return parts.filter(term=>term.trim().toLowerCase()!=='!xxl').join('&');
 }
+function readerSourceCp(source){
+ const cp=source.cp??source.search_string?.match(/(?:^|&)cp(\d+)(?:&|$)/i)?.[1];
+ return Number(cp);
+}
+function readerSourceEligible(source,target,rules={}){
+ const cp=readerSourceCp(source),cap=Number(rules?.cp_cap??1500);
+ if(!Number.isInteger(cp)||cp<1||!Number.isFinite(cap))return false;
+ const mega=!!target&&(/_(mega|primal)(?:_[xy])?$/.test(target)||(catalog[target]?.tags||[]).includes('mega'));
+ if(mega&&rules?.cup_id==='great_mega'&&rules.allow_cp_downscaling===true)return true;
+ if(cp>cap)return false;
+ if(!target||target===source.species)return true;
+ const ivs=parseIvsText(source.ivs);
+ const current=maxLevelForCap(source.species,ivs,cp,Math.max(51,Number(rules?.max_level)||50));
+ if(!current||current.cp!==cp||current.level>(Number(rules?.max_level)||50))return false;
+ const evolved=computeCpForSpecies(target,ivs,current.level);
+ return evolved!==null&&evolved<=cap;
+}
+function readerEligibleJob(job,rules){
+ const records=job.source_records||[];
+ if(!records.length)return job;
+ const ineligible=new Set(records.map(r=>r.ivs));
+ const eligible=records.filter(r=>readerSourceEligible(r,job.candidate?.species,rules));
+ for(const r of eligible)ineligible.delete(r.ivs);
+ const ivs=job.ivs.split('\n').filter(iv=>!ineligible.has(iv.trim().replace(/\s*[,/]\s*/g,'/')));
+ return ivs.length?{...job,ivs:ivs.join('\n'),candidate_count:ivs.length,source_records:eligible}:null;
+}
+function eligibleReaderRecommendations(result){
+ const records=result.source_records||[];
+ if(!records.length||!result.selection?.recommendations)return result;
+ const observed=new Set(records.map(r=>r.ivs));
+ const eligible=new Set(records.filter(r=>readerSourceEligible(r,result.candidate?.species,result.rules)).map(r=>r.ivs));
+ const recommendations=result.selection.recommendations.flatMap(row=>{
+  const allowed=[row,...(row.equivalent_candidates||[])].filter(r=>!observed.has(r.ivs)||eligible.has(r.ivs));
+  return allowed.length?[{...row,...allowed[0],equivalent_candidates:allowed.slice(1)}]:[];
+ });
+ return {...result,selection:{...result.selection,recommendations}};
+}
 function individualSearches(result,iv){
  if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
  const matches=(result.source_records||[]).filter(r=>r.ivs===iv.ivs);
  // A size-group slot represents one owned Pokémon when the reader supplies CP.
- const records=result.gourgeist_group?matches.slice(0,1):matches;
- return records.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,r.pokemon_status||result.pokemon_status)),cp:r.cp,species:r.species})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
+ const eligible=matches.filter(r=>readerSourceEligible(r,result.candidate?.species,result.rules));
+ const records=result.gourgeist_group?eligible.slice(0,1):eligible;
+ return matches.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,r.pokemon_status||result.pokemon_status)),cp:readerSourceCp(r),species:r.species,tallest:r.tallest===true})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
 }
 function overlayExport(results){
  recommendationExportText(results); // Validate every pair before writing anything.
@@ -936,6 +974,7 @@ function overlayExport(results){
     target_species:result.candidate.species,
     target_name:catalog[result.candidate.species]?.name_ja||result.display_name||catalog[result.candidate.species]?.name||result.candidate.species
    };
+   if(source.tallest)item.tallest=true;
    if(isMega){
     item.mega_level=row.mega_level||result.candidate?.mega_level||3;
     if(result.candidate?.charged3||row.charged3)item.charged3=result.candidate?.charged3||row.charged3;
@@ -1020,7 +1059,7 @@ function renderNickname(result,row,parent,ivs=row.ivs){
 }
 function hasExportableRecommendations(result){
  const rows=result.selection?.recommendations||[];
- return rows.some(row=>[row,...(row.equivalent_candidates||[])].some(candidate=>!result.saved_selection?.added_ivs.includes(candidate.ivs)));
+ return rows.some(row=>[row,...(row.equivalent_candidates||[])].some(candidate=>individualSearches(result,candidate).length));
 }
 function updateAllCopy(){
  const available=displayedResults.filter(hasExportableRecommendations);
@@ -1305,6 +1344,7 @@ function resetResults(){
  const actions=renderCopyActions(root,displayedResults,true);actions.id='allCopyActions';actions.hidden=true;
 }
 function render(result,append=false){
+ result=eligibleReaderRecommendations(result);
  lastResult=result;const root=el('results');
  if(!append)resetResults();
  displayedResults.push(result);updateAllCopy();root.hidden=false;
@@ -2600,7 +2640,16 @@ async function importInput(){
   if(!chosenMeta())throw Error('メタプリセットを選択してください。');
   const parsed=await api('import',{text:el('importText').value,current:currentCandidate(),registered_movesets:importRegisteredMovesets(),all_species_mode:el('importAllSpecies')?.checked===true});
   const jobs=parsed.jobs||[parsed];
-  if(!jobs.length)throw Error('取り込む個体値がありません');
+  if(readerAutomation){
+   readerAutomation.tallest=parsed.tallest_records||[];
+   sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
+  }
+  if(!jobs.length){
+   resetResults();el('results').hidden=false;
+   if(readerAutomation)returnReaderAutomation([]);
+   else message('通常厳選の計算対象はありません。TALLEST候補は読み取りアプリの専用検索に残ります。');
+   return false;
+  }
   setCandidate(jobs[0].candidate);el('ivs').value=jobs[0].ivs;
   setImportedJobs(jobs);bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;
   if(el('queueExclusionNote')){
@@ -2774,11 +2823,18 @@ async function startSelection(){
   const compareSaved=!readerAutomation&&savedSelectionsEnabled()&&el('includeSaved').checked===true;
   const frozen=freezeSelectionModes(inputJobs);
   const candidates=compareSaved?await includeSavedCandidates(frozen):frozen;
-  const jobs=planMovesets(candidates,mode).map(job=>{
-   if(!job.reader_mega)return job;
-   const override=rules.cup_id==='all'?{...rules,cup_id:'great_mega',allow_cp_downscaling:true}:rules;
-   return {...job,rules:override};
-  });
+  const eligible=candidates.map(job=>{
+   const effective=job.rules||(job.reader_mega&&rules.cup_id==='all'?
+    {...rules,cup_id:'great_mega',allow_cp_downscaling:true}:rules);
+   return readerEligibleJob(job.reader_mega?{...job,rules:effective}:job,effective);
+  }).filter(Boolean);
+  if(!eligible.length){
+   resetResults();el('results').hidden=false;
+   if(readerAutomation)returnReaderAutomation([]);
+   else message('実測CPまたは進化後CPが上限超過・未確定のため、このルールで計算できる個体がありません。');
+   return;
+  }
+  const jobs=planMovesets(eligible,mode);
   const compare_moves=el('evaluation').value==='app'&&(auto_moves||jobs.some((j,i,a)=>a.filter(x=>x.moveset_group===j.moveset_group).length>1));
   const plans=[...new Map(jobs.map(j=>[j.moveset_group,j.moveset_plan])).values()];
   el('movePlanSummary').textContent=plans.map(p=>p.selected+' / '+p.total+'構成を計算'+(p.omitted?'（選外 '+p.omitted+'構成は未計算）':'')+(p.incomplete?'。技性能データが不足しているため、自動候補の追加を省略しました。':'')).join(' / ');
@@ -2848,9 +2904,12 @@ function isProvisionalOrUnexploredResult(r){
 function readerDiscardQueries(results,keep=[]){
  // A search sent as a keep candidate must never also be sent for cleanup.
  const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
+ const tallestCps=new Set([...(readerAutomation?.tallest||[]),
+  ...results.flatMap(r=>(r.source_records||[]).filter(source=>source.tallest===true))].map(readerSourceCp));
  // Fail closed: every applicable evolution/moveset must explicitly dominate the IV.
  const sources=new Map();
  for(const r of results)for(const source of r.source_records||[]){
+  if(tallestCps.has(readerSourceCp(source))||!readerSourceEligible(source,r.candidate?.species,r.rules))continue;
   const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status)));
   if(protectedSearches.has(q))continue;
   if(q.split('&').some(t=>t.trim().toLowerCase()==='!xxl'))continue; // Ambiguous size-dependent forms require review; never widen their identity.
@@ -2867,7 +2926,7 @@ function readerDiscardQueries(results,keep=[]){
 }
 function returnReaderAutomation(results,discardSafe=true){
  if(!readerAutomation)return;
- const keep=displayedResults.some(r=>r.selection?.recommendations?.length)?JSON.parse(overlayExport(displayedResults)):{format:'pokemoniv-overlay-v2',items:[]};
+ const keep=displayedResults.some(hasExportableRecommendations)?JSON.parse(overlayExport(displayedResults)):{format:'pokemoniv-overlay-v2',items:[]};
  const result={format:'pokemoniv-automation-v1',...readerAutomation,keep,discard:discardSafe?readerDiscardQueries(results,keep.items):[]};
  const bytes=new TextEncoder().encode(JSON.stringify(result));
  if(bytes.length>18000){message('計算完了。結果が大きいため自動で返せません。Androidへ送るボタンから分割して適用してください。',true);return;}

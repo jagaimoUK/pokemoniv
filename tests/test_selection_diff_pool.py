@@ -104,13 +104,15 @@ class ProvisionalOpponentCleanupTests(unittest.TestCase):
                 self.assertEqual(diff["cleanup_blocked_reasons"],
                                  ["provisional_disguise_model"] if provisional else [])
                 result = {"candidate": candidate, "selection": selection, "pool_diff": diff,
-                          "source_records": [{"ivs": "4/15/11", "search_string": "quagsire&cp1400"}]}
+                          "source_records": [{"species": "quagsire", "ivs": "4/15/11",
+                                              "search_string": "quagsire&cp1400"}]}
                 command = [
                     "node", "-e",
                     """const fs = require('node:fs'), vm = require('node:vm');
 const html = fs.readFileSync('pvpoke_app_ui.py', 'utf8');
-const ctx = {sessionStorage: {getItem: () => null}, statusSearch: x => x, xxlProtectedSearch: x => x};
-vm.runInNewContext(html.slice(html.indexOf('let readerAutomation=null;'),
+const ctx = {catalog: {}, sessionStorage: {getItem: () => null}, statusSearch: x => x, xxlProtectedSearch: x => x};
+const eligibility = html.slice(html.indexOf('function readerSourceCp('), html.indexOf('function readerEligibleJob('));
+vm.runInNewContext(eligibility + html.slice(html.indexOf('let readerAutomation=null;'),
   html.indexOf('// Reader-to-browser handoff is kept')), ctx);
 const result = JSON.parse(fs.readFileSync(0, 'utf8'));
 const {pool_diff, ...direct} = result;

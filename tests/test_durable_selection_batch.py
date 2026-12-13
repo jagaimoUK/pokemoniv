@@ -257,6 +257,8 @@ class DurableBatchTests(unittest.TestCase):
     def test_failed_engine_records_sanitized_error_detail_and_clears_on_resume(self):
         class LeakyErrorRunner(Runner):
             def run(self, **kwargs):
+                if self.gate is not None:
+                    self.gate.wait()
                 raise RuntimeError(
                     r"crash at C:\secret\pvpoke_worker.js calling https://10.0.0.5:8080/internal Authorization: Bearer topsecret123"
                 )
@@ -275,8 +277,13 @@ class DurableBatchTests(unittest.TestCase):
         self.assertIn("[redacted]", detail)
         self.assertNotIn("topsecret123", detail)
         self.assertNotIn("C:\\secret", detail)
-        resumed = app.resume(bid)
-        self.assertIsNone(resumed["error_detail"])
+        # Observe the cleared error before a new attempt can record another one.
+        worker.gate = threading.Event()
+        try:
+            resumed = app.resume(bid)
+            self.assertIsNone(resumed["error_detail"])
+        finally:
+            worker.gate.set()
         self.settled(app, bid, "paused")
 
 

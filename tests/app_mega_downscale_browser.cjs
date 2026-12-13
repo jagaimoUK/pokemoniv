@@ -30,6 +30,7 @@ const cpms = [0.0939999967813491, 0.135137430784308, 0.166397869586944, 0.192650
 
 let lastRunRules = null;
 let lastRunCandidate = null;
+let runs = 0;
 
 function createMockResult(rules, candidate) {
   return {
@@ -109,6 +110,7 @@ const server = http.createServer(async (req, res) => {
     req.on('data', c => body += c);
     req.on('end', () => {
       const parsed = JSON.parse(body || '{}');
+      runs++;
       lastRunRules = parsed.rules;
       lastRunCandidate = parsed.candidate;
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -164,17 +166,10 @@ const server = http.createServer(async (req, res) => {
     await page.selectOption('#charged3', '');
     await page.selectOption('#battleRuleset', 'cp1500-lv50');
     await page.click('#run');
-    await page.waitForFunction(() => document.querySelector('#results').textContent.includes('CP上限超過'));
-
-    assert.strictEqual(lastRunRules.cup_id, 'all');
-    assert.strictEqual(lastRunRules.allow_cp_downscaling, false);
-    assert.strictEqual(lastRunCandidate.level_override, 35.0);
-    assert.strictEqual(lastRunCandidate.charged3, undefined);
-
-    const strictText = await page.textContent('#results');
-    assert.match(strictText, /追加ゲージ技（3つ目）：なし/);
-    assert.ok(strictText.includes('CP上限超過（無補正不可）'), `Expected strict ineligible badge, got: ${strictText}`);
-    assert.ok(strictText.includes('無補正ルールでは参加不可（実CP1800）'), `Expected strict ineligible note, got: ${strictText}`);
+    await page.waitForFunction(() => document.querySelector('#message').textContent.includes('上限超過'));
+    assert.strictEqual(runs, 1, 'The over-cap observed individual must not start another calculation');
+    assert.strictEqual(await page.locator('#results .recommendation').count(), 0);
+    assert.strictEqual(await page.locator('#allCopyActions').isVisible(), false);
 
     console.log('App Mega GL downscaling browser test PASS: Mega GL downscaling vs Strict GL cap check verified successfully');
   } finally {

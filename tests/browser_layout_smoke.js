@@ -3,13 +3,15 @@ const fs=require('fs'),http=require('http'),assert=require('assert');
 const {chromium}=require('playwright');
 const html=fs.readFileSync('pvpoke_app_ui.py','utf8').split("HTML = r'''")[1].split("'''")[0];
 const raw='# ヌオー\n0,11,12 CP717 | ウパー';
+const stats={atk:100,def:100,hp:100};
+const cpms=[Math.sqrt(717.1/(100*Math.sqrt(111*112)/10))];
 const candidate={species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'};
 const job={name:'ヌオー',candidate,ivs:'0,11,12',candidate_count:1,warnings:[],source_sections:[1],source_records:[{ivs:'0/11/12',cp:717,species:'wooper',search_string:'Wooper&0attack&3defense&3hp&cp717'}]};
 let battles=0, launches=0, plan;
 const server=http.createServer(async(req,res)=>{
  if(req.url.startsWith('/app-api/')){
   const path=req.url.slice('/app-api/'.length);let data;
-  if(path==='catalog')data={ready:true,server_selection_batches:true,species:{quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']}},app_presets:[{name:'ヌオー',...candidate}]};
+  if(path==='catalog')data={ready:true,server_selection_batches:true,cpms,species:{wooper:{name:'Wooper',baseStats:stats},quagsire:{name:'Quagsire',name_ja:'ヌオー',nickname_code:'Quag',baseStats:stats,fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE']}},app_presets:[{name:'ヌオー',...candidate}]};
   else if(path==='meta-presets')data={items:[{id:'legacy',name:'標準メタ',rows:87,default:true,available:true,sha256:'a'.repeat(64),source:'legacy'}],default_id:'legacy',revision:0};
   else if(path==='import')data={jobs:[job]};
   else if(path==='batch-latest')data={batch_id:null,state:null};
