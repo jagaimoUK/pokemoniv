@@ -97,7 +97,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <label for="partyName">パーティ名</label><input id="partyName" value="新しいパーティ" maxlength="60">
 <p id="partyState" role="status">新規パーティ（未保存）</p>
 <p class="guide-hint">👇 パーティを保存・更新するときはここをタップ</p>
-<div class="tools"><button id="save">保存・上書き</button><button id="saveAs">別パーティとして保存</button></div>
+<div class="tools"><button id="save">保存・上書き</button><button id="saveAs">別パーティとして保存</button></div><p id="partySaveStatus" role="status"></p>
 <label for="saved">保存済みのパーティ</label><select id="saved"><option value="">読み込むパーティを選ぶ</option></select>
 <button id="load">選んだパーティを読み込む</button>
 </details></section>
@@ -230,7 +230,7 @@ async function api(path,body={}){
  const data=await r.json().catch(()=>({error:'サーバー応答を読み取れません'}));if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data;
 }
 /*PARTY_INPUT*/
-function renderMon(rows=[]){$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createMon(rows[i]||{}))}
+function renderMon(rows=[]){$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createMon(rows[i]||{},i))}
 function getMon(){return [...$('members').children].map((box,i)=>readPartyCard(box,i))}
 function locks(){return [...$('members').children].flatMap((box,i)=>box.querySelector('[data-field=locked]').checked?[i]:[])}
 function normalizeMetaId(value){
@@ -725,8 +725,14 @@ async function setup(){
  for(const m of metaItems.filter(x=>x.available!==false)){let o=new Option(m.name+' ('+m.rows+'件)',m.id);$('meta').append(o)}$('meta').value=presets.default_id;
  populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('analyze').disabled=false;status('6体を入力すると分析できます');consumePartyHandoff();}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
-async function saveParty(asNew=false){try{
- await flushMetaWeights();
+let partySaving=false;
+async function saveParty(asNew=false){
+ if(partySaving)return;
+ partySaving=true;$('save').disabled=$('saveAs').disabled=true;
+ const feedback=text=>{$('partySaveStatus').textContent=text;status(text);};
+ feedback('パーティを保存中…');
+ try{
+ const weightFlush=flushMetaWeights().then(()=>null,e=>e);
  const obj={id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members:getMon(),locked_slots:locks(),
   meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),
   ...partyRulePayload(),
@@ -734,9 +740,15 @@ async function saveParty(asNew=false){try{
   opponent_uncertainty:$('opponentUncertainty').checked,opponent_hypotheses:partyRosterRows('hypotheses')};
  const r=await api('party/save',obj);partyId=r.id;revision=r.revision;
  $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
- status('保存済み。自分・相手・詳細戦略を記録しました。revision '+revision);
- try{populateSaved((await api('party/list')).items,partyId)}catch(e){status('保存は完了しましたが一覧の更新に失敗: '+e.message)}
-}catch(e){status(e.message)}}
+ const done='保存済み。自分・相手・詳細戦略を記録しました。revision '+revision;
+ feedback(done);
+ try{populateSaved((await api('party/list')).items,partyId)}catch(e){feedback(done+'（一覧の更新に失敗しました）');}
+ void weightFlush.then(error=>{
+  if(error&&$('partySaveStatus').textContent===done) feedback(done+'（共通の重要度は未保存です）');
+ });
+ }catch(e){feedback('保存できませんでした。入力内容はそのままです：'+e.message);}
+ finally{partySaving=false;$('save').disabled=$('saveAs').disabled=false;}
+}
 $('save').onclick=()=>saveParty(false);
 $('saveAs').onclick=()=>saveParty(true);
 $('load').onclick=async()=>{try{

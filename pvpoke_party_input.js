@@ -113,8 +113,9 @@ function resolvePartyMove(value, allowed, moveNames=partyMoveNames){
 }
 function isPartyMegaSpecies(id,p=catalog[id]){const s=String(id||'').toLowerCase();return Boolean(p&&((Array.isArray(p.tags)&&p.tags.includes('mega'))||/(?:_|-)(?:mega(?:_[xy])?|primal)$/.test(s)));}
 function partyExtraChargedMoves(p){return Array.isArray(p?.extraChargedMoves)?p.extraChargedMoves:[];}
-function createMon(data={}){
- const box=node('details',null,'mon'),summary=node('summary',data.species?partyDisplay(data.species):'ポケモンを選ぶ');box.append(summary);
+function createMon(data={},slotIndex){
+ const emptyLabel=Number.isInteger(slotIndex)?(slotIndex+1)+'枠目：ポケモンを選ぶ':'ポケモンを選ぶ';
+ const box=node('details',null,'mon'),summary=node('summary',data.species?partyDisplay(data.species):emptyLabel);box.append(summary);
  const body=node('div',null,'fields');box.append(body);
  const label=node('label','ポケモン名（日本語・英語）'),input=node('input');input.dataset.field='species';input.autocomplete='off';input.placeholder='例：サニーゴ / Corsola';input.value=data.species?partyDisplay(data.species):'';input.dataset.species=data.species||'';input.setAttribute('role','combobox');input.setAttribute('aria-expanded','false');
  const suggestions=node('div',null,'suggestions');suggestions.hidden=true;const hint=node('p');hint.style.gridColumn='1/-1';hint.style.fontSize='12px';label.append(input,suggestions);body.append(label);
@@ -138,7 +139,7 @@ function createMon(data={}){
    pickTimer=setTimeout(()=>{clampPicked();picking=false;lockedPick=null;pickTimer=null;},180);
   }else{picking=false;lockedPick=null;}
  }
- function suggest(){if(clampPicked())return;input.dataset.species='';const matches=partySearch(input.value);suggestions.replaceChildren();for(const r of matches){const b=node('button',partyDisplay(r.id)+' / '+(r.p.name||r.id));b.type='button';b.onmousedown=e=>{picking=true;e.preventDefault();};b.ontouchstart=()=>{picking=true;};b.onclick=()=>{pickSuggestion(r.id);};suggestions.append(b);}suggestions.hidden=!matches.length;input.setAttribute('aria-expanded',String(matches.length>0));}
+ function suggest(){if(clampPicked())return;input.dataset.species='';summary.textContent=emptyLabel;const matches=partySearch(input.value);suggestions.replaceChildren();for(const r of matches){const b=node('button',partyDisplay(r.id)+' / '+(r.p.name||r.id));b.type='button';b.onmousedown=e=>{picking=true;e.preventDefault();};b.ontouchstart=()=>{picking=true;};b.onclick=()=>{pickSuggestion(r.id);};suggestions.append(b);}suggestions.hidden=!matches.length;input.setAttribute('aria-expanded',String(matches.length>0));}
  input.oncompositionstart=()=>{if(!clampPicked())composing=true;};
  input.oncompositionend=()=>{composing=false;if(clampPicked())return;suggest();};
  input.oninput=()=>{if(clampPicked())return;suggest();};
