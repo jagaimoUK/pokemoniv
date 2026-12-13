@@ -5,7 +5,7 @@ import re
 from pvpoke_battle_service import _canonical_json, _integer, _items, _object
 from pvpoke_ownership import Ownership, OwnershipConflict, _id, _now
 
-ACTIONS = ('selection_save', 'selection_latest', 'selection_history', 'selection_pool')
+ACTIONS = ('selection_save', 'selection_latest', 'selection_history', 'selection_pool', 'selection_versions')
 FORM = r'[a-z0-9_\-]{1,100}'
 IV = r'(?:[0-9]|1[0-5])/(?:[0-9]|1[0-5])/(?:[0-9]|1[0-5])'
 SCHEMA = (
@@ -219,8 +219,13 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
     if action == 'selection_save':
         return _save(store, payload, species_ids)
     if action == 'selection_latest':
-        _object(payload, 'latest selection', ('action', 'species_id'))
+        _object(payload, 'latest selection', ('action', 'species_id'), ('revision',))
         key = _species(payload['species_id'])
+        revision = _integer(payload['revision'], 'revision', 1, (1 << 63) - 1) if 'revision' in payload else None
+    elif action == 'selection_versions':
+        _object(payload, 'selection versions', ('action', 'species_id'), ('before',))
+        key = _species(payload['species_id'])
+        before = _integer(payload.get('before', (1 << 63) - 1), 'before', 1, (1 << 63) - 1)
     elif action == 'selection_pool':
         _object(payload, 'selection pool', ('action', 'species_ids'))
         keys = dict.fromkeys(_species(value) for value in _items(payload['species_ids'], 'forms', 1, 128))
@@ -231,7 +236,8 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
     else:
         raise ValueError('Unknown selection operation')
     empty = {'selection_latest': {'snapshot': None}, 'selection_pool': {'snapshots': {}},
-             'selection_history': {'items': [], 'next_before': None}}[action]
+             'selection_history': {'items': [], 'next_before': None},
+             'selection_versions': {'items': [], 'next_before': None}}[action]
     if not store.path.exists():
         return empty
     with store._reader() as db:
@@ -239,8 +245,17 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
             return empty
         if action == 'selection_pool':
             return _pool(db, store.owner_scope, keys, current_context=current_context)
+        if action == 'selection_versions':
+            rows = db.execute(
+                """SELECT revision,saved_at FROM selection_snapshots_v1
+                   WHERE owner_scope=? AND species_id=? AND revision<?
+                   ORDER BY revision DESC LIMIT 11""", (store.owner_scope, key, before)).fetchall()
+            items = [dict(revision=row[0], saved_at=row[1]) for row in rows[:10]]
+            return {'items': items, 'next_before': items[-1]['revision'] if len(rows) > 10 else None}
         if action == 'selection_latest':
-            row = _latest_row(db, store.owner_scope, key)
+            row = (_latest_row(db, store.owner_scope, key) if revision is None else db.execute(
+                """SELECT revision,saved_at,body FROM selection_snapshots_v1
+                   WHERE owner_scope=? AND species_id=? AND revision=?""", (store.owner_scope, key, revision)).fetchone())
             snapshot = dict(revision=row[0], saved_at=row[1], **json.loads(row[2])) if row else None
             if snapshot is not None:
                 _annotate_freshness(snapshot, current_context)

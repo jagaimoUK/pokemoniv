@@ -76,6 +76,8 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <p class="note">両方OFFなら、種族の略号と個体値だけの短い名前になります。設定はこのブラウザに保存し、GO内の既存名は変更しません。</p></fieldset>
 <div class="actions"><button id="selectionSettingsClose" type="button">閉じる</button></div></dialog>
 <div id="workspace" hidden>
+<div class="actions"><button id="savedSelectionOpen" type="button" class="secondary" aria-controls="savedSelectionPanel" aria-expanded="false" hidden>重要個体・厳選履歴</button></div>
+<section class="card" id="savedSelectionPanel" hidden></section>
 <div class="guide-banner" role="note"><strong>👉 全体の流れ：</strong><span class="step-pill">Step 1</span>下の「ポケモン名・個体値」を入力 ➜ <span class="step-pill">Step 2</span>「計算して推薦を表示」をタップ</div>
 <section class="card" id="lowScorePanel" hidden>
 <h2>非厳選判定の内訳（診断）</h2>
@@ -136,8 +138,6 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <label class="checkline" for="forceRecalculate"><input type="checkbox" id="forceRecalculate"> 対戦キャッシュを使わず全件再計算</label><p class="note">同じ対戦条件では過去の対戦結果を再利用します。ゲームデータ・計算コードの更新時は自動で再計算します。</p>
 <p class="guide-hint">👇 Step 2: ここをタップして推薦を計算</p>
 <div class="actions"><button id="run">計算して推薦を表示</button><button id="cancelRun" class="secondary" type="button" hidden>計算を中止</button><button id="resume" class="secondary" hidden>前の計算を再開</button><button id="disconnect" class="secondary">接続を解除</button></div><p class="note">CP1500以下・最大Lv50。自分0/相手1、自分0/相手2、自分1/相手2も比較します。</p></section>
-<button id="savedSelectionOpen" type="button" class="secondary" hidden>保存済みの重要個体を見る</button>
-<section class="card" id="savedSelectionPanel" hidden></section>
 <section class="card" id="results" tabindex="-1" hidden></section>
 <details class="card" id="metaManager">
 <summary>カスタムメタを追加</summary>
@@ -1154,9 +1154,9 @@ function isOrdinarySelectionForm(species){
  // Mega and Primal forms now link to their pre-Mega inventory individuals via the Mega foundation.
  return Boolean(species);
 }
-function savedBuildText(row){
+function savedBuildText(row,showNickname=true){
  return row.ivs+'｜'+(row.role==='important'?'重要個体':'代替候補')+
-  (row.grade?'｜評価 '+row.grade:'')+(row.nickname?'｜'+row.nickname:'');
+  (row.grade?'｜評価 '+row.grade:'')+(showNickname&&row.nickname?'｜'+row.nickname:'');
 }
 function freshnessNoticeText(saved){
  const stale=saved?.freshness?.needs_reevaluation||saved?.needs_reevaluation;
@@ -1303,11 +1303,33 @@ function renderIndividualSync(root,instance){
  };
 }
 
+function savedSelectionReport(saved,name){
+ const heading='保存した厳選結果（記録用・GO操作には使えません）';
+ const lines=[heading,name+'｜'+saved.saved_at+'｜保存版 '+saved.revision];
+ if(saved.owned_species_id&&saved.owned_species_id!==saved.species_id){
+  const id=saved.owned_species_id;
+  lines.push('所持形態：'+(catalog[id]?.name_ja||id));
+ }
+ const notice=freshnessNoticeText(saved);if(notice)lines.push(notice);
+ for(const row of saved.candidates){
+  lines.push('',savedBuildText(row,false),
+   '技：'+row.moves.join(' / '));
+  if(row.nickname)lines.push('保存した名前：'+row.nickname);
+  if(row.goal)lines.push('育成目標：'+row.goal);
+  for(const evidence of row.evidence)lines.push(evidence);
+ }
+ if(!saved.candidates.length)lines.push('保存候補なし');
+ return lines.join('\n');
+}
+
 function openSavedSelections(){
  const root=el('savedSelectionPanel');
- root.hidden=false;
- if(root.childElementCount)return;
- node('h2','保存済みの重要個体',root);
+ if(!savedSelectionsEnabled())return;
+ const open=el('savedSelectionOpen');
+ root.hidden=!root.hidden;
+ open.setAttribute('aria-expanded',String(!root.hidden));
+ if(root.hidden||root.childElementCount)return;
+ node('h2','保存済みの重要個体・厳選履歴',root);
  node('label','種族・フォルム',root).htmlFor='savedSelectionSpecies';
  const species=node('select','',root);species.id='savedSelectionSpecies';
  for(const sid of Object.keys(catalog).sort()){
@@ -1316,18 +1338,28 @@ function openSavedSelections(){
   option.value=sid;
  }
  if(lastResult?.candidate?.species)species.value=lastResult.candidate.species;
- const latest=node('button','最新結果を表示',root), output=node('div','',root);
- latest.onclick=async()=>{
-  latest.disabled=true;output.replaceChildren();
+ const actions=node('div','',root,'actions');
+ const latest=node('button','最新結果を表示',actions);
+ const older=node('button','保存した版を一覧で見る',actions,'secondary');
+ const versions=node('div','',root),output=node('div','',root);
+ let context=0, detailRequest=0;
+ species.onchange=()=>{context++;detailRequest++;versions.replaceChildren();output.replaceChildren();};
+ async function showSnapshot(revision,button){
+  const sid=species.value, run=++detailRequest;
+  button.disabled=true;output.replaceChildren();
   try{
-   const data=await api('missing-analysis',{action:'selection_latest',species_id:species.value});
+   const payload={action:'selection_latest',species_id:sid};
+   if(revision!==undefined)payload.revision=revision;
+   const data=await api('missing-analysis',payload);
+   if(run!==detailRequest||!output.isConnected)return;
    const saved=data.snapshot;
    if(!saved){node('p','保存済みの結果はありません。',output);return;}
-   node('p',saved.saved_at.slice(0,10)+'｜保存版 '+saved.revision,output);
+   const name=catalog[saved.species_id]?.name_ja||saved.species_id;
+   node('p',name+'｜'+saved.saved_at.slice(0,10)+'｜保存版 '+saved.revision,output);
    const notice=freshnessNoticeText(saved);
    if(notice)node('p',notice,output,'note');
    if(saved.owned_species_id&&saved.owned_species_id!==saved.species_id){
-    node('p','所持形態 '+(catalog[saved.owned_species_id]?.name_ja||saved.owned_species_id)+' → 評価対象 '+(catalog[saved.species_id]?.name_ja||saved.species_id)+'（形態を区別）',output,'note');
+    node('p','所持形態 '+(catalog[saved.owned_species_id]?.name_ja||saved.owned_species_id)+' → 評価対象 '+name+'（形態を区別）',output,'note');
    }
    const reach=saved.reachable_forms;
    if(reach&&(reach.evolutions?.length||reach.mega_forms?.length)){
@@ -1335,13 +1367,40 @@ function openSavedSelections(){
    }
    if(saved.protected_candidates?.length)node('p','以前の保存版から保護：'+saved.protected_candidates.length+'件（今回の推薦とは別）',output,'note');
    if(!saved.candidates.length)node('p','この結果の保存候補は0件です。',output);
+   const recopy=node('button','この保存結果をメモとしてコピー',output,'secondary');
+   recopy.onclick=()=>copy(savedSelectionReport(saved,name),recopy);
+   node('p','保存時点の記録です。検索式やAndroidの自動操作には使いません。',output,'note');
    for(const row of saved.candidates){
-    node('p',savedBuildText(row)+'｜'+row.moves.join(' / '),output);
+    node('p',savedBuildText(row,false)+'｜'+row.moves.join(' / '),output);
+    if(row.nickname)node('p','保存した名前：'+row.nickname,output,'note');
     if(row.instance_id)node('p','登録個体ID '+row.instance_id+'｜育成目標 '+(row.goal||'未設定'),output,'note');
     for(const evidence of row.evidence)node('p',evidence,output,'note');
    }
-  }catch(e){message(e.message,true);}
-  finally{latest.disabled=false;}
+  }catch(e){if(run===detailRequest&&output.isConnected)message(e.message,true);}
+  finally{button.disabled=false;}
+ }
+ latest.onclick=()=>showSnapshot(undefined,latest);
+ older.onclick=()=>{
+  const sid=species.value, run=++context;
+  versions.replaceChildren();
+  const rows=node('div','',versions,'actions');
+  const more=node('button','さらに古い版を表示',versions,'secondary');
+  let before;
+  more.onclick=async()=>{
+   more.disabled=true;
+   try{
+    const data=await api('missing-analysis',{action:'selection_versions',species_id:sid,before});
+    if(run!==context||!versions.isConnected)return;
+    if(!data.items.length&&before===undefined)node('p','保存済みの結果はありません。',rows);
+    for(const item of data.items){
+     const button=node('button',item.saved_at.slice(0,10)+'｜保存版 '+item.revision,rows,'secondary');
+     button.onclick=()=>showSnapshot(item.revision,button);
+    }
+    before=data.next_before;more.hidden=before===null;
+   }catch(e){if(run===context&&versions.isConnected)message(e.message,true);}
+   finally{more.disabled=false;}
+  };
+  return more.onclick();
  };
  node('label','過去評価を調べる登録個体ID',root).htmlFor='savedSelectionInstance';
  const instance=node('input','',root);instance.id='savedSelectionInstance';instance.maxLength=100;
@@ -3028,7 +3087,7 @@ el('resume').onclick=async()=>{
   else{const result=await finish(await api('result',{run_ref:runRef,wait_seconds:2}));renderSelectionResults([result]);runRef=null;sessionStorage.removeItem('pvpoke-app-run');el('resume').hidden=true;const msg='計算と結果の確認が完了しました。';message(msg);appDockFinish(true,'計算完了',msg,true);}
  }catch(e){handleCalculationError(e);}finally{calculating=false;setBusy(false);}
 };
-el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
+el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
 // Opt-in reader automation uses the existing authenticated browser and selected meta.
 let readerAutomation=null;
 try{readerAutomation=JSON.parse(sessionStorage.getItem('pokemoniv-reader-automation')||'null');}catch{}
