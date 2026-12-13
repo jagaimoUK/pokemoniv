@@ -124,6 +124,34 @@ class SelectionHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.operation(bad)
 
+    def test_species_versions_are_paginated_and_exact_revision_is_scoped(self):
+        versions = dict(action='selection_versions', species_id='quagsire')
+        self.assertEqual(self.operation(versions), {'items': [], 'next_before': None})
+        revisions = [self.operation(self.payload(f'v-{i}'))['revision'] for i in range(12)]
+        regional = self.payload('regional', 'wooper_paldean')
+        regional['candidates'] = regional['candidates'][1:]
+        other_form = self.operation(regional)['revision']
+        foreign = BattleStore(self.store.path, owner_scope='another-owner')
+        foreign_payload = self.payload('foreign')
+        foreign_payload['candidates'] = foreign_payload['candidates'][1:]
+        foreign_rev = self.operation(foreign_payload, foreign)['revision']
+        first = self.operation(versions)
+        self.assertEqual([item['revision'] for item in first['items']], revisions[::-1][:10])
+        self.assertEqual(set(first['items'][0]), {'revision', 'saved_at'})
+        rest = self.operation(dict(versions, before=first['next_before']))
+        self.assertEqual([item['revision'] for item in rest['items']], revisions[::-1][10:])
+        self.assertIsNone(rest['next_before'])
+        self.assertEqual([item['revision'] for item in self.operation(versions, foreign)['items']],
+                         [foreign_rev])
+        read = dict(action='selection_latest', species_id='quagsire')
+        self.assertEqual(self.operation(dict(read, revision=revisions[0]))['snapshot']['revision'], revisions[0])
+        for revision in (foreign_rev, other_form):
+            self.assertIsNone(self.operation(dict(read, revision=revision))['snapshot'])
+        with self.assertRaises(ValueError):
+            self.operation(dict(read, revision=True))
+        with self.assertRaises(ValueError):
+            self.operation(dict(versions, before=0))
+
     def test_backend_route_saves_and_reads_without_computation(self):
         def post(payload, token):
             handler = Mock()
