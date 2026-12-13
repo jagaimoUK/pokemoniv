@@ -19,6 +19,7 @@ from pvpoke_go_search import search_string
 from pvpoke_app_sizes import pumpkin_form
 from pvpoke_candidate_comparison import rating_dominators, rival_summaries
 from pvpoke_classic_curator import curate_for_box
+from pvpoke_selection_quota import quota_for_target, validate_quota
 
 
 DISGUISE_SPECIES = frozenset(("mimikyu", "mimikyu_busted"))
@@ -47,18 +48,20 @@ def _has_disguise_opponent(report: list[dict], matrices: dict[str, SelectionMatr
 class SelectionPolicy:
     version: str = "box-first-v3"
     meaningful_win_lead: float = 20
+    ranking_quota: dict | None = None
 
 
 def validate_policy(value: dict | None) -> SelectionPolicy:
     if value is None:
         return SelectionPolicy()
-    if not isinstance(value, dict) or set(value) - {"meaningful_win_lead"}:
-        raise ValueError("policy accepts only meaningful_win_lead")
+    if not isinstance(value, dict) or set(value) - {"meaningful_win_lead", "ranking_quota"}:
+        raise ValueError("不明な厳選設定です")
     threshold = value.get("meaningful_win_lead", 20)
     if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
             or not math.isfinite(threshold) or not 1 <= threshold <= 1000):
         raise ValueError("meaningful_win_lead must be 1..1000")
-    return SelectionPolicy(meaningful_win_lead=threshold)
+    quota = validate_quota(value["ranking_quota"]) if "ranking_quota" in value else None
+    return SelectionPolicy(meaningful_win_lead=threshold, ranking_quota=quota)
 
 
 def validate_focus(focus: list[str] | None) -> list[str]:
@@ -72,7 +75,7 @@ def validate_focus(focus: list[str] | None) -> list[str]:
 
 def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
               english_name: str, focus_opponents: list[str] | None = None,
-              policy: dict | None = None) -> dict:
+              policy: dict | None = None, *, battle_rules=None) -> dict:
     rules, focus = validate_policy(policy), validate_focus(focus_opponents)
     if set(matrices) not in ({"default"}, set(MODES)):
         raise ValueError("Recommendations require all modes for simple or detailed")
@@ -187,9 +190,11 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
     recommendations = kept
     # The full matrix/coverage audit stays unchanged, but copying to Pokémon GO
     # gets a small S-led selection rather than all minor specialist results.
+    quota = (quota_for_target(candidate["species"], rules.ranking_quota, battle_rules)
+             if rules.ranking_quota is not None else None)
     recommendations, held, additional = curate_for_box(
         recommendations, held, outcomes, vectors, cells, focus,
-        english_name, candidate, search_string, shadow, limit=4, original_count=len(ivs))
+        english_name, candidate, search_string, shadow, limit=quota["limit"] if quota else 4, original_count=len(ivs))
     selected_ivs = {row["ivs"] for row in recommendations}
     # In box-first mode an old outcome-covering representative can itself be
     # deprioritized. Do not misleadingly claim that a hidden IV is covered by
@@ -266,7 +271,10 @@ def recommend(matrices: dict[str, SelectionMatrix], candidate: dict,
                                   for i in range(len(cells))),
         "rating_count": len(ivs) * len(cells),
     }
-    result = {"format": "app-recommendations-v1", "complete": True, "policy": asdict(rules),
+    public_policy = asdict(rules)
+    public_policy.pop("ranking_quota")
+    result = {"format": "app-recommendations-v1", "complete": True, "policy": public_policy,
+            **({"ranking_quota": quota, "cleanup_eligible": False} if quota else {}),
             "moveset_summary": profile,
             "explanation_version": "pairwise-v1",
             "grade_source": "project rule-based provisional candidates", "candidate": candidate,
@@ -464,12 +472,13 @@ def _attach_disguise_boundaries(selection, candidate, *, iv_search=None, disguis
 
 def recommendations_from_zip(archive: ZipFile, candidate: dict, english_name: str,
                              batch_mode: str, focus_opponents=None, policy=None,
-                             *, iv_search=None, disguise_boundary_evaluator=None) -> dict:
+                             *, iv_search=None, disguise_boundary_evaluator=None, battle_rules=None) -> dict:
     if batch_mode not in ("simple", "detailed"):
         raise ValueError("batch_mode must be simple or detailed")
     modes = ("default",) if batch_mode == "simple" else MODES
     matrices = {mode: load_selection_matrix(archive, mode) for mode in modes}
-    selection = recommend(matrices, candidate, english_name, focus_opponents, policy)
+    selection = recommend(matrices, candidate, english_name, focus_opponents, policy,
+                          battle_rules=battle_rules)
     opponent_report = _opponent_report(archive)
     has_disguise_opponent = _has_disguise_opponent(opponent_report, matrices)
     selection["provisional_disguise_opponent"] = has_disguise_opponent

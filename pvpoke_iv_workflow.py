@@ -314,7 +314,8 @@ class IVWorkflow:
                         archive, ticket["candidate"], ticket["english_name"],
                         ticket["batch_mode"], ticket["focus_opponents"], ticket["selection_policy"],
                         iv_search=self.iv_search,
-                        disguise_boundary_evaluator=self.disguise_boundary_evaluator)
+                        disguise_boundary_evaluator=self.disguise_boundary_evaluator,
+                        battle_rules=ticket["rules"])
                     reports = {}
                 else:
                     reports = {
@@ -618,6 +619,8 @@ def build_pool_diff(app_selection: dict, diff_context: dict) -> dict:
     target_species = diff_context.get("target_species_id") or ""
     rules = diff_context.get("rules") or {}
     cleanup_blocked_reasons = []
+    if app_selection.get("ranking_quota") is not None:
+        cleanup_blocked_reasons.append("ranking_quota_is_not_discard_evidence")
     if (target_species in ("mimikyu", "mimikyu_busted") or app_selection.get("disguise_model")
             or app_selection.get("provisional_disguise_opponent")):
         cleanup_blocked_reasons.append("provisional_disguise_model")

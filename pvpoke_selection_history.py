@@ -67,7 +67,11 @@ def _save(store, payload, species_ids):
     _object(payload, 'selection save',
             ('action', 'species_id', 'request_id', 'meta_sha256', 'calculation_version',
              'policy_version', 'candidates'),
-            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id', 'disguise_model'))
+            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id',
+             'disguise_model', 'preserve_existing'))
+    preserve = payload.get('preserve_existing', False)
+    if type(preserve) is not bool:
+        raise ValueError('Invalid existing selection preservation flag')
     species = _species(payload['species_id'])
     if species not in species_ids:
         raise ValueError('Unknown selection form')
@@ -94,6 +98,8 @@ def _save(store, payload, species_ids):
         raw_body['owned_species_id'] = owned_sid
     if payload.get('disguise_model') is not None:
         raw_body['disguise_model'] = _text(payload['disguise_model'], 64)
+    if preserve:
+        raw_body['preserve_existing'] = True
     body = _canonical_json(raw_body)
     inventory = Ownership(store)
     with store._writer(critical=True) as db:
@@ -103,7 +109,9 @@ def _save(store, payload, species_ids):
             'SELECT revision, body FROM selection_snapshots_v1 WHERE owner_scope=? AND request_id=?',
             (store.owner_scope, request_id)).fetchone()
         if existing is not None:
-            if existing[1] != body:
+            saved_body = json.loads(existing[1])
+            saved_body.pop('protected_candidates', None)
+            if _canonical_json(saved_body) != body:
                 raise OwnershipConflict('Selection request ID already used')
             return {'revision': existing[0]}
         for row in linked:
@@ -113,6 +121,25 @@ def _save(store, payload, species_ids):
             ivs = '/'.join(str(record['ivs'][name]) for name in ('attack', 'defense', 'hp'))
             if ivs != row['ivs']:
                 raise ValueError('Selected individual IVs do not match the evaluation')
+        if preserve:
+            prior = _latest_row(db, store.owner_scope, species)
+            older = json.loads(prior[2]) if prior is not None else {}
+            def identity(row):
+                return (('instance', row['instance_id']) if row['instance_id'] else
+                        ('build', row['ivs'], row.get('owned_species_id'), tuple(row['moves'])))
+            # Older not-current recommendations remain protected outside today's
+            # recommendations. Do not add a new history evaluation for them.
+            known = {identity(row) for row in rows}
+            protected = []
+            for row in (*older.get('candidates', ()), *older.get('protected_candidates', ())):
+                key = identity(row)
+                if key not in known:
+                    known.add(key)
+                    protected.append(row)
+            if len(protected) > 4096:
+                raise ValueError('Existing saved candidates exceed safe preservation capacity')
+            raw_body['protected_candidates'] = protected
+            body = _canonical_json(raw_body)
         cursor = db.execute(
             'INSERT INTO selection_snapshots_v1(owner_scope,species_id,request_id,saved_at,body) VALUES (?,?,?,?,?)',
             (store.owner_scope, species, request_id, _now(), body))
@@ -149,7 +176,8 @@ def _pool(db, owner, species_ids, current_context=None):
         snapshot = json.loads(row[2])
         if (snapshot['species_id'], snapshot['league'], snapshot['cp_cap']) != (species, 'great', 1500):
             raise ValueError('Saved selection form or league differs')
-        candidates = snapshot['candidates']
+        protected = snapshot.get('protected_candidates', ())
+        candidates = [*snapshot['candidates'], *protected]
         entry = {
             'revision': row[0],
             'ivs': list(dict.fromkeys(candidate['ivs'] for candidate in candidates)),
@@ -160,6 +188,9 @@ def _pool(db, owner, species_ids, current_context=None):
             from pvpoke_mega import evaluate_selection_freshness
 
             freshness = evaluate_selection_freshness(snapshot, current_context)
+            if protected:
+                freshness['needs_reevaluation'] = True
+                freshness['reasons'] = [*freshness['reasons'], 'prior_protected_candidates']
             entry['freshness'] = freshness
             entry['needs_reevaluation'] = freshness['needs_reevaluation']
         snapshots[species] = entry
@@ -216,6 +247,7 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
         for revision, saved_at, body in rows[:20]:
             snapshot = json.loads(body)
             evaluation = next(c for c in snapshot.pop('candidates') if c['instance_id'] == key)
+            snapshot.pop('protected_candidates', None)
             item = dict(revision=revision, saved_at=saved_at, **snapshot, evaluation=evaluation)
             _annotate_freshness(item, current_context)
             items.append(item)

@@ -60,6 +60,16 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <h2 id="selectionSettingsTitle">ポケモンごとの厳選設定</h2><p class="note">未設定は通常厳選（6条件）です。トグルをONにしたポケモンだけ詳細厳選（24条件）にします。ポケモン名をタップすると、計算に使う技構成を確認・追加できます。厳選モードと技構成は姿・シャドウごとに、このブラウザへ保存します。</p>
 <label for="selectionModeFilter">日本語・英語で検索</label><input id="selectionModeFilter" type="search" autocomplete="off" placeholder="例：サニーゴ / Corsola">
 <p id="selectionModeStatus" class="note" aria-live="polite"></p><div id="selectionModeRows"></div><button id="selectionModeMore" class="secondary" type="button" hidden>さらに50件を表示</button>
+<details id="rankingQuotaSettings"><summary>PvPokeスコアで新規の確保枠を調整</summary>
+<label><input id="rankingQuotaEnabled" type="checkbox"> スコア別の確保枠を使う</label>
+<p class="note">通常GL・メガGLの該当する形態の点数で判定します。未取得は従来の最大4体。保存済み個体や保護タグは変更しません。</p>
+<label for="rankingQuotaBands">最低スコアと上限（各行を「95:4」の形式で入力）</label>
+<textarea id="rankingQuotaBands" rows="5" spellcheck="false"></textarea>
+<label for="rankingQuotaOverrides">ポケモン別の上書き（例 quagsire_shadow:2。空欄可）</label>
+<textarea id="rankingQuotaOverrides" rows="3" spellcheck="false"></textarea>
+<button id="rankingQuotaSave" type="button">確保枠の設定を保存</button>
+<span id="rankingQuotaStatus" role="status"></span>
+</details>
 <div class="actions"><button id="selectionSettingsClose" type="button">閉じる</button></div></dialog>
 <div id="workspace" hidden>
 <div class="guide-banner" role="note"><strong>👉 全体の流れ：</strong><span class="step-pill">Step 1</span>下の「ポケモン名・個体値」を入力 ➜ <span class="step-pill">Step 2</span>「計算して推薦を表示」をタップ</div>
@@ -473,7 +483,45 @@ function renderSelectionModes(){
  }
  el('selectionModeMore').hidden=ids.length<=selectionModeLimit;
 }
-el('selectionSettingsOpen').onclick=()=>{el('selectionSettings').hidden=false;el('selectionSettings').showModal?.();el('selectionSettingsOpen').setAttribute?.('aria-expanded','true');selectionModeLimit=50;renderSelectionModes();el('selectionModeFilter').focus?.();};
+const rankingQuotaKey='pokemoniv-ranking-quota-v1';
+const defaultRankingQuotaBands=[[95,4],[90,3],[80,2],[70,1],[0,0]];
+function readRankingQuota(){
+ try {return JSON.parse(localStorage.getItem(rankingQuotaKey)||'null');} catch {return null;}
+}
+function showRankingQuotaSettings(){
+ const settings=readRankingQuota();
+ el('rankingQuotaEnabled').checked=settings?.enabled===true;
+ el('rankingQuotaBands').value=(settings?.bands||defaultRankingQuotaBands).map(([a,b])=>a+':'+b).join('\n');
+ el('rankingQuotaOverrides').value=Object.entries(settings?.overrides||{}).map(([a,b])=>a+':'+b).join('\n');
+ el('rankingQuotaStatus').textContent='';
+}
+function parseRankingQuotaSettings(){
+ const lines=value=>value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const bands=lines(el('rankingQuotaBands').value).map(line=>{
+  const match=line.match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+)$/);
+  if(!match)throw Error('確保枠は「95:4」のように入力してください。');
+  return [Number(match[1]),Number(match[2])];
+ });
+ if(!bands.length||bands.length>12||bands.at(-1)[0]!==0||
+    bands.some(([score,n],i)=>score>100||n>20||(i>0&&(bands[i-1][0]<=score||bands[i-1][1]<n))))
+  throw Error('最低スコアは100〜0の降順、確保数は0〜20、最下段は0点で入力してください。');
+ const overrides=Object.create(null);
+ for(const line of lines(el('rankingQuotaOverrides').value)){
+  const match=line.match(/^([a-z0-9_]{1,80})\s*:\s*(\d+)$/);
+  if(!match||!Object.hasOwn(catalog,match[1])||Number(match[2])>20||Object.hasOwn(overrides,match[1]))
+   throw Error('上書きは重複のないポケモンIDと0〜20の組み合わせにしてください。');
+  overrides[match[1]]=Number(match[2]);
+ }
+ if(Object.keys(overrides).length>500)throw Error('個別設定は500件までです。');
+ return {enabled:el('rankingQuotaEnabled').checked,bands,overrides};
+}
+if(el('rankingQuotaSave'))el('rankingQuotaSave').onclick=()=>{
+ try{
+  localStorage.setItem(rankingQuotaKey,JSON.stringify(parseRankingQuotaSettings()));
+  el('rankingQuotaStatus').textContent='保存済み。次の厳選で使います。';
+ }catch(e){el('rankingQuotaStatus').textContent=e.message;}
+};
+el('selectionSettingsOpen').onclick=()=>{if(el('rankingQuotaEnabled'))showRankingQuotaSettings();el('selectionSettings').hidden=false;el('selectionSettings').showModal?.();el('selectionSettingsOpen').setAttribute?.('aria-expanded','true');selectionModeLimit=50;renderSelectionModes();el('selectionModeFilter').focus?.();};
 el('selectionSettingsClose').onclick=()=>{el('selectionSettings').close?.();el('selectionSettings').hidden=true;el('selectionSettingsOpen').setAttribute?.('aria-expanded','false');el('selectionSettingsOpen').focus?.();};
 el('selectionSettings').oncancel=()=>{el('selectionSettings').hidden=true;el('selectionSettingsOpen').setAttribute?.('aria-expanded','false');};
 el('selectionModeFilter').oninput=()=>{selectionModeLimit=50;renderSelectionModes();};
@@ -969,15 +1017,35 @@ function individualSearches(result,iv){
  if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
  const matches=(result.source_records||[]).filter(r=>r.ivs===iv.ivs);
  // A size-group slot represents one owned Pokémon when the reader supplies CP.
- const eligible=matches.filter(r=>!heldForCp(r,result.candidate?.species,result.rules));
+ const scope=r=>JSON.stringify([r.species,r.pokemon_status||result.pokemon_status||null]);
+ const quotaKey=r=>JSON.stringify([r.species,r.pokemon_status||result.pokemon_status||null,r.cp,r.ivs]);
+ const eligible=matches.filter(r=>!heldForCp(r,result.candidate?.species,result.rules)
+  &&(!result.ranking_quota_shared?.[scope(r)]||result.ranking_quota_shared[scope(r)].keys.includes(quotaKey(r))));
  if(matches.length&&!eligible.length)return [];
- const records=result.gourgeist_group?eligible.slice(0,1):eligible;
+ const quota=result.selection?.ranking_quota;
+ // Identical evaluated IVs are interchangeable for the same recommendation.
+ // Keep one observation, not every CP record that happens to share this IV.
+ const records=(result.gourgeist_group||quota&&quota.source!=='unavailable')?eligible.slice(0,1):eligible;
  return records.length?records.map(r=>({search:xxlProtectedSearch(statusSearch(r.search_string,r.pokemon_status||result.pokemon_status)),cp:r.cp,species:r.species})):[{search:xxlProtectedSearch(statusSearch(iv.search_string,result.pokemon_status))}];
+}
+function quotaExportRows(result,row){
+ const q=result.selection?.ranking_quota;
+ return q&&q.source!=='unavailable'?[row]:[row,...(row.equivalent_candidates||[])];
+}
+function uniqueQuotaExports(items){
+ const targets=new Map(), duplicates=new Set();
+ for(const item of items){
+  const key=item.search;
+  if(!targets.has(key))targets.set(key,item);
+  else if(targets.get(key).nickname!==item.nickname)duplicates.add(key);
+ }
+ if(duplicates.size)throw Error('同じ検索条件で別の個体名が必要な候補があります。個別の結果から確認してください。');
+ return [...targets.values()];
 }
 function overlayExport(results){
  recommendationExportText(results); // Validate every pair before writing anything.
- const items=results.flatMap(result=>(result.selection?.recommendations||[]).flatMap(row=>
-  [row,...(row.equivalent_candidates||[])].flatMap(iv=>individualSearches(result,iv).map(source=>{
+ let items=results.flatMap(result=>(result.selection?.recommendations||[]).flatMap(row=>
+  quotaExportRows(result,row).flatMap(iv=>individualSearches(result,iv).map(source=>{
    const isMega=!!(result.candidate?.species?.endsWith('_mega')||result.candidate?.mega_level||row.mega_level);
    const item={
     search:source.search,nickname:nicknameFor(result,row,iv.ivs).text,ivs:iv.ivs,
@@ -994,12 +1062,13 @@ function overlayExport(results){
    }
    return item;
   }))));
+ if(results.some(r=>r.selection?.ranking_quota))items=uniqueQuotaExports(items);
  return JSON.stringify({format:'pokemoniv-overlay-v2',items});
 }
 async function copyOverlay(results,button){try{await copy(overlayExport(results),button);}catch(e){message(e.message,true);}}
 function recommendationExport(result){
  return (result.selection?.recommendations||[]).flatMap(row=>
-  [row,...(row.equivalent_candidates||[])].flatMap(iv=>{
+  quotaExportRows(result,row).flatMap(iv=>{
    if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
    const nick=nicknameFor(result,row,iv.ivs);
    if(!nick)throw Error('ニックネームの生成に必要な個体値を確認できません。結果を再取得してください。');
@@ -1013,6 +1082,13 @@ function recommendationExport(result){
 function recommendationExportText(results){
  const exported=results.filter(hasExportableRecommendations).map(recommendationExport);
  if(!exported.length)throw Error('共有する推薦個体がありません。');
+ if(results.some(r=>r.selection?.ranking_quota)){
+  const pairs=exported.flatMap(entry=>{
+   const lines=entry.split('\n');
+   return lines.filter((_,i)=>i%2===0).map((search,i)=>({search,nickname:lines[i*2+1]}));
+  });
+  return uniqueQuotaExports(pairs).map(({search,nickname})=>search+'\n'+nickname).join('\n');
+ }
  return exported.join('\n');
 }
 async function copyRecommendations(results,button){try{await copy(recommendationExportText(results),button);}catch(e){message(e.message,true);}}
@@ -1272,6 +1348,7 @@ function openSavedSelections(){
    if(reach&&(reach.evolutions?.length||reach.mega_forms?.length)){
     node('p','到達可能形態：'+[...(reach.evolutions||[]),...(reach.mega_forms||[])].map(x=>catalog[x]?.name_ja||x).join('、'),output,'note');
    }
+   if(saved.protected_candidates?.length)node('p','以前の保存版から保護：'+saved.protected_candidates.length+'件（今回の推薦とは別）',output,'note');
    if(!saved.candidates.length)node('p','この結果の保存候補は0件です。',output);
    for(const row of saved.candidates){
     node('p',savedBuildText(row)+'｜'+row.moves.join(' / '),output);
@@ -1295,8 +1372,11 @@ function openSavedSelections(){
 function renderSaveSelection(result,parent){
  const species=result.candidate.species;
  if(!savedSelectionsEnabled()||result.complete!==true||!isOrdinarySelectionForm(species))return;
+ const quota=result.selection?.ranking_quota;
+ if(quota&&!result.selection.recommendations.length)return;
  const details=node('details','',parent);
  node('summary','この厳選結果を保存',details);
+ if(quota)node('p','既存保存個体は今回の確保枠と別に保護します。タグは変更しません。',details,'note');
  node('p','個体別履歴に追加する場合は、不足分析の手持ちポケモン一覧で確認した登録個体IDを指定してください。IDが未入力の候補は、種族・フォルム別の結果にだけ保存します。',details,'note');
  const inventory=node('a','不足分析の手持ちポケモン一覧',details);inventory.href='/app/missing';
  const builds=new Map();
@@ -1305,7 +1385,7 @@ function renderSaveSelection(result,parent){
   const moves=[chosen.fast,chosen.charged1,chosen.charged2];
   const evidence=summaryEvidence(row).map(item=>evidenceText(item).slice(0,240));
   builds.set(row.ivs,{ivs:row.ivs,role:'important',moves,evidence});
-  for(const item of row.equivalent_candidates||[]){
+  for(const item of (quota&&quota.source!=='unavailable'?[]:row.equivalent_candidates||[])){
    if(!builds.has(item.ivs))builds.set(item.ivs,{ivs:item.ivs,role:'alternative',moves,evidence});
   }
  }
@@ -1337,6 +1417,7 @@ function renderSaveSelection(result,parent){
    const savePayload={action:'selection_save',species_id:species,request_id:requestId,
     meta_sha256:result.meta_sha256??null,calculation_version:result.calculation_version??null,
     policy_version:result.selection.policy?.version||'',candidates};
+   if(quota)savePayload.preserve_existing=true;
    if(activeSelectionContext?.ranking_source_date)savePayload.ranking_source_date=activeSelectionContext.ranking_source_date;
    if(activeSelectionContext?.rules_digest)savePayload.rules_digest=activeSelectionContext.rules_digest;
    const disguiseModel=result.disguise_model||result.selection?.disguise_model||((['mimikyu','mimikyu_busted'].includes(String(species).toLowerCase())||result.selection?.provisional_disguise_opponent===true)?activeSelectionContext?.disguise_model:null);
@@ -1375,6 +1456,11 @@ function render(result,append=false){
  if(!selection){node('h2','GPT評価用の比較情報',panel);node('p','今回の比較情報をコピーしてGPTに評価を依頼できます。',panel);const b=node('button','比較情報をコピー',panel);b.onclick=()=>copy('以下のPvPoke実測比較を、個体値厳選の基準で評価してください。おすすめ個体と英語検索式を示してください。\n'+JSON.stringify(result),b);return;}
  if(result.moveset_comparison)renderMovesetComparison(result,panel);
  node('h2','おすすめ個体',panel);
+ const quota=selection.ranking_quota;
+ if(quota)node('p',quota.source==='unavailable'?'PvPokeスコア未取得：従来の最大4体':
+  (quota.source==='override'?'ポケモン別設定':('PvPoke '+quota.score+'点'))+'：新規確保の上限 '+quota.limit+'体',panel,'note');
+ for(const {species,limit} of Object.values(result.ranking_quota_shared||{}))
+  node('p',(catalog[species]?.name_ja||species)+'：計算済みの進化先・リーグで確保枠を共有（最大 '+limit+'体）',panel,'note');
  node('p','検索式ではXXLの実際の身長を比較できないため、通常の検索式からXXLを除外します。XXLは手動で比較し、最大の個体を残してください。サイズがフォルムそのものを表す場合は例外です。',panel,'note');
  if(selection.input_notices)selection.input_notices.forEach(n=>node('p',n,panel,'note'));
  if(selection.minior_experimental)node('p','メテノの戦術比較（試験版）：流星で即撃ち／コアまで温存／状況判断を同じ条件で比較。表示Ratingは各対面で最良の戦術を選んだ上限値です。実機のCP・レベル調整が未検証のため、この結果だけで個体を博士に送らないでください。',panel,'note');
@@ -2257,10 +2343,28 @@ function combineMovesets(results,threshold){
   }
  });
  const rows=[...chosen.values()].sort((a,b)=>Number(String(b.grade).startsWith('S'))-Number(String(a.grade).startsWith('S'))||b.moveset_mean-a.moveset_mean||a.ivs.localeCompare(b.ivs));
- rows.forEach((r,i)=>r.rank=i+1);
  const bestIndex=summaries.findIndex(s=>s.mean_rating===best),base=results[bestIndex];
+ const limits=results.map(r=>r.selection.ranking_quota);
+ if(limits.some(Boolean)){
+  // Never combine recommendations from different ranking versions or policies.
+  if(limits.some(q=>JSON.stringify(q)!==JSON.stringify(limits[0])))throw Error('厳選件数の条件が異なります。最初から再計算してください。');
+  if(limits[0].source!=='unavailable'){
+   const selected=new Set(),covered=new Set(),sortOrder=new Map(rows.map((row,i)=>[row,i]));
+   const evidence=row=>new Set((row.evidence||[]).filter(e=>e.rating>=500).map(e=>JSON.stringify([e.opponent,e.mode,e.shield])));
+   const byRow=new Map(rows.map(row=>[row,evidence(row)]));
+   while(selected.size<limits[0].limit&&selected.size<rows.length){
+    const next=rows.filter(row=>!selected.has(row)).sort((a,b)=>
+     (selected.size?([...byRow.get(b)].filter(x=>!covered.has(x)).length-[...byRow.get(a)].filter(x=>!covered.has(x)).length):0)||
+     sortOrder.get(a)-sortOrder.get(b))[0];
+    selected.add(next);for(const key of byRow.get(next))covered.add(key);
+   }
+   rows.splice(0,rows.length,...selected);
+  }
+ }
+ rows.forEach((r,i)=>r.rank=i+1);
  const candidateIvs=base.selection.candidate_ivs||Object.keys(first.iv_mean_ratings);
- const additional=candidateIvs.filter(iv=>!chosen.has(iv)).map(ivs=>({ivs,reason:'採用した技構成では保存候補に選ばれませんでした。',equivalent_candidates:[]}));
+ const retainedIvs=new Set(rows.map(row=>row.ivs));
+ const additional=candidateIvs.filter(iv=>!retainedIvs.has(iv)).map(ivs=>({ivs,reason:'今回の新規確保候補には選ばれませんでした。',equivalent_candidates:[]}));
  return {...base,moveset_comparison:{threshold,profiles},selection:{...base.selection,
   recommendations:rows,review_candidates:[],additional_candidates:additional,covered_candidates:[],dominated_by:{},
   total_ratings_checked:summaries.reduce((n,s)=>n+s.rating_count,0)}};
@@ -2394,13 +2498,71 @@ function renderGourgeist(group,pending,root){
   for(const [label,ivs] of bySize)node('p',label+'：'+ivs.join('、'),details,'note');
  }
 }
-function renderSelectionResults(results,pending=false){
- if(!results.length&&!pending)return;
+function applySharedRankingQuota(results,pending=false){
+ // Wait for all targets: a late Mega result can change the owned form's cap.
+ if(pending||!results.some(r=>r.selection?.ranking_quota))return results;
+ const pools=new Map();
+ for(const result of results){
+  const q=result.selection?.ranking_quota;
+  for(const record of result.source_records||[]){
+   if(!record.species||record.cp_review||!Number.isInteger(record.cp)||!record.ivs)continue;
+   const status=record.pokemon_status||result.pokemon_status||null;
+   const poolId=JSON.stringify([record.species,status]);
+   if(!pools.has(poolId))pools.set(poolId,{results:new Map(),candidates:new Map(),species:record.species});
+   const pool=pools.get(poolId);
+   pool.results.set(result,q);
+   const row=(result.selection?.recommendations||[]).find(r=>r.ivs===record.ivs);
+   if(!row||result.saved_selection?.added_ivs.includes(record.ivs))continue;
+   const key=JSON.stringify([record.species,status,record.cp,record.ivs]);
+   if(!pool.candidates.has(key))pool.candidates.set(key,{wins:new Set(),quality:0,ranked:0,overall:0});
+   const candidate=pool.candidates.get(key);
+   candidate.quality=Math.max(candidate.quality,Number(String(row.grade).startsWith('S')));
+   candidate.ranked=Math.max(candidate.ranked,q?.score??0);
+   candidate.overall=Math.max(candidate.overall,row.win_conditions||0);
+   for(const e of row.evidence||[])if(e.rating>=500)
+    candidate.wins.add(JSON.stringify([result.candidate.species,q?.league,e.opponent,e.mode,e.shield]));
+  }
+ }
+ const byResult=new Map();
+ for(const [scope,pool] of pools){
+  const quotas=[...pool.results.values()];
+  if(quotas.length<2||quotas.some(q=>!q||q.source==='unavailable'))continue;
+  const limit=Math.max(...quotas.map(q=>q.limit));
+  const picked=[],covered=new Set(),pending=new Map(pool.candidates);
+  while(pending.size&&picked.length<limit){
+   const gain=c=>[...c.wins].filter(w=>!covered.has(w)).length;
+   const [id,candidate]=[...pending].sort(([ka,a],[kb,b])=>
+    (picked.length?gain(b)-gain(a):0)||b.quality-a.quality||b.ranked-a.ranked||b.overall-a.overall||ka.localeCompare(kb))[0];
+   pending.delete(id);picked.push(id);for(const key of candidate.wins)covered.add(key);
+  }
+  for(const result of pool.results.keys()){
+   if(!byResult.has(result))byResult.set(result,Object.create(null));
+   byResult.get(result)[scope]={species:pool.species,keys:picked,limit};
+  }
+ }
+ return results.map(result=>{
+  const scopes=byResult.get(result);
+  if(!scopes)return result;
+  const records=result.source_records||[];
+  const filtered={...result,ranking_quota_shared:scopes};
+  const recommendations=result.selection.recommendations.filter(r=>
+   !records.some(record=>record.ivs===r.ivs)||individualSearches(filtered,r).length||
+   result.saved_selection?.added_ivs.includes(r.ivs));
+  return {...filtered,selection:{...result.selection,recommendations}};
+ });
+}
+function renderSelectionResults(results,pending=false,quotaPending=false){
+ if(!results.length&&!pending&&!quotaPending)return;
  resetResults();const root=el('results');
+ if(quotaPending){
+  node('p','対象の進化先とリーグの計算が終わってから、まとめて確保枠と検索式を表示します。',root,'note');
+  root.hidden=false;return;
+ }
  const checked=results.filter(r=>!cpReviewRequired(r));
  if(checked.length!==results.length)node('p','進化後CPの上限超過または未確認の個体を含む旧結果は保留しました。元の入力から再計算してください。',root,'note');
- results=checked;
- const group=results.filter(r=>isGourgeist(r.candidate?.species)&&r.selection);
+ results=applySharedRankingQuota(checked,pending);
+ const group=results.filter(r=>isGourgeist(r.candidate?.species)&&r.selection&&
+  (!r.selection.ranking_quota||r.selection.ranking_quota.source==='unavailable'));
  for(const result of results)if(!group.includes(result))render(result,true);
  if(group.length||pending)renderGourgeist(group,pending,root);
  root.hidden=false;updateAllCopy();refreshNicknames();
@@ -2436,7 +2598,9 @@ function renderBatchResults(){
  const state=batchState;
  const completed=latestBatchCompletedResults(state);
  const pending=state.jobs.slice(state.index).some(job=>isGourgeist(job.candidate.species));
- renderSelectionResults(completed,pending);
+ const quotaPending=(Boolean(state.policy?.ranking_quota)||completed.some(r=>r.selection?.ranking_quota))
+  &&state.index<state.jobs.length;
+ renderSelectionResults(completed,pending,quotaPending);
 }
 
 function rememberServerBatch(id){
@@ -2601,6 +2765,7 @@ async function executeBatch(){
   if(batchState.run_ref){runRef=batchState.run_ref;result=await api('result',{run_ref:runRef,wait_seconds:2});}
   else{
    const data={candidate:job.candidate,ivs:job.ivs,batch_mode:job.batch_mode||batchState.batch_mode||'simple',focus_opponents:batchState.focus,report_format:batchState.report_format,selection_policy:batchState.policy,force_recalculate:batchState.force_recalculate===true,wait_seconds:0};
+   if(batchState.policy?.ranking_quota&&(job.rules||batchState.rules))data.rules=job.rules||batchState.rules;
    if(job.rules||batchState.rules)data.rules=job.rules||batchState.rules;
    if(batchState.meta_sha256)data.expected_meta_sha256=batchState.meta_sha256;
    if(batchState.meta_preset_id)data.meta_preset_id=batchState.meta_preset_id;
@@ -2652,7 +2817,10 @@ async function importInput(){
  try{
   if(!chosenMeta())await refreshMetaStatus(true);
   if(!chosenMeta())throw Error('メタプリセットを選択してください。');
-  const parsed=await api('import',{text:el('importText').value,current:currentCandidate(),registered_movesets:importRegisteredMovesets(),all_species_mode:el('importAllSpecies')?.checked===true});
+  const quota=readRankingQuota();
+  const parsed=await api('import',{text:el('importText').value,current:currentCandidate(),registered_movesets:importRegisteredMovesets(),
+   all_species_mode:el('importAllSpecies')?.checked===true,
+   ...(quota?.enabled===true?{ranking_quota:{bands:quota.bands,overrides:quota.overrides}}:{})});
   const jobs=parsed.jobs||[parsed];
   if(!jobs.length)throw Error('取り込む個体値がありません');
   setCandidate(jobs[0].candidate);el('ivs').value=jobs[0].ivs;
@@ -2825,6 +2993,8 @@ async function startSelection(){
   const rules=currentBattleRules(),meta_preset_id=selectedMetaId,meta_sha256=chosenMeta().sha256;
   const focus=el('focus').value.split('\n').map(x=>x.trim()).filter(Boolean);
   const policy={meaningful_win_lead:Number(el('lead').value)};
+  const quota=readRankingQuota();
+  if(quota?.enabled===true)policy.ranking_quota={bands:quota.bands,overrides:quota.overrides};
   const force_recalculate=el('forceRecalculate').checked===true;
   const compareSaved=!readerAutomation&&savedSelectionsEnabled()&&el('includeSaved').checked===true;
   const frozen=freezeSelectionModes(cpEligibleJobs(inputJobs,rules));

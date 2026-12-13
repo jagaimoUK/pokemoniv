@@ -96,6 +96,22 @@ class SelectionHistoryTests(unittest.TestCase):
         self.assertIsNone(self.latest('quagsire', foreign))
         self.assertEqual(self.history(foreign)['items'], [])
 
+    def test_quota_append_keeps_existing_confirmed_individual_and_history(self):
+        first = self.operation(self.payload())
+        quota = self.payload('quota')
+        quota['preserve_existing'] = True
+        quota['candidates'] = [dict(ivs='1/15/14', role='important', instance_id=None,
+                                    moves=['MUD_SHOT','MUD_BOMB','STONE_EDGE'], evidence=[])]
+        second = self.operation(quota)
+        self.assertEqual(self.operation(quota), second)
+        latest = self.latest('quagsire')
+        self.assertEqual([r['ivs'] for r in latest['candidates']], ['1/15/14'])
+        self.assertEqual([r['ivs'] for r in latest['protected_candidates']], ['0/11/12','0/12/11'])
+        self.assertEqual([r['revision'] for r in self.history()['items']], [first['revision']])
+        pool = self.operation({'action':'selection_pool','species_ids':['quagsire']})['snapshots']['quagsire']
+        self.assertEqual(set(pool['ivs']), {'1/15/14','0/11/12','0/12/11'})
+        self.assertEqual(pool['links'][0]['instance_id'], 'confirmed-individual')
+
     def test_backend_route_saves_and_reads_without_computation(self):
         def post(payload, token):
             handler = Mock()
