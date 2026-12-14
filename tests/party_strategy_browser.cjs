@@ -111,6 +111,25 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert((await page.textContent('#swapAdvice')).includes('自動補完の最終候補'));
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
  assert((await page.textContent('#weakResult')).includes('一次探索'));
+ const detailTable=page.getByRole('table',{name:'詳細比較',exact:true});
+ assert(await detailTable.isVisible(),'Open the comparison immediately, without clicking a tab or details');
+ assert.equal(await detailTable.locator('tbody tr').count(),5);
+ const refinement=await page.evaluate(()=>latest.refinement.finalists.map(p=>p.detail));
+ const displayed=await detailTable.locator('tbody tr').evaluateAll(rows=>rows.map(row=>({
+  metric:row.dataset.metric, cells:Array.from(row.querySelectorAll('td')).map(td=>({text:td.textContent,hasMeter:!!td.querySelector('meter')}))
+ })));
+ for(const {metric,cells} of displayed)cells.forEach((cell,i)=>{
+  const source=refinement[i],m=source.metrics[metric];
+  const value=metric==='total'?source.score:m?.known_weight>=1-1e-9?m.coverage:null;
+  assert.equal(cell.text,value==null?'未評価':value.toFixed(3));
+  assert.equal(cell.hasMeter,value!=null,'Unknown must never display a zero bar');
+ });
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await detailTable.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ }
+
  assert((await page.textContent('#weakResult')).includes('通常技の圧力'));
  assert((await page.textContent('#weakResult')).includes('ゲージ技を受ける役割'));
  const pairRoles=page.locator('#weakResult details[data-pair-roles]');
@@ -123,6 +142,20 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  const numericDetails=page.locator('#weakResult > details').filter({hasText:'シールド・補完ペア・3体選出の詳細数値'});
  assert.equal(await numericDetails.evaluate(el=>el.open),false,'Numeric details stay collapsed by default');
  await numericDetails.locator(':scope > summary').click();
+ const summaryTable=page.getByRole('table',{name:'6体の対応力（2枚対2枚）',exact:true});
+ assert(await summaryTable.isVisible());
+ const actual=await summaryTable.locator('tbody td').evaluateAll(cells=>cells.map(cell=>Number(cell.querySelector('meter')?.value)));
+ const expected=await page.evaluate(()=>[latest.team.d0,latest.team.d1,latest.team.unknown_weight]);
+ assert.deepEqual(actual,expected);
+ const guard=await page.evaluate(()=>partyCoverageRows({d0:0,d1:0,unknown_weight:1}).map(el=>[el.textContent,!!el.querySelector('meter')]));
+ assert.deepEqual(guard,[['未計算',false],['未計算',false],['100.0%',true]]);
+ assert.equal(await page.getByRole('table',{name:'全15ペアの相互補完',exact:true}).locator('tbody tr').count(),15);
+ assert(await page.getByRole('table',{name:'シールド条件別の未対応',exact:true}).isVisible());
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ }
+
  await pairRoles.first().locator('summary').click();
  assert.equal(await pairRoles.first().evaluate(el=>el.open),true);
  await pairRoles.first().locator('summary').click();
@@ -231,6 +264,19 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.equal(await page.isChecked('#opponentUncertainty'),true);
  assert((await page.inputValue('#hypotheses')).includes('SLUDGE_BOMB'));
  await launch('#build');await done();
+ const previousComparison=page.getByRole('table',{name:'詳細比較（技・IV感度比較前）',exact:true});
+ assert(await previousComparison.isVisible(),'Sensitivity cannot hide first-pass details');
+ assert.equal(await previousComparison.evaluate(el=>el.closest('details')),null);
+ const syntheticUnknown=await page.evaluate(()=>{
+  const example=structuredClone(latest.refinement);
+  example.finalists[0].detail.score=null;
+  example.finalists[0].detail.metrics.pressure={coverage:0,known_weight:0.6};
+  const root=document.createElement('div');
+  showRefinementTable(example,root,false);
+  return [...root.querySelectorAll('[data-metric=total] td:first-of-type,[data-metric=pressure] td:first-of-type')]
+    .map(el=>[el.textContent,el.querySelector('meter')!==null]);
+ });
+ assert.deepEqual(syntheticUnknown,[['未評価',false],['未評価',false]]);
  const sensitivity=page.locator('#weakResult [data-uncertainty]');
  assert.equal(await sensitivity.count(),1);
  assert((await sensitivity.textContent()).includes('最大2グループ・各2技構成'));
