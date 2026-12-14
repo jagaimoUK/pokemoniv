@@ -57,7 +57,8 @@ from pvpoke_sandbox_workspace import app_operation as sandbox_operation, enabled
 from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_child_env import iv_worker_environment
 from pvpoke_app_input import app_presets
-from pvpoke_app_catalog import enrich_catalog
+from pvpoke_app_catalog import enrich_catalog, load_pvpoke_gl_update_info, MOVE_JA_FALLBACKS
+from pvpoke_data_snapshot import snapshot_metadata
 from pvpoke_flashcards import public_catalog
 
 HOST = '127.0.0.1'
@@ -174,15 +175,27 @@ def load_catalog():
         # Share the already-bundled Japanese move dictionary with the Party UI.
         # Persist only canonical move IDs; localized labels never enter calculations.
         move_ja = public_catalog().get('moves', {})
+        rec_info = load_pvpoke_gl_update_info()
+        snap_meta = snapshot_metadata()
         with LOCK:
             CATALOG.update({'ready': True, 'error': None, 'species': payload,
                             'moves': {m['moveId']: {**{k: m[k] for k in (
                                 'type', 'power', 'energy', 'energyGain', 'cooldown',
                                 'buffs', 'buffTarget', 'buffApplyChance') if k in m},
                                 'name': m.get('name') or m['moveId'],
-                                'name_ja': move_ja.get(m['moveId'], {}).get('ja')}
+                                'name_ja': move_ja.get(m['moveId'], {}).get('ja') or MOVE_JA_FALLBACKS.get(m['moveId'])}
                                       for m in gm.get('moves', []) if m.get('moveId')},
                             'presets': presets, 'timestamp': gm.get('timestamp'),
+                            'game_data_meta': {
+                                'snapshot_repo': snap_meta['source_repo'],
+                                'snapshot_commit': snap_meta['source_commit'],
+                                'snapshot_updated_at': snap_meta['source_updated_at'],
+                                'snapshot_source_url': snap_meta['source_url'],
+                                'recommendations_status': rec_info['status'],
+                                'recommendations_commit': rec_info.get('source_commit') or rec_info['commit'],
+                                'recommendations_updated_at': rec_info['updated_at'],
+                                'recommendations_error': rec_info['error'],
+                            },
                             'cpms': [float(x) for x in cpms]})
         meta_variants.start(
             WORK, LOCK, STATUS,
@@ -717,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith('/api/status'):
             super().log_message(fmt, *args)
 
-    def respond(self, code, body, content_type='application/json; charset=utf-8'):
+    def respond(self, code, body, content_type='application/json; charset=utf-8', *, battle_diagnostic=None):
         if isinstance(body, (dict, list)):
             payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
         elif isinstance(body, str):
@@ -730,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        if code == 422 and battle_diagnostic and team_battle.diagnostic_message(battle_diagnostic):
+            self.send_header(team_battle.DIAGNOSTIC_HEADER, battle_diagnostic)
         self.end_headers()
         try:
             self.wfile.write(payload)
@@ -897,7 +912,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
                                                 ordered_selection='cpu_mode' in payload,
                                                 roster_notice=notice)
-            elif operation in ('step', 'review', 'scenario-review', 'rematch'):
+            elif operation in ('step', 'review', 'scenario-review', 'rematch', 'restart'):
                 token = try_reserve_compute('team_battle')
                 if token is None:
                     return self.respond(409, {'error': 'Another calculation is running'})
@@ -908,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = TEAM_BATTLES.operate(scope, operation, payload)
         except team_battle.BattleRequestError as exc:
-            return self.respond(exc.status, {'error': str(exc)})
+            return self.respond(exc.status, {'error': str(exc)}, battle_diagnostic=exc.diagnostic)
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             logging.warning('Team battle service failed: %s', type(exc).__name__)
             return self.respond(503, {'error': 'Team battle service unavailable'})

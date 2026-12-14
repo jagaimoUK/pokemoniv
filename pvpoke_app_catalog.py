@@ -12,21 +12,60 @@ from pvpoke_mega import base_species_id, is_mega_form
 # https://pokemongo.com/news/fall-marathon-buddy-trek-2026
 SUPER_MAX_CATALOG_OVERRIDES = frozenset({"manectric_mega"})
 
+# Fallback Japanese names for recently added official moves not yet in flashcard_catalog.json.
+MOVE_JA_FALLBACKS = {
+    'SOAK': 'みずびたし',
+    'CHILLING_WATER_PLUS': 'ひやみず+',
+    'MOONBLAST_PLUS': 'ムーンフォース+',
+}
+
+
+def load_pvpoke_gl_update_info() -> dict:
+    """Load validated GL recommendations with visible fallback status."""
+    path = Path(__file__).resolve().parent / 'data' / 'pvpoke_recommended_moves.json'
+    if not path.is_file():
+        return {
+            'status': 'fallback_missing',
+            'moves': {},
+            'commit': '',
+            'source_commit_date': '',
+            'updated_at': '',
+            'source_url': '',
+            'error': None,
+        }
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        if raw.get('schema') != 1 or raw.get('league') != 'great':
+            raise ValueError('unexpected schema or league')
+        moves = raw.get('moves')
+        if not isinstance(moves, dict):
+            raise ValueError('moves map missing')
+        return {
+            'status': 'ok',
+            'moves': moves,
+            'commit': str(raw.get('source_commit', ''))[:12],
+            'source_commit': str(raw.get('source_commit', '')),
+            'source_commit_date': str(raw.get('source_commit_date', '')),
+            'updated_at': str(raw.get('updated_at', '')),
+            'source_url': str(raw.get('source_url', '')),
+            'error': None,
+        }
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return {
+            'status': 'fallback_invalid',
+            'moves': {},
+            'commit': '',
+            'source_commit_date': '',
+            'updated_at': '',
+            'source_url': '',
+            'error': f'{type(exc).__name__}: {str(exc)[:160]}',
+        }
 
 
 def load_pvpoke_gl_updates() -> tuple[dict, str]:
     """Best-effort public ranking overlay; the pinned snapshot is always a fallback."""
-    path = Path(__file__).resolve().parent / 'data' / 'pvpoke_recommended_moves.json'
-    try:
-        raw = json.loads(path.read_text(encoding='utf-8'))
-        if raw.get('schema') != 1 or raw.get('league') != 'great':
-            return {}, ''
-        moves = raw.get('moves')
-        if not isinstance(moves, dict):
-            return {}, ''
-        return moves, str(raw.get('source_commit', ''))[:12]
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {}, ''
+    info = load_pvpoke_gl_update_info()
+    return info['moves'], info['commit']
 
 
 def legal_moves(moves, entry):

@@ -24,6 +24,26 @@ class DirectMatrixTests(unittest.TestCase):
         self.cands=[dict(atk=1, **{"def":11}, hp=8)]
         self.opps=[dict(species="altaria"), dict(species="clodsire")]
 
+    def test_single_charge_meta_calculates_with_real_pinned_pyukumuku(self):
+        import pvpoke_batch_v2 as engine
+        from pvpoke_party_backend import PartyBuilder
+        _, cpms, species = engine.game_data()
+        rows = [
+            dict(species="quagsire", fast="MUD_SHOT", charged1="AQUA_TAIL", charged2="STONE_EDGE"),
+            dict(species="pyukumuku", fast="COUNTER", charged1="MIRROR_COAT", charged2=""),
+        ]
+        normal, single = PartyBuilder._normalize(rows, species, species, cpms, engine, "meta")
+        with tempfile.TemporaryDirectory() as folder:
+            client = DirectMatrixClient(gamemaster=engine.DATA / "gamemaster.json", log_dir=Path(folder))
+            try:
+                for shields in ((0,0),(1,1),(2,2),(0,1),(0,2),(1,2)):
+                    results = client.simulate([normal, single], [single, normal], shields)
+                    self.assertTrue(results[0][1].startswith("Pyukumuku "))
+                    self.assertNotIn("/", results[0][1].split()[-2])
+                    self.assertTrue(all(0 <= v <= 1000 for row in results[1:] for v in row[1:3]))
+            finally:
+                client.close()
+
     def test_convert_full_js_matrix_to_identical_csv_shape(self):
         row={"label":"Quagsire MS+AT/SE 1/11/8",
              "opponents":["Altaria DB+SA/Ft 4/12/13","Clodsire PSt+SE/Eq 4/14/10"],

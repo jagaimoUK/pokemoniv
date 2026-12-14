@@ -26,10 +26,10 @@ def read_rows(path: Path) -> list[tuple[str, str, str, str]]:
     for number, fields in enumerate(csv.reader(io.StringIO(text)), start=1):
         if not fields or (len(fields) == 1 and not fields[0].strip()):
             continue
-        if len(fields) != 4 or any(not value.strip() for value in fields):
+        if len(fields) != 4 or any(not value.strip() for value in fields[:3]):
             raise ValueError(
-                f"{path}:{number}: expected four nonempty "
-                "species,fast,charged1,charged2 fields; source IVs must "
+                f"{path}:{number}: expected four columns: "
+                "species,fast,charged1,charged2 (only charged2 may be empty); source IVs must "
                 "be handled separately"
             )
         rows.append(tuple(value.strip() for value in fields))

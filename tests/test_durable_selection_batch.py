@@ -202,6 +202,7 @@ class DurableBatchTests(unittest.TestCase):
 
     def test_update_selection_modes_updates_unstarted_and_requeues_started_or_done(self):
         started, finish = threading.Event(), threading.Event()
+        requeued_started, finish_requeued = threading.Event(), threading.Event()
 
         class BlockingFirstRunner(Runner):
             def run(self, **kwargs):
@@ -209,6 +210,10 @@ class DurableBatchTests(unittest.TestCase):
                     started.set()
                     if not finish.wait(3):
                         raise AssertionError("first job did not finish")
+                if len(self.calls) == 4:
+                    requeued_started.set()
+                    if not finish_requeued.wait(3):
+                        raise AssertionError("requeued job did not finish")
                 return super().run(**kwargs)
 
         worker = BlockingFirstRunner()
@@ -247,16 +252,31 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual([c["batch_mode"] for c in worker.calls], ["simple", "detailed", "detailed", "detailed"])
 
         # After completion, switching clefable back to simple queues a fresh recalculation and respawns.
-        restarted = app.update_selection_modes(bid, {"clefable": "simple"})
-        self.assertEqual(restarted["state"], "running")
+        try:
+            restarted = app.update_selection_modes(bid, {"clefable": "simple"})
+            self.assertTrue(requeued_started.wait(3), "the edited job must actually start")
+            # The fake worker stays active until this observation is complete.
+            self.assertEqual(restarted["state"], "running")
+            self.assertEqual(restarted["plan"]["jobs"][-1]["candidate"]["species"], "clefable")
+            self.assertEqual(restarted["plan"]["jobs"][-1]["batch_mode"], "simple")
+        finally:
+            finish_requeued.set()
         done2 = self.settled(app, bid, "done")
         self.assertEqual(done2["index"], 5)
         self.assertEqual(worker.calls[-1]["candidate"]["species"], "clefable")
         self.assertEqual(worker.calls[-1]["batch_mode"], "simple")
 
     def test_failed_engine_records_sanitized_error_detail_and_clears_on_resume(self):
+        resuming = threading.Event()
+        entered = threading.Event()
+        release = threading.Event()
+
         class LeakyErrorRunner(Runner):
             def run(self, **kwargs):
+                if resuming.is_set():
+                    entered.set()
+                    if not release.wait(5):
+                        raise AssertionError("test did not release the resumed runner")
                 raise RuntimeError(
                     r"crash at C:\secret\pvpoke_worker.js calling https://10.0.0.5:8080/internal Authorization: Bearer topsecret123"
                 )
@@ -275,9 +295,18 @@ class DurableBatchTests(unittest.TestCase):
         self.assertIn("[redacted]", detail)
         self.assertNotIn("topsecret123", detail)
         self.assertNotIn("C:\\secret", detail)
-        resumed = app.resume(bid)
-        self.assertIsNone(resumed["error_detail"])
-        self.settled(app, bid, "paused")
+        # Observe the cleared status before the restarted engine can fail again.
+        resuming.set()
+        try:
+            resumed = app.resume(bid)
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(resumed["state"], "running")
+            self.assertIsNone(resumed["error_detail"])
+        finally:
+            release.set()
+        failed_again = self.settled(app, bid, "paused")
+        self.assertIn("[redacted]", failed_again["error_detail"])
+        self.assertNotIn("topsecret123", failed_again["error_detail"])
 
 
 if __name__ == "__main__":
