@@ -14,7 +14,7 @@ import math
 STANDARD = (2, 2)
 ALL_SHIELDS = tuple(product(range(3), repeat=2))
 ALLOCATIONS = tuple(x for x in product(range(3), repeat=3) if sum(x) <= 2)
-EVALUATION_VERSION = "party-static-v1"
+EVALUATION_VERSION = "party-static-v2"
 
 
 def digest(value):
@@ -64,30 +64,41 @@ def lookup(matrix, own, enemy, shields=STANDARD):
 
 def team_summary(team, opponents, matrix, weights, shields=STANDARD):
     """Return D0, D1 and severity with separately accounted unknown weight."""
-    d0 = d1 = severity = unknown = coverage = 0.0
+    return _team_profile(team, opponents, matrix, weights, shields)[0]
+
+
+def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
+    """Keep the full hole list for comparisons, not in the public payload."""
+    d0 = d1 = severity = unknown = coverage = backup = 0.0
     missing = []
     critical = []
     for enemy in opponents:
         w = weights.get(enemy, 0)
         vals = [lookup(matrix, own, enemy, shields) for own in team]
-        if any(x is None for x in vals):
+        if not vals or any(x is None for x in vals):
             unknown += w
             missing.append(enemy)
             continue
-        winners = sum(x > 500 for x in vals)
-        best = max(vals)
-        coverage += w * max(strength(x) for x in vals)
-        if winners == 0:
+        vals.sort()
+        best = vals[-1]
+        coverage += w * strength(best)
+        if best <= 500:
             d0 += w
             severity += w * max(0, (500 - best) / 500)
             critical.append({"opponent": enemy, "best_rating": best, "weight": w})
-        elif winners == 1:
+        elif len(vals) == 1 or vals[-2] <= 500:
             d1 += w
+        else:
+            # The same capped 500..550 margin as the primary answer. One
+            # dominant member cannot count as its own backup.
+            backup += w * strength(vals[-2])
     critical.sort(key=lambda x: (-x["weight"], x["best_rating"]))
     return {"d0": round(d0, 6), "d1": round(d1, 6),
             "severity0": round(severity, 6), "coverage": round(coverage, 6),
+            "backup_coverage": round(backup, 6),
             "unknown_weight": round(unknown, 6), "missing": missing,
-            "critical": critical[:15], "complete": unknown < 1e-10}
+            # A zero-weight row still needs evidence to report a hole resolved.
+            "critical": critical[:15], "complete": not missing}, critical
 
 
 def pair_summary(a, b, opponents, matrix, weights, shields=STANDARD):
@@ -271,13 +282,14 @@ def recommend_single_swaps(roster, candidates, opponents, matrix, weights, claus
                            locked_slots=(), limit=5, *, mega_ids=(), max_megas=None):
     """Compare legal one-slot changes against the same complete 2-2 matrix.
 
-    Priority is lexicographic D0, severity, D1, coverage, not win probability.
+    Keep the 2-2 ranking: replacements lack comparable cross-shield evidence.
     Never recommend incomplete matrix rows or changing locked slots.
     """
-    before = team_summary(roster, opponents, matrix, weights)
+    before, old_critical = _team_profile(roster, opponents, matrix, weights)
     if not before["complete"]:
         return {"status": "unknown", "baseline": before, "items": []}
-    baseline_rank = rank_partial(roster, opponents, matrix, weights)
+    baseline_rank = _summary_rank(before)
+    old_holes = {x["opponent"] for x in old_critical}
     locked = set(locked_slots)
     improvements = []
     for slot, old in enumerate(roster):
@@ -291,18 +303,20 @@ def recommend_single_swaps(roster, candidates, opponents, matrix, weights, claus
             proposed[slot] = new
             if max_megas is not None and sum(x in mega_ids for x in proposed) > max_megas:
                 continue
-            after = team_summary(proposed, opponents, matrix, weights)
+            after, new_critical = _team_profile(proposed, opponents, matrix, weights)
             if not after["complete"]:
                 continue
-            ranking = rank_partial(proposed, opponents, matrix, weights)
+            ranking = _summary_rank(after)
             if ranking >= baseline_rank:
                 continue
-            old_holes = {x["opponent"] for x in before["critical"]}
-            new_holes = {x["opponent"] for x in after["critical"]}
+            # Diff the whole meta before applying either display limit.
+            new_holes = {x["opponent"] for x in new_critical}
             improvements.append((ranking, slot, new, {
                 "slot": slot, "out": old, "in": new, "after": after,
-                "resolved": sorted(old_holes - new_holes)[:3],
-                "new_holes": sorted(new_holes - old_holes)[:3],
+                "resolved": [x["opponent"] for x in old_critical
+                             if x["opponent"] not in new_holes][:3],
+                "new_holes": [x["opponent"] for x in new_critical
+                              if x["opponent"] not in old_holes][:3],
             }))
     improvements.sort(key=lambda x: (x[0], x[1], x[2]))
     return {"status": "improved" if improvements else "no_improvement",
@@ -341,9 +355,7 @@ def iterative_party_optimization(roster, candidates, opponents, matrix, weights,
             if not summary["complete"]:
                 score_cache[key] = None
             else:
-                rank = (summary["unknown_weight"], summary["d0"],
-                        summary["severity0"], summary["d1"], -summary["coverage"])
-                score_cache[key] = rank, summary
+                score_cache[key] = _summary_rank(summary), summary
         return score_cache[key]
 
     baseline = score(tuple(roster))
@@ -430,28 +442,9 @@ def iterative_party_optimization(roster, candidates, opponents, matrix, weights,
 
 def explain_party_swap(before, after, old, new, opponents, matrix, weights, limit=5):
     """Consequences of one actual search step, using the fixed 2-2 search basis."""
-    benefits, costs = [], []
-    for enemy in opponents:
-        a = [lookup(matrix, own, enemy) for own in before]
-        b = [lookup(matrix, own, enemy) for own in after]
-        if any(v is None for v in a + b):
-            continue
-        na, nb = sum(v > 500 for v in a), sum(v > 500 for v in b)
-        row = {"opponent": enemy, "weak_members": [own for own, v in zip(before, a) if v <= 500],
-               "before_answers": na, "after_answers": nb,
-               "before_best": max(a), "after_best": max(b),
-               "out_rating": lookup(matrix, old, enemy), "in_rating": lookup(matrix, new, enemy),
-               "weight": weights.get(enemy, 0)}
-        if nb > na or max(b) > max(a):
-            benefits.append(row)
-        if nb < na or max(b) < max(a):
-            costs.append(row)
-    benefits.sort(key=lambda r: (r["before_answers"] != 0, -r["weight"],
-                                r["before_answers"], -r["after_best"]))
-    costs.sort(key=lambda r: (r["after_answers"] != 0, -r["weight"], r["after_answers"]))
-    return {"shields": [2, 2], "before_roster": list(before), "after_roster": list(after),
-            "benefits": benefits[:limit], "costs": costs[:limit],
-            "benefit_count": len(benefits), "cost_count": len(costs)}
+    diff = _explain_swap_for_shields(before, after, old, new, opponents,
+                                     matrix, weights, STANDARD, limit)
+    return {**diff, "before_roster": list(before), "after_roster": list(after)}
 
 
 def party_matchup_heatmap(roster, opponents, matrix, shields=STANDARD):
@@ -462,10 +455,47 @@ def party_matchup_heatmap(roster, opponents, matrix, shields=STANDARD):
 
 
 def rank_partial(roster, opponents, matrix, weights):
-    result = team_summary(roster, opponents, matrix, weights)
-    # Same-depth comparisons only. A missing cell cannot be assigned a loss.
+    return _summary_rank(team_summary(roster, opponents, matrix, weights))
+
+
+def _summary_rank(result):
     return (result["unknown_weight"], result["d0"], result["severity0"],
             result["d1"], -result["coverage"])
+
+
+def _prefer_backup(finalists, profiles, opponents, matrix):
+    """Break only a first-place static tie, never change beam pruning.
+
+    A better second answer is not worth losing the only answer elsewhere.
+    Require complete standard meta evidence; for extra directional shields,
+    check each opponent where either team has data. No extra simulations.
+    """
+    if len(finalists) < 2:
+        return
+    original = finalists[0]
+    baseline = profiles[original]
+    if not baseline["complete"]:
+        return
+    tied = [r for r in finalists[1:] if profiles[r]["complete"]
+            and _summary_rank(profiles[r]) == _summary_rank(baseline)
+            and profiles[r]["backup_coverage"] > baseline["backup_coverage"]]
+    for other in sorted(tied, key=lambda r: -profiles[r]["backup_coverage"]):
+        if _preserves_answers(original, other, opponents, matrix):
+            finalists.remove(other)
+            finalists.insert(0, other)
+            return
+
+
+def _preserves_answers(before, after, opponents, matrix):
+    for enemy in opponents:
+        for shield in ALL_SHIELDS:
+            old = [lookup(matrix, own, enemy, shield) for own in before]
+            new = [lookup(matrix, own, enemy, shield) for own in after]
+            if shield[0] > shield[1] and all(v is None for v in old + new):
+                continue  # Direction not computed for this meta opponent.
+            if None in old or None in new or max(old) > 500 >= max(new):
+                return False
+    return True
 
 
 def beam_search(candidates, opponents, matrix, weights, *, locks=(),
@@ -523,10 +553,22 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
         if improved[1] == best:
             break
         best = improved[1]
-    finalists = sorted(set([best, *beam]), key=lambda r: (rank(r), r))[:max_finalists]
+    finalists = list(set([best, *beam]))
+    if rank_fn is None:
+        # Only the final beam and its local improvement (at most width + 1).
+        # Reuse the summaries for both ranking passes. The output cap must
+        # not hide a tied winner or prevent returning a roster for cap zero.
+        profiles = {r: team_summary(r, opponents, matrix, weights) for r in finalists}
+        finalists.sort(key=lambda r: (_summary_rank(profiles[r]), r))
+        _prefer_backup(finalists, profiles, opponents, matrix)
+        best = finalists[0]
+        summary = profiles[best]
+    else:
+        finalists.sort(key=lambda r: (rank(r), r))
+        summary = team_summary(best, opponents, matrix, weights)
     return {"roster": list(best),
-            "finalists": [{"roster": list(r)} for r in finalists],
-            "summary": team_summary(best, opponents, matrix, weights),
+            "finalists": [{"roster": list(r)} for r in finalists[:max_finalists]],
+            "summary": summary,
             "beam_width": width, "expansion": expansion,
             "explored_candidates": len(candidates),
             "scope": "指定候補内の暫定構築。グローバル最適は保証しません"}
@@ -551,9 +593,14 @@ def _explain_swap_for_shields(before, after, old, new, opponents, matrix, weight
             "in_rating": lookup(matrix, new, enemy, shields),
             "weight": weights.get(enemy, 0),
         }
-        if nb > na or max(b) > max(a):
+        backup_a = sorted(a)[-2] if len(a) > 1 else None
+        backup_b = sorted(b)[-2] if len(b) > 1 else None
+        if strength(backup_a) != strength(backup_b):
+            row.update(before_backup=backup_a, after_backup=backup_b)
+        backup_a, backup_b = strength(backup_a) or 0, strength(backup_b) or 0
+        if nb > na or max(b) > max(a) or backup_b > backup_a:
             benefits.append(row)
-        if nb < na or max(b) < max(a):
+        if nb < na or max(b) < max(a) or backup_b < backup_a:
             costs.append(row)
     benefits.sort(key=lambda r: (r["before_answers"] != 0, -r["weight"],
                                 r["before_answers"], -r["after_best"]))
