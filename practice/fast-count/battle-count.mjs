@@ -120,6 +120,9 @@ export function createBattleCount(initial, {side, species, moveId, oneTurnMoveId
 
   return Object.freeze({
     current,
+    // Only cue loss inside the selected question window can invalidate its score.
+    // This exposes no hit count or answer before completion.
+    acceptsCue: () => state === "observing" && !sealed,
     ingest,
     cancel: () => ["observing", "answer"].includes(state) ? end("cancelled") : current(),
     answer(guess) {
