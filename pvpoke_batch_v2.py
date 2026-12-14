@@ -175,6 +175,15 @@ def charged_move_pool(pokemon, cp_cap=CP_CAP):
     return moves
 
 
+def valid_charged_pair(first, second, allowed):
+    # Empty charged2 is only legal when the source pool has one move.
+    pool = set(allowed)
+    return first in pool and (
+        (second == "" and len(pool) == 1) or
+        (second in pool and first != second)
+    )
+
+
 def optimize(rows, species, cpms, fname, cp_cap=CP_CAP, rules=None):
     resolved_rules = resolve_battle_rules(rules) if rules is not None else None
     effective_cp_cap = resolved_rules['cp_cap'] if (resolved_rules and resolved_rules['cp_cap'] is not None) else cp_cap
@@ -200,11 +209,13 @@ def optimize(rows, species, cpms, fname, cp_cap=CP_CAP, rules=None):
         is_mega = is_mega_form(row['species']) or ('mega' in tags)
         allowed_fast = set(p['fastMoves'])
         allowed_charged = set(charged_move_pool(p, cp_cap=effective_cp_cap))
-        for key, allowed in [('fast', allowed_fast), ('charged1', allowed_charged), ('charged2', allowed_charged)]:
+        for key, allowed in [('fast', allowed_fast), ('charged1', allowed_charged)]:
             if row[key] not in allowed:
                 raise ValueError(f'{fname} {idx}行目: 未対応の技: {key}={row[key]} ({row["species"]})')
         if row['charged1'] == row['charged2']:
             raise ValueError(f'{fname} {idx}行目: 同じゲージ技が2つ指定されています')
+        if not valid_charged_pair(row['charged1'], row['charged2'], allowed_charged):
+            raise ValueError(f'{fname} {idx}行目: 未対応の技: charged2={row["charged2"]} ({row["species"]})')
         if row.get('charged3') is not None:
             extra_charged = set(p.get('extraChargedMoves') or ())
             if 'mega' not in tags or row['charged3'] not in extra_charged:

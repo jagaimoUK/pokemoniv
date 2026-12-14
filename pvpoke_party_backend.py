@@ -24,6 +24,7 @@ import pvpoke_meta_live as meta_live
 import pvpoke_iv_modes as iv_modes
 from pvpoke_calculation_version import calculation_version
 from pvpoke_direct_backend import DirectMatrixClient
+from pvpoke_batch_v2 import valid_charged_pair
 
 MAX_POOL = 48
 MAX_META = meta_live.MAX_ROWS
@@ -177,8 +178,7 @@ class PartyBuilder:
             moves = [str(raw.get(k) or "").strip().upper() for k in
                      ("fast", "charged1", "charged2")]
             if (moves[0] not in p["fastMoves"] or
-                any(m not in p["chargedMoves"] for m in moves[1:]) or
-                moves[1] == moves[2]):
+                not valid_charged_pair(moves[1], moves[2], p["chargedMoves"])):
                 raise ValueError(label + ": 技構成が不正です " + sid)
             ivs = [raw.get(k) for k in ("atk", "def", "hp")]
             if all(x is None for x in ivs):
