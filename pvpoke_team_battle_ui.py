@@ -84,6 +84,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .fighter-cue{position:absolute;top:-4px;right:-5px;z-index:2;border-radius:50%;width:22px;height:22px;
   display:grid;place-items:center;background:#142931e8;color:#fff5c7;border:1px solid #fcdfa3;opacity:0;font-weight:800}
 .fighter[data-cue-visible=true] .fighter-cue{opacity:1}
+/* Windup is an outline on the attacker; the resolved spark is on the target. */
+.fighter[data-fast-windup=true] .fighter-body::after{content:'';position:absolute;top:13%;right:7%;
+  width:12px;height:12px;box-sizing:border-box;pointer-events:none;
+  border-top:3px solid #ffefb3;border-right:3px solid #ffefb3;
+  filter:drop-shadow(0 1px 2px #152632);transform:rotate(45deg)}
+.fighter--enemy[data-fast-windup=true] .fighter-body::after{left:7%;right:auto;transform:rotate(225deg)}
 #battle-tap{min-height:44px;z-index:0;position:absolute;inset:0;width:100%;border:0;background:transparent;padding:0;
   touch-action:manipulation;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
 #battle-tap span{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);
@@ -1001,7 +1007,9 @@ function clearImpact(id){
   if(effect){clearTimeout(effect.timer);effect.animation?.cancel();impacts.delete(id);}
   $(id).dataset.visible='false';
 }
-function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
+function clearFastImpact(){
+  clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();suspendFastWindup();
+}
 function drawAttackImpact(event,revision){
   const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
   clearImpact(id);
@@ -1017,6 +1025,31 @@ function drawAttackImpact(event,revision){
   const ms=moves[event.move_id]?.cooldown;
   const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
   playAttack(event.actor,turns,charged);
+}
+const fastWindupSides=[['own','self'],['enemy','opponent']];
+let fastWindupSuppressed=null;
+function setFastWindup(side,show){
+  const node=$('fighter-'+side), value=String(show);
+  if(node.dataset.fastWindup!==value) node.dataset.fastWindup=value;
+}
+function suspendFastWindup(){
+  fastWindupSuppressed=current?{battle:current.battle_id,revision:current.revision}:null;
+  for(const [side] of fastWindupSides) setFastWindup(side,false);
+}
+function drawFastWindup(view){
+  // Never turn a local tap or a resolved attack into an invented preparation cue.
+  const allowed=view.phase==='turn'&&!stale&&!document.hidden&&pausedAt===null&&
+    !(fastWindupSuppressed?.battle===current.battle_id&&current.revision<=fastWindupSuppressed.revision);
+  for(const [side,who] of fastWindupSides){
+    const pending=(view.fast_timing||[]).find(row=>row.actor===who);
+    const valid=pending&&Number.isInteger(pending.started_turn)&&Number.isInteger(pending.turns)&&
+      Number.isInteger(pending.left)&&pending.turns>=1&&pending.turns<=5&&
+      pending.left>=1&&pending.left<=pending.turns&&pending.started_turn>=0&&
+      pending.started_turn<=view.turn&&view.turn-pending.started_turn<pending.turns&&
+      !view.recent_events.some(e=>e.actor===who&&
+        ['switch','forced_switch'].includes(e.kind)&&e.turn>=pending.started_turn);
+    setFastWindup(side,Boolean(allowed&&valid));
+  }
 }
 function drawTempo(view){
   for(const [side,who] of [['own','self'],['enemy','opponent']]){
@@ -1331,6 +1364,7 @@ function renderBattle(view){
   drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
   updateFighters(view,active,seen);
   drawTempo(view);
+  drawFastWindup(view);
   $('own-count').textContent=t('直近の通常技：','Recent fast attacks: ')+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+t('回','');
   $('enemy-count').textContent=t('直近に見えた通常技：','Observed fast attacks: ')+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+t('回','');
   const fastQueued=queuedInput?.action==='fast'&&queuedInput.active===activeKey(view);
