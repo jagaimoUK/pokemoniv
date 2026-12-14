@@ -70,6 +70,38 @@ try{
   arm(switcher);
   switcher.step(["switch_1","wait"]);
   assert.equal(switcher.observe().own.team[0].gulp_form,undefined);
+  const {armedCramorantSwitches,betterRecommendation}=require("../pvpoke_team_practice_review.js");
+  const unmoved=game(undefined,true,true).observe();
+  assert.deepEqual(armedCramorantSwitches(unmoved,"charge_0"),[]);
+  const visible=game(undefined,true,true);
+  visible.step(["wait","charge_1"]);visible.step(["shield_no","wait"]);
+  visible.step(["wait","wait"]); // Clear the existing post-charge lock before checking legal choices.
+  const observed=visible.observe();
+  const charge=observed.legal_actions.find(x=>x.startsWith("charge_"));
+  assert(charge, "fixture must allow the player to fire a charged move");
+  assert.equal(observed.opponent.active_gulp_form,"cramorant_gulping");
+  const alternatives=armedCramorantSwitches(observed,charge);
+  assert(alternatives.length);
+  assert(alternatives.every(({action,target})=>
+    observed.legal_actions.includes(action) && observed.own.team.some(row=>row.species===target)));
+  assert.deepEqual(armedCramorantSwitches({...observed, phase:"shield"},charge),[]);
+  assert.deepEqual(armedCramorantSwitches({...observed, legal_actions:[charge]},charge),[]);
+  assert.deepEqual(armedCramorantSwitches(observed,"fast"),[]);
+  // The native fixture supplies the actual legal switch and public species.
+  // Synthetic rollout scores then exercise the same production release gate.
+  const point={type:"switch",index:17,turn:observed.turn,fast_count:2,
+    species:observed.own.team[observed.own.active_slot].species,
+    opponent_gulp_form:observed.opponent.active_gulp_form,...alternatives[0]};
+  const lost={outcome:"opponent_ko_win",hp_percent:0,shields:0,elapsed_ms:23000};
+  const won={outcome:"self_ko_win",hp_percent:20,shields:0,elapsed_ms:22000};
+  const suggested=betterRecommendation(point,won,lost,lost,null);
+  assert.equal(suggested.type,"switch");
+  assert.equal(suggested.target,alternatives[0].target);
+  assert(!("action" in suggested) && !("index" in suggested));
+  assert.equal(betterRecommendation(point,won,won,lost,null),null);
+  assert.equal(betterRecommendation(point,won,lost,won,null),null);
+  assert.equal(betterRecommendation(point,won,null,lost,null),null);
+
   const mirrored=game(undefined,true,true);
   mirrored.step(["wait","charge_1"]);mirrored.step(["shield_no","wait"]);
   assert.equal(mirrored.observe().opponent.active_gulp_form,"cramorant_gulping");
