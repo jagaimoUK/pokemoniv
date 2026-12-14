@@ -1364,7 +1364,7 @@ function beginChargeSwipe(action,view){
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
  const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
-  pointer:null,last:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+  pointer:null,last:null,drawn:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
  swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
@@ -1374,6 +1374,7 @@ function beginChargeSwipe(action,view){
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
   const time=now-svp.starts,rect=board.getBoundingClientRect();
+  svp.drawn={time,width:rect.width,height:rect.height};
   board.dataset.inactive=String(time<0);
   label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
   svp.circles.forEach((el,index)=>{
@@ -1391,7 +1392,7 @@ function beginChargeSwipe(action,view){
  return true;
 }
 const swipeBoard=$('swipe-board');
-function sampleSwipe(e){
+function sampleSwipe(e,directTap=false){
  const svp=swipeSession;
  if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
  const now=performance.now(),bounds=swipeBoard.getBoundingClientRect();
@@ -1403,11 +1404,16 @@ function sampleSwipe(e){
   const time=now-lag-svp.starts;
   if(time<0||time>SWIPE_ACTIVE_MS||(svp.last&&time<svp.last.time))continue;
   const next={x:sample.clientX-bounds.left,y:sample.clientY-bounds.top,time};
+  // A direct tap should hit the last circle position the user could see, not
+  // where the simulation clock predicts it will be on the next paint.
+  const paint=svp.drawn;
+  if(directTap&&(!paint||paint.time<0||time-paint.time>125||
+      Math.abs(bounds.width-paint.width)>.5||Math.abs(bounds.height-paint.height)>.5))continue;
   const before=svp.last&&time-svp.last.time<=125?svp.last:next;
   for(let i=0;i<SWIPE_TARGET_COUNT;i++){
    if(svp.hits.has(i))continue;
-   const target=swipeTarget(i,time,bounds.width,bounds.height,svp.profile);
-   const oldTarget=before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
+   const target=swipeTarget(i,directTap?paint.time:time,bounds.width,bounds.height,svp.profile);
+   const oldTarget=directTap||before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
    if(target&&movingSwipeHit(target,oldTarget,before,next,padding))svp.hits.add(i);
   }
   svp.last=next;
@@ -1417,10 +1423,12 @@ function sampleSwipe(e){
 }
 swipeBoard.addEventListener('pointerdown',e=>{
  const svp=swipeSession;
- if(!svp||svp.pointer!==null||!e.isPrimary||e.button!==0)return;
- svp.pointer=e.pointerId;svp.last=null;swipeBoard.setPointerCapture(e.pointerId);sampleSwipe(e);
+ if(!svp||svp.pointer!==null||(e.pointerType!=='touch'&&e.button!==0))return;
+ svp.pointer=e.pointerId;svp.last=null;
+ sampleSwipe(e,true);
+ try{swipeBoard.setPointerCapture(e.pointerId);}catch{} // A capture failure must not discard the tap.
 });
-swipeBoard.addEventListener('pointermove',sampleSwipe);
+swipeBoard.addEventListener('pointermove',event=>sampleSwipe(event));
 for(const event of ['pointerup','pointercancel','lostpointercapture']){
  swipeBoard.addEventListener(event,e=>{
   if(swipeSession?.pointer===e.pointerId){

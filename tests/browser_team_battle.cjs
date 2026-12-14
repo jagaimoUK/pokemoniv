@@ -790,7 +790,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     // Normal: stay just outside the visible disk but inside the touch allowance.
     const touchY=profile==='normal'?y+position.width/2+3:y;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-4,y:touchY}]});
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y:touchY}]});
+    if(profile!=='normal')await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y:touchY}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await page.clock.runFor(35);
     const hitCount=Number(await board.getAttribute('data-hit-count'));
