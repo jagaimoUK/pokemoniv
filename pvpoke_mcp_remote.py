@@ -57,6 +57,7 @@ import pvpoke_tactical_farm_down as tactical_farm
 import pvpoke_tactical_banked_charge as banked_charge
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_window as switch_window
+import pvpoke_tactical_fixed_lessons as fixed_lessons
 
 APP_ACCESS = AppAccess()
 
@@ -714,6 +715,8 @@ class Handler(BaseHTTPRequestHandler):
                 page = page.replace('<!--SWITCH_CATCH_START-->', '<button id="switch-catch-start" type="button"></button>')
             if switch_window.enabled():
                 page = page.replace('<!--SWITCH_WINDOW_START-->', '<button id="switch-window-start" type="button"></button>')
+            if fixed_lessons.enabled():
+                page = page.replace('<!--FIXED_LESSON_MENU-->', fixed_lessons.menu())
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)

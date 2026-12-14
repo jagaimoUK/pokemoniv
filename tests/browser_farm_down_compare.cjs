@@ -186,17 +186,91 @@ async function checkSwitchWindow(page, origin, width) {
   assert(await panel.isHidden());
 }
 
+async function checkFixedLessons(page, origin, width) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now()+1000));
+  const request=async (op, trigger)=>{
+    const pending=page.waitForResponse(origin+'/app-api/team-battle/'+op);
+    await trigger();
+    const response=await pending;
+    assert.equal(response.status(),200,await response.text());
+    return response.json();
+  };
+  const tap=(selector,turn=false)=>request('step',async()=>{
+    await page.locator(selector).tap();
+    if(turn) await page.clock.runFor(500);
+  });
+  const menu=page.locator('#fixed-lesson-select');
+  const start=page.getByRole('button',{name:'固定局面を始める'});
+  const cases=[
+    ['shield-choice-v1',11,width===320?'shield_yes':'shield_no'],
+    ['charge-timing-v1',115,width===320?'charge_0':'fast'],
+    ['comeback-v1',117,width===320?'wait':'fast'],
+    ['hold-lead-v1',87,width===320?'switch_0':'switch_2'],
+    ['faint-replacement-v1',23,width===320?'wait':'switch_1'],
+  ];
+  for(const [id,turn,action] of cases){
+    await menu.selectOption(id);
+    const initial=await request('start',()=>start.tap());
+    assert.equal(initial.exercise_id,id);
+    assert.equal(initial.observation.turn,turn);
+    assert(initial.observation.legal_actions.includes(action));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const selector={wait:'#wait-once',fast:'#battle-tap'}[action]??
+      '[data-action="'+action+'"]';
+    let after=await tap(selector,initial.observation.phase==='turn');
+    assert.equal(after.revision,initial.revision+1);
+    if(id==='shield-choice-v1'){
+      assert.equal(after.exercise_result.actual,width===320?'used':'saved');
+      assert.equal(after.exercise_result.used.hp_lost,1);
+      assert.equal(after.exercise_result.saved.hp_lost,63);
+      await page.locator('#fixed-lesson-result').getByText(/HP −1・盾 −1.*HP −63/).waitFor();
+      await page.waitForFunction(()=>!busy);
+      await page.evaluate(async state=>{
+        stopBattleClock();
+        for(let i=0;i<400&&state.status==='battle';i++){
+          const legal=state.observation.legal_actions;
+          const action=['shield_yes','fast','wait'].find(choice=>legal.includes(choice))??legal[0];
+          state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+        }
+        if(state.status!=='terminated') throw Error('No KO result for the shield lesson');
+        await perform(()=>syncState(state.battle_id));
+      },after);
+      const replay=await request('rematch',()=>page.locator('#rematch').tap());
+      assert.deepEqual(replay.observation,initial.observation);
+      assert(!replay.exercise_result);
+    }
+    if(id==='faint-replacement-v1'){
+      assert.equal(after.observation.phase,'shield');
+      after=await tap('[data-action="shield_no"]');
+      assert.equal(after.observation.phase,width===320?'replace':'turn');
+      if(width===320){
+        const revived=await tap('#field-switch [data-action="switch_1"]');
+        assert.equal(revived.observation.own.switch_timer_ms,0);
+        assert(revived.observation.recent_events.some(e=>e.kind==='switch'&&e.actor==='self'&&e.forced===true));
+      } else {
+        assert(after.observation.own.switch_timer_ms>0);
+      }
+    }
+    await request('close',()=>page.locator('#close').tap());
+    await page.locator('#setup').waitFor();
+    assert(await page.locator('#fixed-lesson-result').isHidden());
+  }
+}
+
 async function check(browser, width, variant) {
   const enabled=variant==='farm';
   const banked=variant==='banked';
   const catchEnabled=variant==='catch';
   const windowEnabled=variant==='window';
+  const lessonsEnabled=variant==='lessons';
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
       PVP_TACTICAL_TRIAL_ENABLED:variant==='off'?'0':'1', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
       PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0',
       PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0',
-      PVP_TACTICAL_SWITCH_WINDOW_ENABLED:windowEnabled?'1':'0'},
+      PVP_TACTICAL_SWITCH_WINDOW_ENABLED:windowEnabled?'1':'0',
+      PVP_TACTICAL_FIXED_LESSONS_ENABLED:lessonsEnabled?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -222,6 +296,12 @@ async function check(browser, width, variant) {
     await page.locator('#setup').waitFor();
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
+    if(lessonsEnabled){
+      await checkFixedLessons(page,origin,width);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    assert.equal(await page.locator('#fixed-lesson-menu').count(),0);
     if(windowEnabled){
       await checkSwitchWindow(page,origin,width);
       assert.deepEqual(errors,[]);
@@ -335,9 +415,9 @@ async function check(browser, width, variant) {
 }
 
 async function main() {
-  const options=['banked','catch','window'];
+  const options=['banked','catch','window','lessons'];
   const only=options.find(name=>process.argv.includes('--'+name+'-only'));
-  const variants=only?[only]:['off','farm',...options];
+  const variants=only?[only]:process.argv.includes('--without-pinned')?['off',...options]:['off','farm',...options];
   if(variants.includes('farm'))
     assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});

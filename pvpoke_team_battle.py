@@ -28,6 +28,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 if TYPE_CHECKING:
     from pvpoke_tactical_banked_charge import BankedChargeReplay
     from pvpoke_tactical_farm_down import FixedReplay
+    from pvpoke_tactical_fixed_lessons import LessonReplay
     from pvpoke_tactical_switch_catch import SwitchCatchReplay
     from pvpoke_tactical_switch_window import SwitchWindowReplay
 
@@ -1056,7 +1057,7 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | None = field(default=None, repr=False)
+    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | LessonReplay | None = field(default=None, repr=False)
     fixed_files: ExitStack | None = field(default=None, repr=False)
     exercise_opening: dict | None = field(default=None, repr=False)
     exercise_result: dict | None = None
@@ -1082,6 +1083,8 @@ class BattleSession:
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
                 **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
+                **({"exercise_id": self.fixed_replay.problem_id}
+                   if self.fixed_replay and self.fixed_replay.mode == "fixed_tactical_lesson" else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
