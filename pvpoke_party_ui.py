@@ -610,13 +610,42 @@ function showUncertainty(result,root){
  }
  addLine(panel,'詳細セル再利用 '+r.cache.hits+' / 同一ジョブ内再利用 '+r.cache.memory_hits+' / 新規対戦 '+r.cache.new_battles);
 }
+function showBuiltPartySave(result){
+ const panel=node('section',null,'result');
+ panel.id='saveBuiltParty';
+ panel.append(node('h3','この6体を保存'));
+ const field=node('label','パーティ名'),input=node('input');
+ input.type='text';input.maxLength=60;
+ input.value=$('partyName').value.trim()||'分析で作成したパーティ';
+ field.append(input);panel.append(field);
+ const save=node('button','この6体を新しいパーティとして保存');save.type='button';
+ const feedback=node('p','元の保存パーティは上書きしません。');
+ feedback.setAttribute('role','status');
+ save.onclick=async()=>{
+  if(latest!==result||lastReportRevision!==inputRevision||activeJob){
+   feedback.textContent='分析後に入力が変更されました。保存するには再分析してください。';return;
+  }
+  const name=input.value.trim();
+  if(!name){feedback.textContent='パーティ名を入力してください。';input.focus();return;}
+  $('partyName').value=name;
+  save.disabled=true;
+  try{
+   const saved=await saveParty(true,feedback);
+   if(saved){input.disabled=true;save.textContent='保存済み';}
+   else save.disabled=false;
+  }catch(e){save.disabled=false;feedback.textContent=e.message;}
+ };
+ panel.append(save,feedback);$('swapAdvice').prepend(panel);
+}
 function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.search){const fixed=new Set(result.search.locked||[]);
  renderMon(result.roster.map(id=>{const p=result.labels[id];return {
  species:p.species,fast:p.moves[0],charged1:p.moves[1],charged2:p.moves[2],
  atk:p.ivs[0],def:p.ivs[1],hp:p.ivs[2],level_override:p.level,
+ ...(p.mega_level!=null?{mega_level:p.mega_level}:{}),...(p.charged3?{charged3:p.charged3}:{}),
  locked:fixed.has(id)}}));}
  if(result.optimization)showCompletion(result);else showReplacements(result);
+ if(result.search)showBuiltPartySave(result);
  let t=result.team;const root=$('weakResult');root.replaceChildren();
  showUncertainty(result,root);
  if(result.uncertainty&&result.refinement){const d=node('details');d.append(node('summary','技・IV感度比較前の詳細戦略の順位'));showRefinement(result,d);root.append(d);}
@@ -771,18 +800,31 @@ async function setup(){
  populatePartyMetaSelect(metaItems,presets.default_id);syncPartyMetaControls();
  populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('analyze').disabled=false;status('6体を入力して分析できます。すべて空なら候補から提案します');consumePartyHandoff();}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
-async function saveParty(asNew=false){try{
- await flushMetaWeights();
+let savingParty=false;
+async function saveParty(asNew=false,feedback=null){
+ if(savingParty){if(feedback)feedback.textContent='別の保存処理が進行中です。';return false;}
+ savingParty=true;
+ try{
  const obj={id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members:getMon(),locked_slots:locks(),
   meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),
   ...partyRulePayload(),
   strategy:{...getStrategy(),enemy_csv:$('strategyEnemy').value},strategy_refinement:$('strategyRefinement').checked,opponents:partyRosterRows('enemy'),candidate_pool:partyRosterRows('pool'),
   opponent_uncertainty:$('opponentUncertainty').checked,opponent_hypotheses:partyRosterRows('hypotheses')};
- const r=await api('party/save',obj);partyId=r.id;revision=r.revision;
- $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
- status('保存済み。自分・相手・詳細戦略を記録しました。revision '+revision);
+ const snapshotId=partyId,snapshotRevision=revision;
+ await flushMetaWeights();
+ const r=await api('party/save',obj);
+ if(!r.saved||!r.id)throw Error('保存を確認できませんでした。');
+ if(partyId===snapshotId&&revision===snapshotRevision){
+  partyId=r.id;revision=r.revision;
+  $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
+ }
+ status('保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
+ if(feedback)feedback.textContent='保存しました。上部の保存済み一覧から読み込めます。';
  try{populateSaved((await api('party/list')).items,partyId)}catch(e){status('保存は完了しましたが一覧の更新に失敗: '+e.message)}
-}catch(e){status(e.message)}}
+ return true;
+ }catch(e){status(e.message);if(feedback)feedback.textContent=e.message;return false;}
+ finally{savingParty=false;}
+}
 $('save').onclick=()=>saveParty(false);
 $('saveAs').onclick=()=>saveParty(true);
 $('load').onclick=async()=>{try{
@@ -807,7 +849,7 @@ $('load').onclick=async()=>{try{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
-  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName'))return;
   inputRevision++;
   megaFormOverrides={};
   manualSwapEditedRow=null;
