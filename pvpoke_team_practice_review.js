@@ -35,6 +35,25 @@ function compare(a, b) {
     || b.elapsed_ms - a.elapsed_ms;
 }
 
+function betterRecommendation(point, test, reference, actual, best) {
+  if (compare(test, reference) <= 0 || compare(test, actual) <= 0 ||
+      (best && compare(test, best.result) <= 0)) return best;
+  const {index, then, action, ...publicPoint} = point;
+  return {...publicPoint, result: test, ...(point.type === "shield" ? {use_shield: action === "shield_yes"} : {})};
+}
+
+function armedCramorantSwitches(view, decision) {
+  // Choose only from actions the player actually saw as legal. A loaded
+  // Cramorant is public; abilities, unrevealed bench and next moves are not.
+  if (view.phase !== "turn" || !/^charge_[0-2]$/.test(decision) ||
+      !view.legal_actions.includes(decision) ||
+      view.opponent?.active_species !== "cramorant" ||
+      !["cramorant_gulping", "cramorant_gorging"].includes(view.opponent.active_gulp_form)) return [];
+  return view.legal_actions.filter(action => /^switch_[0-2]$/.test(action))
+    .map(action => ({action, target: view.own.team[Number(action.at(-1))]?.species}))
+    .filter(candidate => typeof candidate.target === "string");
+}
+
 function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
   const start = () => createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant, practiceSwipe});
@@ -52,12 +71,18 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
       if (event.kind === "fast") counts.set(event.species, (counts.get(event.species) || 0) + 1);
     }
     const active = view.own.team[view.own.active_slot];
-    const point = (type, alternative, extra = {}) => {
-      const group = points.get(type) || [];
+    const point = (type, alternative, extra = {}, groupKey = type) => {
+      const group = points.get(groupKey) || [];
       group.push({type, action: alternative, index, turn: view.turn, species: active.species,
         fast_count: counts.get(active.species) || 0, ...extra});
-      points.set(type, group);
+      points.set(groupKey, group);
     };
+    if (practiceCramorant) {
+      for (const {action: alternative, target} of armedCramorantSwitches(view, decision)) {
+        point("switch", alternative, {target, opponent_gulp_form: view.opponent.active_gulp_form},
+          "armed_cramorant_switch");
+      }
+    }
     if (action.startsWith("shield_")) {
       const alternative = action === "shield_yes" ? "shield_no" : "shield_yes";
       if (view.legal_actions.includes(alternative)) point("shield", alternative);
@@ -81,9 +106,10 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
       actual.elapsed_ms !== expected.elapsed_ms) return {status: "unverified"};
 
   // Sample early and late decisions per category; never call the bounded result an optimum.
-  const entries = [...points.values()];
-  const candidates = [...entries.map(list => list[0]),
-    ...entries.filter(list => list.length > 1).map(list => list.at(-1))].slice(0, 10);
+  const entries = [...points.entries()];
+  const candidates = [...entries.map(([, list]) => list[0]),
+    ...entries.filter(([key, list]) => key !== "armed_cramorant_switch" && list.length > 1)
+      .map(([, list]) => list.at(-1))].slice(0, 10);
 
   function rollout(point, intervene) {
     const team = start();
@@ -114,13 +140,9 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
     const reference = rollout(point, false);
     if (!reference) continue;
     completed++;
-    if (compare(test, reference) > 0 && compare(test, actual) > 0
-        && (!best || compare(test, best.result) > 0)) {
-      const {index, then, action, ...publicPoint} = point;
-      best = {...publicPoint, result: test, ...(point.type === "shield" ? {use_shield: action === "shield_yes"} : {})};
-    }
+    best = betterRecommendation(point, test, reference, actual, best);
   }
   return {status: "complete", actual, tested: completed, proposed: candidates.length, recommendation: best};
 }
 
-module.exports = {advance, review};
+module.exports = {advance, review, armedCramorantSwitches, betterRecommendation};
