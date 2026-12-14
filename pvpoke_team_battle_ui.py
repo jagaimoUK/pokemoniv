@@ -18,8 +18,17 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 :focus-visible{outline:2px solid #baf4c9;outline-offset:2px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .pick{min-height:44px;display:flex;gap:7px;align-items:center;padding:4px 0}
-.preview-grid{gap:6px}.preview-grid>*{min-width:0}
+.preview-grid{column-gap:8px;row-gap:0}.preview-grid>*{min-width:0}
 .preview-grid ul{list-style:none;padding:0;margin:0}
+.preview-grid h3{margin:0 0 8px}
+.preview-grid .pick{align-items:flex-start;min-width:0}
+.preview-grid .pick-order:empty{display:none}
+.preview-grid .pick>span{min-width:0}
+@supports(grid-template-rows:subgrid){
+ .preview-grid{grid-template-rows:auto repeat(6,auto)}
+ .preview-column{display:grid;grid-row:span 7;grid-template-rows:subgrid}
+ .preview-column ul{display:grid;grid-row:span 6;grid-template-rows:subgrid}
+}
 .roster-card{border-top:1px solid #47645d;margin:0;padding:8px 0;overflow-wrap:anywhere}
 .roster-card small{display:block;color:#cde9d9;font-size:.82rem}
 .roster-card .roster-fixed{color:#baf4c9;font-weight:bold}
@@ -112,6 +121,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
   border:1px solid #91bba8;border-radius:16px;padding:14px}
 #practice-settings::backdrop{background:#081713c9}
+#battle-menu .danger{background:#713b42}
+#settings-in-battle button{min-width:44px;padding:2px 6px;font-size:1.15rem}
+#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>nav,
+#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>.practice-head,
+#practice-shell[data-immersive=true] #battle:not([hidden])>details{display:none}
+#practice-shell[data-immersive=true] #battle{width:min(100%,720px);margin:0 auto;padding:4px}
+#practice-shell[data-immersive=true] .field-plane{height:max(320px,calc(100dvh - 171px - env(safe-area-inset-top) - env(safe-area-inset-bottom)))}
+#practice-shell[data-immersive=true] #status:empty{display:none}
 #practice-settings label{padding:5px 0}
 #practice-settings input{margin-right:6px}
 .hud-tempo{display:flex;gap:4px;align-items:center;margin:4px 0;height:10px}
@@ -145,7 +164,18 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .arena-stage .battle-hud{grid-template-columns:39% 39%;justify-content:space-between}
 .battle-hud .enemy .arena-heading h3{text-align:right}
 .battle-hud .enemy .side-indicators{flex-direction:row-reverse}
-.field-hp{position:absolute;display:block;z-index:3;width:29%;height:11px;pointer-events:none}
+/* 720px-wide reference: visible border ~208×22px, colored core ~11px.
+   Use a CSS paint rather than the browser's narrower native meter fill. */
+.field-hp{position:absolute;display:block;z-index:3;width:29%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
+  appearance:none;-webkit-appearance:none;border:1px solid #bed0d1;border-radius:7px;overflow:hidden;
+  --hp-color:#64db8b;
+  background:linear-gradient(to right,var(--hp-color) var(--hp-fill,0%),#47545a 0) center/100% 62% no-repeat,#243940}
+.field-hp[data-health=low]{--hp-color:#ef786a}
+.field-hp[data-health=medium]{--hp-color:#edd16b}
+.field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
+.field-hp::-webkit-meter-suboptimum-value,.field-hp::-webkit-meter-even-less-good-value{
+  background:transparent;border:0;box-shadow:none}
+.field-hp::-moz-meter-bar{background:transparent;border:0}
 #own-hp{left:5%;top:48%}
 #enemy-hp{right:14%;top:19%}
 .fighter--enemy{left:70%;bottom:51%;width:clamp(82px,29%,140px)}
@@ -162,10 +192,13 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   width:min(100%,clamp(54px,24cqw,94px));height:auto;aspect-ratio:1;border-radius:50%;position:relative;
   border:3px solid #b8cad7;background:#172f41df;isolation:isolate}
 #actions .move-gauge i{position:absolute;inset:0;width:auto;height:auto;border-radius:50%;
-  background:linear-gradient(to top,#61d8d2 var(--readiness,0%),transparent 0);transition:none}
+  background:linear-gradient(to top,#185067 var(--later,0%),transparent 0),
+    linear-gradient(to top,#367f87 var(--second,0%),transparent 0),
+    linear-gradient(to top,#a9e6df var(--readiness,0%),transparent 0);transition:none}
 #actions .move-gauge::after{content:'';position:absolute;inset:16%;border:1px solid #d5e4ea88;border-radius:50%}
-#actions [data-full=true] .move-gauge i{background:linear-gradient(to top,#f5cd78 var(--readiness,0%),transparent 0)}
 #actions [data-full=true]:not(:disabled) .move-gauge{border-color:#f5cd78;box-shadow:0 0 0 2px #20190b88}
+#actions .move-stacks{position:relative;z-index:2;color:#fff;text-shadow:0 1px 2px #132932;
+  font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
 #actions .move-title{font-size:clamp(10px,3cqw,14px);line-height:1.12;overflow-wrap:anywhere;
   color:#fff;text-shadow:0 1px 3px #000,0 0 3px #000}
 #actions .move-state{min-height:0;color:#ffe9a5}
@@ -212,11 +245,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
-</style></head><body><main>
+</style></head><body><main id="practice-shell">
 <nav><a href="/app/party">← パーティ作成</a></nav>
-<header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
+<header class="practice-head"><h1 id="practice-title">練習対戦</h1><span id="settings-home"><button type="button" id="settings-open" aria-haspopup="dialog" aria-controls="practice-settings">⚙ 設定</button></span></header>
 <dialog id="practice-settings" aria-labelledby="settings-title">
 <h2 id="settings-title">対戦設定</h2>
+<div id="battle-menu" class="helper-row" hidden>
+<button id="fullscreen-toggle" type="button">全画面にする</button>
+<button id="menu-end-battle" class="danger" type="button">対戦を終了</button>
+</div><p id="fullscreen-note" role="status" hidden></p>
 <label for="practice-language">表示言語 / Language</label>
 <select id="practice-language"><option value="ja">日本語</option><option value="en">English</option></select>
 <label><input type="checkbox" id="battle-sound" checked>自分の技の音</label>
@@ -252,7 +289,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <label for="cpu-mode">CPUの編成モード</label>
 <select id="cpu-mode" aria-describedby="cpu-description">
-<option value="manual">手動</option><option value="random">ランダム</option>
+<option value="manual">手動</option><option value="random" selected>ランダム</option>
 <option value="counter">苦手な相手</option><option value="meta">環境重視</option>
 <option value="mirror">ミラーマッチ</option></select>
 <p id="cpu-description"></p>
@@ -302,12 +339,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="selection-time" role="timer" aria-label="選出の残り時間"></p>
 <p id="selection-expired" role="status" aria-live="polite"></p>
 <div class="grid preview-grid">
-<fieldset><legend id="selection-count">自分 0 / 3</legend><ul id="picks"></ul></fieldset>
-<div><h3>CPUの6体</h3><ul id="preview-enemy"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="selection-count"><h3 id="selection-count">自分 0 / 3</h3><ul id="picks"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="preview-enemy-heading"><h3 id="preview-enemy-heading">CPUの6体</h3><ul id="preview-enemy"></ul></div>
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden>
-<div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
+<div class="battle-top"><span id="settings-in-battle"></span><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
 <div class="arena-stage">
 <div class="battle-hud">
 <div class="arena own">
@@ -550,14 +587,15 @@ for(const action of visibleActions){
   if(action.startsWith('charge_')){
     const title=document.createElement('strong'),readiness=document.createElement('span');
     const energy=document.createElement('b'),remaining=document.createElement('span');
-    const gauge=document.createElement('span'),state=document.createElement('span');
+    const gauge=document.createElement('span'),state=document.createElement('span'),stacks=document.createElement('b');
     state.className='move-state';
     title.className='move-title';readiness.className='move-readiness';
     energy.dataset.info='energy';energy.hidden=true;
     remaining.dataset.info='counts';remaining.hidden=true;
     energy.className='move-energy';remaining.className='move-remaining';
     gauge.className='move-gauge';gauge.setAttribute('aria-hidden','true');
-    gauge.append(document.createElement('i'));readiness.append(energy,remaining);
+    stacks.className='move-stacks';stacks.hidden=true;
+    gauge.append(document.createElement('i'),stacks);readiness.append(energy,remaining);
     button.append(title,gauge,state,readiness);
   }else if(action.startsWith('switch_')){
     const face=document.createElement('span'), status=document.createElement('span');
@@ -1524,6 +1562,11 @@ function displayOptions(){
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
 });
+function chargeRounds(energy,cost){
+  if(!Number.isFinite(energy)||!Number.isFinite(cost)||cost<=0)return {rounds:0,nextPercent:0};
+  const units=Math.max(0,energy),rounds=Math.floor(units/cost);
+  return {rounds,nextPercent:rounds?100*(units%cost)/cost:0};
+}
 function chargeReadiness(active,charged){
   const gain=moves[active.fast_move]?.energyGain;
   const cost=charged.energy_cost, energy=active.energy_points;
@@ -1651,13 +1694,48 @@ function applyLanguage(){
   }
 }
 applyLanguage();
-const settings=$('practice-settings');
+const settings=$('practice-settings'),shell=$('practice-shell');
+let immersiveFallback=false;
+function refreshFullscreen(){
+  const wide=document.fullscreenElement===shell||immersiveFallback;
+  shell.dataset.immersive=String(wide);
+  $('fullscreen-toggle').textContent=wide?t('全画面を解除','Exit full screen'):t('全画面にする','Full screen');
+  const notice=$('fullscreen-note');
+  notice.textContent=immersiveFallback?t('対戦画面を拡大しました。このブラウザではタブやアドレスバーは非表示にできません。',
+    'The battle area is expanded. This browser cannot hide its tabs or address bar.'): '';
+  notice.hidden=!immersiveFallback;
+}
+async function setBattleFullscreen(enable){
+  if(!enable){
+    immersiveFallback=false;
+    if(document.fullscreenElement===shell)try{await document.exitFullscreen();}catch{}
+    refreshFullscreen();return;
+  }
+  if(typeof shell.requestFullscreen==='function'&&document.fullscreenEnabled){
+    try{await shell.requestFullscreen();refreshFullscreen();return;}catch{}
+  }
+  immersiveFallback=true;refreshFullscreen();
+}
+document.addEventListener('fullscreenchange',refreshFullscreen);
+$('fullscreen-toggle').addEventListener('click',()=>setBattleFullscreen(
+  !(document.fullscreenElement===shell||immersiveFallback)));
+$('menu-end-battle').addEventListener('click',()=>{if(!current||busy)return;closeSettings();$('close').click();});
+function renderSettingsLocation(inBattle){
+  const opener=$('settings-open'),slot=$(inBattle?'settings-in-battle':'settings-home');
+  if(opener.parentNode!==slot)slot.append(opener);
+  opener.textContent=inBattle?'⚙':t('⚙ 設定','⚙ Settings');
+  opener.setAttribute('aria-label',t('対戦設定','Battle settings'));
+  $('battle-menu').hidden=!inBattle;
+  $('menu-end-battle').textContent=t('対戦を終了','End battle');
+  $('menu-end-battle').disabled=busy;
+  refreshFullscreen();
+}
 let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
   if(settings.open||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
-    stopBattleClock(); clearFastImpact();drawPrompt();
+    stopBattleClock(); clearFastImpact();battleSfx.stop();drawPrompt();
   }
   settings.showModal();
 });
@@ -1692,6 +1770,11 @@ function renderBattle(view){
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
   const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
   $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
+  for(const id of ['own-hp','enemy-hp']){
+    const bar=$(id);
+    bar.dataset.health=bar.value<=20?'low':bar.value<=50?'medium':'high';
+    bar.style.setProperty('--hp-fill',bar.value+'%');
+  }
   $('own-hp-number').textContent='HP '+active.hp+' / '+active.max_hp;
   $('enemy-hp-number').textContent=seen?t('HP 約','HP ≈')+seen.hp_bucket_5pct*5+'%':'';
   drawPips('own-remaining',own.team.filter(row=>row.hp>0).length,3,'自分の残りポケモン');
@@ -1727,19 +1810,26 @@ function renderBattle(view){
     if(!button) continue;
     const {energy,cost,hits,percent}=chargeReadiness(active,charged);
     const full=hits===0, ready=view.legal_actions.includes(action);
+    const {rounds,nextPercent}=chargeRounds(energy,cost);
     const chargeKey=current.battle_id+':'+activeKey(view)+':'+charged.move_id;
     button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
     button.style.setProperty('--readiness',percent+'%');
+    button.style.setProperty('--second',(rounds>=2?100:rounds===1?nextPercent:0)+'%');
+    button.style.setProperty('--later',(rounds>=2?nextPercent:0)+'%');
+    const stacks=button.querySelector('.move-stacks');
+    stacks.hidden=rounds<2;
+    stacks.textContent=rounds>=2?'×'+rounds:'';
     const title=move(charged.move_id);
     const state=full?(ready?t('発動可','Ready'):t('充填済み','Charged')):'';
     const remaining=!full&&hits!==null?t('技1あと'+hits+'回',hits+' fast attacks to go'):'';
     button.querySelector('.move-title').textContent=title;
     button.querySelector('.move-state').textContent=state;
-    button.querySelector('.move-energy').textContent=Math.min(energy,cost)+' / '+cost;
+    button.querySelector('.move-energy').textContent=energy+' / '+cost;
     button.querySelector('.move-remaining').textContent=remaining;
-    labels[action]=[title,state,showEnergy?t('ゲージ ','Energy ')+Math.min(energy,cost)+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
+    const stored=rounds>=2?t(rounds+'発分',rounds+' charges'):'';
+    labels[action]=[title,state,stored,showEnergy?t('ゲージ ','Energy ')+energy+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
     button.setAttribute('aria-label',labels[action]);
   }
   for(const [i,row] of own.team.entries()){
@@ -1819,6 +1909,7 @@ function render(){
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
   $('battle').hidden=current?.status!=='battle';
+  renderSettingsLocation(current?.status==='battle');
   if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
   $('controls').hidden=!current;
@@ -1868,7 +1959,9 @@ function render(){
 }
 function clearBattle(){
   battleSfx.stop();
+  preparedPartyId=null;
   dismissSwipe();
+  if(document.fullscreenElement===shell||immersiveFallback)void setBattleFullscreen(false);
   openingPending=false;
   resetFastCount();
   current=null;
@@ -1914,6 +2007,42 @@ async function openPartyHandoff(){
   $('own-source').value='saved';
   $('own').value=id;
 }
+const PARTY_RECENT_KEY='pokemoniv-practice-party-recent-v1';
+const PARTY_RECENT_AGE=30*24*60*60*1000, PARTY_RECENT_LIMIT=30;
+let preparedPartyId=null;
+function recentPartyRows(rows, known, now=Date.now()){
+  if(!Array.isArray(rows))return [];
+  return rows.filter(row=>row&&known.has(row.id)&&Number.isSafeInteger(row.at)&&
+    row.at>now-PARTY_RECENT_AGE&&row.at<=now)
+    .sort((a,b)=>b.at-a.at).slice(0,PARTY_RECENT_LIMIT);
+}
+function recentPartyId(rows, known, now=Date.now()){
+  const tally=new Map();
+  for(const {id} of recentPartyRows(rows,known,now))tally.set(id,(tally.get(id)||0)+1);
+  // Samples are newest first, so equal counts prefer the more recently used roster.
+  return [...tally].sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
+}
+function readPartyUsage(){
+  try{return JSON.parse(localStorage.getItem(PARTY_RECENT_KEY)||'[]');}catch{return [];}
+}
+function recordPartyUsage(){
+  if(!preparedPartyId||!savedPartyRevisions.has(preparedPartyId))return;
+  try{
+    const at=Date.now(),rows=recentPartyRows(readPartyUsage(),savedPartyRevisions,at);
+    localStorage.setItem(PARTY_RECENT_KEY,JSON.stringify([{id:preparedPartyId,at},...rows].slice(0,PARTY_RECENT_LIMIT)));
+  }catch{} // Disabled storage must not stop a battle.
+}
+async function chooseRecentParty(){
+  const id=recentPartyId(readPartyUsage(),savedPartyRevisions);
+  if(!id||$('own').value)return;
+  try{
+    const party=await readSelectedParty(id);
+    if(party.id!==id||livePartyRevision(party)!==savedPartyRevisions.get(id))return;
+    if(!Array.isArray(party.members)||party.members.length!==6)return;
+    supportedSavedRows(party,party.members);
+    if(!$('own').value&&$('own-source').value==='saved')$('own').value=id;
+  }catch{} // Deleted, edited or incompatible rosters never become the default.
+}
 async function loadParties(){
   const {items}=await api('party/list');
   savedPartyRevisions.clear();
@@ -1938,7 +2067,9 @@ async function loadParties(){
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
-  await openPartyHandoff();
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
+  else await chooseRecentParty();
 }
 async function syncState(battle_id){
   stale=true;
@@ -1974,7 +2105,7 @@ function step(action,paced=false){
       await syncState(battle_id);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
-    if(before==='select_three'&&current?.status==='battle') beginOpening();
+    if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
   },{quiet:paced});
 }
 $('login-form').addEventListener('submit',event=>{
@@ -2064,6 +2195,7 @@ $('start').addEventListener('click',()=>{
       if(check.members.length) payload.cpu_fixed=check.members;
     }
     current=await api(route+'start',payload);
+    preparedPartyId=payload.party_id||null;
     confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
     selectionSeconds=seconds;
     resetSelectionTimer();
