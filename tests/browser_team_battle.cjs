@@ -537,7 +537,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
 }
 
 // Run the opt-in path through the same authenticated gateway and native engine.
-async function checkFastCount(browser, origin, width) {
+async function checkFastCount(browser, origin, width, delayed=null) {
   const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage();
   const errors=[];
@@ -603,7 +603,20 @@ async function checkFastCount(browser, origin, width) {
     await page.getByText(/開始まで 2/).waitFor();
     await page.clock.fastForward(1500);
     await page.locator('#autotap').check();
-    let cursor=0,hits=0,sealed=false;
+    let cursor=0,hits=0,sealed=false,delayedHit=false,deliverySeq=0;
+    if(delayed) await page.route(origin+prefix+'step',async route=>{
+      const response=await route.fetch();
+      const payload=await response.json();
+      const fresh=(payload.observation?.recent_events??[]).filter(e=>e.seq>deliverySeq);
+      if(fresh.length) deliverySeq=Math.max(deliverySeq,...fresh.map(e=>e.seq));
+      if(!delayedHit&&(delayed==='after')===sealed&&
+         fresh.some(e=>e.kind==='fast'&&(sealed||(e.actor===side&&e.species==='quagsire'&&e.move_id==='WATER_GUN')))){
+        delayedHit=true;
+        // Advance the real receiver's monotonic clock only while this one real HTTP response is in flight.
+        await page.clock.fastForward(900);
+      }
+      await route.fulfill({response});
+    });
     for(let i=0;i<220&&state.status==='battle';i++){
       await page.locator('#close:enabled').waitFor();
       const {phase,legal_actions:legal}=state.observation;
@@ -631,7 +644,16 @@ async function checkFastCount(browser, origin, width) {
     assert(sealed&&hits>0,'the test must encounter both hits and a public boundary');
     const form=page.locator('#fast-count-form');
     await page.locator('#fast-count-result').waitFor();
-    await form.waitFor();
+    if(delayed) assert(delayedHit,'the scenario must inject the delay in the requested interval');
+    if(delayed==='before'){
+      assert(await form.isHidden(),'late hit inside the exercise must not be scored');
+      assert.match(await page.locator('#fast-count-feedback').textContent(),/採点しません/);
+      await click('#close','close');
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    assert(await form.isVisible(), 'ordinary or post-seal delivery should grade: '+
+      await page.locator('#fast-count-feedback').textContent());
     assert(await page.getByRole('button',{name:'勝ち方・もっと楽に勝つ手を調べる'}).isVisible());
     assert.equal(await page.locator('#fast-count-feedback').textContent(),'');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -682,8 +704,9 @@ async function main() {
       if(!process.argv.includes('--fast-count-only')){
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));
       }
-      await withNativeGateway(origin=>checkFastCount(browser,origin,width));
+      await withNativeGateway(origin=>checkFastCount(browser,origin,width,width===390?'after':null));
     }
+    await withNativeGateway(origin=>checkFastCount(browser,origin,320,'before'));
   }finally{await browser.close();}
 }
 
