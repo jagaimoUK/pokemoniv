@@ -1,15 +1,18 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 import csv
 import io
 import json
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
 import re
 import secrets
+from tempfile import TemporaryDirectory
 from threading import Lock, Timer
 from time import monotonic
 
@@ -23,7 +26,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "restart", "close")
+OPERATIONS = ("history", "start", "state", "step", "review", "scenario-review", "rematch", "restart", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -51,7 +54,9 @@ EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
 SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
-DISGUISE_MODEL = "provisional-v1"
+# User-approved Web practice rules only; this is not a Pokémon GO parity claim.
+# Engine/RL and IV analysis have independent version and eligibility metadata.
+DISGUISE_MODEL = "practice-disguise-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
 
@@ -200,11 +205,12 @@ def load_role_scores():
     return scores
 
 
-def _is_legal_cpu_species(sid, raw):
+def _is_legal_cpu_species(sid, raw, *, allow_cramorant=False):
     return (bool(raw)
             and "mega" not in (raw.get("tags") or ())
             and not sid.startswith("minior")
-            and not (raw.get("formChange") and sid != "mimikyu"))
+            and not (raw.get("formChange") and sid != "mimikyu"
+                     and not (allow_cramorant and sid == "cramorant")))
 
 
 def _validate_level_overrides(rows):
@@ -236,7 +242,7 @@ def _require_battle_members(rows, species, engine, label):
     moves = _battle_move_catalog(engine)
     for row in rows:
         sid = row["species"]
-        if not _is_legal_cpu_species(sid, species.get(sid)):
+        if not _is_legal_cpu_species(sid, species.get(sid), allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})",
                                      diagnostic=f"form:{sid}")
         move = _unsupported_move(row, moves)
@@ -289,7 +295,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
             sid = sid.removesuffix("-shadow")
         _require_two_charged_moves(row, sid, catalog)
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
     try:
         _validate_level_overrides(rows)
@@ -324,7 +330,7 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"CPU固定枠: このルールで使用できないポケモンです ({sid or '未選択'})")
         if all(row.get(k) for k in MOVE_FIELDS):
             entry = {"species": sid, **{k: str(row[k]).strip().upper() for k in MOVE_FIELDS}}
@@ -1030,14 +1036,57 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
-def setup_quick_rosters(payload, **game_data):
+def _quick_saved_roster(entry, get_party, **game_data):
+    if not isinstance(entry, dict) or set(entry) != {"id", "revision"}:
+        raise BattleRequestError(400, "保存編成と版を指定してください")
+    pid, revision = entry["id"], entry["revision"]
+    if (not isinstance(pid, str) or not 1 <= len(pid) <= 64
+            or type(revision) is not int or not 1 <= revision <= 2**53-1):
+        raise BattleRequestError(400, "保存編成と版を指定してください")
+    try:
+        rows = saved_party(get_party, pid, revision).get("members")
+    except BattleRequestError as error:
+        if error.status == 404:
+            raise BattleRequestError(409, "保存編成が変更されました。再接続して選び直してください") from error
+        raise
+    if not isinstance(rows, list) or len(rows) != 3 or any(not isinstance(row, dict) for row in rows):
+        raise BattleRequestError(422, "保存した相手の編成は3体必要です")
+    fields = ("species", *MOVE_FIELDS, "atk", "def", "hp", "level_override")
+    return prepare_free_roster([{k: row[k] for k in fields if k in row} for row in rows],
+                               size=3, label="CPUの3体", **game_data)
+
+
+def setup_quick_rosters(payload, get_party, **game_data):
+    sources = {"opponent_members", "opponent_saved", "opponent_saved_draw"}
     if payload.get("quick_three") is not True or not (
-            {"quick_three", "own_members"} <= payload.keys() <=
-            {"quick_three", "own_members", "opponent_members"}):
+            {"quick_three", "own_members"} <= payload.keys() <= {"quick_three", "own_members"} | sources):
         raise BattleRequestError(400, "Invalid quick battle setup")
+    if len(sources & payload.keys()) > 1:
+        raise BattleRequestError(400, "相手の編成方法を1つ選んでください")
     own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
-    opposing = payload.get("opponent_members", public_cards(own))
-    cpu = prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
+    if "opponent_saved" in payload:
+        cpu = _quick_saved_roster(payload["opponent_saved"], get_party, **game_data)
+    elif "opponent_saved_draw" in payload:
+        draw = payload["opponent_saved_draw"]
+        if not isinstance(draw, dict) or set(draw) != {"candidates", "seed"}:
+            raise BattleRequestError(400, "抽選条件が不正です")
+        entries, seed = draw["candidates"], draw["seed"]
+        if (not isinstance(entries, list) or not 1 <= len(entries) <= 32
+                or type(seed) is not int or not 0 <= seed <= 0xffffffff):
+            raise BattleRequestError(400, "抽選条件が不正です")
+        rosters = {}
+        for entry in entries:
+            roster = _quick_saved_roster(entry, get_party, **game_data)
+            if entry["id"] in rosters:
+                raise BattleRequestError(400, "抽選候補が重複しています")
+            rosters[entry["id"]] = roster
+        chosen = min(rosters, key=lambda pid: (sha256(
+            json.dumps(["saved-3v3-v1", seed, pid], separators=(",", ":")).encode("ascii")
+        ).digest(), pid))
+        cpu = rosters[chosen]
+    else:
+        cpu = prepare_free_roster(payload.get("opponent_members", public_cards(own)),
+                                  size=3, label="CPUの3体", **game_data)
     return own, cpu
 
 
@@ -1098,9 +1147,14 @@ def public_observation(view, fast_timing=()):
     team = []
     for row in own["team"]:
         member = pick(row, "species hp max_hp energy_points buffs cooldown_ms combatant_id fast_move")
-        if "disguise" in row:
-            member["disguise"] = row["disguise"]
-        member["charged_moves"] = [pick(move, "move_id energy_cost") for move in row["charged_moves"]]
+        for field in ("disguise", "gulp_form"):
+            if field in row:
+                member[field] = row[field]
+        member["charged_moves"] = [
+            {**pick(move, "move_id energy_cost"),
+             **({"swipe_profile": move["swipe_profile"]} if "swipe_profile" in move else {})}
+            for move in row["charged_moves"]
+        ]
         team.append(member)
     event_fields = ("seq", "turn", "kind", "actor", "species",
                     "move_id", "shielded", "previous_species", "forced", "by_move", "disguise")
@@ -1108,8 +1162,9 @@ def public_observation(view, fast_timing=()):
                  "revealed": [{**pick(row, "species fainted hp_bucket_5pct seen_moves"),
                                **({"disguise": row["disguise"]} if "disguise" in row else {})}
                               for row in opponent["revealed"]]}
-    if "active_disguise" in opponent:
-        enemy_out["active_disguise"] = opponent["active_disguise"]
+    for field in ("active_disguise", "active_gulp_form"):
+        if field in opponent:
+            enemy_out[field] = opponent[field]
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
@@ -1130,6 +1185,10 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
+    fixed_replay: object | None = field(default=None, repr=False)
+    fixed_files: ExitStack | None = field(default=None, repr=False)
+    exercise_opening: dict | None = field(default=None, repr=False)
+    exercise_result: dict | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1141,13 +1200,40 @@ class BattleSession:
     timer: Timer | None = None
     closed: bool = False
 
+    def reset_exercise(self):
+        self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
+        self.exercise_result = None
+
     def snapshot(self, battle_id):
+        disguise_model = self.disguise_model
+        if self.quick and self.observation:
+            # Quick practice doesn't publish the opponent bench. The metadata
+            # must not reveal a rule before a matching opponent is visible.
+            public_enemy = self.observation.get("opponent", {})
+            if (public_enemy.get("active_species") == "mimikyu" or
+                    any(row.get("species") == "mimikyu" for row in public_enemy.get("revealed", []))):
+                disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
-                **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
+                **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
-                **({"mode": "quick_three"} if self.quick else {}),
+                **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
+                   if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
+                **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
+                **({"exercise_id": self.fixed_replay.problem_id}
+                   if self.fixed_replay and self.fixed_replay.mode in ("fixed_tactical_lesson", "generated_shield") else {}),
+                **({"tactical_data": self.fixed_replay.public_provenance}
+                   if self.fixed_replay and self.fixed_replay.mode == "generated_shield" else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
+
+
+@contextmanager
+def stage_fixed_gamemaster(content):
+    with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
+        path = Path(directory) / "gamemaster.json"
+        path.write_bytes(content)
+        path.chmod(0o400)
+        yield path
 
 
 class BattleSessions:
@@ -1157,24 +1243,30 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False):
-        with self._lock:
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False, fixed_replay=None):
+        if fixed_replay is not None and (not quick or gamemaster is not None):
+            raise ValueError("A fixed replay requires pinned quick practice")
+        with self._lock, ExitStack() as files:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
             preview = [{key: row[key] for key in ("species", "roster_clause_id")} for row in opponent]
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
+            active_master = files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster)) if fixed_replay else gamemaster
             def make_environment():
                 if quick:
-                    return QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+                    return QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
                 return SixToThreeEnvironment(
                     gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                     ordered_selection=ordered_selection, web_ui=True)
             environment = make_environment()
             seed = secrets.randbits(32)
             try:
-                view, _ = environment.reset(seed=seed)
+                if fixed_replay:
+                    view = fixed_replay.restore(environment)
+                else:
+                    view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
                 observation = public_observation(view, environment.ui_fast_timing())
@@ -1182,20 +1274,24 @@ class BattleSessions:
                 environment.close()
                 raise
             battle_id = secrets.token_urlsafe(24)
-            # Both rosters of six are public. The model marker must not disclose
-            # whether an unrevealed opponent was actually selected.
-            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
+            # Both rosters of six are public; in quick practice only the user's
+            # roster is known at start. Opponent disclosure comes from its view.
+            known_roster = own if quick else own + opponent
+            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in known_roster) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     make_environment=make_environment,
-                                    roster_notice=roster_notice, seed=seed, quick=quick,
+                                    roster_notice=roster_notice, seed=seed, quick=quick, fixed_replay=fixed_replay,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
+            session.reset_exercise()
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
                 environment.close()
                 raise
+            if fixed_replay:
+                session.fixed_files = files.pop_all()
             self._sessions[battle_id] = session
             return session.snapshot(battle_id)
 
@@ -1218,7 +1314,8 @@ class BattleSessions:
         session.closed = True
         session.timer.cancel()
         try:
-            session.environment.close()
+            with session.fixed_files or ExitStack():
+                session.environment.close()
         finally:
             with self._lock:
                 del self._sessions[battle_id]
@@ -1249,6 +1346,8 @@ class BattleSessions:
                 self._remove(battle_id, session)
                 return {"battle_id": battle_id, "closed": True}
             try:
+                if session.fixed_replay and operation in ("review", "scenario-review", "restart"):
+                    raise BattleRequestError(409, "Ordinary battle operations are unavailable for tactical replays")
                 if operation == "step":
                     self._step(session, payload["revision"], payload["action"])
                 elif operation == "review":
@@ -1284,7 +1383,10 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
-                    view, _ = session.environment.reset(seed=session.seed)
+                    if session.fixed_replay:
+                        view = session.fixed_replay.restore(session.environment)
+                    else:
+                        view, _ = session.environment.reset(seed=session.seed)
                     session.observation = public_observation(view, session.environment.ui_fast_timing())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
@@ -1293,6 +1395,7 @@ class BattleSessions:
                     session.review_actions.clear()
                     session.review_result = None
                     session.scenario_result = None
+                    session.reset_exercise()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)
@@ -1336,13 +1439,21 @@ class BattleSessions:
             raise BattleRequestError(400, "Invalid battle action or revision")
         if revision != session.revision or session.observation is None:
             raise BattleRequestError(409, "Battle revision has changed or battle has ended")
-        if action not in session.observation["legal_actions"]:
+        swipe = re.fullmatch(r"(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])", action)
+        decision = swipe[1] if swipe else action
+        if decision not in session.observation["legal_actions"]:
             raise BattleRequestError(422, "Action is not legal for the current decision")
+        if swipe:
+            own = session.observation["own"]
+            learned = own["team"][own["active_slot"]]["charged_moves"]
+            if not learned[int(decision[-1])].get("swipe_profile"):
+                raise BattleRequestError(422, "Swipe practice is not calibrated for this move")
         if session.status == "select_three":
             session.selection = action
         elif len(session.review_actions) <= 900:
             session.review_actions.append(action)
         session.revision += 1
+        previous = session.observation
         try:
             view, _, terminated, truncated, info = session.environment.step(action)
             if terminated or truncated:
@@ -1358,6 +1469,10 @@ class BattleSessions:
             else:
                 session.observation = public_observation(view, session.environment.ui_fast_timing())
                 session.status = "battle"
+            if session.exercise_opening is not None:
+                session.exercise_result = session.fixed_replay.observe(session.exercise_opening, previous, session.observation)
+                if session.exercise_result is not None:
+                    session.exercise_opening = None
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the
             # worker and never retry the action against an uncertain state.

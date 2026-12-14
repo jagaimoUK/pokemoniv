@@ -42,6 +42,8 @@ import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_history as tactical_history
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -847,7 +849,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
+            if operation == tactical_history.OPERATION:
+                owners = self.headers.get_all(tactical_history.OWNER_HEADER, [])
+                if len(owners) != 1 or not tactical_history.OWNER.fullmatch(owners[0]):
+                    return self.respond(403, {'error': 'Record owner required'})
+                if payload.get('action') == 'replay':
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        result = tactical_history.request(TEAM_BATTLES, scope, owners[0], payload,
+                                                          engine.DATA / 'gamemaster.json')
+                    finally:
+                        release_compute(token)
+                else:
+                    result = tactical_history.request(TEAM_BATTLES, scope, owners[0], payload,
+                                                      engine.DATA / 'gamemaster.json')
+                return self.respond(200, result)
             if operation == 'start':
+                exercise = None
+                if generated_shield.SELECTOR in payload:
+                    exercise = generated_shield
+                    if not exercise.enabled():
+                        return self.respond(404, {'error': 'Generated practice is unavailable'})
+
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:
@@ -896,13 +921,16 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                if "quick_three" in payload:
+                if exercise or "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
-                        own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
-                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
+                        if exercise:
+                            result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=PARTY.get_party, **game_data)
+                        else:
+                            own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
+                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
                     finally:
                         release_compute(token)
                 else:
