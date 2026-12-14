@@ -1,11 +1,17 @@
-"""Offline tests for event-trigger and update safety; no network calls."""
+"""Offline tests for event-trigger, provenance diff, unreleased guard, and update safety."""
+import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import patch, MagicMock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+import pvpoke_data_snapshot as snapshot
 import pvpoke_event_sync as sync
 
 
@@ -38,37 +44,124 @@ class EventSyncTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.read_event_starts(b"not an ICS")
 
-    def test_recommendation_is_validated_against_gm(self):
+    def test_recommendation_is_validated_and_excludes_unreleased_and_duplicates(self):
         pokemon = []
         for i in range(101):
             pokemon.append({"speciesId": f"test{i}", "fastMoves": ["FAST"],
-                            "chargedMoves": ["ONE", "TWO"], "tags": []})
+                            "chargedMoves": ["ONE", "TWO"], "tags": [], "released": True})
+        pokemon.append({"speciesId": "future_mon", "fastMoves": ["FAST"],
+                        "chargedMoves": ["ONE", "TWO"], "tags": [], "released": False})
+        pokemon.append({"speciesId": "tagged_unrel", "fastMoves": ["FAST"],
+                        "chargedMoves": ["ONE", "TWO"], "tags": ["unreleased"], "released": True})
+        pokemon.append({"speciesId": "swalotm", "fastMoves": ["FAST"],
+                        "chargedMoves": ["ONE", "TWO"], "tags": ["duplicate", "duplicateeuic"], "released": True})
         gm = {"pokemon": pokemon}
         rankings = [{"speciesId": f"test{i}", "moveset": ["FAST", "ONE", "TWO"]}
                     for i in range(101)]
-        ranks = sync.load_recommended(json.dumps(rankings).encode(), gm)
+        rankings.append({"speciesId": "future_mon", "moveset": ["FAST", "ONE", "TWO"]})
+        rankings.append({"speciesId": "tagged_unrel", "moveset": ["FAST", "ONE", "TWO"]})
+        rankings.append({"speciesId": "swalotm", "moveset": ["FAST", "ONE", "TWO"]})
+        ranks, audit = sync.load_recommended_with_audit(json.dumps(rankings).encode(), gm)
         self.assertEqual(len(ranks), 101)
+        self.assertNotIn("future_mon", ranks)
+        self.assertNotIn("tagged_unrel", ranks)
+        self.assertNotIn("swalotm", ranks)
+        self.assertEqual(audit["excluded_unreleased"], ["future_mon", "tagged_unrel"])
+        self.assertEqual(audit["excluded_duplicates"], ["swalotm"])
         rankings[0]["moveset"] = ["FAST", "ONE", "NOT_LEGAL"]
-        self.assertEqual(len(sync.load_recommended(json.dumps(rankings).encode(), gm)), 100)
+        ranks2, audit2 = sync.load_recommended_with_audit(json.dumps(rankings).encode(), gm)
+        self.assertEqual(len(ranks2), 100)
+        self.assertEqual(audit2["excluded_illegal_count"], 1)
+
+    def test_diff_gamemaster_flags_released_moves_and_unreleased_changes(self):
+        old_gm = {
+            "moves": [{"moveId": "FAIRY_WIND", "power": 3}, {"moveId": "MYSTICAL_FIRE", "power": 60}],
+            "pokemon": [
+                {"speciesId": "clefable", "released": True, "tags": [], "fastMoves": ["FAIRY_WIND"], "chargedMoves": ["MOONBLAST"]},
+                {"speciesId": "secret_mon", "released": False, "tags": ["unreleased"], "fastMoves": ["FAIRY_WIND"], "chargedMoves": ["MOONBLAST"]},
+            ],
+        }
+        new_gm = {
+            "moves": [{"moveId": "FAIRY_WIND", "power": 3}, {"moveId": "MYSTICAL_FIRE", "power": 60}, {"moveId": "NEW_MOVE", "power": 50}],
+            "pokemon": [
+                {"speciesId": "clefable", "released": True, "tags": [], "fastMoves": ["FAIRY_WIND"], "chargedMoves": ["MOONBLAST", "MYSTICAL_FIRE"]},
+                {"speciesId": "secret_mon", "released": False, "tags": ["unreleased"], "fastMoves": ["FAIRY_WIND"], "chargedMoves": ["MOONBLAST", "NEW_MOVE"]},
+                {"speciesId": "swalotm", "released": True, "tags": ["duplicate"], "fastMoves": ["FAIRY_WIND"], "chargedMoves": ["MOONBLAST"]},
+            ],
+        }
+        diff = sync.diff_gamemaster(old_gm, new_gm)
+        self.assertTrue(diff["available"])
+        self.assertEqual(diff["added_moves"], ["NEW_MOVE"])
+        self.assertEqual(diff["species_move_additions_count"], 1)
+        self.assertEqual(diff["species_move_additions_sample"][0]["species"], "clefable")
+        self.assertEqual(diff["species_move_additions_sample"][0]["charged"], ["MYSTICAL_FIRE"])
+        self.assertEqual(len(diff["unreleased_changes"]), 1)
+        self.assertEqual(diff["unreleased_changes"][0]["species"], "secret_mon")
+        self.assertEqual(diff["duplicate_additions"], ["swalotm"])
 
     def test_pins_are_replaced_only_at_known_locations(self):
-        original = """COMMIT = '1111111111111111111111111111111111111111'
+        original = """SOURCE_REPO = 'pvpoke/pvpoke'
+COMMIT = '1111111111111111111111111111111111111111'
+SOURCE_UPDATED_AT = '2026-11-01T00:00:00Z'
 FILES = {
     'gamemaster.json': ('data/gamemaster.json', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
     'Pokemon.js': ('js/pokemon/Pokemon.js', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
 }
 """
-        changed = sync.updated_snapshot(original, "2" * 40,
-                         {"gamemaster.json": "c" * 64, "Pokemon.js": "d" * 64})
+        changed = sync.updated_snapshot(
+            original, "2" * 40,
+            {"gamemaster.json": "c" * 64, "Pokemon.js": "d" * 64},
+            updated_at="2026-12-08T18:37:35Z",
+        )
         self.assertIn("'gamemaster.json': ('data/gamemaster.json', '" + "c" * 64, changed)
         self.assertIn("COMMIT = '" + "2" * 40 + "'", changed)
+        self.assertIn("SOURCE_UPDATED_AT = '2026-12-08T18:37:35Z'", changed)
         with self.assertRaises(ValueError):
             sync.updated_snapshot("COMMIT = 0", "2" * 40, {"gamemaster.json": "c" * 64,
                                                             "Pokemon.js": "d" * 64})
 
+    def test_failed_sync_surfaces_diagnostics_and_preserves_old_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            snap_file = tmp_path / "pvpoke_data_snapshot.py"
+            rec_file = tmp_path / "pvpoke_recommended_moves.json"
+            summary_file = tmp_path / "summary.md"
+            old_snap = "COMMIT = '797820327642f49deb8e9706492090ccac680bc7'\n"
+            old_rec = '{"schema":1,"league":"great","moves":{"clefable":["FAIRY_WIND","MOONBLAST","METEOR_MASH"]}}\n'
+            snap_file.write_text(old_snap, encoding="utf-8")
+            rec_file.write_text(old_rec, encoding="utf-8")
+
+            with patch.object(sync, "SNAPSHOT", snap_file), \
+                 patch.object(sync, "RECOMMENDATIONS", rec_file), \
+                 patch.object(sync, "candidate", side_effect=ValueError("Simulated upstream schema break")), \
+                 patch("builtins.print") as mock_print:
+                rc = sync.main(["--force", "--apply", "--now", "2026-12-14T06:00:00+00:00",
+                                "--summary-out", str(summary_file)])
+            self.assertEqual(rc, 1)
+            report = json.loads(mock_print.call_args[0][0])
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["failure_stage"], "upstream_fetch_or_validate")
+            self.assertTrue(report["previous_preserved"])
+            self.assertIn("Simulated upstream schema break", report["error"])
+            self.assertEqual(snap_file.read_text(encoding="utf-8"), old_snap)
+            self.assertEqual(rec_file.read_text(encoding="utf-8"), old_rec)
+            md = summary_file.read_text(encoding="utf-8")
+            self.assertIn("failed", md)
+            self.assertIn("旧版維持: `yes`", md)
+
+    def test_install_snapshot_preserves_existing_file_on_hash_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "runtime"
+            seed = Path(tmp) / "empty_seed"
+            target.mkdir()
+            existing_gm = b'{"old":"good"}'
+            (target / "gamemaster.json").write_bytes(existing_gm)
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                snapshot.install_snapshot(target, fetch=lambda _url: b'{"corrupted":true}',
+                                          refresh=True, seed=seed)
+            self.assertEqual((target / "gamemaster.json").read_bytes(), existing_gm)
 
     def test_download_authorization_header(self):
-        from unittest.mock import patch, MagicMock
         mock_response = MagicMock()
         mock_response.read.return_value = b'{"ok": true}'
         mock_response.__enter__.return_value = mock_response
@@ -94,4 +187,3 @@ FILES = {
 
 if __name__ == "__main__":
     unittest.main()
-

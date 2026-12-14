@@ -16,7 +16,78 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 .meta-presets{margin-bottom:18px}.meta-current{display:flex;align-items:center;flex-wrap:wrap;gap:6px 9px;padding:0 0 10px}.meta-caption{font-size:12px;color:#afc0d6}.meta-current-name{font-size:16px;font-weight:650;line-height:1.5;margin:0;color:#ecf3ff;overflow-wrap:anywhere}.meta-count{font-size:12px;color:#afc0d6;white-space:nowrap}.meta-badges{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}.meta-tag{display:inline-flex;align-items:center;font-size:11px;font-weight:600;line-height:1.5;padding:2px 7px;border-radius:999px;background:#263d3a;color:#b9e6cf;white-space:nowrap}.meta-star{color:#e8cc85;background:#3c372b}
 .meta-toolbar,.meta-quick,.meta-settings{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.meta-toolbar button,.meta-settings button{flex:0 1 auto;min-height:44px;padding:9px 12px;font-size:13px;border-radius:12px;max-width:100%}.meta-toolbar{margin-bottom:8px}.meta-settings{margin-top:12px}.meta-settings button[aria-pressed=true],.meta-settings .is-set{border-color:#83bba5;background:#233d35;color:#caeedb}.meta-presets button:focus-visible{outline:3px solid #b9e6cf;outline-offset:3px}.meta-presets button:not(:disabled):active{filter:brightness(1.18)}
 .meta-chooser{margin-top:10px;padding:14px;border:1px solid #41586b;border-radius:16px;background:#142130}.meta-hint{font-size:12px;line-height:1.5;margin:0 0 9px;color:#afc0d6}.meta-quick{align-items:flex-start}.meta-chip{display:inline-flex;align-items:center;justify-content:flex-start;gap:7px;flex:0 1 auto;max-width:100%;min-height:44px;padding:9px 11px;border:1px solid #526979;border-radius:13px;background:#1b2d3d;color:#e8eef9;text-align:left;font-size:13px;line-height:1.5}.meta-chip[aria-pressed=true]{border-color:#91cbb0;background:#29483c;color:#e4f8eb}.meta-chip-mark{flex:none;width:15px;color:#b1c5d4;text-align:center}.meta-chip[aria-pressed=true] .meta-chip-mark{color:#c5f2d8}.meta-chip-name{min-width:0;overflow-wrap:anywhere}.meta-chip .meta-tag{font-size:10px;padding:1px 6px;flex:none}.meta-all-row{display:flex;align-items:center;gap:8px}.meta-all-row select{min-width:0;flex:1;font-size:13px}.meta-all-row button{flex:none;width:44px;min-height:44px;padding:8px;border-radius:12px;font-size:21px}.meta-help{margin:8px 0;font-size:12px}.meta-help summary{color:#afc0d6}.meta-presets .note:empty{display:none}.meta-presets .note{line-height:1.6}
-.meta-edit-row{position:relative;border:1px solid #486252;border-radius:16px;padding:14px 60px 14px 14px;margin:10px 0;background:#192e2b}.meta-edit-heading{font-weight:650;margin-bottom:8px}.meta-edit-remove{position:absolute;right:8px;top:8px;width:44px;padding:6px;border-radius:50%;min-height:44px}.meta-edit-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.meta-edit-fields label{margin:0;font-size:12px}.meta-edit-fields input{margin-top:4px;min-width:0;font-size:14px}.meta-edit-error{color:#ffb6b6;font-size:12px;margin:6px 0 0}@media(max-width:420px){.meta-edit-fields{grid-template-columns:1fr}.meta-edit-row{padding-right:55px}}
+/*SHARED_META_EDITOR_CSS_START*/
+.meta-editor-shell{margin-top:10px;padding:12px;border:1px solid #486252;border-radius:16px;background:#12202c}
+.meta-editor-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.meta-editor-sidebar{min-width:0}
+.meta-editor-nav{margin:0;border:1px solid #41586b;border-radius:12px;background:#162635;padding:6px 10px}
+.meta-editor-nav summary{font-size:13px;font-weight:650;color:#b9e6cf;min-height:38px;display:flex;align-items:center;padding:4px 0}
+.meta-editor-nav-body{display:grid;gap:10px;padding:6px 0 4px}
+.meta-nav-group{display:grid;gap:6px}
+.meta-nav-title{font-size:11px;font-weight:700;color:#9bb6cd;letter-spacing:.03em}
+.meta-nav-links,.meta-nav-ranges{display:flex;flex-wrap:wrap;gap:6px}
+.meta-nav-btn,.meta-range-btn{min-height:36px;padding:6px 10px;font-size:12px;border-radius:10px;flex:0 1 auto}
+.meta-range-btn[aria-current=true]{border-color:#90ddbc;background:#234438;color:#e4f8eb}
+.meta-editor-main{min-width:0;display:grid;gap:10px}
+.meta-editor-panel{padding:10px;border:1px solid #354c60;border-radius:12px;background:#162634;min-width:0}
+.meta-editor-panel label:first-child{margin-top:0}
+.meta-jump-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;align-items:end}
+.meta-jump-bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
+.meta-jump-bar button{min-height:44px;padding:8px 12px;font-size:13px}
+.meta-search-results{display:flex;flex-direction:column;gap:5px;margin-top:6px;max-height:220px;overflow:auto;padding:4px;border:1px solid #456075;border-radius:10px;background:#0f1b26}
+.meta-search-results button{min-height:42px;padding:8px 10px;text-align:left;font-size:13px;border-radius:9px;background:#1c3142;border-color:#53738b;color:#eef6ff;width:100%}
+.meta-search-results button:hover,.meta-search-results button:focus-visible{background:#25465d;border-color:#90ddbc}
+.meta-lang-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid #2d4254}
+.meta-lang-group{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.meta-lang-label{font-size:12px;font-weight:700;color:#afc0d6;margin-right:2px}
+.meta-lang-btn{min-height:36px;padding:5px 10px;font-size:12px;border-radius:999px;flex:0 0 auto}
+.meta-lang-btn[aria-pressed=true]{border-color:#90ddbc;background:#234438;color:#e6faef;font-weight:700}
+.meta-save-actions{margin-top:10px;gap:8px}
+.meta-save-actions button{min-height:44px;padding:9px 12px;font-size:13px;border-radius:11px}
+.meta-editor-list-head{display:grid;gap:4px}
+.meta-edit-row{border:1px solid #486252;border-radius:14px;padding:8px 10px;margin:8px 0;background:#192e2b;min-width:0}
+.meta-edit-row.is-invalid{border-color:#d87a8a}
+.meta-edit-row.is-jumped{box-shadow:0 0 0 2px #90ddbc}
+.meta-edit-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
+.meta-edit-toggle{display:flex;align-items:center;gap:8px;min-width:0;width:100%;min-height:44px;padding:6px 8px;border:0;border-radius:10px;background:transparent;color:#edf7f2;text-align:left;font-size:15px;font-weight:650}
+.meta-edit-toggle:hover,.meta-edit-toggle:focus-visible{background:rgba(144,221,188,.1)}
+.meta-edit-num{flex:none;font-size:12px;color:#9cc7b4;font-variant-numeric:tabular-nums;min-width:26px}
+.meta-edit-name{min-width:0;flex:1;overflow-wrap:anywhere}
+.meta-edit-warn{flex:none;font-size:11px;padding:1px 6px;border-radius:999px;background:#6b2c3a;color:#ffd2da}
+.meta-edit-chev{flex:none;font-size:13px;color:#9cc7b4}
+.meta-edit-remove{flex:none;width:42px;min-width:42px;min-height:42px;padding:4px;border-radius:50%;font-size:16px}
+.meta-edit-body{margin-top:8px;padding-top:8px;border-top:1px solid #355249;display:grid;gap:8px}
+.meta-edit-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.meta-move-slot{display:grid;gap:4px;min-width:0}
+.meta-move-slot-label{font-size:12px;color:#afc8be;font-weight:600}
+.meta-move-control{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
+.meta-move-trigger{min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid #597c72;background:#12252b;color:#eef8f4;text-align:left;font-size:14px;display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;width:100%}
+.meta-move-trigger.is-empty{border-color:#d87a8a;color:#ffb8c2}
+.meta-move-trigger-text{min-width:0;overflow-wrap:anywhere}
+.meta-move-clear{min-height:44px;padding:6px 10px;font-size:12px;border-radius:10px;flex:none;white-space:nowrap}
+.meta-move-picker{padding:8px;border:1px solid #5a8376;border-radius:11px;background:#0f1e24;display:grid;gap:6px}
+.meta-move-picker-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:center}
+.meta-move-picker-bar input{min-height:40px;padding:7px 9px;font-size:13px}
+.meta-move-picker-bar button{min-height:40px;padding:6px 9px;font-size:12px;border-radius:9px}
+.meta-move-options{display:flex;flex-wrap:wrap;gap:6px;max-height:200px;overflow:auto}
+.meta-move-option{min-height:40px;padding:7px 10px;font-size:13px;border-radius:10px;border:1px solid #4d6f67;background:#1a3238;color:#eaf6f0;text-align:left;flex:0 1 auto;max-width:100%;overflow-wrap:anywhere}
+.meta-move-option[aria-pressed=true]{border-color:#90ddbc;background:#265043;color:#fff;font-weight:700}
+.meta-move-option:disabled{opacity:.45;cursor:not-allowed}
+.meta-edit-error{color:#ffb6b6;font-size:12px;margin:2px 0 0}
+@media(min-width:1024px){
+.meta-editor-layout{grid-template-columns:230px minmax(0,1fr);gap:14px}
+.meta-editor-sidebar{position:sticky;top:12px}
+.meta-edit-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:560px){
+.meta-editor-shell{padding:10px}
+.meta-editor-panel{padding:9px}
+.meta-jump-grid{grid-template-columns:minmax(0,1fr)}
+.meta-move-picker-bar{grid-template-columns:minmax(0,1fr) auto}
+.meta-move-picker-bar input{grid-column:1/-1}
+.meta-save-actions button{flex:1 1 120px}
+}
+/*SHARED_META_EDITOR_CSS_END*/
 .page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.page-heading h1{font-size:clamp(22px,5vw,30px)}.settings-button{flex:none;min-width:72px}.selection-settings{position:fixed;inset:6vh 12px;z-index:60;max-width:720px;width:calc(100% - 24px);color:inherit;margin:auto;overflow:auto;box-shadow:0 0 0 100vmax #0009}.selection-settings .actions{position:sticky;bottom:0;background:#1a2637;padding:10px 0}.species-mode-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #33465d}.species-mode-name{flex:1;min-width:0;min-height:44px;padding:6px 0;background:transparent;color:#a4cdff;text-align:left;overflow-wrap:anywhere}.species-mode-name::before{content:"";display:inline-block;margin:0 8px 1px 3px;width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}.species-mode-name[aria-expanded="true"]::before{transform:rotate(45deg)}.species-mode-row input{width:24px;height:24px;flex:none}.species-mode-state{font-size:13px;color:#afc0d6;flex:none}
 .species-movesets{padding:0 0 12px 12px;border-left:2px solid #41586b}
 .species-moveset-row{display:flex;gap:8px;align-items:center;justify-content:space-between;margin:8px 0}
@@ -104,15 +175,7 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <div id="metaExportFallback" hidden><label for="metaExportText">PvPoke貼り付け用（手動コピー）</label><textarea id="metaExportText" readonly spellcheck="false"></textarea></div>
 <details class="meta-help"><summary>PvPokeへの貼り付け方</summary><p class="note">PvPokeのBattle → Multi／Matrixで、対戦相手一覧のImport/Exportへ貼り付けてImportを押します。リーグはCP1500にしてください。100件超は分割して確認します。編集後は下の「カスタムメタを追加」へ直接貼り付けるか、TXT・CSVで読み込めます。レベル・個体値付きの8列も種と技だけを保存します。</p></details>
 <button id="metaEdit" class="secondary" type="button">選択中のメタの内容を編集</button>
-<section id="metaEditor" class="meta-chooser" hidden aria-label="メタのポケモンと技を編集">
-<p class="meta-hint">ポケモンと技を日本語・英語の候補から変更できます。右の×で削除。変更は保存するまで反映されません。</p>
-<div id="metaEditorCopyName"><label for="metaEditorName">編集用コピーの名前</label><input id="metaEditorName" maxlength="60"></div>
-<label for="metaEditorFilter">一覧内を絞り込む</label><input id="metaEditorFilter" type="search" autocomplete="off">
-<datalist id="metaEditorSpecies"></datalist><p id="metaEditorCount" class="note"></p><div id="metaEditorRows"></div>
-<button id="metaEditorMore" class="secondary" type="button" hidden>さらに50件を表示</button>
-<div class="actions"><button id="metaEditorAdd" class="secondary" type="button">ポケモンを追加</button><button id="metaEditorUndo" class="secondary" type="button" disabled>削除を戻す</button></div>
-<p id="metaEditorStatus" class="note" role="status" aria-live="polite"></p>
-<div class="actions"><button id="metaEditorSave" type="button">変更を保存</button><button id="metaEditorCancel" class="secondary" type="button">変更を破棄して閉じる</button></div></section>
+<section id="metaEditor" class="meta-chooser meta-editor-shell" hidden aria-label="メタのポケモンと技を編集"></section>
 <div id="metaChooser" class="meta-chooser" hidden>
 <p class="meta-hint">よく使うプリセット</p><div id="metaQuick" class="meta-quick" role="group" aria-label="よく使うメタ"></div>
 <label for="metaAll">すべてのメタプリセット</label><div class="meta-all-row"><select id="metaAll"></select><button id="metaReload" class="secondary" aria-label="一覧を再取得" title="一覧を再取得">↻</button></div>
@@ -1780,92 +1843,659 @@ function renderMegaSuperMaxComparison(row,parent,result){
 }
 function metaNotice(text,error=false){el('metaNotice').textContent=text;el('metaNotice').style.color=error?'#ffb6b6':'';}
 function resetMetaUpload(){metaPending=null;el('metaApply').disabled=true;el('metaPreview').hidden=true;el('metaPreview').textContent='';el('metaFile').value='';el('metaText').value='';}
-let metaDraft=null,metaEditorLimit=50;
-function metaEditorBlocked(){return active||metaWorking||!!batchState||!!runRef;}
-function metaSpeciesLabel(sid){const p=catalog[sid]||{};return [p.name_ja,p.name].filter(Boolean).join(' / ')||sid;}
-function metaMoveLabel(id){const m=moveCatalog[id]||{};return [m.name_ja,m.name].filter(Boolean).join(' / ')||id;}
-function metaInputKey(value){return String(value||'').normalize('NFKC').toLowerCase().replace(/[\s（）()]/g,'');}
-function metaResolveSpecies(value){const key=metaInputKey(value);const matches=Object.entries(catalog).filter(([sid,p])=>[sid,p.name,p.name_ja,...(p.aliases||[]),metaSpeciesLabel(sid)].some(v=>v&&metaInputKey(v)===key));return matches.length===1?matches[0][0]:null;}
-function metaResolveMove(value,ids){const key=metaInputKey(value);const matches=ids.filter(id=>[id,moveCatalog[id]?.name,moveCatalog[id]?.name_ja,metaMoveLabel(id)].some(v=>v&&metaInputKey(v)===key));return matches.length===1?matches[0]:null;}
-function syncMetaEditor(){
- el('metaEdit').disabled=metaEditorBlocked()||!chosenMeta()||!!metaDraft;
- el('metaEditorSave').disabled=metaEditorBlocked()||!metaDraft;
- el('metaEditorCancel').disabled=metaWorking;
- el('metaEditorAdd').disabled=metaEditorBlocked()||!metaDraft||metaDraft.rows.length>=500;
- el('metaEditorUndo').disabled=metaEditorBlocked()||!metaDraft?.undo;
-}
-function metaEditorError(text){el('metaEditorStatus').textContent=text;}
-async function openMetaEditor(){
- if(metaEditorBlocked()||!chosenMeta()||metaDraft)return;
- const target={...chosenMeta()},revision=metaState.revision;metaWorking=true;syncMetaControls();
+/*SHARED_META_EDITOR_JS_START*/
+const META_EDITOR_LANG_STORAGE='pvpoke-meta-editor-lang-v1';
+function readMetaEditorLangPrefs(){
+ const def={species:'ja',move:'ja'};
  try{
-  const data=await api('meta-preset-export',{id:target.id,expected_sha256:target.sha256});
-  if(chosenMeta()?.id!==target.id||chosenMeta()?.sha256!==target.sha256)throw Error('メタが変わりました。もう一度開いてください。');
-  if(data.id!==target.id||data.sha256!==target.sha256)throw Error('取得したメタが一致しません');
-  const rows=String(data.csv||'').trim().split(/\r?\n/).filter(Boolean).map(line=>{
-   const fields=line.split(',').map(x=>x.trim());if(fields.length!==4)throw Error('メタの列を読み取れません');
-   return {species:fields[0].replace(/-shadow$/,''),fast:fields[1],charged1:fields[2],charged2:fields[3],invalid:{}};
-  });
-  if(!rows.length||rows.length>500)throw Error('編集対象は1〜500構成です');
-  metaDraft={target,revision,rows,dirty:false,undo:null};metaEditorLimit=50;
-  el('metaEditorName').value=target.name.slice(0,54)+'（編集）';el('metaEditorCopyName').hidden=['custom','legacy'].includes(target.source);
-  el('metaEditorSave').textContent=['custom','legacy'].includes(target.source)?'変更を保存':'編集したコピーを保存';
-  el('metaEditor').hidden=false;renderMetaEditor();metaEditorError('保存するまで計算には反映されません。保存後は、この一覧だけを計算対象にします。');
- }catch(e){metaNotice(e.message,true);}finally{metaWorking=false;syncMetaControls();syncMetaEditor();if(metaDraft)renderMetaEditor();}
+  if(typeof localStorage==='undefined')return def;
+  const raw=localStorage.getItem(META_EDITOR_LANG_STORAGE);
+  if(!raw)return def;
+  const parsed=JSON.parse(raw);
+  return {
+   species:parsed?.species==='en'?'en':'ja',
+   move:parsed?.move==='en'?'en':'ja',
+  };
+ }catch{return def;}
 }
-function renderMetaEditor(){
- if(!metaDraft)return;
- const root=el('metaEditorRows');root.replaceChildren();
- const filter=metaInputKey(el('metaEditorFilter').value);
- const filtered=metaDraft.rows.map((row,index)=>({row,index})).filter(({row})=>!filter||metaInputKey(metaSpeciesLabel(row.species)).includes(filter));
- el('metaEditorCount').textContent=metaDraft.rows.length+'構成 / 表示 '+Math.min(filtered.length,metaEditorLimit)+'件'+(metaDraft.dirty?'・未保存':'');
- const speciesList=el('metaEditorSpecies');speciesList.replaceChildren();for(const sid of Object.keys(catalog)){const o=node('option','',speciesList);o.value=metaSpeciesLabel(sid);}
- for(const {row,index} of filtered.slice(0,metaEditorLimit)){
-  const card=node('div','',root,'meta-edit-row'),heading=node('div',(index+1)+'. '+metaSpeciesLabel(row.species),card,'meta-edit-heading');
-  const remove=node('button','×',card,'secondary meta-edit-remove');remove.type='button';remove.setAttribute?.('aria-label',metaSpeciesLabel(row.species)+'の構成を削除');remove.disabled=metaEditorBlocked();
-  remove.onclick=()=>{if(metaEditorBlocked())return;metaDraft.undo={index,row};metaDraft.rows.splice(index,1);metaDraft.dirty=true;renderMetaEditor();syncMetaEditor();};
-  const fields=node('div','',card,'meta-edit-fields'),error=node('p','',card,'meta-edit-error');
-  function field(label,value,listId,onchange){const wrap=node('label',label,fields),input=node('input','',wrap);input.value=value;input.setAttribute?.('list',listId);input.setAttribute?.('autocomplete','off');input.disabled=metaEditorBlocked();input.oninput=()=>{row.invalid[label]=true;metaDraft.dirty=true;};input.onchange=()=>{if(metaEditorBlocked())return;const ok=onchange(input.value);row.invalid[label]=!ok;error.textContent=ok?'':'候補から正しい'+label+'を選んでください。';};return input;}
-  field('ポケモン',catalog[row.species]?metaSpeciesLabel(row.species):'', 'metaEditorSpecies',value=>{
-   const sid=metaResolveSpecies(value);if(!sid)return false;const p=catalog[sid];row.species=sid;
-   const d=p.default_moves||{};row.fast=p.fastMoves.includes(row.fast)?row.fast:(d.fast||p.fastMoves[0]||'');
-   row.charged1=p.chargedMoves.includes(row.charged1)?row.charged1:(d.charged1||p.chargedMoves[0]||'');
-   row.charged2=p.chargedMoves.includes(row.charged2)&&row.charged2!==row.charged1?row.charged2:((p.chargedMoves||[]).find(x=>x===d.charged2&&x!==row.charged1)||(p.chargedMoves||[]).find(x=>x!==row.charged1)||'');
-   row.invalid={};metaDraft.dirty=true;renderMetaEditor();return true;
-  });
-  for(const [key,label,pool] of [['fast','技1','fastMoves'],['charged1','技2A','chargedMoves'],['charged2','技2B','chargedMoves']]){
-   const ids=catalog[row.species]?.[pool]||[],listId='meta-edit-'+index+'-'+key,list=node('datalist','',card);list.id=listId;
-   for(const id of ids){const o=node('option','',list);o.value=metaMoveLabel(id);}
-   field(label,metaMoveLabel(row[key]),listId,value=>{const id=metaResolveMove(value,ids);if(!id)return false;row[key]=id;metaDraft.dirty=true;return true;});
+function writeMetaEditorLangPrefs(prefs){
+ try{
+  if(typeof localStorage!=='undefined'){
+   localStorage.setItem(META_EDITOR_LANG_STORAGE,JSON.stringify({
+    species:prefs.species==='en'?'en':'ja',
+    move:prefs.move==='en'?'en':'ja',
+   }));
   }
-  if(Object.values(row.invalid).some(Boolean))error.textContent='候補から種と技を選んでください。';
+ }catch{}
+}
+function metaEditorNormKey(value){
+ return String(value||'').normalize('NFKC').trim().toLowerCase()
+  .replace(/[ぁ-ゖ]/g,c=>String.fromCharCode(c.charCodeAt(0)+0x60))
+  .replace(/[\s（）()]/g,'');
+}
+function metaEditorFormatSpecies(sid,lang,cat){
+ const p=cat?.[sid];
+ if(!p)return sid||'未選択';
+ if(lang==='en')return p.name||sid;
+ let ja=p.name_ja||p.name||sid;
+ const parts=String(sid||'').split('_');
+ if(parts.includes('shadow')&&!ja.includes('シャドウ'))ja='シャドウ'+ja;
+ const isMega=(Array.isArray(p.tags)&&p.tags.includes('mega'))||/(?:_|-)(?:mega(?:_[xy])?|primal)$/.test(String(sid||'').toLowerCase());
+ if(isMega&&!ja.includes('メガ')&&!ja.includes('ゲンシ'))ja=(String(sid||'').includes('primal')?'ゲンシ':'メガ')+ja;
+ return ja;
+}
+function metaEditorFormatMove(moveId,lang,moves){
+ if(!moveId)return '';
+ const m=moves?.[moveId];
+ if(lang==='en')return m?.name||moveId;
+ return m?.name_ja||m?.name||moveId;
+}
+function metaEditorSearchSpecies(query,cat){
+ const q=metaEditorNormKey(query);
+ if(!q)return [];
+ const out=[];
+ for(const [sid,p] of Object.entries(cat||{})){
+  if(!p||!Array.isArray(p.fastMoves)||!p.fastMoves.length)continue;
+  const terms=[sid,p.name,p.name_ja,...(p.aliases||[])].filter(Boolean).map(metaEditorNormKey);
+  let score=0;
+  if(terms.includes(q))score=3;
+  else if(terms.some(t=>t.startsWith(q)))score=2;
+  else if(terms.some(t=>t.includes(q)))score=1;
+  if(score>0)out.push({sid,p,score});
  }
- el('metaEditorMore').hidden=filtered.length<=metaEditorLimit;syncMetaEditor();
+ out.sort((a,b)=>b.score-a.score||a.sid.localeCompare(b.sid));
+ return out.slice(0,20);
 }
-async function saveMetaEditor(){
- if(metaEditorBlocked()||!metaDraft)return;
- const draft=metaDraft;
- if(!draft.rows.length||draft.rows.some(r=>!validMoveset(r)||Object.values(r.invalid).some(Boolean))){metaEditorError('各行のポケモン・通常技・異なるゲージ技2つを確認してください。空の一覧は保存できません。');return;}
- const content=draft.rows.map(r=>[r.species,r.fast,r.charged1,r.charged2].join(',')).join('\n')+'\n';
- metaWorking=true;syncMetaControls();syncMetaEditor();renderMetaEditor();
- try{
-  const preview=await api('meta-preview',{csv:content});
-  const update=['custom','legacy'].includes(draft.target.source);
-  const saved=await api('meta-preset-save',{action:update?'update':'create',id:draft.target.id,revision:draft.revision,
-   expected_previous_sha256:draft.target.sha256,expected_sha256:preview.sha256,csv:content,
-   name:el('metaEditorName').value.trim(),exact_rows:true});
-  metaState=saved;selectedMetaId=saved.saved_id;metaDraft=null;el('metaEditor').hidden=true;clearMetaExport();renderMetaChoices();
+function metaEditorDefaultMoves(sid,cat){
+ const p=cat?.[sid];
+ if(!p)return {fast:'',charged1:'',charged2:''};
+ const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[];
+ const chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
+ const d=p.default_moves;
+ if(d&&fasts.includes(d.fast)&&chargeds.includes(d.charged1)&&chargeds.includes(d.charged2)&&d.charged1!==d.charged2){
+  return {fast:d.fast,charged1:d.charged1,charged2:d.charged2};
+ }
+ const c1=chargeds[0]||'';
+ const c2=chargeds.find(m=>m!==c1)||'';
+ return {fast:fasts[0]||'',charged1:c1,charged2:c2};
+}
+function metaEditorValidRow(row,cat){
+ const p=cat?.[row?.species];
+ if(!p)return false;
+ const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[];
+ const chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
+ return Boolean(row.fast&&row.charged1&&row.charged2&&fasts.includes(row.fast)&&chargeds.includes(row.charged1)&&chargeds.includes(row.charged2)&&row.charged1!==row.charged2);
+}
+function createSharedMetaEditor(opts){
+ const P=opts.idPrefix||'metaEditor';
+ const byId=id=>document.getElementById(id);
+ function mk(tag,text,parent,cls){
+  const n=document.createElement(tag);
+  if(text!=null&&text!=='')n.textContent=text;
+  if(cls)n.className=cls;
+  if(parent)parent.append(n);
+  return n;
+ }
+ let draft=null,limit=50,nextUid=1,jumpedUid=null;
+ const expandedUids=new Set();
+ let openPicker=null; // {uid, slot, filter}
+ let langPrefs=readMetaEditorLangPrefs();
+ let mounted=false;
+ const refs={};
+
+ function ensureMount(){
+  const root=opts.getRoot();
+  if(!root)return false;
+  if(mounted&&refs.rows)return true;
+  root.replaceChildren();
+  const layout=mk('div','',root,'meta-editor-layout');
+  const sidebar=mk('aside','',layout,'meta-editor-sidebar');
+  const nav=mk('details','',sidebar,'meta-editor-nav');nav.id=P+'Nav';
+  if(typeof window!=='undefined'&&typeof window.matchMedia==='function'&&window.matchMedia('(min-width: 1024px)').matches){
+   nav.open=true;
+  }
+  mk('summary','ナビ・50件以降ジャンプ・表示言語',nav);
+  const navBody=mk('div','',nav,'meta-editor-nav-body');
+
+  const navSecGroup=mk('div','',navBody,'meta-nav-group');
+  mk('span','セクション移動',navSecGroup,'meta-nav-title');
+  const navLinks=mk('div','',navSecGroup,'meta-nav-links');
+  for(const [label,key] of [['検索・追加','addSection'],['ジャンプ','jumpSection'],['保存・言語','saveSection'],['一覧先頭','listSection']]){
+   const b=mk('button',label,navLinks,'secondary meta-nav-btn');b.type='button';
+   b.onclick=()=>{refs[key]?.scrollIntoView?.({block:'start'});};
+  }
+
+  const navRangeGroup=mk('div','',navBody,'meta-nav-group');
+  mk('span','50件ごとジャンプ',navRangeGroup,'meta-nav-title');
+  const navRanges=mk('div','',navRangeGroup,'meta-nav-ranges');navRanges.id=P+'Ranges';
+
+  const main=mk('div','',layout,'meta-editor-main');
+
+  // 1. Top Search & Quick-Add
+  const addSection=mk('div','',main,'meta-editor-panel');addSection.id=P+'AddSection';
+  const addLbl=mk('label','ポケモンを検索して先頭に追加',addSection);addLbl.setAttribute?.('for',P+'AddSearch');
+  const addSearch=mk('input','',addSection);addSearch.id=P+'AddSearch';addSearch.type='search';addSearch.setAttribute?.('autocomplete','off');addSearch.setAttribute?.('placeholder','例：ピクシー / Clefable（選ぶと先頭に追加）');
+  const addResults=mk('div','',addSection,'meta-search-results');addResults.id=P+'AddResults';addResults.setAttribute?.('role','listbox');addResults.hidden=true;
+
+  // 2. Jump (including 50+)
+  const jumpSection=mk('div','',main,'meta-editor-panel');jumpSection.id=P+'JumpSection';
+  const jumpGrid=mk('div','',jumpSection,'meta-jump-grid');
+  const jumpCol1=mk('div','',jumpGrid);
+  const jumpLbl=mk('label','番号・名前でジャンプ（50件以降も可）',jumpCol1);jumpLbl.setAttribute?.('for',P+'JumpInput');
+  const jumpBar=mk('div','',jumpCol1,'meta-jump-bar');
+  const jumpInput=mk('input','',jumpBar);jumpInput.id=P+'JumpInput';jumpInput.type='search';jumpInput.setAttribute?.('autocomplete','off');jumpInput.setAttribute?.('placeholder','例：55 / ピクシー / Clefable');
+  const jumpGo=mk('button','移動',jumpBar,'secondary');jumpGo.id=P+'JumpGo';jumpGo.type='button';
+  const jumpResults=mk('div','',jumpCol1,'meta-search-results');jumpResults.id=P+'JumpResults';jumpResults.hidden=true;
+
+  const jumpCol2=mk('div','',jumpGrid);
+  const rangeLbl=mk('label','範囲ジャンプ',jumpCol2);rangeLbl.setAttribute?.('for',P+'JumpRange');
+  const jumpRange=mk('select','',jumpCol2);jumpRange.id=P+'JumpRange';
+
+  // 3. Preset Name, Language, Overwrite & Save As
+  const saveSection=mk('div','',main,'meta-editor-panel');saveSection.id=P+'SaveSection';
+  const copyName=mk('div','',saveSection);copyName.id=P+'CopyName';
+  const nameLbl=mk('label','プリセット名',copyName);nameLbl.setAttribute?.('for',P+'Name');
+  const nameInput=mk('input','',copyName);nameInput.id=P+'Name';nameInput.setAttribute?.('maxlength','60');nameInput.setAttribute?.('placeholder','プリセット名を入力');
+
+  const langBar=mk('div','',saveSection,'meta-lang-bar');langBar.setAttribute?.('role','group');langBar.setAttribute?.('aria-label','種族と技の表示言語');
+  const spGroup=mk('div','',langBar,'meta-lang-group');
+  mk('span','種族表示',spGroup,'meta-lang-label');
+  const langSpJa=mk('button','日本語',spGroup,'secondary meta-lang-btn');langSpJa.id=P+'LangSpeciesJa';langSpJa.type='button';
+  const langSpEn=mk('button','English',spGroup,'secondary meta-lang-btn');langSpEn.id=P+'LangSpeciesEn';langSpEn.type='button';
+
+  const mvGroup=mk('div','',langBar,'meta-lang-group');
+  mk('span','技表示',mvGroup,'meta-lang-label');
+  const langMvJa=mk('button','日本語',mvGroup,'secondary meta-lang-btn');langMvJa.id=P+'LangMoveJa';langMvJa.type='button';
+  const langMvEn=mk('button','English',mvGroup,'secondary meta-lang-btn');langMvEn.id=P+'LangMoveEn';langMvEn.type='button';
+
+  const saveActions=mk('div','',saveSection,'actions meta-save-actions');
+  const saveBtn=mk('button','上書き保存',saveActions);saveBtn.id=P+'Save';saveBtn.type='button';
+  const saveAsBtn=mk('button','別名保存',saveActions,'secondary');saveAsBtn.id=P+'SaveAs';saveAsBtn.type='button';
+  const undoBtn=mk('button','削除を戻す',saveActions,'secondary');undoBtn.id=P+'Undo';undoBtn.type='button';undoBtn.disabled=true;
+  const cancelBtn=mk('button','破棄して閉じる',saveActions,'secondary');cancelBtn.id=P+'Cancel';cancelBtn.type='button';
+  const statusEl=mk('p','',saveSection,'note');statusEl.id=P+'Status';statusEl.setAttribute?.('role','status');statusEl.setAttribute?.('aria-live','polite');
+
+  // 4. Filter, Count & Card List
+  const listSection=mk('div','',main,'meta-editor-list-head');listSection.id=P+'ListSection';
+  const filterLbl=mk('label','一覧内を絞り込む',listSection);filterLbl.setAttribute?.('for',P+'Filter');
+  const filterInput=mk('input','',listSection);filterInput.id=P+'Filter';filterInput.type='search';filterInput.setAttribute?.('autocomplete','off');filterInput.setAttribute?.('placeholder','種族名・技名で絞り込み');
+  const countEl=mk('p','',listSection,'note');countEl.id=P+'Count';
+  const rowsEl=mk('div','',main);rowsEl.id=P+'Rows';
+  const moreBtn=mk('button','さらに50件を表示',main,'secondary');moreBtn.id=P+'More';moreBtn.type='button';moreBtn.hidden=true;
+
+  Object.assign(refs,{
+   root,nav,navRanges,addSection,jumpSection,saveSection,listSection,
+   addSearch,addResults,jumpInput,jumpGo,jumpResults,jumpRange,
+   copyName,nameInput,langSpJa,langSpEn,langMvJa,langMvEn,
+   saveBtn,saveAsBtn,undoBtn,cancelBtn,statusEl,filterInput,countEl,rows:rowsEl,moreBtn,
+  });
+
+  function setLang(kind,val){
+   langPrefs={...langPrefs,[kind]:val==='en'?'en':'ja'};
+   writeMetaEditorLangPrefs(langPrefs);
+   syncLangButtons();
+   renderAddSuggestions();
+   renderJumpSuggestions();
+   render();
+  }
+  langSpJa.onclick=()=>setLang('species','ja');
+  langSpEn.onclick=()=>setLang('species','en');
+  langMvJa.onclick=()=>setLang('move','ja');
+  langMvEn.onclick=()=>setLang('move','en');
+
+  addSearch.oninput=()=>renderAddSuggestions();
+  addSearch.onfocus=()=>{if(addSearch.value.trim())renderAddSuggestions();};
+  jumpInput.oninput=()=>renderJumpSuggestions();
+  jumpGo.onclick=()=>executeJump();
+  jumpRange.onchange=()=>{
+   const start=Number(jumpRange.value);
+   if(Number.isInteger(start)&&start>=0)jumpToIndex(start);
+  };
+  filterInput.oninput=()=>{limit=50;render();};
+  moreBtn.onclick=()=>{limit+=50;render();};
+  saveBtn.onclick=()=>save('update');
+  saveAsBtn.onclick=()=>save('create');
+  undoBtn.onclick=()=>{
+   if(!draft?.undo||opts.isBlocked())return;
+   draft.rows.splice(draft.undo.index,0,draft.undo.row);
+   draft.undo=null;draft.dirty=true;
+   render();syncControls();
+  };
+  cancelBtn.onclick=()=>close();
+
+  mounted=true;
+  syncLangButtons();
+  return true;
+ }
+
+ function syncLangButtons(){
+  if(!refs.langSpJa)return;
+  refs.langSpJa.setAttribute?.('aria-pressed',String(langPrefs.species==='ja'));
+  refs.langSpEn.setAttribute?.('aria-pressed',String(langPrefs.species==='en'));
+  refs.langMvJa.setAttribute?.('aria-pressed',String(langPrefs.move==='ja'));
+  refs.langMvEn.setAttribute?.('aria-pressed',String(langPrefs.move==='en'));
+ }
+
+ function setStatus(text){
+  if(refs.statusEl)refs.statusEl.textContent=text;
+ }
+
+ function canOverwrite(){
+  return Boolean(draft&&['custom','legacy'].includes(draft.target?.source));
+ }
+
+ function syncControls(){
+  const blocked=opts.isBlocked();
+  const openBtn=opts.getOpenButton?.();
+  if(openBtn)openBtn.disabled=blocked||!opts.getSelectedMeta()||!!draft;
+  if(!refs.saveBtn)return;
+  const editable=canOverwrite();
+  refs.saveBtn.disabled=blocked||!draft||!editable;
+  refs.saveBtn.title=editable?'選択中のプリセットを上書き保存':'公式プリセットは上書き不可。別名保存を使用してください';
+  refs.saveBtn.className=editable?'':'secondary';
+  refs.saveAsBtn.disabled=blocked||!draft;
+  refs.saveAsBtn.className=editable?'secondary':'';
+  refs.cancelBtn.disabled=opts.isWorking?.()||false;
+  refs.undoBtn.disabled=blocked||!draft?.undo;
+  if(refs.addSearch)refs.addSearch.disabled=blocked||!draft||draft.rows.length>=500;
+ }
+
+ function addSpeciesToTop(sid){
+  if(!draft||opts.isBlocked())return false;
+  if(draft.rows.length>=500){setStatus('メタ一覧は最大500構成までです。');return false;}
+  const cat=opts.getCatalog();
+  if(!cat?.[sid])return false;
+  const def=metaEditorDefaultMoves(sid,cat);
+  const newRow={_uid:nextUid++,species:sid,fast:def.fast,charged1:def.charged1,charged2:def.charged2,invalid:{}};
+  draft.rows.unshift(newRow);
+  draft.dirty=true;
+  jumpedUid=newRow._uid;
+  if(refs.filterInput)refs.filterInput.value='';
+  if(refs.addSearch)refs.addSearch.value='';
+  if(refs.addResults){refs.addResults.replaceChildren();refs.addResults.hidden=true;}
+  setStatus(metaEditorFormatSpecies(sid,langPrefs.species,cat)+' を先頭に追加しました（標準技を設定）。カードをタップすると技を展開できます。');
+  render();
+  syncControls();
+  return true;
+ }
+
+ function renderAddSuggestions(){
+  if(!refs.addSearch||!refs.addResults)return;
+  const q=refs.addSearch.value;
+  const matches=metaEditorSearchSpecies(q,opts.getCatalog());
+  refs.addResults.replaceChildren();
+  if(!matches.length){refs.addResults.hidden=true;return;}
+  const cat=opts.getCatalog();
+  for(const m of matches){
+   const b=mk('button',metaEditorFormatSpecies(m.sid,langPrefs.species,cat),refs.addResults);
+   b.type='button';b.setAttribute?.('role','option');b.dataset&&(b.dataset.species=m.sid);
+   b.onclick=()=>addSpeciesToTop(m.sid);
+  }
+  refs.addResults.hidden=false;
+ }
+
+ function jumpToIndex(index){
+  if(!draft||index<0||index>=draft.rows.length)return false;
+  if(refs.filterInput&&refs.filterInput.value){refs.filterInput.value='';}
+  if(index>=limit)limit=Math.min(draft.rows.length,Math.max(limit,index+25));
+  const row=draft.rows[index];
+  jumpedUid=row._uid;
+  if(refs.jumpResults){refs.jumpResults.replaceChildren();refs.jumpResults.hidden=true;}
+  render();
+  const card=refs.rows?.children?.find?.(c=>Number(c?.dataset?.metaIndex)===index)||refs.rows?.querySelector?.('[data-meta-index="'+index+'"]');
+  card?.scrollIntoView?.({block:'center'});
+  const toggle=card?.querySelector?.('.meta-edit-toggle');
+  toggle?.focus?.();
+  setStatus((index+1)+'件目（'+metaEditorFormatSpecies(row.species,langPrefs.species,opts.getCatalog())+'）へ移動しました。');
+  return true;
+ }
+
+ function findJumpMatches(query){
+  if(!draft)return [];
+  const raw=String(query||'').trim();
+  if(!raw)return [];
+  const cat=opts.getCatalog();
+  const numMatch=raw.match(/^#?(\d+)$/);
+  if(numMatch){
+   const idx=Number(numMatch[1])-1;
+   if(idx>=0&&idx<draft.rows.length)return [{index:idx,row:draft.rows[idx]}];
+   return [];
+  }
+  const q=metaEditorNormKey(raw);
+  const out=[];
+  for(let i=0;i<draft.rows.length;i++){
+   const r=draft.rows[i],p=cat?.[r.species]||{};
+   const terms=[r.species,p.name,p.name_ja,...(p.aliases||[]),metaEditorFormatSpecies(r.species,'ja',cat),metaEditorFormatSpecies(r.species,'en',cat)].filter(Boolean).map(metaEditorNormKey);
+   if(terms.some(t=>t.includes(q)))out.push({index:i,row:r});
+   if(out.length>=15)break;
+  }
+  return out;
+ }
+
+ function renderJumpSuggestions(){
+  if(!refs.jumpInput||!refs.jumpResults||!draft)return;
+  const matches=findJumpMatches(refs.jumpInput.value);
+  refs.jumpResults.replaceChildren();
+  if(!matches.length){refs.jumpResults.hidden=true;return;}
+  const cat=opts.getCatalog();
+  for(const m of matches){
+   const b=mk('button','#'+(m.index+1)+' '+metaEditorFormatSpecies(m.row.species,langPrefs.species,cat),refs.jumpResults);
+   b.type='button';
+   b.onclick=()=>{refs.jumpInput.value='';jumpToIndex(m.index);};
+  }
+  refs.jumpResults.hidden=false;
+ }
+
+ function executeJump(){
+  if(!draft||!refs.jumpInput)return;
+  const matches=findJumpMatches(refs.jumpInput.value);
+  if(!matches.length){setStatus('一致する番号・ポケモンが一覧に見つかりません（1〜'+draft.rows.length+'件）。');return;}
+  refs.jumpInput.value='';
+  jumpToIndex(matches[0].index);
+ }
+
+ function renderRangeNavigation(){
+  if(!draft||!refs.jumpRange||!refs.navRanges)return;
+  const total=draft.rows.length;
+  refs.jumpRange.replaceChildren();
+  refs.navRanges.replaceChildren();
+  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='範囲を選ぶ（全'+total+'件）';
+  refs.jumpRange.append(placeholder);
+  for(let start=0;start<total;start+=50){
+   const end=Math.min(start+50,total);
+   const text=(start+1)+'〜'+end+'件';
+   const opt=document.createElement('option');opt.value=String(start);opt.textContent=text;
+   refs.jumpRange.append(opt);
+   const btn=mk('button',text,refs.navRanges,'secondary meta-range-btn');
+   btn.type='button';btn.dataset&&(btn.dataset.rangeStart=String(start));
+   btn.onclick=()=>jumpToIndex(start);
+  }
+ }
+
+ function renderMovePicker(slotWrap,row,slotKey,poolIds){
+  const moves=opts.getMoves();
+  const otherCharged=slotKey==='charged1'?row.charged2:(slotKey==='charged2'?row.charged1:'');
+  const picker=mk('div','',slotWrap,'meta-move-picker');
+  const bar=mk('div','',picker,'meta-move-picker-bar');
+  const qInput=mk('input','',bar);qInput.type='search';qInput.setAttribute?.('autocomplete','off');
+  qInput.setAttribute?.('placeholder','技を絞り込み（日/英）');
+  qInput.value=openPicker?.filter||'';
+  const clearIn=mk('button','クリア',bar,'secondary');clearIn.type='button';
+  clearIn.onclick=()=>{
+   if(opts.isBlocked())return;
+   row[slotKey]='';row.invalid[slotKey]=true;draft.dirty=true;
+   openPicker={uid:row._uid,slot:slotKey,filter:''};
+   render();
+  };
+  const closeIn=mk('button','閉じる',bar,'secondary');closeIn.type='button';
+  closeIn.onclick=()=>{openPicker=null;render();};
+  const list=mk('div','',picker,'meta-move-options');
+
+  function drawOptions(filterText){
+   list.replaceChildren();
+   const q=metaEditorNormKey(filterText);
+   const filtered=poolIds.filter(id=>{
+    if(!q)return true;
+    const m=moves?.[id]||{};
+    return [id,m.name,m.name_ja].filter(Boolean).map(metaEditorNormKey).some(t=>t.includes(q));
+   });
+   if(!filtered.length){mk('p','一致する技候補がありません',list,'note');return;}
+   for(const id of filtered){
+    const chosen=row[slotKey]===id;
+    const dup=Boolean(otherCharged&&otherCharged===id);
+    const label=metaEditorFormatMove(id,langPrefs.move,moves)+(dup?' (使用中)':'');
+    const b=mk('button',label,list,'meta-move-option');
+    b.type='button';b.disabled=dup||opts.isBlocked();
+    b.setAttribute?.('aria-pressed',String(chosen));
+    b.dataset&&(b.dataset.moveId=id);
+    b.onclick=()=>{
+     if(opts.isBlocked()||dup)return;
+     row[slotKey]=id;
+     delete row.invalid[slotKey];
+     draft.dirty=true;
+     openPicker=null;
+     render();
+    };
+   }
+  }
+  qInput.oninput=()=>{if(openPicker)openPicker.filter=qInput.value;drawOptions(qInput.value);};
+  drawOptions(qInput.value);
+ }
+
+ function render(){
+  if(!draft||!ensureMount())return;
+  syncLangButtons();
+  renderRangeNavigation();
+  const cat=opts.getCatalog(),moves=opts.getMoves();
+  const root=refs.rows;root.replaceChildren();
+  const filter=metaEditorNormKey(refs.filterInput?.value||'');
+  const filtered=draft.rows.map((row,index)=>({row,index})).filter(({row})=>{
+   if(!filter)return true;
+   const p=cat?.[row.species]||{};
+   const terms=[
+    row.species,p.name,p.name_ja,...(p.aliases||[]),
+    metaEditorFormatSpecies(row.species,'ja',cat),metaEditorFormatSpecies(row.species,'en',cat),
+    row.fast,row.charged1,row.charged2,
+    ...[row.fast,row.charged1,row.charged2].flatMap(id=>[moves?.[id]?.name,moves?.[id]?.name_ja]),
+   ].filter(Boolean).map(metaEditorNormKey);
+   return terms.some(t=>t.includes(filter));
+  });
+  const shown=filtered.slice(0,limit);
+  refs.countEl.textContent=draft.rows.length+'構成 / 表示 '+shown.length+'件'+(filter?'（絞り込み '+filtered.length+'件）':'')+(draft.dirty?'・未保存':'');
+
+  for(const {row,index} of shown){
+   const valid=metaEditorValidRow(row,cat);
+   const expanded=expandedUids.has(row._uid);
+   const speciesText=metaEditorFormatSpecies(row.species,langPrefs.species,cat);
+   const rowCls='meta-edit-row'+(!valid?' is-invalid':'')+(jumpedUid===row._uid?' is-jumped':'');
+   const card=mk('div','',root,rowCls);
+   if(card.dataset){card.dataset.metaIndex=String(index);card.dataset.metaUid=String(row._uid);}
+
+   // Collapsed header: ONLY index + single-language Pokémon name (+ expand/delete)
+   const head=mk('div','',card,'meta-edit-head');
+   const toggle=mk('button','',head,'meta-edit-toggle');
+   toggle.type='button';toggle.setAttribute?.('aria-expanded',String(expanded));
+   mk('span','#'+(index+1),toggle,'meta-edit-num');
+   mk('span',speciesText,toggle,'meta-edit-name');
+   if(!valid)mk('span','要確認',toggle,'meta-edit-warn');
+   mk('span',expanded?'▾':'▸',toggle,'meta-edit-chev');
+   toggle.onclick=()=>{
+    if(expandedUids.has(row._uid)){
+     expandedUids.delete(row._uid);
+     if(openPicker?.uid===row._uid)openPicker=null;
+    }else{
+     expandedUids.add(row._uid);
+    }
+    render();
+   };
+
+   const remove=mk('button','×',head,'secondary meta-edit-remove');
+   remove.type='button';remove.setAttribute?.('aria-label',speciesText+'の構成を削除');
+   remove.disabled=opts.isBlocked();
+   remove.onclick=()=>{
+    if(opts.isBlocked())return;
+    draft.undo={index,row};
+    draft.rows.splice(index,1);
+    expandedUids.delete(row._uid);
+    if(openPicker?.uid===row._uid)openPicker=null;
+    draft.dirty=true;
+    render();syncControls();
+   };
+
+   // Expanded body: one-tap move triggers + one-tap clear + candidate picker
+   if(expanded){
+    const body=mk('div','',card,'meta-edit-body');
+    const fields=mk('div','',body,'meta-edit-fields');
+    const p=cat?.[row.species]||{};
+    for(const [slotKey,slotLabel,poolKey] of [['fast','通常技','fastMoves'],['charged1','ゲージ技1','chargedMoves'],['charged2','ゲージ技2','chargedMoves']]){
+     const poolIds=Array.isArray(p[poolKey])?p[poolKey]:[];
+     const slotWrap=mk('div','',fields,'meta-move-slot');
+     mk('span',slotLabel,slotWrap,'meta-move-slot-label');
+     const ctrl=mk('div','',slotWrap,'meta-move-control');
+     const currentVal=row[slotKey]||'';
+     const moveText=currentVal?metaEditorFormatMove(currentVal,langPrefs.move,moves):'未選択';
+     const isOpen=openPicker?.uid===row._uid&&openPicker?.slot===slotKey;
+     const trigger=mk('button','',ctrl,'meta-move-trigger'+(!currentVal?' is-empty':''));
+     trigger.type='button';trigger.disabled=opts.isBlocked();
+     trigger.setAttribute?.('aria-expanded',String(isOpen));
+     trigger.setAttribute?.('aria-label',speciesText+' '+slotLabel);
+     if(trigger.dataset){trigger.dataset.moveSlot=slotKey;trigger.dataset.moveId=currentVal;}
+     mk('span',moveText,trigger,'meta-move-trigger-text');
+     mk('span',isOpen?'▴':'▾',trigger);
+     trigger.onclick=()=>{
+      if(opts.isBlocked())return;
+      openPicker=isOpen?null:{uid:row._uid,slot:slotKey,filter:''};
+      render();
+     };
+
+     const clearBtn=mk('button','クリア',ctrl,'secondary meta-move-clear');
+     clearBtn.type='button';clearBtn.disabled=opts.isBlocked();
+     clearBtn.setAttribute?.('aria-label',speciesText+' '+slotLabel+'をクリア');
+     if(clearBtn.dataset)clearBtn.dataset.moveClear=slotKey;
+     clearBtn.onclick=()=>{
+      if(opts.isBlocked())return;
+      row[slotKey]='';
+      row.invalid[slotKey]=true;
+      draft.dirty=true;
+      openPicker={uid:row._uid,slot:slotKey,filter:''};
+      render();
+     };
+     if(isOpen)renderMovePicker(slotWrap,row,slotKey,poolIds);
+    }
+    if(!valid){
+     mk('p','通常技と異なるゲージ技2つを候補から選択してください。',body,'meta-edit-error');
+    }
+   }
+  }
+  refs.moreBtn.hidden=filtered.length<=limit;
+  syncControls();
+ }
+
+ async function open(){
+  const selected=opts.getSelectedMeta();
+  const state=opts.getMetaState();
+  if(opts.isBlocked()||!selected||draft)return;
+  ensureMount();
+  const target={...selected},revision=state?.revision??0;
+  opts.setWorking(true);
+  try{
+   const data=await opts.apiCall('meta-preset-export',{id:target.id,expected_sha256:target.sha256});
+   const latestSelected=opts.getSelectedMeta();
+   if(latestSelected?.id!==target.id||latestSelected?.sha256!==target.sha256)throw Error('メタが変わりました。もう一度開いてください。');
+   if(data.id!==target.id||data.sha256!==target.sha256)throw Error('取得したメタが一致しません');
+   const rows=String(data.csv||'').trim().split(/\r?\n/).filter(Boolean).map(line=>{
+    const fields=line.split(',').map(x=>x.trim());
+    if(fields.length!==4)throw Error('メタの列を読み取れません');
+    return {_uid:nextUid++,species:fields[0].replace(/-shadow$/,''),fast:fields[1],charged1:fields[2],charged2:fields[3],invalid:{}};
+   });
+   if(!rows.length||rows.length>500)throw Error('編集対象は1〜500構成です');
+   draft={target,revision,rows,dirty:false,undo:null};
+   limit=50;jumpedUid=null;expandedUids.clear();openPicker=null;
+   langPrefs=readMetaEditorLangPrefs();
+   const editable=['custom','legacy'].includes(target.source);
+   refs.nameInput.value=editable?target.name:(target.name.slice(0,54)+'（編集）');
+   if(refs.filterInput)refs.filterInput.value='';
+   if(refs.addSearch)refs.addSearch.value='';
+   if(refs.addResults){refs.addResults.replaceChildren();refs.addResults.hidden=true;}
+   if(refs.jumpInput)refs.jumpInput.value='';
+   if(refs.jumpResults){refs.jumpResults.replaceChildren();refs.jumpResults.hidden=true;}
+   refs.root.hidden=false;
+   opts.onStateChange?.(draft);
+   render();
+   setStatus(editable?'上書き保存または別名保存ができます。カードをタップして技を編集してください。':'公式プリセットは別名保存で編集できます。カードをタップして技を編集してください。');
+  }catch(e){opts.onNotice?.(e.message,true);}
+  finally{opts.setWorking(false);syncControls();if(draft)render();}
+ }
+
+ async function save(explicitMode){
+  if(opts.isBlocked()||!draft)return;
+  const mode=explicitMode||(canOverwrite()?'update':'create');
+  if(mode==='update'&&!canOverwrite()){
+   setStatus('公式プリセットは上書きできません。「別名保存」で新しい名前を付けて保存してください。');
+   return;
+  }
+  const cat=opts.getCatalog();
+  if(!draft.rows.length||draft.rows.some(r=>!metaEditorValidRow(r,cat))){
+   setStatus('各行のポケモン・通常技・異なるゲージ技2つを確認してください。空の一覧や未選択の技は保存できません。');
+   render();
+   return;
+  }
+  const presetName=(refs.nameInput?.value||'').trim();
+  if(mode==='create'&&!presetName){
+   setStatus('別名保存するプリセット名を入力してください。');
+   return;
+  }
+  const currentDraft=draft;
+  const content=currentDraft.rows.map(r=>[r.species,r.fast,r.charged1,r.charged2].join(',')).join('\n')+'\n';
+  opts.setWorking(true);syncControls();render();
+  try{
+   const preview=await opts.apiCall('meta-preview',{csv:content});
+   const saved=await opts.apiCall('meta-preset-save',{
+    action:mode==='update'?'update':'create',
+    id:currentDraft.target.id,
+    revision:currentDraft.revision,
+    expected_previous_sha256:currentDraft.target.sha256,
+    expected_sha256:preview.sha256,
+    csv:content,
+    name:presetName,
+    exact_rows:true,
+   });
+   draft=null;expandedUids.clear();openPicker=null;jumpedUid=null;
+   refs.root.hidden=true;
+   opts.onStateChange?.(null);
+   await opts.onSaved?.(saved,preview,mode);
+  }catch(e){
+   setStatus('保存できませんでした。編集内容は残っています：'+e.message);
+  }finally{
+   opts.setWorking(false);syncControls();if(draft)render();
+  }
+ }
+
+ function close(){
+  if(opts.isWorking?.())return;
+  draft=null;expandedUids.clear();openPicker=null;jumpedUid=null;
+  if(refs.root)refs.root.hidden=true;
+  opts.onStateChange?.(null);
+  syncControls();
+ }
+
+ return {
+  open,save,close,render,syncControls,addSpeciesToTop,jumpToIndex,
+  getDraft:()=>draft,
+  getLangPrefs:()=>({...langPrefs}),
+  setLangPrefs:(next)=>{langPrefs={species:next?.species==='en'?'en':'ja',move:next?.move==='en'?'en':'ja'};writeMetaEditorLangPrefs(langPrefs);syncLangButtons();render();},
+ };
+}
+/*SHARED_META_EDITOR_JS_END*/
+let metaDraft=null;
+function metaEditorBlocked(){return active||metaWorking||!!batchState||!!runRef;}
+function metaInputKey(value){return metaEditorNormKey(value);}
+function metaResolveSpecies(value){const key=metaInputKey(value);const matches=Object.entries(catalog).filter(([sid,p])=>[sid,p.name,p.name_ja,...(p.aliases||[]),metaEditorFormatSpecies(sid,'ja',catalog),metaEditorFormatSpecies(sid,'en',catalog)].some(v=>v&&metaInputKey(v)===key));return matches.length===1?matches[0][0]:null;}
+function metaResolveMove(value,ids){const key=metaInputKey(value);const matches=ids.filter(id=>[id,moveCatalog[id]?.name,moveCatalog[id]?.name_ja].some(v=>v&&metaInputKey(v)===key));return matches.length===1?matches[0]:null;}
+const selectionMetaEditor=createSharedMetaEditor({
+ idPrefix:'metaEditor',
+ getRoot:()=>el('metaEditor'),
+ getOpenButton:()=>el('metaEdit'),
+ getCatalog:()=>catalog,
+ getMoves:()=>moveCatalog,
+ getSelectedMeta:()=>chosenMeta(),
+ getMetaState:()=>metaState,
+ isBlocked:()=>metaEditorBlocked(),
+ isWorking:()=>metaWorking,
+ setWorking:v=>{metaWorking=v;syncMetaControls();},
+ apiCall:(path,body)=>api(path,body),
+ onStateChange:d=>{metaDraft=d;syncMetaControls();},
+ onNotice:(msg,err)=>metaNotice(msg,err),
+ onSaved:(saved,preview)=>{
+  metaState=saved;selectedMetaId=saved.saved_id;metaDraft=null;clearMetaExport();renderMetaChoices();
   metaNotice('保存しました。'+preview.rows+'構成を計算対象にします。削除した構成は自動補完しません。');
- }catch(e){metaEditorError('保存できませんでした。編集内容は残っています：'+e.message);}
- finally{metaWorking=false;syncMetaControls();syncMetaEditor();if(metaDraft)renderMetaEditor();}
-}
+ },
+});
+function syncMetaEditor(){selectionMetaEditor.syncControls();}
+async function openMetaEditor(){return selectionMetaEditor.open();}
+function renderMetaEditor(){return selectionMetaEditor.render();}
+async function saveMetaEditor(mode){return selectionMetaEditor.save(mode);}
 el('metaEdit').onclick=openMetaEditor;
-el('metaEditorSave').onclick=saveMetaEditor;
-el('metaEditorCancel').onclick=()=>{if(metaWorking)return;metaDraft=null;el('metaEditor').hidden=true;syncMetaControls();syncMetaEditor();};
-el('metaEditorFilter').oninput=()=>{metaEditorLimit=50;renderMetaEditor();};
-el('metaEditorMore').onclick=()=>{metaEditorLimit+=50;renderMetaEditor();};
-el('metaEditorAdd').onclick=()=>{if(!metaDraft||metaEditorBlocked())return;metaDraft.rows.push({species:'',fast:'',charged1:'',charged2:'',invalid:{}});metaDraft.dirty=true;el('metaEditorFilter').value='';metaEditorLimit=500;renderMetaEditor();};
-el('metaEditorUndo').onclick=()=>{if(!metaDraft?.undo||metaEditorBlocked())return;metaDraft.rows.splice(metaDraft.undo.index,0,metaDraft.undo.row);metaDraft.undo=null;metaDraft.dirty=true;renderMetaEditor();};
 
 function chosenMeta(){return metaState?.items.find(p=>p.id===selectedMetaId);}
 function syncMetaControls(){
@@ -3193,6 +3823,20 @@ const access=new URLSearchParams(location.hash.slice(1)).get('access');
 if(access){history.replaceState(null,'',location.pathname+location.search);el('remember').checked=false;el('credential').value=access;connect(false);}else{receiveReaderInput();connect(true);}
 if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{if(receiveReaderInput())autoImportReader();});
 </script></body></html>'''
+
+
+def _extract_shared_block(start_marker: str, end_marker: str) -> str:
+    start = HTML.index(start_marker) + len(start_marker)
+    end = HTML.index(end_marker, start)
+    return HTML[start:end].strip()
+
+
+SHARED_META_EDITOR_CSS = _extract_shared_block(
+    '/*SHARED_META_EDITOR_CSS_START*/', '/*SHARED_META_EDITOR_CSS_END*/'
+)
+SHARED_META_EDITOR_JS = _extract_shared_block(
+    '/*SHARED_META_EDITOR_JS_START*/', '/*SHARED_META_EDITOR_JS_END*/'
+)
 
 
 
