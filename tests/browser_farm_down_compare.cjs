@@ -20,11 +20,86 @@ finally:
     test.doCleanups()
 `;
 
-async function check(browser, width, enabled) {
+async function checkBankedCharge(page, origin, width) {
+  assert.equal(await page.locator('#farm-down-card').count(),0);
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now()+1000));
+  const start=page.waitForResponse(origin+'/app-api/team-battle/start');
+  await page.getByRole('button',{name:'ゲージ技を残して交代（固定局面）'}).tap();
+  const response=await start;
+  assert.equal(response.status(),200,await response.text());
+  const initial=await response.json();
+  assert.equal(initial.mode,'fixed_banked_charge');
+  assert(initial.observation.legal_actions.includes('charge_0'));
+  assert(initial.observation.legal_actions.includes('switch_1'));
+  await page.locator('#battle').waitFor();
+  assert.match(await page.locator('#phase').innerText(),/交代して戻ってから/);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+
+  const first=width===320?'switch_1':'charge_0';
+  const firstResponse=page.waitForResponse(origin+'/app-api/team-battle/step');
+  await page.locator('[data-action="'+first+'"]').tap();
+  await page.clock.runFor(500);
+  const moved=await firstResponse;
+  assert.equal(moved.request().postDataJSON().action,first);
+  assert.equal(moved.status(),200);
+  const firstState=await moved.json();
+  await page.waitForFunction(()=>!busy);
+  const firstOwn=firstState.observation.own;
+  if(first==='switch_1') {
+    assert.equal(firstOwn.team[0].energy_points,36);
+    assert(firstOwn.switch_timer_ms>0);
+    assert(await page.locator('#field-switch [data-action="switch_0"]').isDisabled());
+  } else {
+    assert.equal(firstOwn.team[0].energy_points,1);
+  }
+
+  const finished=await page.evaluate(async ({state,banked})=>{
+    stopBattleClock();
+    const advance=async action=>{
+      state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+    };
+    if(banked){
+      for(let i=0;i<100&&!state.observation.legal_actions.includes('switch_0');i++){
+        const {own,legal_actions:legal,phase}=state.observation;
+        if(own.active_slot!==1||own.team[0].energy_points!==36||phase==='replace') throw Error('Unverified bank');
+        await advance(['shield_yes','shield_no','fast','wait'].find(a=>legal.includes(a)));
+      }
+      if(state.observation.own.switch_timer_ms!==0) throw Error('Switch timer did not reopen');
+      await advance('switch_0');
+      if(state.observation.own.active_slot!==0||state.observation.own.team[0].energy_points!==36)
+        throw Error('The lead did not return with 36 energy');
+      await advance('charge_0');
+    }
+    if(state.observation.own.team[0].energy_points!==1||
+        !state.observation.recent_events.some(e=>e.actor==='self'&&e.kind==='charged'&&e.move_id==='AQUA_TAIL'))
+      throw Error('Aqua Tail did not fire');
+    for(let i=0;i<400&&state.status==='battle';i++){
+      const legal=state.observation.legal_actions;
+      await advance(['shield_yes','fast','wait'].find(a=>legal.includes(a))??legal[0]);
+    }
+    await perform(()=>syncState(state.battle_id));
+    return state;
+  },{state:firstState,banked:first==='switch_1'});
+
+  assert.equal(finished.status,'terminated');
+  await page.locator('#end').waitFor();
+  assert(await page.locator('#farm-observed-card').isHidden());
+  assert(await page.locator('#recall-wrap').isHidden());
+  const rematch=page.waitForResponse(origin+'/app-api/team-battle/rematch');
+  await page.locator('#rematch').tap();
+  const replayed=await rematch;
+  assert.equal(replayed.status(),200);
+  assert.deepEqual((await replayed.json()).observation,initial.observation);
+  await page.locator('#close').tap();
+  await page.locator('#setup').waitFor();
+}
+
+async function check(browser, width, enabled, banked=false) {
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
-      PVP_TACTICAL_TRIAL_ENABLED:enabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
-      PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0'},
+      PVP_TACTICAL_TRIAL_ENABLED:enabled||banked?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
+      PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -50,6 +125,12 @@ async function check(browser, width, enabled) {
     await page.locator('#setup').waitFor();
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
+    if(banked){
+      await checkBankedCharge(page,origin,width);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    assert.equal(await page.locator('#banked-charge-start').count(),0);
     if(!enabled) {
       assert.equal(await page.locator('#farm-down-card').count(),0);
       assert(await page.locator('#farm-observed-card').isHidden());
@@ -145,12 +226,18 @@ async function check(browser, width, enabled) {
 }
 
 async function main() {
-  assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
+  const bankedOnly=process.argv.includes('--banked-only');
+  if(!bankedOnly)
+    assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try {
     for(const width of [320,390]) {
-      for(const enabled of [false,true]) await check(browser,width,enabled);
-      console.log(width+'px: opt-out, two native engine comparisons, playable fixed case, and fit verified');
+      if(!bankedOnly){
+        for(const enabled of [false,true]) await check(browser,width,enabled);
+        console.log(width+'px: two farm-down comparisons, played result, rematch, and opt-out');
+      }
+      await check(browser,width,false,true);
+      console.log(width+'px: '+(width===320?'voluntary switch, return and cast':'immediate cast')+', then finish and rematch');
     }
   } finally {await browser.close();}
 }

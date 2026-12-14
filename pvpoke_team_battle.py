@@ -1,7 +1,7 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from tempfile import TemporaryDirectory
 from threading import Lock, Timer
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment,
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 
 if TYPE_CHECKING:
+    from pvpoke_tactical_banked_charge import BankedChargeReplay
     from pvpoke_tactical_farm_down import FixedReplay
 
 PAGE_PATH = "/app/team-battle"
@@ -1052,7 +1054,7 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    fixed_replay: FixedReplay | None = field(default=None, repr=False)
+    fixed_replay: FixedReplay | BankedChargeReplay | None = field(default=None, repr=False)
     fixed_files: ExitStack | None = field(default=None, repr=False)
     selection: str | None = None
     review_actions: list = field(default_factory=list)
@@ -1069,10 +1071,19 @@ class BattleSession:
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
-                **({"mode": "fixed_farm", "tactical_source": "synthetic_meta_snapshot"}
+                **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
+
+
+@contextmanager
+def stage_fixed_gamemaster(content):
+    with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
+        path = Path(directory) / "gamemaster.json"
+        path.write_bytes(content)
+        path.chmod(0o400)
+        yield path
 
 
 class BattleSessions:
@@ -1093,7 +1104,8 @@ class BattleSessions:
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            active_master = files.enter_context(fixed_replay.staged()) if fixed_replay else gamemaster
+            active_master = (files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster))
+                             if fixed_replay else gamemaster)
             environment = (QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
@@ -1181,7 +1193,7 @@ class BattleSessions:
                 return {"battle_id": battle_id, "closed": True}
             try:
                 if session.fixed_replay and operation in ("review", "scenario-review"):
-                    raise BattleRequestError(409, "Fixed replays use the observed result")
+                    raise BattleRequestError(409, "Ordinary battle review is unavailable for fixed replays")
                 if operation == "step":
                     self._step(session, payload["revision"], payload["action"])
                 elif operation == "review":
@@ -1260,7 +1272,7 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
-                if session.fixed_replay:
+                if session.fixed_replay and session.fixed_replay.mode == "fixed_farm":
                     session.result["farm_review"] = session.fixed_replay.observed_review(session)
                 session.observation = None
                 session.environment.close()

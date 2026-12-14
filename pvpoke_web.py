@@ -43,6 +43,7 @@ import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_farm_down as tactical_farm
+import pvpoke_tactical_banked_charge as banked_charge
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -846,6 +847,9 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     release_compute(token)
             elif operation == 'start':
+                banked = banked_charge.SELECTOR in payload
+                if banked and not banked_charge.enabled():
+                    return self.respond(404, {'error': 'Fixed exercise is unavailable'})
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:
@@ -894,13 +898,16 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                if "quick_three" in payload:
+                if banked or "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
-                        own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
-                        result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
+                        if banked:
+                            result = banked_charge.start(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
+                        else:
+                            own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
+                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
                     finally:
                         release_compute(token)
                 else:
