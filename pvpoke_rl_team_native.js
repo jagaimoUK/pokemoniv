@@ -422,7 +422,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     }
     if (swipe !== null && (!practiceSwipe || currentPhase !== "turn" ||
         !integer(swipe, 0, 24) || !actions[0].startsWith("charge_") ||
-        pokemon[0].chargedMoves[Number(actions[0].at(-1))]?.moveId !== "SWIFT")) {
+        !["SWIFT", "DOUBLE_IRON_BASH"].includes(pokemon[0].chargedMoves[Number(actions[0].at(-1))]?.moveId))) {
       throw Error("Invalid swipe result");
     }
     decisions.push({turn: battle.getTurns(), phase: currentPhase, actions: actions.slice(),

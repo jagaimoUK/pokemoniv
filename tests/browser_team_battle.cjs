@@ -6,13 +6,15 @@ const {chromium} = require('playwright');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
-import sys
+import os, sys
 from unittest.mock import patch
 from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 
 test = TeamBattleHTTPTests()
 try:
     test.setUp()
+    if os.environ.get("TEST_STEEL_SWIPE") == "1":
+        test.allow_steel_swipe_fixture()
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
@@ -688,7 +690,7 @@ async function checkFastCount(browser, origin, width) {
   }finally{await context.close();}
 }
 
-async function checkSwiftSwipe(browser,origin){
+async function checkChargeSwipe(browser,origin,steel=false){
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -710,7 +712,7 @@ async function checkSwiftSwipe(browser,origin){
       const slot=page.locator('#quick-cpu-slots .slot-species').nth(i);
       await slot.fill(species);await slot.dispatchEvent('change');
     }
-    await page.locator('#quick-own-slots .slot-c2').first().selectOption('SWIFT');
+    await page.locator('#quick-own-slots .slot-c2').first().selectOption(steel?'DOUBLE_IRON_BASH':'SWIFT');
     await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+10000));
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
@@ -733,10 +735,11 @@ async function checkSwiftSwipe(browser,origin){
     await board.waitFor();
     assert.equal(sent.length,before,'no turn or damage is sent before the timed gesture');
     await board.scrollIntoViewIfNeeded();
-    await page.clock.runFor(910);
+    assert.equal(await board.getAttribute('data-profile'),steel?'steel':'neutral');
+    await page.clock.runFor(steel?875:910);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
-    assert(position.width>=40&&position.width<=100);
+    assert(position.width>=(steel?30:40)&&position.width<=100);
     const cdp=await context.newCDPSession(page);
     const x=position.x+position.width/2,y=position.y+position.height/2;
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-8,y}]});
@@ -750,13 +753,13 @@ async function checkSwiftSwipe(browser,origin){
     await board.waitFor({state:'hidden'});
     assert.equal(sent[before],'charge_1:1','same target counts once and its score reaches the real engine');
     assert.deepEqual(errors,[]);
-    console.log('390px Swift swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
+    console.log('390px '+(steel?'Double Iron Bash':'Swift')+' swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
   }finally{await context.close();}
 }
 
-async function withNativeGateway(check) {
+async function withNativeGateway(check,steel=false) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_STEEL_SWIPE: steel?'1':'0'},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -781,10 +784,11 @@ async function main() {
   try{
     // Keep production-like rate limits intact. Each rapidly simulated match
     // needs a fresh isolated gateway budget, not a looser production limit.
-    if(process.argv.includes('--swipe-only')){
-      await withNativeGateway(origin=>checkSwiftSwipe(browser,origin));return;
+    if(!process.argv.includes('--fast-count-only')){
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin));
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,true),true);
     }
-    if(!process.argv.includes('--fast-count-only'))await withNativeGateway(origin=>checkSwiftSwipe(browser,origin));
+    if(process.argv.includes('--swipe-only'))return;
     for(const width of [390,320]){
       if(!process.argv.includes('--fast-count-only')){
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));

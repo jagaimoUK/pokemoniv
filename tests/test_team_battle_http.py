@@ -478,8 +478,21 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
     def test_swift_practice_score_validates_and_changes_real_native_damage(self):
+        self.assert_swipe_native_damage("SWIFT")
+
+    def test_steel_practice_score_changes_real_native_damage(self):
+        # Use a synthetic learnset with real move data, not a generated production roster.
+        self.allow_steel_swipe_fixture()
+        self.assert_swipe_native_damage("DOUBLE_IRON_BASH")
+
+    def allow_steel_swipe_fixture(self):
+        self.species["wigglytuff"]["chargedMoves"].append("DOUBLE_IRON_BASH")
+        self.catalog["wigglytuff"]["chargedMoves"] = web.engine.charged_move_pool(self.species["wigglytuff"])
+        self.master.write_text(json.dumps(self.gm))
+
+    def assert_swipe_native_damage(self, move):
         def ready():
-            payload = {"quick_three": True, "own_members": [self.rows[i] for i in (5, 1, 3)],
+            payload = {"quick_three": True, "own_members": [{**self.rows[5], "charged2": move}, self.rows[1], self.rows[3]],
                        "opponent_members": [self.rows[i] for i in (2, 0, 4)]}
             code, state = self.request("start", payload)
             self.assertEqual(code, 200, state)
@@ -493,7 +506,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
                     continue
                 self.assertEqual(view["own"]["active_slot"], 0)
                 state = self.step(state, "shield_yes" if "shield_yes" in legal else "fast" if "fast" in legal else "wait")
-            self.fail("Wigglytuff never gained enough energy for Swift")
+            self.fail(f"Test lead never gained enough energy for {move}")
 
         results = {}
         for swipe in (0, 12, 24, None):
@@ -512,7 +525,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 replay = session.environment.private_replay()
                 self.assertEqual(
                     [(e["move_id"], e["shielded"]) for e in replay["events"] if e["kind"] == "charged" and e["actor"] == 0][-1],
-                    ("SWIFT", False),
+                    (move, False),
                 )
                 hp = replay["state"]["sides"][1]["team"][0]["hp"]
                 cost = replay["state"]["sides"][0]["team"][0]["energy_points"]
