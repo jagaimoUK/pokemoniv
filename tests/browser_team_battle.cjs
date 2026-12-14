@@ -98,6 +98,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(await page.locator('#own-source').inputValue(),'saved');
       assert(await page.locator('#battle').isHidden());
     }
+    await page.locator('#settings-open').click();
+    await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
+    await page.locator('#settings-close').click();
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -752,7 +755,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
               const v=swipeTarget(i,t,320,440,k);
               if(v)arc.push([v.x,v.y,v.radius]);
             }
-            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<10||r*360/320>55))return null;
+            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<23.9||r*360/320>55))return null;
             samples.push([arc[0],arc.at(-1)]);
           }
           result[k]=samples;
@@ -762,18 +765,37 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
       assert.equal(Object.keys(got).length,18);
       assert.equal(new Set(Object.values(got).map(v=>JSON.stringify(v))).size,18);
     }
+    assert.deepEqual(await page.evaluate(()=>{
+      const c={x:100,y:100,radius:24},old={x:80,y:100,radius:24}, at=(x,y)=>({x,y});
+      return [movingSwipeHit(c,null,at(100,131),at(100,131),8),
+        movingSwipeHit(c,null,at(100,133),at(100,133),8),
+        movingSwipeHit(c,old,at(78,55),at(102,145),8),
+        movingSwipeHit(c,null,at(80,55),at(102,145),8)];
+    }),[true,false,true,false]);
+    await page.evaluate(()=>{
+      window.swipeAudioAccepted=0;
+      const original=battleSfx.play.bind(battleSfx);
+      battleSfx.play=(context,kind,options)=>{
+        const accepted=original(context,kind,options);
+        if(accepted&&kind==='swipe')window.swipeAudioAccepted++;
+        return accepted;
+      };
+    });
     await page.clock.runFor(profile==='normal'?910:875);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
     assert(position.width>=(profile==='steel'?30:40)&&position.width<=100);
     const cdp=await context.newCDPSession(page);
     const x=position.x+position.width/2,y=position.y+position.height/2;
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-4,y}]});
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y}]});
+    // Normal: stay just outside the visible disk but inside the touch allowance.
+    const touchY=profile==='normal'?y+position.width/2+3:y;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-4,y:touchY}]});
+    if(profile!=='normal')await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y:touchY}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await page.clock.runFor(35);
     const hitCount=Number(await board.getAttribute('data-hit-count'));
     assert(profile==='dragon'?hitCount>=1&&hitCount<=3:hitCount===1);
+    if(profile==='normal')assert.equal(await page.evaluate(()=>window.swipeAudioAccepted),1,'one audible cue for the accepted touch, no replay on touchend');
     const result=page.waitForResponse(prefix+'step');
     await page.clock.fastForward(5000);
     assert.equal((await result).status(),200);

@@ -221,6 +221,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <select id="practice-language"><option value="ja">日本語</option><option value="en">English</option></select>
 <label><input type="checkbox" id="battle-sound" checked>自分の技の音</label>
 <label><input type="checkbox" id="enemy-sound">相手の技の音</label>
+<label><input type="checkbox" id="scene-sound" checked><span id="scene-sound-label">開始・スワイプ・結果の音</span></label>
+<label><span id="sfx-volume-label">対戦の音量</span> <input type="range" id="sfx-volume" min="0" max="100" step="5" value="70"></label>
 <fieldset class="battle-info"><legend>表示する情報</legend>
 <label><input type="checkbox" data-show="hp" autocomplete="off">HPの数値</label>
 <label><input type="checkbox" data-show="energy" autocomplete="off">スペシャル技のゲージ数値</label>
@@ -361,7 +363,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
-<label title="スピードスターのみ。丸をなぞった数で練習用の威力が変わります。">
+<label title="全18タイプ。丸をなぞった数で練習用の威力が変わります。">
 <input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">ゲージ技のスワイプ練習</span></label>
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
@@ -535,7 +537,7 @@ const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=800
 // The native and disguise 3v3 engines both use 45000 ms and accept a swap from <= one turn.
 const SWITCH_MS=45000;
 $('autotap').checked=false;
-let openingPending=false;
+let openingPending=false, openingAudioCycle=0;
 let centerGoUntil=0,centerMove=null,centerTimer=null,centerChargeSeq=null;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
@@ -1038,10 +1040,16 @@ function showFighterEffect(side,kind,rev){
   const timer=setTimeout(()=>{node.dataset.cueVisible='false';fighterEffects.delete(side);},duration);
   fighterEffects.set(side,{animation,timer});
 }
+/*BATTLE_SOUND_ADAPTER*/
 let battleAudio=null, pendingResume=null;
+const battleSfx=createBattleSound(), shapeVolume=()=>(Number($('sfx-volume').value)||0)/100;
 const impacts=new Map(), pendingSounds=new Map();
-const audioEnabled=()=>$('battle-sound').checked||$('enemy-sound').checked;
-const soundEnabled=who=>$(who==='self'?'battle-sound':'enemy-sound').checked;
+const audioEnabled=()=>shapeVolume()>0&&['battle-sound','enemy-sound','scene-sound'].some(id=>$(id).checked);
+const soundEnabled=who=>$(who==='self'?'battle-sound':who==='opponent'?'enemy-sound':'scene-sound').checked;
+function playBattleCue(kind,actor,key,options={}){
+ if(document.hidden||pausedAt!==null||stale||!soundEnabled(actor))return;
+ battleSfx.play(battleAudio,kind,{...options,actor,key,volume:shapeVolume()});
+}
 function showAudioState(){
   const button=$('audio-resume');
   button.hidden=!audioEnabled()||!(window.AudioContext||window.webkitAudioContext)||
@@ -1054,7 +1062,7 @@ function playRecentSounds(){
     pendingSounds.delete(who);
     if(document.hidden||pausedAt!==null||current?.status!=='battle'||
        current.battle_id!==hit.battle||performance.now()-hit.at>240||!soundEnabled(who)) continue;
-    emitAttackSound(who,hit.turns,hit.charged);
+    playBattleCue('fast',who,hit.key,{turns:hit.turns,move:hit.move});
   }
 }
 function audioStateChanged(){
@@ -1081,31 +1089,12 @@ function unlockBattleAudio({create=true,retry=false}={}){
     });
   }catch{pendingResume=null;showAudioState();} // Audio never blocks battle.
 }
-function playAttack(who, turns, charged){
-  if(!soundEnabled(who)||document.hidden||pausedAt!==null) return;
-  if(battleAudio?.state==='running'){emitAttackSound(who,turns,charged);return;}
-  // Preserve only a very recent hit during an in-flight resume, never replay a silent backlog.
-  if(pendingResume?.context===battleAudio&&battleAudio)
-    pendingSounds.set(who,{turns,charged,at:performance.now(),battle:current?.battle_id});
-  showAudioState();
-}
-function emitAttackSound(who, turns, charged){
-  const own=who==='self';
-  try{
-    const now=battleAudio.currentTime;
-    const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
-    tone.type=charged?'sine':'triangle';
-    const length=charged?.20:.07+Math.max(1,turns)*.014;
-    const pitch=(own?470:250)-(turns-1)*19;
-    tone.frequency.setValueAtTime(charged?pitch*1.28:pitch,now);
-    tone.frequency.exponentialRampToValueAtTime(pitch*.43,now+length*.8);
-    volume.gain.setValueAtTime(.001,now);
-    volume.gain.linearRampToValueAtTime(own?.1:.065,now+.008);
-    volume.gain.exponentialRampToValueAtTime(.001,now+length);
-    tone.connect(volume);volume.connect(battleAudio.destination);
-    tone.onended=()=>{tone.disconnect();volume.disconnect();};
-    tone.start(now);tone.stop(now+length+.012);
-  }catch{}
+function playAttack(who,turns,move,key){
+ if(!soundEnabled(who)||!audioEnabled()||document.hidden||pausedAt!==null)return;
+ if(battleAudio?.state==='running'){playBattleCue('fast',who,key,{turns,move});return;}
+ if(pendingResume?.context===battleAudio&&battleAudio)
+   pendingSounds.set(who,{turns,move,key,at:performance.now(),battle:current?.battle_id});
+ showAudioState();
 }
 function clearImpact(id){
   const effect=impacts.get(id);
@@ -1128,7 +1117,7 @@ function drawAttackImpact(event,revision){
     ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
       {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
-  if(turns!==null)playAttack(event.actor,turns,false);
+  if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
 }
 function drawCenter(){
   clearTimeout(centerTimer);centerTimer=null;
@@ -1145,6 +1134,8 @@ function drawCenter(){
       }
     }
   }
+  if(cue==='countdown')playBattleCue('countdown',null,current.battle_id+':'+openingAudioCycle+':countdown:'+value);
+  if(cue==='go')playBattleCue('go',null,current.battle_id+':'+openingAudioCycle+':go');
   if(el.textContent!==value)el.textContent=value;
   el.dataset.cue=cue;el.hidden=!value;
   if(until>now)centerTimer=setTimeout(drawCenter,Math.ceil(until-now));
@@ -1215,12 +1206,15 @@ function updateFighters(view,active,seen){
     ownKey:active.combatant_id||active.species,
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
     maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1),
+    ownFainted:view.own?.team?.filter(e=>e.hp===0).length, enemyFainted:view.opponent?.revealed?.filter(e=>e.fainted).length,
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
   fighterIdentity('own',active.species);
   fighterIdentity('enemy',view.opponent.active_species);
   if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
+  if(previous?.battle===snapshot.battle&&snapshot.turn>=previous.turn)
+    snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
   lastVisual=snapshot;
   if(document.hidden||pausedAt!==null) return;
   if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
@@ -1231,6 +1225,16 @@ function updateFighters(view,active,seen){
   const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
     (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
   showCenterMoves(fresh);
+  for(const event of fresh){
+   const key=snapshot.battle+':'+openingAudioCycle+':'+event.seq;
+   if(!['self','opponent'].includes(event.actor))continue;
+   if(['charged','charge'].includes(event.kind)){
+    playBattleCue('charged',event.actor,key+':charged');
+    if(event.shielded)playBattleCue('shield',event.actor==='self'?'opponent':'self',key+':shield');
+   }else if(['switch','forced_switch'].includes(event.kind))playBattleCue('switch',event.actor,key+':switch');
+  }
+  for(const [prop,who] of [['ownFainted','self'],['enemyFainted','opponent']])
+    if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
   for(const who of ['self','opponent']){
     const impact=fresh.findLast(e=>e.actor===who&&e.kind==='fast');
     if(impact) drawAttackImpact(impact,snapshot.revision);
@@ -1271,22 +1275,25 @@ const swipeTraits={
  fighting:['#d14f65d9','pairs',23,43], ghost:['#7364bcd9','lanes',25,41],
  flying:['#91acd9db','wind',27,44], dragon:['#3c91c9e3','cluster',29,45],
 };
+function swipeCircle(x,y,radius,phase,width,height){
+ const rad=Math.min(Math.max(radius,24)*width/360,width/2,height/2);
+ return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase};
+}
 function swipeTarget(index,elapsed,width,height,profile){
+ if(index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
  if(profile==='steel'){
   const wave=Math.floor(index/4), order=index%4;
-  const age=elapsed-wave*715-order*50;
-  if(age<0||age>760)return null;
-  const f=age/760,[x,y,side]=steelSwipeWaves[wave];
+  const age=elapsed-wave*715-order*73;
+  if(age<0||age>925)return null;
+  const f=age/925,[x,y,side]=steelSwipeWaves[wave];
   const travel=order*.067+f*.245;
-  return {x:(x+side*travel*.63)*width,y:(y+travel)*height,
-    radius:(16+33*f)*width/360,phase:f};
+  return swipeCircle(x+side*travel*.63,y+travel,24+25*f,f,width,height);
  }
  if(profile==='normal'){
-  const age=elapsed-index*158;
-  if(age<0||age>1000)return null;
-  const f=age/1000,a=swipeNodes[index%swipeNodes.length],b=swipeNodes[(index+1)%swipeNodes.length];
-  return {x:(a[0]+(b[0]-a[0])*f*.65)*width,y:(a[1]+(b[1]-a[1])*f*.65)*height,
-    radius:(22+23*f)*width/360,phase:f};
+  const age=elapsed-index*162;
+  if(age<0||age>1150)return null;
+  const f=age/1150,a=swipeNodes[index%swipeNodes.length],b=swipeNodes[(index+1)%swipeNodes.length];
+  return swipeCircle(a[0]+(b[0]-a[0])*f*.65,a[1]+(b[1]-a[1])*f*.65,24+21*f,f,width,height);
  }
  const trait=swipeTraits[profile];
  if(!Array.isArray(trait)||index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
@@ -1294,8 +1301,8 @@ function swipeTarget(index,elapsed,width,height,profile){
  const grouped=['fall','pods','shortWave','rows','pairs','lanes','cluster'].includes(pattern);
  const groupSize=pattern==='cluster'?6:pattern==='lanes'?3:4;
  const wave=Math.floor(index/groupSize),j=index%groupSize;
- const start=grouped?wave*(groupSize===6?1170:groupSize===3?535:710)+j*(pattern==='cluster'?12:44):index*158;
- const life=pattern==='cluster'?1070:grouped?790:1040;
+ const start=grouped?wave*(groupSize===6?1170:groupSize===3?535:710)+j*(pattern==='cluster'?26:64):index*162;
+ const life=pattern==='cluster'?1170:grouped?940:1160;
  const age=elapsed-start;
  if(age<0||age>life)return null;
  const f=age/life;
@@ -1324,14 +1331,20 @@ function swipeTarget(index,elapsed,width,height,profile){
   }
   default: return null;
  }
- const rad=(r0+(r1-r0)*f)*width/360;
- // Avoid clipping interactive circles at mobile sizes; rendered geometry is hit geometry.
- return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase:f};
+ const startRadius=Math.max(24,r0);
+ return swipeCircle(x,y,startRadius+(r1-startRadius)*f,f,width,height);
 }
 function swipeSegmentHits(x,y,from,to,radius){
  const dx=to.x-from.x,dy=to.y-from.y,d=dx*dx+dy*dy;
  const t=d?Math.min(1,Math.max(0,((x-from.x)*dx+(y-from.y)*dy)/d)):0;
  return (x-from.x-t*dx)**2+(y-from.y-t*dy)**2<=radius*radius;
+}
+function movingSwipeHit(target,oldTarget,before,next,padding){
+ const end={x:next.x-target.x,y:next.y-target.y};
+ if(!oldTarget)return swipeSegmentHits(0,0,end,end,target.radius+padding);
+ const start={x:before.x-oldTarget.x,y:before.y-oldTarget.y};
+ return swipeSegmentHits(0,0,start,end,Math.min(oldTarget.radius,target.radius)+padding)||
+   swipeSegmentHits(0,0,end,end,target.radius+padding);
 }
 function dismissSwipe(){
  const old=swipeSession;if(!old)return;
@@ -1351,7 +1364,7 @@ function beginChargeSwipe(action,view){
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
  const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
-  pointer:null,last:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+  pointer:null,last:null,drawn:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
  swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
@@ -1361,6 +1374,7 @@ function beginChargeSwipe(action,view){
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
   const time=now-svp.starts,rect=board.getBoundingClientRect();
+  svp.drawn={time,width:rect.width,height:rect.height};
   board.dataset.inactive=String(time<0);
   label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
   svp.circles.forEach((el,index)=>{
@@ -1378,26 +1392,43 @@ function beginChargeSwipe(action,view){
  return true;
 }
 const swipeBoard=$('swipe-board');
-function sampleSwipe(e){
+function sampleSwipe(e,directTap=false){
  const svp=swipeSession;
  if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
- const time=performance.now()-svp.starts;if(time<0||time>SWIPE_ACTIVE_MS)return;
- const bounds=swipeBoard.getBoundingClientRect();
- const next={x:e.clientX-bounds.left,y:e.clientY-bounds.top,time};
- const before=svp.last&&time-svp.last.time<110?svp.last:next;
- for(let i=0;i<SWIPE_TARGET_COUNT;i++){
-  if(svp.hits.has(i))continue;
-  const target=swipeTarget(i,time,bounds.width,bounds.height,svp.profile);
-  if(target&&swipeSegmentHits(target.x,target.y,before,next,target.radius))svp.hits.add(i);
+ const now=performance.now(),bounds=swipeBoard.getBoundingClientRect();
+ const oldHits=svp.hits.size;
+ const samples=(e.getCoalescedEvents?.()||[]).concat(e);
+ const padding=e.pointerType==='touch'?8:e.pointerType==='pen'?4:2;
+ for(const sample of samples){
+  const lag=sample===e?0:Math.max(0,Math.min(125,e.timeStamp-sample.timeStamp));
+  const time=now-lag-svp.starts;
+  if(time<0||time>SWIPE_ACTIVE_MS||(svp.last&&time<svp.last.time))continue;
+  const next={x:sample.clientX-bounds.left,y:sample.clientY-bounds.top,time};
+  // A direct tap should hit the last circle position the user could see, not
+  // where the simulation clock predicts it will be on the next paint.
+  const paint=svp.drawn;
+  if(directTap&&(!paint||paint.time<0||time-paint.time>125||
+      Math.abs(bounds.width-paint.width)>.5||Math.abs(bounds.height-paint.height)>.5))continue;
+  const before=svp.last&&time-svp.last.time<=125?svp.last:next;
+  for(let i=0;i<SWIPE_TARGET_COUNT;i++){
+   if(svp.hits.has(i))continue;
+   const target=swipeTarget(i,directTap?paint.time:time,bounds.width,bounds.height,svp.profile);
+   const oldTarget=directTap||before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
+   if(target&&movingSwipeHit(target,oldTarget,before,next,padding))svp.hits.add(i);
+  }
+  svp.last=next;
  }
- svp.last=next;
+ swipeBoard.dataset.hitCount=String(svp.hits.size);
+ if(svp.hits.size>oldHits)playBattleCue('swipe',null,svp.battle+':swipe:'+svp.revision+':'+svp.hits.size);
 }
 swipeBoard.addEventListener('pointerdown',e=>{
  const svp=swipeSession;
- if(!svp||svp.pointer!==null||!e.isPrimary||e.button!==0)return;
- svp.pointer=e.pointerId;svp.last=null;swipeBoard.setPointerCapture(e.pointerId);sampleSwipe(e);
+ if(!svp||svp.pointer!==null||(e.pointerType!=='touch'&&e.button!==0))return;
+ svp.pointer=e.pointerId;svp.last=null;
+ sampleSwipe(e,true);
+ try{swipeBoard.setPointerCapture(e.pointerId);}catch{} // A capture failure must not discard the tap.
 });
-swipeBoard.addEventListener('pointermove',sampleSwipe);
+swipeBoard.addEventListener('pointermove',event=>sampleSwipe(event));
 for(const event of ['pointerup','pointercancel','lostpointercapture']){
  swipeBoard.addEventListener(event,e=>{
   if(swipeSession?.pointer===e.pointerId){
@@ -1429,7 +1460,7 @@ function stopBattleClock({reset=false}={}){
 function beginOpening(){
   stopBattleClock({reset:true});
   resetVisual();
-  openingPending=true;
+  openingPending=true;openingAudioCycle++;
 }
 function drawPrompt(){
   const area=$('prompt');
@@ -1481,7 +1512,7 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){dismissSwipe();clearFastImpact();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
+  if(document.hidden){dismissSwipe();clearFastImpact();battleSfx.stop();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
@@ -1535,15 +1566,16 @@ document.addEventListener('click',event=>{
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
-for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',()=>{
+for(const id of ['battle-sound','enemy-sound','scene-sound','sfx-volume']) $(id).addEventListener('change',()=>{
   if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
-  unlockBattleAudio();showAudioState();
+  battleSfx.stop();unlockBattleAudio();showAudioState();
 });
+$('sfx-volume').addEventListener('input',()=>{if(!audioEnabled())battleSfx.stop();});
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
   if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden||swipeSession) return;
-  pausedAt=performance.now();
+  pausedAt=performance.now();battleSfx.stop();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
   drawPrompt();
@@ -1611,6 +1643,8 @@ function applyLanguage(){
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
+  $('scene-sound-label').textContent=t('開始・スワイプ・結果の音','Start, swipe and result sounds');
+  $('sfx-volume-label').textContent=t('対戦の音量','Battle volume');
   $('swipe-option-label').textContent=t('ゲージ技のスワイプ練習','Charged move swipe practice');
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
@@ -1804,6 +1838,10 @@ function render(){
   else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
   else{
+    if(current?.status==='terminated'&&lastVisual?.battle===current.battle_id){
+      const outcome={self_ko_win:'win',opponent_ko_win:'loss',simultaneous_ko:'draw'}[current.result?.outcome];
+      if(outcome)playBattleCue(outcome,null,current.battle_id+':'+openingAudioCycle+':result');
+    }
     resetVisual();
     if(pausedAt!==null){
       pausedAt=null;
@@ -1829,6 +1867,7 @@ function render(){
   }
 }
 function clearBattle(){
+  battleSfx.stop();
   dismissSwipe();
   openingPending=false;
   resetFastCount();
@@ -2158,3 +2197,8 @@ _ADAPTER = (Path(__file__).resolve().parent / "practice" / "fast-count" / "battl
 HTML = HTML.replace("/*FAST_COUNT_ADAPTER*/",
                     _ADAPTER.read_text(encoding="utf-8").replace("export function createBattleCount(",
                                                                 "function createBattleCount("))
+
+_SOUND_ADAPTER = _ADAPTER.with_name("battle-sound.mjs")
+HTML = HTML.replace("/*BATTLE_SOUND_ADAPTER*/",
+                    _SOUND_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleSound(",
+                                                                      "function createBattleSound("))
