@@ -69,3 +69,106 @@ class PracticeOpponentTests(unittest.TestCase):
             choose_practice_opponent('easy',[roster],own,simulate,Random(2),self.EVAL_SHIELDS)
         with self.assertRaisesRegex(ValueError,'相性補完'):
             choose_practice_opponent('random',[],own,simulate,Random(2),self.EVAL_SHIELDS)
+
+    def test_bounded_recovery_preserves_mode_and_quality(self):
+        from random import Random
+        from pvpoke_party_selection_practice import FALLBACK_EXACT_LIMIT, recover_practice_opponent
+        from unittest.mock import Mock
+        roster = [{'combatant_id': k, 'roster_clause_id': k} for k in 'uvwxyz123']
+        own = [{'combatant_id': k} for k in self.own]
+        matrix = {(a,b['combatant_id'],sh):500 for a in self.own for b in roster for sh in self.EVAL_SHIELDS}
+        simulate = Mock(return_value=matrix)
+        verify = Mock(side_effect=lambda r: tuple(r))
+        result = recover_practice_opponent('even',own,roster,simulate,self.EVAL_SHIELDS,verify,Random(90))
+        self.assertEqual(len(result),6)
+        self.assertEqual(len({tuple(x.args[0]) for x in verify.call_args_list}),FALLBACK_EXACT_LIMIT)
+        verify.reset_mock()
+        self.assertEqual(recover_practice_opponent('even',own,list(reversed(roster)),simulate,
+                           self.EVAL_SHIELDS,verify,Random(90)),result)
+        verify.assert_called()
+        verify.reset_mock()
+        self.assertIsNone(recover_practice_opponent('easy',own,roster,simulate,self.EVAL_SHIELDS,verify,Random(90)))
+        verify.assert_not_called()
+        simulate.reset_mock()
+        for mode in ('random','hard'):
+            self.assertIsNone(recover_practice_opponent(mode,own,roster,simulate,self.EVAL_SHIELDS,verify,Random(90)))
+        simulate.assert_not_called()
+        verify.side_effect=lambda r: None
+        self.assertIsNone(recover_practice_opponent('even',own,roster,simulate,self.EVAL_SHIELDS,verify,Random(90)))
+
+    def test_empty_band_is_distinct_from_unusable_inputs(self):
+        from random import Random
+        from pvpoke_party_selection_practice import MissingPracticeBand, choose_practice_opponent
+        own = [{'combatant_id': k} for k in self.own]
+        roster = [{'combatant_id': k} for k in self.enemy]
+        with self.assertRaises(MissingPracticeBand):
+            choose_practice_opponent('easy',[roster],own,lambda *a:self.matrix(lambda *x:None),Random(2),self.EVAL_SHIELDS)
+        with self.assertRaises(ValueError) as ctx:
+            choose_practice_opponent('easy',[],own,lambda *a:{},Random(2),self.EVAL_SHIELDS)
+        self.assertNotIsInstance(ctx.exception,MissingPracticeBand)
+
+    def test_search_runs_only_on_missing_band_and_rechecks_top_quality(self):
+        from random import Random
+        from unittest.mock import Mock, patch
+        import pvpoke_team_battle as battle
+        from pvpoke_party_selection_practice import MissingPracticeBand
+
+        base = list('abcdef')
+        pool = [{'species': k, 'combatant_id': k, 'roster_clause_id': k} for k in 'abcdefghijk']
+        meta = [{'combatant_id':k} for k in 'mnopqr']
+        matrix = {(p['combatant_id'],m['combatant_id'],sh):600 for p in pool for m in meta
+                  for sh in self.EVAL_SHIELDS}
+        matrix.pop(('k','m',(2,2)))
+        beam = {'finalists':[{'roster':base}]}
+        rows = [{'d0':0,'max_shared_weak':2} for _ in range(5)]
+
+        def score(roster, **kwargs):
+            tail=roster[-1]
+            if tail=='g':
+                return 1.141, rows[0]  # just outside existing relative loss tolerance
+            if tail=='h':
+                return 1.10, {**rows[1], 'd0':.081}
+            if tail=='i':
+                return 1.10, {**rows[2], 'max_shared_weak':3}
+            if tail=='j':
+                return 1.10, rows[3]
+            if tail=='k':
+                self.fail('missing matrix evidence must not be scored')
+            return 1.0, rows[4]
+
+        def recover(candidates, verify):
+            for tail in 'ghik':
+                self.assertIsNone(verify([*base[:5],tail]))
+            return verify([*base[:5],'j'])
+
+        weights={r['combatant_id']:1/6 for r in meta}
+        attempt=Mock(side_effect=recover)
+        kwargs=dict(species={},rng=Random(31),practice_recover=attempt)
+        with patch.object(battle,'_member_role_profiles',return_value={}),                 patch.object(battle.core,'beam_search',return_value=beam),                 patch.object(battle,'evaluate_cpu_team',side_effect=score):
+            got=battle._build_complementary_teams('random',pool,[],meta,weights,matrix,
+                       practice_pick=lambda *args: args[2][0],**kwargs)
+            self.assertEqual(got[0],[base])
+            attempt.assert_not_called()
+            missed=Mock(side_effect=MissingPracticeBand('unavailable'))
+            got=battle._build_complementary_teams('random',pool,[],meta,weights,matrix,
+                       practice_pick=missed,**kwargs)
+            self.assertEqual(got[0],[[*base[:5],'j']])
+            attempt.assert_called_once()
+            with self.assertRaisesRegex(MissingPracticeBand,'unavailable'):
+                battle._build_complementary_teams('random',pool,[],meta,weights,matrix,
+                    practice_pick=missed,species={},rng=Random(31),practice_recover=lambda *a:None)
+
+    def test_unavailable_fixed_probe_count_no_unbounded_retry(self):
+        from random import Random
+        from unittest.mock import Mock, patch
+        from pvpoke_party_selection_practice import recover_practice_opponent
+        roster = [{'combatant_id':k,'roster_clause_id':k} for k in 'uvwxyz123']
+        own = [{'combatant_id':k} for k in self.own]
+        simulate, never_verify = Mock(return_value={}), Mock()
+        sample=Random.sample
+        with patch.object(Random,'sample',autospec=True,side_effect=sample) as bounded:
+            self.assertIsNone(recover_practice_opponent('even',own,roster,simulate,
+                              self.EVAL_SHIELDS,never_verify,Random(1)))
+            self.assertEqual(bounded.call_count,512)
+        simulate.assert_called_once()
+        never_verify.assert_not_called()
