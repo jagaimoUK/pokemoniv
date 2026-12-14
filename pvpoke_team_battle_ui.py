@@ -895,7 +895,8 @@ function activeKey(view){
 // Animation is driven only by a new public observation, never by tap or rerender.
 let lastVisual=null, feedbackDelivery=null, feedbackEpoch=0, windupExpiry=null, cueUnreliable=false;
 function markCueUnreliable(){
-  if(fastCountExercise?.battleId===current?.battle_id) fastCountExercise.feedbackUnreliable=true;
+  const ex=fastCountExercise;
+  if(ex?.battleId===current?.battle_id&&ex.collector?.acceptsCue()) ex.feedbackUnreliable=true;
   cueUnreliable=true;
 }
 function drawCueReliability(){
