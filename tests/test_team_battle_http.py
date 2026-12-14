@@ -427,6 +427,38 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_cramorant_can_prepare_saved_six_and_start_native_quick_battle(self):
+        fixture = json.loads((FIXTURES / "cramorant_snapshot.json").read_bytes())
+        for key in ("pokemon", "moves"):
+            id_key = "speciesId" if key == "pokemon" else "moveId"
+            ids = {row[id_key] for row in fixture[key]}
+            self.gm[key] = [row for row in self.gm[key] if row[id_key] not in ids] + fixture[key]
+        self.master.write_text(json.dumps(self.gm))
+        for form in fixture["pokemon"]:
+            self.species[form["speciesId"]] = form
+            self.catalog[form["speciesId"]] = {
+                "fastMoves": form["fastMoves"], "chargedMoves": form["chargedMoves"],
+            }
+        cram = {"species": "cramorant", "fast": "WATER_GUN", "charged1": "DIVE", "charged2": "SURF",
+                "atk": 5, "def": 15, "hp": 13, "level_override": 26}
+        party = self.store.save_party({"name": "Cramorant", "members": [cram, *self.rows[1:]],
+                                       "opponents": self.enemy})
+        status, preview = self.request("start", {"party_id": party["id"], "party_revision": party["revision"]})
+        self.assertEqual(status, 200, preview)
+        self.battles.append((preview["battle_id"], None))
+        self.assertEqual(preview["observation"]["own_six"][0]["species"], "cramorant")
+        active = self.step(preview, "0,1,2|0")
+        self.assertEqual(active["status"], "battle", active)
+        status, quick = self.request("start", {"quick_three": True,
+            "own_members": [cram, *self.rows[1:3]], "opponent_members": self.enemy[:3]})
+        self.assertEqual(status, 200, quick)
+        self.battles.append((quick["battle_id"], None))
+        self.assertEqual(quick["observation"]["own"]["team"][0]["species"], "cramorant")
+        self.assertFalse(battle._is_legal_cpu_species("cramorant", self.species["cramorant"]))
+        invalid = {**cram, "species": "cramorant_gulping"}
+        self.assertEqual(self.request("start", {"quick_three": True,
+            "own_members": [invalid, *self.rows[1:3]], "opponent_members": self.enemy[:3]})[0], 422)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}

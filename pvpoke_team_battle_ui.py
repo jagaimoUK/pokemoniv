@@ -530,7 +530,7 @@ function move(id){return (language==='ja'&&moves[id]?.name_ja) || moves[id]?.nam
 function isLegalSpecies(sid, entry){
   if(!entry) return false;
   if((entry.tags||[]).includes('mega')) return false;
-  if(sid.startsWith('minior')) return false;
+  if(sid.startsWith('minior')||sid.startsWith('cramorant_')) return false;
   return true;
 }
 function clauseOf(sid){
@@ -1104,13 +1104,15 @@ function resetVisual(){
 }
 const isResolvedAttack=event=>['fast','charged','charge'].includes(event.kind);
 function latestAttack(view,actor){
-  return [...view.recent_events].reverse().find(event=>event.actor===actor&&event.move_id&&isResolvedAttack(event));
+  return [...view.recent_events].reverse().find(event=>event.actor===actor&&event.move_id&&(isResolvedAttack(event)||event.kind==='passive'));
 }
 function renderLatestAttacks(view){
   for(const [id,actor] of [['last-own-move','self'],['last-move','opponent']]){
     const event=latestAttack(view,actor);
-    $(id).textContent=event?(event.kind==='fast'?t('技1：','Fast: '):t('スペシャル技：','Charged: '))+
-      move(event.move_id):'';
+    const passive=event?.kind==='passive';
+    const title=passive?t('うのミサイル：','Gulp Missile: '):event?.kind==='fast'?t('技1：','Fast: '):t('スペシャル技：','Charged: ');
+    const detail=passive?(event.move_id==='GULP_MISSILE_ARROKUDA'?t('サシカマス','Arrokuda'):t('ピカチュウ','Pikachu')):event?move(event.move_id):'';
+    $(id).textContent=event?title+detail:'';
   }
 }
 function unsupportedBattleMessage(){
@@ -1397,8 +1399,9 @@ function renderBattle(view){
   $('own-heading').textContent=t('自分 · シールド ','You · Shields ')+own.shields;
   $('enemy-heading').textContent=t('CPU · シールド ','CPU · Shields ')+opponent.shields;
   const disguiseText=d=>d==='intact'?t(' · ばけのかわ未発動',' · Disguise intact'):d==='busted'?t(' · ばけのかわ発動済',' · Disguise busted'):'';
-  $('active-own').textContent=name(active.species)+disguiseText(active.disguise);
-  $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise);
+  const gulpText=f=>f==='cramorant_gulping'?t(' · サシカマスをくわえた',' · Gulping'):f==='cramorant_gorging'?t(' · ピカチュウをくわえた',' · Gorging'):'';
+  $('active-own').textContent=name(active.species)+disguiseText(active.disguise)+gulpText(active.gulp_form);
+  $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise)+gulpText(opponent.active_gulp_form);
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
   const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
   $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;

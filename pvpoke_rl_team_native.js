@@ -13,6 +13,19 @@ const RECENT_EVENTS = 24;
 const VERSION = "rl-native-3v3-v1";
 
 class UnsupportedMechanic extends Error {}
+const GULP_MOVES = Object.freeze({
+  cramorant_gulping: "GULP_MISSILE_ARROKUDA",
+  cramorant_gorging: "GULP_MISSILE_PIKACHU",
+});
+function gulpForm(poke) {
+  return Object.hasOwn(GULP_MOVES, poke.activeFormId) ? poke.activeFormId : undefined;
+}
+function isGulpMissile(actor, move) {
+  return actor.speciesId === "cramorant" &&
+    Object.values(GULP_MOVES).includes(move?.moveId) &&
+    move.energy === 0 && move.hasTag("instant") && move.hasTag("ignoresFaint");
+}
+
 class BattleClockExpired extends Error {}
 
 function integer(value, min, max) {
@@ -54,7 +67,7 @@ function validateHandoff(handoff, seed, horizon) {
 }
 
 function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
-  initial = [[], []], shields = [2, 2], entryStudy = null} = {}) {
+  initial = [[], []], shields = [2, 2], entryStudy = null, practiceCramorant = false} = {}) {
   validateHandoff(handoff, seed, horizon);
   handoff = structuredClone(handoff);
   initial = structuredClone(initial);
@@ -80,7 +93,14 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     team: rows.map((row, slot) => {
       const poke = createPokemon(row, index, battle, {prepareSpecialForms: false, strictPreparation: true});
       const isMimikyu = poke.originalFormId === "mimikyu";
-      if ((!isMimikyu && poke.formChange) || poke.hasTag("mega") || /^minior(?:$|[_-])/i.test(poke.speciesId)) {
+      const isCramorant = practiceCramorant && row.species === "cramorant" &&
+        poke.formChange?.alternativeFormId === "variable" &&
+        poke.formChange?.trigger === "charged_move" &&
+        poke.formChange?.resetOnSwitch === true &&
+        ["DIVE", "SURF"].every(move => poke.formChange?.moveIDs?.includes(move)) &&
+        Object.values(GULP_MOVES).every(id =>
+          isGulpMissile(poke, poke.extraChargedMovePool.find(move => move.moveId === id)));
+      if ((!isMimikyu && !isCramorant && poke.formChange) || poke.hasTag("mega") || /^minior(?:$|[_-])/i.test(poke.speciesId)) {
         unsupportedForms.add(poke);
         // Avoid running a form reset before it becomes an active matchup.
         poke.formChange = null;
@@ -167,9 +187,17 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         throw new UnsupportedMechanic();
       }
       if (action.type !== "charged") return true;
+      // Battle.js inserts this response after a real unshielded charged hit.
+      // It never opens a second shield prompt or consumes the charged clock.
+      if (typeof action.value === "string") {
+        const passive = actor.extraChargedMovePool.find(m => m.moveId === action.value);
+        if (practiceCramorant && GULP_MOVES[gulpForm(actor)] === action.value &&
+            isGulpMissile(actor, passive)) return true;
+        throw new UnsupportedMechanic();
+      }
       if (elapsed + CHARGE_MS > BATTLE_MS) throw new BattleClockExpired();
       const move = actor.chargedMoves[action.value];
-      if (!supportsMove(move)) throw new UnsupportedMechanic();
+      if (!move || !supportsMove(move)) throw new UnsupportedMechanic();
       if (shieldPrompt?.action === action) return shieldPrompt.useShield !== undefined;
       emit("charge_announced", actor.index, {species: actor.speciesId});
       if (sides[defender.index].shields === 0) return true;
@@ -189,6 +217,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   battle.shieldPolicy = index =>
     shieldPrompt?.defender === index && shieldPrompt.useShield === true;
   battle.onMoveResolved = (actor, defender, move, _damage, shielded) => {
+    if (practiceCramorant && isGulpMissile(actor, move)) {
+      emit("passive", actor.index, {species: actor.speciesId, move_id: move.moveId});
+      return;
+    }
     if (move.category === "charged") {
       const extra = chargesThisTurn++ === 0 ? CHARGE_MS - TURN_MS : CHARGE_MS;
       elapsed += CHARGE_MS;
@@ -314,6 +346,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       const row = sides[index].rows[slot];
       entry.combatant_id = row.combatant_id;
       entry.fast_move = poke.fastMove.moveId;
+      if (practiceCramorant && gulpForm(poke)) entry.gulp_form = gulpForm(poke);
       entry.charged_moves = poke.chargedMoves.map(
         move => ({move_id: move.moveId, energy_cost: move.energy}));
     });
@@ -331,6 +364,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       turn: battle.getTurns(), elapsed_ms: elapsed, own,
       opponent: {active_species: pokemon[1 - index].speciesId,
         ...(activeEnemyDisguise !== undefined ? {active_disguise: activeEnemyDisguise} : {}),
+        ...(practiceCramorant && gulpForm(pokemon[1 - index]) ?
+          {active_gulp_form: gulpForm(pokemon[1 - index])} : {}),
         shields: enemy.shields, revealed: observed},
       legal_actions: legalActions(index),
       recent_events: events.slice(-RECENT_EVENTS).map(event =>

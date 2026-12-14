@@ -120,6 +120,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                 "op": "team_review", "gamemaster_path": str(worker._gamemaster),
                 "handoff": handoff, "seed": seed,
                 "actions": actions, "expected": result,
+                **({"web_ui": True} if self._web_ui else {}),
             })["review"]
 
     def evaluate_practice_scenarios(self, handoff, actions, result, seed):
@@ -128,7 +129,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                       if action.startswith(("charge_", "shield_", "switch_"))), 0)
         return analyze_practice_scenarios(
             handoff, self._gamemaster, seed=seed, own_actions=actions, expected=result,
-            decision_index=index, include_had_full_setup=True,
+            decision_index=index, include_had_full_setup=True, practice_cramorant=self._web_ui,
         )
 
     def private_replay(self):
