@@ -427,6 +427,41 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_quick_saved_roster_requires_revisions_for_all_candidates(self):
+        a = self.store.save_party({"name": "private-one", "members": self.enemy[:3]})
+        b = self.store.save_party({"name": "private-two", "members": self.rows[:3]})
+        own = {"quick_three": True, "own_members": self.rows[:3]}
+
+        def start(**extra):
+            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                return self.request("start", {**own, **extra})
+
+        refs = [{k: party[k] for k in ("id", "revision")} for party in (a, b)]
+        before = self.store.path.read_bytes()
+        selected = []
+        for order in (refs, list(reversed(refs))):
+            code, state = start(opponent_saved_draw={"candidates": order, "seed": 123})
+            self.assertEqual(code, 200, state)
+            self.battles.append((state["battle_id"], None))
+            view = state["observation"]
+            selected.append(view["opponent"]["active_species"])
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertNotIn("opponent_public_six", view)
+            packed = json.dumps(state)
+            for secret in (a["id"], b["id"], "private-one", "private-two"):
+                self.assertNotIn(secret, packed)
+            self.request("close", self.reference(state))
+            self.battles.pop()
+        self.assertEqual(*selected)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(start(opponent_saved={"id": a["id"]})[0], 400)
+        self.assertEqual(start(opponent_saved=refs[0], opponent_saved_draw={"candidates": refs, "seed": 0})[0], 400)
+        stale = {**refs[1], "revision": refs[1]["revision"] + 1}
+        self.assertEqual(start(opponent_saved=stale)[0], 409)
+        self.assertEqual(start(opponent_saved_draw={"candidates": [refs[0], stale], "seed": 123})[0], 409)
+        self.assertEqual(start(opponent_saved_draw={"candidates": [refs[0], {**refs[1], "id": "removed"}],
+                                                   "seed": 123})[0], 409)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}
@@ -445,76 +480,46 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("opponent_public_six", view)
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
-    def test_quick_three_uses_saved_party_read_only_and_keeps_the_bench_hidden(self):
-        members = [{**row, "label": "synthetic"} for row in self.enemy[:3]]
-        saved = self.store.save_party({"name": "private-rival", "members": members})
-        illegal = self.store.save_party({"name": "bad", "members": [members[0]] * 3})
-        before = self.store.path.read_bytes()
-        items = {row["id"]: row["member_count"] for row in self.store.list_parties()["items"]}
-        self.assertEqual((items[saved["id"]], items[self.party["id"]]), (3, 6))
-        payload = {"quick_three": True, "own_members": self.rows[:3], "opponent_party_id": saved["id"]}
-        self.assertEqual(self.request("start", {**payload, "opponent_members": members})[0], 400)
-        self.assertEqual(self.request("start", {**payload, "opponent_party_id": "missing"})[0], 404)
-        self.assertEqual(self.request("start", {**payload, "opponent_party_id": self.party["id"]})[0], 422)
-        self.assertEqual(self.request("start", {**payload, "opponent_party_id": illegal["id"]})[0], 422)
-        code, state = self.request("start", payload)
-        self.assertEqual(code, 200, state)
-        self.battles.append((state["battle_id"], None))
-        view = state["observation"]
-        self.assertEqual(view["opponent"]["active_species"], members[0]["species"])
-        self.assertEqual(len(view["opponent"]["revealed"]), 1)
-        self.assertNotIn("opponent_public_six", view)
-        self.assertNotIn("private-rival", json.dumps(state))
-        self.assertEqual(self.step(state, "fast")["revision"], 1)
-        self.assertEqual(self.store.path.read_bytes(), before)
+    def test_saved_party_handoff_preserves_stats_and_blocks_stale_or_unsupported_data(self):
+        own = deepcopy(self.rows)
+        own[0].update(atk=0, hp=15, level_override=10.5, **{"def": 14})
+        data = {"catalog": self.catalog, "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        party = self.store.save_party({"name": "Handoff", "members": own})
+        config = {"party_id": party["id"], "party_revision": party["revision"], "cpu_mode": "mirror"}
+        prepared, _, _, _ = battle.setup_rosters(config, self.store.get_party, **data)
+        self.assertEqual([prepared[0][k] for k in ("species", "fast", "charged1", "charged2")],
+                         [own[0][k] for k in ("species", "fast", "charged1", "charged2")])
+        self.assertEqual([prepared[0][k] for k in ("atk", "def", "hp", "level")], [0, 14, 15, 10.5])
+        current = self.store.save_party({**party, "name": "Updated", "members": own})
+        with self.assertRaises(battle.BattleRequestError) as caught:
+            battle.setup_rosters(config, self.store.get_party, **data)
+        self.assertEqual(caught.exception.status, 409)
+        with self.assertRaises(battle.BattleRequestError) as caught:
+            battle.setup_rosters({**config, "party_revision": current["revision"], "cpu_mode": "manual",
+                                  "opponent_party_id": party["id"], "opponent_party_revision": party["revision"]},
+                                 self.store.get_party, **data)
+        self.assertEqual(caught.exception.status, 409)
+        for extra in ({"ruleset": "ultra"}, {"mega_rules": {"cup_id": "custom", "max_megas_in_three": 0}}):
+            with self.subTest(extra=extra), self.assertRaises(battle.BattleRequestError) as caught:
+                battle.saved_party(lambda ident: {**current, **extra}, party["id"], current["revision"])
+            self.assertEqual(caught.exception.status, 422)
+        for extra in ({"mega_level": 4}, {"charged3": "WATER_GUN"}):
+            with self.subTest(extra=extra), self.assertRaises(battle.BattleRequestError) as caught:
+                battle.prepare_roster([dict(own[0], **extra), *own[1:]], **data)
+            self.assertEqual(caught.exception.status, 422)
 
-    def test_quick_saved_draw_is_reproducible_and_does_not_disclose_selection(self):
-        teams = [self.store.save_party({"id": "practice-draw-id-" + str(i), "name": "draw-private-" + str(i), "members": rows})
-                 for i, rows in enumerate((self.enemy[:3], self.rows[:3]))]
-        ids = [party["id"] for party in teams]
-        invalid = self.store.save_party({"name": "Invalid", "members": [self.rows[0]] * 3})
-        before = self.store.path.read_bytes()
-        own = {"quick_three": True, "own_members": self.rows[:3]}
-
-        def request_draw(candidate_ids, seed, **extra):
-            # Treat each synthetic start as a distinct attempt, not a burst
-            # from one client. Gateway limits are covered separately.
-            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
-                return self.request("start", {**own, "opponent_saved_draw": {
-                    "party_ids": candidate_ids, "seed": seed}, **extra})
-
-        self.assertEqual(self.request("start", {**own, "opponent_saved_draw": {
-            "party_ids": ids, "seed": 0}}, {})[0], 401)
-        for bad_pool, bad_seed in (([], 0), (ids * 2, 0), (ids, True), (ids, -1),
-                                   (ids, 4294967296), (ids, "0"), ([{}], 0), ([str(i) for i in range(33)], 0)):
-            self.assertEqual(request_draw(bad_pool, bad_seed)[0], 400)
-        self.assertEqual(request_draw(ids, 1, opponent_party_id=ids[0])[0], 400)
-        for unavailable in ("missing", self.party["id"], invalid["id"]):
-            status, error = request_draw([*ids, unavailable], 1)
-            self.assertEqual(status, 422)
-            self.assertNotIn("Invalid", str(error))
-
-        def lead(candidates, seed):
-            code, state = request_draw(candidates, seed)
-            self.assertEqual(code, 200, state)
-            view = state["observation"]
-            actual = view["opponent"]["active_species"]
-            self.assertEqual([row["species"] for row in view["opponent"]["revealed"]], [actual])
-            self.assertNotIn("opponent_public_six", view)
-            packed = json.dumps(state)
-            self.assertNotIn("draw-private-", packed)
-            self.assertNotIn("opponent_saved_draw", packed)
-            for party_id in ids:
-                self.assertNotIn(party_id, packed)
-            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
-                self.assertEqual(self.request("close", self.reference(state))[0], 200)
-            return actual
-
-        self.assertEqual(lead(ids, 4294967295), lead(list(reversed(ids)), 4294967295))
-        self.assertEqual(lead([ids[0]], 0), self.enemy[0]["species"])
-        self.assertEqual({lead(ids, seed) for seed in range(10)},
-                         {self.enemy[0]["species"], self.rows[0]["species"]})
-        self.assertEqual(self.store.path.read_bytes(), before)
+    def test_party_single_charged_move_is_not_replaced_for_battle(self):
+        cards = deepcopy(self.rows)
+        sid, first = cards[0]["species"], cards[0]["charged1"]
+        data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
+                "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        cards[0]["charged2"] = ""
+        for prepare in (battle.prepare_roster, battle.prepare_free_roster):
+            with self.subTest(prepare=prepare.__name__), self.assertRaises(battle.BattleRequestError) as caught:
+                prepare(cards, **data)
+            self.assertEqual(caught.exception.status, 422)
+            self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
+        self.assertEqual(cards[0]["charged2"], "")
 
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
@@ -608,10 +613,52 @@ class TeamBattleHTTPTests(unittest.TestCase):
 
         self.species["fearow"]["formChange"] = {"trigger": "activate_charged", "alternativeFormId": "fearow"}
         self.master.write_text(json.dumps(self.gm))
-        state = self.step(self.start(), "0,1,3|0")
+        with patch.object(battle, "_require_battle_members"):
+            state = self.step(self.start(), "0,1,3|0")
         self.assertEqual((state["status"], state["result"]["outcome"]), ("truncated", "unsupported"))
         self.assertIsNone(state["observation"])
         self.assertNotIn("reward", state["result"])
+
+    def test_saved_unsupported_form_and_explicit_move_are_rejected_before_start(self):
+        supported = self.start()
+        self.assertEqual(supported["status"], "select_three")
+
+        self.species["fearow"]["formChange"] = {
+            "trigger": "activate_charged", "alternativeFormId": "fearow"}
+        self.master.write_text(json.dumps(self.gm))
+        status, rejected = self.request("start", {"party_id": self.party["id"]})
+        self.assertEqual(status, 422, rejected)
+        self.assertIn("fearow", rejected["error"])
+        self.assertNotIn("battle_id", rejected)
+
+        del self.species["fearow"]["formChange"]
+        drill_peck = next(move for move in self.gm["moves"] if move["moveId"] == "DRILL_PECK")
+        drill_peck["tags"] = ["instant"]
+        self.master.write_text(json.dumps(self.gm))
+        status, rejected = self.request("start", {"quick_three": True, "own_members": self.rows[1:4]})
+        self.assertEqual(status, 422, rejected)
+        self.assertIn("fearow: DRILL_PECK", rejected["error"])
+        self.assertNotIn("battle_id", rejected)
+
+    def test_active_restart_restores_same_three_and_rejects_old_actions(self):
+        quick_payload = {"quick_three": True, "own_members": self.rows[:3]}
+        status, quick = self.request("start", quick_payload)
+        self.assertEqual(status, 200, quick)
+        self.battles.append((quick["battle_id"], None))
+        six = self.step(self.start(), "0,1,4|0")
+        for initial in (quick, six):
+            advanced = self.step(initial, "wait")
+            self.assertGreater(advanced["observation"]["elapsed_ms"], initial["observation"]["elapsed_ms"])
+            stale_status, _ = self.request("restart", {**self.reference(initial), "revision": initial["revision"]})
+            self.assertEqual(stale_status, 409)
+            restarted_status, restarted = self.request("restart", {**self.reference(advanced), "revision": advanced["revision"]})
+            self.assertEqual(restarted_status, 200, restarted)
+            self.assertEqual(restarted["battle_id"], initial["battle_id"])
+            self.assertEqual(restarted["revision"], advanced["revision"] + 1)
+            self.assertEqual(restarted["observation"], initial["observation"])
+            rejected_status, _ = self.request("step", self.step_payload(advanced, "wait"))
+            self.assertEqual(rejected_status, 409)
+            self.assertEqual(self.step(restarted, "wait")["observation"], advanced["observation"])
 
     def test_idle_expiry_releases_the_session_without_another_request(self):
         sessions = battle.BattleSessions(capacity=1, idle_seconds=0.2)

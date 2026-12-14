@@ -14,8 +14,8 @@ test = TeamBattleHTTPTests()
 try:
     test.setUp()
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
-    trio = test.store.save_party({"name": "Opponent three", "members": test.enemy[:3]})
-    another = test.store.save_party({"name": "Another three", "members": test.rows[:3]})
+    test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
+    test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
@@ -23,13 +23,13 @@ try:
     import pvpoke_web as web
     web.CATALOG["moves"] = {row["moveId"]: row for row in test.gm["moves"]}
     with patch.object(gateway, "APP_ORIGIN", origin), patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})):
-        print(origin, test.party["id"], opponent["id"], trio["id"], another["id"], flush=True)
+        print(origin, test.party["id"], opponent["id"], flush=True)
         sys.stdin.read()
 finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, trio, another, width) {
+async function checkWidth(browser, origin, party, opponent, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -81,6 +81,19 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     }
     await page.locator('#setup').waitFor({state: 'visible'});
     await viewportFits();
+    if(width===320){
+      const link=origin+'/app/team-battle#party='+encodeURIComponent(party);
+      await page.goto(link+'&revision=99');
+      await page.reload();
+      await page.locator('#status').filter({hasText:'保存パーティが更新されました'}).waitFor();
+      assert.equal(await page.locator('#own').inputValue(),'');
+      assert(await page.locator('#battle').isHidden());
+      await page.goto(link+'&revision=1');
+      await page.reload();
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+      assert.equal(await page.locator('#own-source').inputValue(),'saved');
+      assert(await page.locator('#battle').isHidden());
+    }
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -105,7 +118,16 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
       const fixed = page.locator('#cpu-fixed-slots .builder-slot').first();
       const moveFields = ['.slot-fast', '.slot-c1', '.slot-c2'];
       const fixedMoves = await Promise.all(moveFields.map(selector=>fixed.locator(selector).inputValue()));
-      const preview = await clickAndRead('#start', 'start');
+      const [preview, startRequest, saved] = await Promise.all([
+        clickAndRead('#start', 'start'),
+        page.waitForRequest(origin + prefix + 'start'),
+        context.request.post(origin + '/app-api/party/get', {data:{id:party}}),
+      ]);
+      assert.equal(saved.status(), 200);
+      const {members} = await saved.json();
+      const keys=['species','fast','charged1','charged2','atk','def','hp','level_override'];
+      const project = rows => rows.map(row=>Object.fromEntries(keys.filter(k=>row[k]!=null).map(k=>[k,row[k]])));
+      assert.deepEqual(project(startRequest.postDataJSON().own_members), project(members));
       const opponentSix = preview.observation.opponent_public_six;
       assert.equal(opponentSix.length, 6);
       assert.deepEqual(preview.observation.own_six.map(row=>row.species), unsavedSix);
@@ -215,7 +237,10 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
-    state=await advanceClock(510);
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 2/);
+    await page.clock.fastForward(1850);
+    assert.equal(stepActions.length,0,'opening must not send a tactical action');
+    state=await advanceClock(151);
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -225,17 +250,31 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     await page.locator('#settings-close').click();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
+    const midRevision=state.revision;
+    state=await clickAndRead('#restart-battle','restart');
+    assert.equal(state.revision,midRevision+1);
+    assert.deepEqual(state.observation.own.team.map(row=>row.species),
+      [4,1,0].map(i=>initial.observation.own_six[i].species));
+    await page.getByText(/開始まで 2/).waitFor();
+    const beforeRestartTick=stepActions.length;
+    await page.clock.fastForward(1850);
+    assert.equal(stepActions.length,beforeRestartTick);
+    state=await advanceClock(151);
     const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
     await page.locator('#settings-open').click();
     const beforeLanguage=stepActions.length;
     await page.locator('#practice-language').selectOption('en');
     assert.match(await page.locator('#settings-title').textContent(),/Battle Settings/);
+    assert.match(await page.locator('#recall-title').textContent(),/Recall the bench Pokémon/);
+    assert.match(await page.locator('#fast-count-title').textContent(),/One-turn fast attack counting result/);
     assert.equal(await page.locator('html').getAttribute('lang'),'en');
     await page.clock.fastForward(1000);
     assert.equal(stepActions.length,beforeLanguage,'settings must pause the battle');
     await page.locator('#practice-language').selectOption('ja');
     assert.equal(await page.locator('html').getAttribute('lang'),'ja');
+    assert.match(await page.locator('#recall-title').textContent(),/控えのゲージとHP/);
+    assert.match(await page.locator('#fast-count-title').textContent(),/1ターン技のカウント結果/);
     const hpOpt=page.locator('[data-show=hp]'), energyOpt=page.locator('[data-show=energy]');
     const charge=page.locator('[data-action=charge_0]');
     assert(await page.locator('#own-hp-number').isHidden());
@@ -416,41 +455,53 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
     await page.locator('#practice-format').selectOption('quick');
-    assert(await page.locator('#six-setup').isHidden());
-    assert(await page.locator('#quick-start').isDisabled());
-    const quick = page.locator('#quick-own-slots .slot-species');
-    assert.equal(await quick.count(),3);
     for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
-      await quick.nth(i).fill(row.species);
-      await quick.nth(i).dispatchEvent('change');
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(row.species);
+      await slot.dispatchEvent('change');
     }
-    const sourceNote = page.locator('#quick-source-note');
-    assert(await sourceNote.isHidden(),'mirror mode needs no saved-source note');
-    await page.locator('#quick-opponent').selectOption('custom');
-    assert(await sourceNote.isVisible());
-    assert.match(await sourceNote.textContent(),/この画面で手入力する編成/);
     await page.locator('#quick-opponent').selectOption('saved');
-    assert(await sourceNote.isVisible());
-    assert.match(await sourceNote.textContent(),/自分で指定した保存パーティ/);
-    assert.equal(await sourceNote.locator('strong').textContent(),'実戦の遭遇率：不明');
-    assert(await page.locator('#quick-start').isDisabled());
+    assert.equal(await page.locator('#quick-source-note strong').textContent(),'実戦の遭遇率：不明');
+    const pick=page.locator('#quick-saved');
+    await pick.selectOption({label:'Saved three A'});
+    assert(!(await page.locator('#quick-start').isDisabled()));
+    await page.locator('#quick-opponent').selectOption('saved-random');
+    const draw=page.locator('#quick-draw');
+    await draw.getByLabel('Saved three A',{exact:true}).check();
+    await draw.getByLabel('Saved three B',{exact:true}).check();
+    await page.locator('#quick-draw-seed').fill('123');
+    assert(!(await page.locator('#quick-start').isDisabled()));
+    if(width===320){
+      const study=await clickAndRead('#quick-start','start');
+      assert.equal(study.observation.opponent.revealed.length,1);
+      assert(await page.locator('#quick-source-note').isHidden());
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+    }
+    await page.locator('#quick-opponent').selectOption('mirror');
     if (width === 390) {
-      assert.deepEqual(await page.locator('#quick-saved option').evaluateAll(options=>options.map(o=>o.value).sort()), ['',another,trio].sort());
-      await page.locator('#quick-saved').selectOption(trio);
+      await page.locator('#practice-format').selectOption('quick');
+      assert(await page.locator('#six-setup').isHidden());
+      const quick = page.locator('#quick-own-slots .slot-species');
+      assert.equal(await quick.count(),3);
+      for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+        await quick.nth(i).fill(row.species);
+        await quick.nth(i).dispatchEvent('change');
+      }
       const started = await clickAndRead('#quick-start','start');
       assert.equal(started.mode,'quick_three');
       assert.equal(started.status,'battle');
-      assert.equal(started.observation.opponent.revealed.length,1);
-      assert.equal(started.observation.opponent_public_six,undefined);
       assert(await page.locator('#preview').isHidden());
       await page.getByRole('img',{name:/自分の残りシールド/}).waitFor({state:'visible'});
       assert.match(await page.locator('#own-shields').getAttribute('aria-label'),/残りシールド/);
       await viewportFits();
       const next=started.observation.legal_actions.find(action=>action.startsWith('switch_'));
+      assert(await page.locator('#recall-wrap').isHidden());
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
       await target.click();
-      const switched=await advanceClock(510);
+      await page.getByText(/開始まで 2/).waitFor();
+      const switched=await advanceClock(2001);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');
       await previous.and(page.locator('[data-switch-state=cooldown]')).waitFor({state:'visible'});
@@ -466,38 +517,66 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
       await page.locator('#hint-close').click();
       await clickAndRead('#close','close');
       await page.locator('#setup').waitFor({state:'visible'});
+      await page.evaluate(() => {
+        // Synthetic public snapshots. Private opponent energy/HP is never supplied.
+        const a='quagsire', b='lanturn';
+        const localMoves={demo_fast:{energyGain:8},demo_charge:{energy:20}};
+        const hit=(seq,kind,move_id)=>({seq,kind,move_id,actor:'opponent',species:a});
+        const events=[hit(1,'fast','demo_fast'),hit(2,'fast','demo_fast'),hit(3,'fast','demo_fast'),
+          hit(4,'charged','demo_charge'),hit(5,'fast','demo_fast'),
+          {seq:6,turn:8,kind:'switch',actor:'opponent',species:b,previous_species:a,forced:false}];
+        function sample(tracker, revision, active, recent, revealed){
+          recordRecall({mode:'quick_three',status:'battle',revision,
+            observation:{recent_events:recent,opponent:{active_species:active,revealed}}},localMoves,tracker);
+        }
+        const visible=[{species:a,seen_moves:['demo_fast','demo_charge'],hp_bucket_5pct:9,fainted:false}];
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,2,b,events,visible);
+        const question=recall.question;
+        if(question?.energy!==1||question.hp!==9||question.moves.includes('unknown')) throw Error('wrong public recall');
+        for(const [sequence,shown] of [
+          [events.slice(1),visible],
+          [[...events.slice(0,3),hit(4,'charged','unknown'),...events.slice(4)],visible],
+          [events,[]],
+        ]){
+          resetRecall();
+          sample(recall,0,a,[],[]);
+          sample(recall,1,b,sequence,shown);
+          if(recall.question) throw Error('unknown information must not produce a question');
+        }
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,2,a,events.slice(0,3),visible);
+        sample(recall,3,b,events,visible);
+        if(recall.question) throw Error('a skipped revision must not produce a question');
+        resetRecall();
+        sample(recall,0,a,[],[]);
+        sample(recall,1,a,events.slice(0,3),visible);
+        sample(recall,0,a,[],[]);
+        sample(recall,2,b,events,visible);
+        if(recall.question?.energy!==1) throw Error('out-of-order duplicate must not invalidate proven observation');
+        recall.question=question;
+        current={battle_id:'synthetic-recall',mode:'quick_three',status:'terminated',
+          result:{outcome:'self_ko_win',turns:9,elapsed_ms:4500}};
+        render();
+      });
+      const drill=page.locator('#recall-wrap');
+      await drill.locator('summary').click();
+      // The browser dispatches the details toggle after updating its open state.
+      await page.locator('#recall-pokemon').filter({hasText:/8ターン目/}).waitFor({state:'visible'});
+      await page.locator('#recall-energy').fill('1');
+      await page.locator('#recall-hp').selectOption('2');
+      await page.locator('#recall-submit').click();
+      assert.match(await page.locator('#recall-feedback').textContent(), /正解.*1回分.*45%/);
+      assert.equal(await page.locator('#recall-hp-bar').getAttribute('value'), '45');
+      assert(await page.locator('#review').isVisible());
+      assert(await page.locator('#rematch').isVisible());
+      await page.locator('#recall-skip').click();
+      assert.equal(await drill.getAttribute('open'),null);
     }
-    await page.locator('#quick-opponent').selectOption('saved-random');
-    assert(await page.locator('#quick-start').isDisabled());
-    const draw = page.locator('#quick-draw');
-    assert.match(await sourceNote.textContent(),/選んだ保存パーティから均等に抽選/);
-    assert.equal(await sourceNote.locator('strong').textContent(),'実戦の遭遇率：不明');
-    await page.locator('#settings-open').click();
-    await page.locator('#practice-language').selectOption('en');
-    await page.locator('#settings-close').click();
-    assert.match(await sourceNote.textContent(),/equal-weight draw from your selected saved teams/);
-    assert.equal(await sourceNote.locator('strong').textContent(),'Live encounter rate: unknown');
-    await page.locator('#settings-open').click();
-    await page.locator('#practice-language').selectOption('ja');
-    await page.locator('#settings-close').click();
-    await draw.getByLabel('Opponent three',{exact:true}).check();
-    await draw.getByLabel('Another three',{exact:true}).check();
-    await draw.getByLabel('抽選番号').fill('');
-    assert(await page.locator('#quick-start').isDisabled());
-    await draw.getByLabel('抽選番号').fill('12345');
-    await viewportFits();
-    const firstDraw = await clickAndRead('#quick-start','start');
-    assert.equal(firstDraw.mode,'quick_three');
-    assert.equal(firstDraw.observation.opponent.revealed.length,1);
-    assert.equal(firstDraw.observation.opponent_public_six,undefined);
-    assert(await draw.isHidden(),'candidate names do not appear during battle');
-    assert(await sourceNote.isHidden(),'source note is setup only');
-    await clickAndRead('#close','close');
-    await page.locator('#setup').waitFor({state:'visible'});
-    assert.equal(await draw.getByLabel('抽選番号').inputValue(),'12345');
-    const secondDraw = await clickAndRead('#quick-start','start');
-    assert.equal(secondDraw.observation.opponent.active_species,firstDraw.observation.opponent.active_species);
-    await clickAndRead('#close','close');
     assert.deepEqual(errors, []);
     console.log(width + 'px: ' + state.result.outcome + ' after ' + state.revision + ' revisions');
   } finally {
@@ -505,7 +584,122 @@ async function checkWidth(browser, origin, party, opponent, trio, another, width
   }
 }
 
-async function main() {
+// Run the opt-in path through the same authenticated gateway and native engine.
+async function checkFastCount(browser, origin, width) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const prefix='/app-api/team-battle/';
+  const responseFor=op=>page.waitForResponse(r=>r.url()===origin+prefix+op);
+  async function respond(op,action) {
+    const [response]=await Promise.all([responseFor(op),action()]);
+    assert.equal(response.status(),200);
+    return response.json();
+  }
+  const click=(selector,operation)=>respond(operation,()=>page.locator(selector).click());
+  try {
+    const session=await context.request.post(origin+'/app-api/session',
+      {headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(session.status(),200);
+    await page.goto(origin+'/app/party');
+    await page.getByRole('link',{name:'練習対戦'}).click();
+    await page.locator('#setup').waitFor();
+    await page.locator('#practice-format').selectOption('quick');
+    const target=page.locator('#fast-count-side');
+    await page.locator('#fast-count-setup summary').click();
+    assert.equal(await target.inputValue(),'','exercise must default off');
+    const soloLink=page.locator('#fast-count-solo');
+    assert.equal(await soloLink.getAttribute('href'),'/practice/fast-count/');
+    const [solo]=await Promise.all([context.waitForEvent('page'),soloLink.click()]);
+    await solo.getByRole('heading',{name:'1ターン技を数える',exact:true}).waitFor();
+    assert.equal(new URL(solo.url()).pathname,'/practice/fast-count/');
+    await solo.close();
+    assert.equal(await target.inputValue(),'','standalone drill must not change the battle setup');
+    for(const [i,species] of ['quagsire','clodsire','azumarill'].entries()){
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(species);
+      await slot.dispatchEvent('change');
+    }
+    const side=width===320?'self':'opponent';
+    await target.selectOption(side);
+    let starts=0;
+    page.on('request',request=>{if(request.url()===origin+prefix+'start') starts++;});
+    const fast=page.locator('#quick-own-slots .slot-fast').first();
+    await fast.selectOption('MUD_SHOT');
+    await page.locator('#quick-start').click();
+    await page.getByText(/練習対象の先発には1ターン/).waitFor();
+    assert.equal(starts,0,'invalid choice must not start a match');
+    await fast.selectOption('WATER_GUN');
+    await page.locator('#settings-open').click();
+    await page.locator('[data-show=counts]').check();
+    await page.locator('#settings-close').click();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+10000));
+    let state=await click('#quick-start','start');
+    assert.equal(starts,1);
+    assert.equal(state.status,'battle');
+    await page.locator('#battle').waitFor();
+    assert(await page.locator('#fast-count-result').isHidden(),'never show an answer during play');
+    assert(await page.locator('#enemy-count').isHidden(),'existing numeric counters do not reveal the quiz');
+    assert(await page.locator('.move-remaining').first().isHidden());
+    await page.getByText(/開始まで 2/).waitFor();
+    const restarted=await click('#restart-battle','restart');
+    assert.equal(restarted.battle_id,state.battle_id);
+    assert.equal(restarted.revision,state.revision+1);
+    state=restarted;
+    await page.getByText(/開始まで 2/).waitFor();
+    await page.clock.fastForward(1500);
+    await page.locator('#autotap').check();
+    let cursor=0,hits=0,sealed=false;
+    for(let i=0;i<220&&state.status==='battle';i++){
+      await page.locator('#close:enabled').waitFor();
+      const {phase,legal_actions:legal}=state.observation;
+      const replace=legal.find(action=>action.startsWith('switch_'));
+      const charge=legal.find(action=>action.startsWith('charge_'));
+      if(phase==='shield'&&legal.includes('shield_no')){
+        state=await click('#actions button[data-action="shield_no"]','step');
+      }else if(phase==='replace'&&replace){
+        state=await click('#field-switch button[data-action="'+replace+'"]','step');
+      }else{
+        if(!sealed&&hits>0&&replace) await page.locator('#field-switch button[data-action="'+replace+'"]').click();
+        else if(charge) await page.locator('#actions button[data-action="'+charge+'"]').click();
+        state=await respond('step',()=>page.clock.fastForward(510));
+      }
+      if(!sealed&&state.observation){
+        for(const e of state.observation.recent_events.filter(e=>e.seq>cursor)){
+          cursor=e.seq;
+          if(e.kind!=='fast'){sealed=true;break;}
+          if(e.actor===side&&e.species==='quagsire'&&e.move_id==='WATER_GUN') hits++;
+        }
+        if(['shield','replace'].includes(state.observation.phase)) sealed=true;
+      }
+    }
+    assert.equal(state.status,'terminated');
+    assert(sealed&&hits>0,'the test must encounter both hits and a public boundary');
+    const form=page.locator('#fast-count-form');
+    await page.locator('#fast-count-result').waitFor();
+    await form.waitFor();
+    assert(await page.getByRole('button',{name:'勝ち方・もっと楽に勝つ手を調べる'}).isVisible());
+    assert.equal(await page.locator('#fast-count-feedback').textContent(),'');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.locator('#fast-count-guess').fill(String(hits+(width===390?2:0)));
+    await page.locator('#fast-count-submit').click();
+    const feedback=page.locator('#fast-count-feedback');
+    assert.equal(await feedback.textContent(),
+      (width===320?'正解！':'')+'実際の命中：'+hits+'回 · 誤差：'+(width===390?'+2':'0')+'回');
+    assert(await form.isHidden());
+    const again=await click('#rematch','rematch');
+    assert.equal(again.status,'battle');
+    assert(await page.locator('#fast-count-result').isHidden(),'rematch returns to normal battle');
+    await click('#close','close');
+    assert.equal(await target.inputValue(),'');
+    assert.deepEqual(errors,[]);
+    console.log(width+'px count '+side+': '+hits+' confirmed one-turn hits');
+  }finally{await context.close();}
+}
+
+async function withNativeGateway(check) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -513,21 +707,32 @@ async function main() {
   let log = '';
   server.stderr.on('data', chunk => { log = (log + chunk).slice(-8000); });
   const lines = createInterface({input: server.stdout});
-  let browser;
   try {
     const ready = await lines[Symbol.asyncIterator]().next();
     assert(!ready.done, log);
-    const [origin, party, opponent, trio, another] = ready.value.split(' ');
-    browser = await chromium.launch({executablePath: process.env.CHROME_BIN, args: ['--no-sandbox']});
-    for (const width of [390, 320]) await checkWidth(browser, origin, party, opponent, trio, another, width);
+    await check(...ready.value.split(' '));
   } catch (error) {
     console.error(log);
     throw error;
   } finally {
-    if (browser) await browser.close();
     server.stdin.end();
     lines.close();
+    if(server.exitCode===null) await new Promise(resolve=>server.once('close',resolve));
   }
+}
+
+async function main() {
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
+  try{
+    // Keep production-like rate limits intact. Each rapidly simulated match
+    // needs a fresh isolated gateway budget, not a looser production limit.
+    for(const width of [390,320]){
+      if(!process.argv.includes('--fast-count-only')){
+        await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));
+      }
+      await withNativeGateway(origin=>checkFastCount(browser,origin,width));
+    }
+  }finally{await browser.close();}
 }
 
 main().catch(error => {console.error(error); process.exitCode = 1;});

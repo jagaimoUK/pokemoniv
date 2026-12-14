@@ -5,7 +5,7 @@ import re
 from pvpoke_battle_service import _canonical_json, _integer, _items, _object
 from pvpoke_ownership import Ownership, OwnershipConflict, _id, _now
 
-ACTIONS = ('selection_save', 'selection_latest', 'selection_history', 'selection_pool')
+ACTIONS = ('selection_save', 'selection_latest', 'selection_history', 'selection_pool', 'selection_versions')
 FORM = r'[a-z0-9_\-]{1,100}'
 IV = r'(?:[0-9]|1[0-5])/(?:[0-9]|1[0-5])/(?:[0-9]|1[0-5])'
 SCHEMA = (
@@ -44,7 +44,7 @@ def _species(value):
 
 def _candidate(value):
     _object(value, 'selection candidate', ('ivs', 'role', 'moves', 'evidence'),
-            ('instance_id', 'goal', 'owned_species_id'))
+            ('instance_id', 'goal', 'owned_species_id', 'grade', 'nickname', 'nickname_options'))
     ivs = _id(value['ivs'], IV)
     if value['role'] not in ('important', 'alternative'):
         raise ValueError('Invalid selection role')
@@ -60,6 +60,22 @@ def _candidate(value):
                instance_id=instance_id, goal=goal)
     if value.get('owned_species_id') is not None:
         row['owned_species_id'] = _species(value['owned_species_id'])
+    if 'grade' in value:
+        if value['grade'] not in ('', 'S', 'A'):
+            raise ValueError('Invalid selection grade')
+        row['grade'] = value['grade']
+    if 'nickname' in value or 'nickname_options' in value:
+        nick = value.get('nickname')
+        flags = value.get('nickname_options')
+        if type(nick) is not str or re.fullmatch(r'[A-Za-z0-9><=]{1,12}', nick) is None:
+            raise ValueError('Invalid selection nickname')
+        if re.search(r'anal|ass|bitch|cunt|dick|fuck|nazi|porn|sex|shit|slut',
+                     re.sub(r'[^A-Za-z]', '', nick), re.I):
+            raise ValueError('Invalid selection nickname')
+        _object(flags, 'nickname options', ('grade', 'opponent'))
+        if any(type(flag) is not bool for flag in flags.values()):
+            raise ValueError('Invalid nickname options')
+        row.update(nickname=nick, nickname_options=flags)
     return row
 
 
@@ -67,7 +83,11 @@ def _save(store, payload, species_ids):
     _object(payload, 'selection save',
             ('action', 'species_id', 'request_id', 'meta_sha256', 'calculation_version',
              'policy_version', 'candidates'),
-            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id', 'disguise_model'))
+            ('ranking_source_date', 'ranking_sha256', 'rules_digest', 'owned_species_id',
+             'disguise_model', 'preserve_existing'))
+    preserve = payload.get('preserve_existing', False)
+    if type(preserve) is not bool:
+        raise ValueError('Invalid existing selection preservation flag')
     species = _species(payload['species_id'])
     if species not in species_ids:
         raise ValueError('Unknown selection form')
@@ -94,6 +114,8 @@ def _save(store, payload, species_ids):
         raw_body['owned_species_id'] = owned_sid
     if payload.get('disguise_model') is not None:
         raw_body['disguise_model'] = _text(payload['disguise_model'], 64)
+    if preserve:
+        raw_body['preserve_existing'] = True
     body = _canonical_json(raw_body)
     inventory = Ownership(store)
     with store._writer(critical=True) as db:
@@ -103,7 +125,9 @@ def _save(store, payload, species_ids):
             'SELECT revision, body FROM selection_snapshots_v1 WHERE owner_scope=? AND request_id=?',
             (store.owner_scope, request_id)).fetchone()
         if existing is not None:
-            if existing[1] != body:
+            saved_body = json.loads(existing[1])
+            saved_body.pop('protected_candidates', None)
+            if _canonical_json(saved_body) != body:
                 raise OwnershipConflict('Selection request ID already used')
             return {'revision': existing[0]}
         for row in linked:
@@ -113,6 +137,25 @@ def _save(store, payload, species_ids):
             ivs = '/'.join(str(record['ivs'][name]) for name in ('attack', 'defense', 'hp'))
             if ivs != row['ivs']:
                 raise ValueError('Selected individual IVs do not match the evaluation')
+        if preserve:
+            prior = _latest_row(db, store.owner_scope, species)
+            older = json.loads(prior[2]) if prior is not None else {}
+            def identity(row):
+                return (('instance', row['instance_id']) if row['instance_id'] else
+                        ('build', row['ivs'], row.get('owned_species_id'), tuple(row['moves'])))
+            # Older not-current recommendations remain protected outside today's
+            # recommendations. Do not add a new history evaluation for them.
+            known = {identity(row) for row in rows}
+            protected = []
+            for row in (*older.get('candidates', ()), *older.get('protected_candidates', ())):
+                key = identity(row)
+                if key not in known:
+                    known.add(key)
+                    protected.append(row)
+            if len(protected) > 4096:
+                raise ValueError('Existing saved candidates exceed safe preservation capacity')
+            raw_body['protected_candidates'] = protected
+            body = _canonical_json(raw_body)
         cursor = db.execute(
             'INSERT INTO selection_snapshots_v1(owner_scope,species_id,request_id,saved_at,body) VALUES (?,?,?,?,?)',
             (store.owner_scope, species, request_id, _now(), body))
@@ -149,17 +192,22 @@ def _pool(db, owner, species_ids, current_context=None):
         snapshot = json.loads(row[2])
         if (snapshot['species_id'], snapshot['league'], snapshot['cp_cap']) != (species, 'great', 1500):
             raise ValueError('Saved selection form or league differs')
-        candidates = snapshot['candidates']
+        protected = snapshot.get('protected_candidates', ())
+        candidates = [*snapshot['candidates'], *protected]
         entry = {
             'revision': row[0],
             'ivs': list(dict.fromkeys(candidate['ivs'] for candidate in candidates)),
-            'links': [{key: candidate[key] for key in ('ivs', 'instance_id', 'goal')}
+            'links': [{key: candidate[key] for key in
+                       ('ivs', 'instance_id', 'goal', 'nickname', 'nickname_options') if key in candidate}
                       for candidate in candidates if candidate['instance_id'] is not None],
         }
         if current_context is not None:
             from pvpoke_mega import evaluate_selection_freshness
 
             freshness = evaluate_selection_freshness(snapshot, current_context)
+            if protected:
+                freshness['needs_reevaluation'] = True
+                freshness['reasons'] = [*freshness['reasons'], 'prior_protected_candidates']
             entry['freshness'] = freshness
             entry['needs_reevaluation'] = freshness['needs_reevaluation']
         snapshots[species] = entry
@@ -171,8 +219,13 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
     if action == 'selection_save':
         return _save(store, payload, species_ids)
     if action == 'selection_latest':
-        _object(payload, 'latest selection', ('action', 'species_id'))
+        _object(payload, 'latest selection', ('action', 'species_id'), ('revision',))
         key = _species(payload['species_id'])
+        revision = _integer(payload['revision'], 'revision', 1, (1 << 63) - 1) if 'revision' in payload else None
+    elif action == 'selection_versions':
+        _object(payload, 'selection versions', ('action', 'species_id'), ('before',))
+        key = _species(payload['species_id'])
+        before = _integer(payload.get('before', (1 << 63) - 1), 'before', 1, (1 << 63) - 1)
     elif action == 'selection_pool':
         _object(payload, 'selection pool', ('action', 'species_ids'))
         keys = dict.fromkeys(_species(value) for value in _items(payload['species_ids'], 'forms', 1, 128))
@@ -183,7 +236,8 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
     else:
         raise ValueError('Unknown selection operation')
     empty = {'selection_latest': {'snapshot': None}, 'selection_pool': {'snapshots': {}},
-             'selection_history': {'items': [], 'next_before': None}}[action]
+             'selection_history': {'items': [], 'next_before': None},
+             'selection_versions': {'items': [], 'next_before': None}}[action]
     if not store.path.exists():
         return empty
     with store._reader() as db:
@@ -191,8 +245,17 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
             return empty
         if action == 'selection_pool':
             return _pool(db, store.owner_scope, keys, current_context=current_context)
+        if action == 'selection_versions':
+            rows = db.execute(
+                """SELECT revision,saved_at FROM selection_snapshots_v1
+                   WHERE owner_scope=? AND species_id=? AND revision<?
+                   ORDER BY revision DESC LIMIT 11""", (store.owner_scope, key, before)).fetchall()
+            items = [dict(revision=row[0], saved_at=row[1]) for row in rows[:10]]
+            return {'items': items, 'next_before': items[-1]['revision'] if len(rows) > 10 else None}
         if action == 'selection_latest':
-            row = _latest_row(db, store.owner_scope, key)
+            row = (_latest_row(db, store.owner_scope, key) if revision is None else db.execute(
+                """SELECT revision,saved_at,body FROM selection_snapshots_v1
+                   WHERE owner_scope=? AND species_id=? AND revision=?""", (store.owner_scope, key, revision)).fetchone())
             snapshot = dict(revision=row[0], saved_at=row[1], **json.loads(row[2])) if row else None
             if snapshot is not None:
                 _annotate_freshness(snapshot, current_context)
@@ -216,6 +279,7 @@ def app_operation(store, payload, species_ids=(), *, current_context=None, speci
         for revision, saved_at, body in rows[:20]:
             snapshot = json.loads(body)
             evaluation = next(c for c in snapshot.pop('candidates') if c['instance_id'] == key)
+            snapshot.pop('protected_candidates', None)
             item = dict(revision=revision, saved_at=saved_at, **snapshot, evaluation=evaluation)
             _annotate_freshness(item, current_context)
             items.append(item)

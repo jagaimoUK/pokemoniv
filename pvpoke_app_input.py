@@ -18,7 +18,8 @@ import unicodedata
 from pvpoke_app_sizes import FAMILIES
 from pvpoke_form_rules import battle_entry_species, battle_entry_notice
 from pvpoke_app_selection import search_string
-from pvpoke_mega import (base_species_id, can_mega_evolve, discover_reachable_forms,
+from pvpoke_selection_quota import load_snapshot, validate_quota
+from pvpoke_mega import (compute_cp, load_cpms, base_species_id, can_mega_evolve, discover_reachable_forms,
                          evaluate_gl_mega_score_70_or, is_mega_form, is_shadow_form)
 
 FIELDS = ('species', 'fast', 'charged1', 'charged2')
@@ -51,22 +52,16 @@ def app_presets(species: dict, legacy: list[dict], meta_text: str) -> list[dict]
     return rows
 
 
-@lru_cache(maxsize=1)
 def load_gl_import_rankings() -> tuple[dict, dict]:
-    path = Path(__file__).resolve().parent / 'data' / 'pvpoke_gl_overall_79782032.json'
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-        normal, mega = data['normal_gl'], data['mega_gl']
-        if isinstance(normal, dict) and isinstance(mega, dict):
-            return normal, mega
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return {}, {}
+    data = load_snapshot()
+    normal, mega = data.get('normal_gl'), data.get('mega_gl')
+    return tuple(scores if isinstance(scores, dict) else {} for scores in (normal, mega))
 
 
 def parse_import(text: str, catalog: dict, current: dict | None = None,
                  registered_movesets: dict | None = None, *, all_species_mode: bool = False,
-                 rankings: tuple[dict, dict] | None = None) -> dict:
+                 rankings: tuple[dict, dict] | None = None,
+                 ranking_quota: dict | None = None) -> dict:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_IMPORT_CHARS:
         raise ValueError('ポケモン名と個体値、またはCSVを貼り付けてください')
     if type(all_species_mode) is not bool:
@@ -138,7 +133,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         section['ivs'].append(triple)
         return triple
 
-    def add_record(iv, cp, source, line):
+    def add_record(iv, cp, source, line, status=None):
         if not re.fullmatch(r'\d{1,5}', str(cp)) or not 1 <= int(cp) <= 10000:
             raise ValueError(f'{line}行目: 読み取りCPは1〜10000です')
         sid = resolve(source)
@@ -146,9 +141,19 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             raise ValueError(f'{line}行目: CPを読み取った元のポケモンを特定できません: {source}')
         name = species[sid].get('name', sid).removesuffix(' (Shadow)')
         iv_text = '/'.join(map(str, iv))
-        shadow = 'shadow' in sid
-        section['records'].append({'ivs': iv_text, 'cp': int(cp), 'species': sid,
-            'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}'})
+        shadow = is_shadow_form(sid)
+        if status is not None and (status not in ('normal', 'shadow', 'purified') or
+                                   shadow != (status == 'shadow')):
+            raise ValueError(f'{line}行目: 読み取った元のポケモンと区分が矛盾しています')
+        suffix = {'normal': '&!shadow&!purified', 'purified': '&purified'}.get(status, '')
+        record = {'ivs': iv_text, 'cp': int(cp), 'species': sid,
+                  'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}' + suffix}
+        if status is not None:
+            record['pokemon_status'] = status
+        section['records'].append(record)
+
+    def record_identity(record):
+        return (record['species'], record['cp'], record['ivs'], record.get('pokemon_status'))
     text = unicodedata.normalize('NFKC', text).replace('\ufeff', '').replace('、', ',')
     # Hyphens separated by whitespace are list/paragraph separators, never a
     # negative-IV sign or the export spelling "_shadow-shadow".
@@ -169,7 +174,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         observed = re.fullmatch(r'(' + iv_pattern + r')\s+CP\s*(\d+)\s*\|\s*(.+)', line, re.I)
         if observed:
             iv = add_iv(re.split(r'\s*[,/]\s*', observed[1]), number)
-            add_record(iv, observed[2], observed[3], number)
+            source, sep, status = observed[3].partition('|')
+            add_record(iv, observed[2], source.strip(), number, normalized(status) if sep else None)
             continue
         groups = re.findall(iv_pattern, line)
         if groups and not re.sub(iv_pattern, '', line).strip():
@@ -249,6 +255,10 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         return selected
 
     normal_scores, mega_scores = load_gl_import_rankings() if rankings is None else rankings
+    quota_settings = validate_quota(ranking_quota) if ranking_quota is not None else None
+    quota_overrides = quota_settings["overrides"] if quota_settings else {}
+    score_floor = min((floor for floor, count in quota_settings["bands"] if count),
+                      default=70) if quota_settings else 70
     reachable, verdicts = {}, {}
     mega_by_base = {}
     for sid in species:
@@ -256,6 +266,51 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             mega_by_base.setdefault(base_species_id(sid), []).append(sid)
     jobs, notices = {}, []
     filtered = set()
+
+    # An observed CP belongs to the owned form, not to the battle target.
+    # Never let the optimizer solve an impossible evolution by lowering PL.
+    table = catalog.get('cpms')
+    if not table and any(part['records'] for part in sections) and any(
+            p.get('baseStats') for p in species.values()):
+        table = load_cpms()
+    cp_held = set()
+    over_cap, uncertain = set(), set()
+
+    @lru_cache(maxsize=8192)
+    def owned_levels(owned, iv_text, cp):
+        stats = species[owned].get('baseStats')
+        if not stats or not table:
+            return ()
+        iv = dict(zip(('attack', 'defense', 'hp'), map(int, iv_text.split('/'))))
+        # Only observed player levels, including the best-buddy boost.
+        lo, hi = 2, min(102, len(table) + 1)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if compute_cp(stats, iv, mid / 2, table) <= cp:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        matches = []
+        while hi >= 2 and compute_cp(stats, iv, hi / 2, table) == cp:
+            matches.append(hi / 2)
+            hi -= 1
+        return matches
+
+    def observed_target(row, target):
+        if target == row['species']:
+            return row['cp'], row['cp']
+        levels = owned_levels(row['species'], row['ivs'], row['cp'])
+        stats = species[target].get('baseStats')
+        if not levels or not stats:
+            return None, None
+        iv = dict(zip(('attack', 'defense', 'hp'), map(int, row['ivs'].split('/'))))
+        cps = [compute_cp(stats, iv, level, table) for level in levels]
+        return min(cps), max(cps)
+
+    def cleanup_scope(row):
+        # GO IV filters use buckets, not exact IVs. Be conservative with
+        # status changes, but never block unrelated species with the same CP.
+        return row['search_string'].split('&', 1)[0].casefold(), row['cp']
 
     def target_parts(part):
         sids = part['species'] or [current.get('species')]
@@ -289,7 +344,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     # target. Only newly inferred targets require family links.
                     assigned[sid].append(row)
         for sid, rows in assigned.items():
-            rows = list({(r['species'], r['cp'], r['ivs']): r for r in rows}.values())
+            rows = list({record_identity(r): r for r in rows}.values())
             ivs = [tuple(map(int, row['ivs'].split('/'))) for row in rows]
             if sid in sids:
                 ivs = [*bare_ivs, *ivs]
@@ -299,15 +354,70 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 if sid not in verdicts:
                     # Regular GL has no Mega entry. Use the corresponding normal
                     # form's score in that league and the exact form in Mega GL.
-                    verdicts[sid] = evaluate_gl_mega_score_70_or(
-                        normal_gl_overall=normal_scores.get(base_species_id(sid)),
-                        mega_gl_overall=mega_scores.get(sid))
+                    normal_score = normal_scores.get(base_species_id(sid))
+                    mega_score = mega_scores.get(sid)
+                    verdict = evaluate_gl_mega_score_70_or(
+                        normal_gl_overall=normal_score,
+                        mega_gl_overall=mega_score, threshold=max(1, score_floor),
+                        all_species_mode=score_floor < 1)
+                    if quota_overrides.get(sid, 0) > 0:
+                        verdict = {**verdict, "keep": True, "reason": "ranking_quota_override"}
+                    if verdict['keep'] and verdict['reason'] == 'ranking_unverified' and normal_score is None and mega_score is None:
+                        if sid not in reachable:
+                            forms = discover_reachable_forms(sid, species, ())
+                            normal_forms = [sid, *forms['evolutions']]
+                            mega_forms = (m for base in normal_forms for m in mega_by_base.get(base, ())
+                                          if not is_shadow_form(sid))
+                            reachable[sid] = tuple(dict.fromkeys([*normal_forms, *mega_forms]))
+                        if any(target != sid for target in reachable[sid]):
+                            verdict = {**verdict, 'keep': False, 'reason': 'unranked_pre_evolution'}
+                    verdicts[sid] = verdict
                 if not verdicts[sid]['keep']:
                     filtered.add(sid)
                     if not bare_ivs or sid not in sids:
                         continue
                     ivs, rows = bare_ivs, []
+            if rows:
+                target = battle_entry_species(sid, species)
+                checked = []
+                for row in rows:
+                    if not table and target != row['species']:
+                        # Legacy text-only parser callers have no game catalog.
+                        # They can parse the syntax, but cannot certify a target.
+                        checked.append({**row, 'cp_review': True})
+                        continue
+                    lo, hi = observed_target(row, target)
+                    # Only the actual Mega battle rules may lower a target's CP.
+                    # Explicit Mega jobs are checked with the frozen rules in the UI.
+                    if hi is None or (hi > 1500 and not is_mega_form(target)):
+                        (over_cap if lo is not None and lo > 1500 else uncertain).add(
+                            (target, record_identity(row)))
+                        cp_held.add(cleanup_scope(row))
+                        continue
+                    checked.append({**row, 'target_cp_max': hi})
+                rows = checked
+                ivs = [tuple(map(int, row['ivs'].split('/'))) for row in rows]
+                if sid in sids:
+                    ivs = [*bare_ivs, *ivs]
+                if not ivs:
+                    continue
             yield sid, ivs, rows, bool(rows and part['moves'] is None)
+
+    def verdict_basis(sid):
+        if all_species_mode:
+            return None
+        v = verdicts.get(sid)
+        if not v:
+            return None
+        n_score = v.get('normal_gl_overall')
+        m_score = v.get('mega_gl_overall')
+        if n_score is not None and 'normal_gl' in v.get('matched_leagues', ()):
+            if is_mega_form(sid):
+                return f'通常形態 {n_score:g}点（メガGL対象）'
+            return f'通常GL {n_score:g}点'
+        if m_score is not None and 'mega_gl' in v.get('matched_leagues', ()):
+            return f'メガGL {m_score:g}点'
+        return None
 
     for index, part in enumerate(sections):
         if not part['ivs']:
@@ -382,14 +492,29 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 warnings.append('貼り付け元のレベルは使わず計算時にCP1500以下へ調整します')
             job['warnings'] = list(dict.fromkeys([*job['warnings'], *warnings]))
     if filtered:
-        notices.append('ランキング70点未満の評価対象: ' + '、'.join(
+        notices.append(f'ランキング{score_floor:g}点未満の評価対象: ' + '、'.join(
             species[sid].get('name_ja') or species[sid].get('name') or sid for sid in sorted(filtered)))
+    cp_notes = []
+    if over_cap:
+        cp_notes.append(f'現在のCPまたは進化後CPが1500を超えるため対象外：{len(over_cap)}件')
+    if uncertain:
+        cp_notes.append(f'元のCP・個体値から進化後の参加可否を確定できないため保留：{len(uncertain)}件')
+    if cp_notes:
+        notices.extend(cp_notes)
+        if not jobs:
+            raise ValueError('計算対象がありません。' + '。'.join(cp_notes))
     if not jobs and filtered:
         raise ValueError('ランキング判定で計算対象がありません。全種モードで再取り込みできます')
     if not jobs:
         raise ValueError('個体値がありません。攻撃,防御,HPの順に貼り付けてください')
     for job in jobs.values():
-        job['source_records'] = list({(r['ivs'], r['species'], r['cp']): r for r in job['source_records']}.values())
+        job['source_records'] = list({record_identity(r): r for r in job['source_records']}.values())
+        # A GO search may group different exact IVs/statuses. A missing target
+        # is never evidence of dominance. Protect overlapping observed CPs even
+        # when the entire target job was dropped and the queue is restored.
+        for record in job['source_records']:
+            if cleanup_scope(record) in cp_held:
+                record['cp_review'] = True
         original = job.pop('_ivs')
         unique = list(dict.fromkeys(original))
         if len(unique) > MAX_CANDIDATES:
@@ -398,9 +523,25 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
             job['warnings'].append(f'重複する個体値{len(original)-len(unique)}件をまとめました')
         job.update(ivs='\n'.join(','.join(map(str, iv)) for iv in unique),
                    candidate_count=len(unique), batch_mode=mode)
+        basis = verdict_basis(job['candidate']['species'])
+        if basis:
+            job['selection_basis'] = basis
+    excluded_reasons = []
+    for sid in sorted(filtered):
+        name = species[sid].get('name_ja') or species[sid].get('name') or sid
+        reason = verdicts.get(sid, {}).get('reason')
+        excluded_reasons.append(
+            f'{name}（ランキング外）' if reason == 'unranked_pre_evolution' else f'{name}（70点未満）'
+        )
     values = list(jobs.values())
     output = {'jobs': values, 'group_count': len(values), 'batch_mode': mode,
               'total_candidate_count': sum(x['candidate_count'] for x in values), 'warnings': notices}
+    if cp_notes:
+        output['cp_notices'] = cp_notes
+    if excluded_reasons:
+        output['excluded_pre_evolutions'] = excluded_reasons
     if len(values) == 1:
         output.update(values[0])
+        if cp_notes:
+            output['warnings'] = [*output['warnings'], *cp_notes]
     return output

@@ -15,8 +15,14 @@ def curate_for_box(recommendations, held, outcomes, vectors, cells, focus,
     Outcomes represent win=2/draw=1/loss=0 and distinguish opponent mode,
     shield configuration, Pokemon/form/moves as represented by the matrix.
     """
-    if not 1 <= limit <= 20:
-        raise ValueError("limit must be 1..20")
+    if not 0 <= limit <= 20:
+        raise ValueError("limit must be 0..20")
+    if not limit:
+        return [], [dict(row) for row in held], [
+            {"ivs": r["ivs"], "reason": "この順位帯の新規確保枠は0体です。",
+             "equivalent_candidates": r.get("equivalent_candidates", [])}
+            for r in recommendations
+        ]
     focus_words = tuple(x.casefold() for x in focus)
     def focused(name):
         return any(x in name.casefold() for x in focus_words)
@@ -55,11 +61,11 @@ def curate_for_box(recommendations, held, outcomes, vectors, cells, focus,
         best_index = max((i for i, v in enumerate(outcomes[champion]) if v == 2),
                          key=lambda i: (focused(cells[i][3]), weight(i),
                                         vectors[champion][i]))
-        mode, shield, _, opponent = cells[best_index]
+        mode, shield, pos, opponent = cells[best_index]
         next_best = max((vectors[other][best_index] for other in eligible
                          if other != champion), default=None)
         event = {"mode": mode, "shield": shield, "opponent": opponent,
-                 "rating": vectors[champion][best_index],
+                 "opponent_index": pos, "rating": vectors[champion][best_index],
                  "next_best": next_best, "focus": focused(opponent),
                  "disadvantage": shield.startswith("i"), "kind": "mainstay"}
         row.update({

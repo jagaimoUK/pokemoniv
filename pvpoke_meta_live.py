@@ -46,8 +46,8 @@ def _input_rows(csv_data: str, *, allow_custom_stats=False):
         if not fields or (len(fields) == 1 and not fields[0].strip()):
             continue
         fields = tuple(f.strip() for f in fields)
-        if len(fields) not in ((4, 8) if allow_custom_stats else (4,)) or any(not f for f in fields):
-            expected = "種IDと技3列の4列、またはレベル・攻撃・防御・HPを加えた8列" if allow_custom_stats else "種IDと技3列の4列"
+        if len(fields) not in ((4, 8) if allow_custom_stats else (4,)) or any(not f for i, f in enumerate(fields) if i != 3):
+            expected = "種IDと技の4列（ゲージ技が1つなら4列目は空欄）" + ("、またはレベル・攻撃・防御・HPを加えた8列" if allow_custom_stats else "")
             raise ValueError(f"メタ一覧{reader.line_num}行目は{expected}にしてください")
         if len(fields) == 8:
             try:
@@ -69,7 +69,7 @@ def _parse(csv_data: str, *, trusted=False) -> list[tuple[str, str, str, str]]:
         # Generated rows are already engine-validated; upload size/row limits
         # must not truncate automatic moveset expansion or flashcard decks.
         rows = [tuple(row) for row in csv.reader(io.StringIO(csv_data)) if row]
-        if not rows or any(len(r) != 4 or not all(r) for r in rows):
+        if not rows or any(len(r) != 4 or not all(r[:3]) for r in rows):
             raise ValueError('保存済みメタの形式が不正です')
         return rows
     rows = []

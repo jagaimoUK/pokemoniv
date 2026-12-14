@@ -61,6 +61,26 @@ class ShadowInputTests(unittest.TestCase):
                 result = parse_import('# ' + name + '\n1,2,3', catalog())
                 self.assertEqual(result['candidate']['species'], 'muk_alolan_shadow')
 
+    def test_mixed_statuses_with_identical_cp_and_ivs_stay_distinct(self):
+        result = parse_import('# キバニア\n1,2,3 CP100 | carvanha | normal\n'
+                              '1,2,3 CP100 | carvanha | purified\n'
+                              '# シャドウキバニア\n1,2,3 CP100 | carvanha_shadow | shadow',
+                              catalog(), all_species_mode=True)
+        by_species = {j['candidate']['species']: j for j in result['jobs']}
+        normal = by_species['carvanha']
+        self.assertEqual(normal['candidate_count'], 1)
+        self.assertEqual([r['pokemon_status'] for r in normal['source_records']], ['normal', 'purified'])
+        self.assertTrue(normal['source_records'][0]['search_string'].endswith('&cp100&!shadow&!purified'))
+        self.assertTrue(normal['source_records'][1]['search_string'].endswith('&cp100&purified'))
+        shadow, = by_species['carvanha_shadow']['source_records']
+        self.assertEqual(shadow['pokemon_status'], 'shadow')
+        self.assertIn('&shadow&cp100', shadow['search_string'])
+
+    def test_contradictory_or_unknown_explicit_status_is_rejected(self):
+        for annotation in ('carvanha | shadow', 'carvanha_shadow | purified', 'carvanha | unknown', 'carvanha |'):
+            with self.subTest(annotation=annotation), self.assertRaisesRegex(ValueError, '区分'):
+                parse_import('# キバニア\n1,2,3 CP100 | ' + annotation, catalog(), all_species_mode=True)
+
     def test_unrecognized_shadow_annotation_is_rejected(self):
         with self.assertRaises(ValueError):
             parse_import('# キバニア (シャドウ不明)\n1,2,3', catalog())

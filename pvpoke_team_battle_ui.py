@@ -1,5 +1,8 @@
 """Mobile web client for saved-party and free-roster practice battles."""
 
+from pathlib import Path
+
+
 HTML = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>練習対戦</title><style>
@@ -9,8 +12,6 @@ a{color:#bbebd4}h1{font-size:1.6rem;margin:12px 0}h2{font-size:1.15rem;margin:0 
 h3,p,ul{margin:8px 0}h3{font-size:1rem}p,li{overflow-wrap:anywhere}
 section{margin:12px 0;padding:14px;border:1px solid #47645d;border-radius:16px;background:#203138}
 label{display:block}select,input[type=password],input[type=number],input[type=search]{display:block;width:100%;margin:5px 0 12px}
-.quick-source-note{margin:8px 0 12px;padding:8px 10px;border-inline-start:3px solid #76a797;background:#172c33;font-size:.875rem;line-height:1.45}
-.quick-source-note p{margin:0}.quick-source-note p+p{margin-top:4px}
 button,select,input[type=password],input[type=number],input[type=search]{min-height:44px;border:1px solid #76a797;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:#12252b;max-width:100%}
 button{background:#385c50;cursor:pointer;overflow-wrap:anywhere}button:disabled{opacity:.48;cursor:default}
 button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem}
@@ -172,7 +173,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label><input type="checkbox" data-show="hp" autocomplete="off">HPの数値</label>
 <label><input type="checkbox" data-show="energy" autocomplete="off">スペシャル技のゲージ数値</label>
 <label><input type="checkbox" data-show="counts" autocomplete="off">技1の回数・あと何回</label>
-<label><input type="checkbox" data-show="lastmove" autocomplete="off">相手が最後に使った技</label>
+<label><input type="checkbox" data-show="lastmove" autocomplete="off" checked>自分・相手が最後に使った技</label>
 </fieldset>
 <button id="settings-close" type="button">閉じる</button></dialog>
 <p id="status" role="status" aria-live="polite"></p>
@@ -227,19 +228,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
 <div id="quick-own-slots" class="builder-list"></div>
 <label for="quick-opponent">相手の3体</label>
-<select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option><option value="saved">保存済みの3体を使う</option><option value="saved-random">保存済みの編成から抽選</option></select>
-<label id="quick-saved-wrap" hidden>保存パーティ<select id="quick-saved"></select><small>保存順の1体目が先発です。</small></label>
-<fieldset id="quick-draw" hidden><legend>抽選する保存編成</legend>
-<small>抽選する保存編成を選んでください。</small>
-<div id="quick-draw-parties"></div><label for="quick-draw-seed">抽選番号</label>
-<input id="quick-draw-seed" type="number" min="0" max="4294967295" step="1" required inputmode="numeric">
-<small>候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。</small>
+<select id="quick-opponent"><option value="mirror">同じ種族と技（ミラーマッチ）</option><option value="custom">指定する</option><option value="saved">保存編成を指定</option><option value="saved-random">保存編成から均等抽選</option></select>
+<label id="quick-saved-wrap" hidden>保存編成<select id="quick-saved"></select></label>
+<fieldset id="quick-draw" hidden><legend>抽選候補（保存編成）</legend><div id="quick-draw-parties"></div>
+<label for="quick-draw-seed">抽選番号</label><input id="quick-draw-seed" type="number" min="0" max="4294967295" step="1">
 </fieldset>
+<p id="quick-source-note" role="status" hidden><span id="quick-source-method"></span><br><strong>実戦の遭遇率：不明</strong></p>
 <div id="quick-cpu-slots" class="builder-list" hidden></div>
-<div id="quick-source-note" class="quick-source-note" role="status" hidden>
-<p id="quick-source-method"></p>
-<p><strong>実戦の遭遇率：不明</strong><br><span>この画面には確認済みの対戦記録を接続していません。</span></p>
-</div>
+<details class="subbox" id="fast-count-setup">
+<summary id="fast-count-label">1ターン技を数える練習（任意）</summary>
+<label id="fast-count-side-label" for="fast-count-side">どちらの先発の技1を数えるか</label>
+<select id="fast-count-side" autocomplete="off">
+<option id="fast-count-off" value="">練習なし（通常対戦）</option>
+<option id="fast-count-self" value="self">自分の先発</option>
+<option id="fast-count-opponent" value="opponent">相手の先発</option></select>
+<p id="fast-count-rules">指定した先発の1ターン技の命中を数えます。最初のゲージ技・交代・ひんしなどまで。回答は対戦終了後です。</p>
+<p><a id="fast-count-solo" href="/practice/fast-count/" target="_blank" rel="noopener">光と音だけの基礎練習を開く（別タブ）</a></p>
+</details>
 <button id="quick-start">3対3を始める</button>
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
@@ -263,6 +268,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <span id="own-shields" class="pips shields" role="img"></span></div>
 <div id="tempo-own" class="hud-tempo" role="img" hidden></div>
 <p id="own-hp-number" class="arena-extra" data-info="hp" hidden></p>
+<p id="last-own-move" class="arena-extra" data-info="lastmove" hidden></p>
 <p id="own-count" class="arena-extra" data-info="counts" hidden></p></div>
 <div class="arena enemy">
 <div class="arena-heading"><h3 id="active-enemy"></h3></div>
@@ -309,6 +315,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
 <button id="audio-resume" type="button" class="ghost" hidden>音を再開</button>
 <button id="hint-open" type="button" aria-haspopup="dialog">技のカウント</button>
+<button id="restart-battle" type="button" class="ghost">最初から始める</button>
 </div>
 <details class="subbox"><summary>控え・公開された相手</summary>
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
@@ -324,12 +331,38 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </dialog>
 </section>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<div id="fast-count-result" class="subbox" hidden>
+  <h3 id="fast-count-title">1ターン技のカウント結果</h3>
+  <p id="fast-count-target"></p>
+  <form id="fast-count-form" hidden>
+    <label id="fast-count-guess-label" for="fast-count-guess">命中は何回？</label>
+    <input id="fast-count-guess" type="number" inputmode="numeric" min="0" max="10000" step="1" required autocomplete="off">
+    <button type="submit" id="fast-count-submit">採点する</button>
+    <button type="button" class="ghost" id="fast-count-skip">スキップ</button>
+  </form>
+  <p id="fast-count-feedback" role="status"></p>
+</div>
 <div id="review-wrap" hidden>
   <button id="review">勝ち方・もっと楽に勝つ手を調べる</button>
   <div id="review-output" aria-live="polite"></div>
   <button id="scenario-review" type="button">相手の方針別に比較する</button>
   <p id="scenario-consent">対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。</p>
   <div id="scenario-output" aria-live="polite"></div>
+  <details id="recall-wrap" hidden>
+    <summary id="recall-title">控えのゲージとHPを思い出す</summary>
+    <form id="recall-form">
+      <p id="recall-pokemon"></p>
+      <label id="recall-energy-label" for="recall-energy">残りゲージ（通常技何回分・端数切り捨て）</label>
+      <input id="recall-energy" type="number" min="0" max="100" step="1" inputmode="numeric" required>
+      <label id="recall-hp-label" for="recall-hp">交代時のおおよその残りHP</label>
+      <select id="recall-hp" required></select>
+      <button id="recall-submit" type="submit">答え合わせ</button>
+      <button id="recall-skip" type="button">スキップ</button>
+    </form>
+    <p id="recall-feedback" role="status"></p>
+    <meter id="recall-hp-bar" min="0" max="100" hidden></meter>
+    <ul id="recall-moves"></ul>
+  </details>
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
@@ -340,15 +373,116 @@ const $ = id => document.getElementById(id);
 let language='ja';
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
+const createFastCount=(()=>{
+/*FAST_COUNT_ADAPTER*/
+return createBattleCount;
+})();
+let fastCountExercise=null;
 
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
+let recall;
+
+function resetRecall(){
+  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
+  $('recall-wrap').open=false;
+  $('recall-form').reset();
+  $('recall-feedback').textContent='';
+  $('recall-moves').replaceChildren();
+  $('recall-hp-bar').hidden=true;
+}
+
+// All inputs are from responses already visible during the battle. Never read
+// the review service, the CPU roster, or the engine's energy/HP state.
+function recordRecall(state, catalogMoves, tracker){
+  const view=state?.observation;
+  if(state?.mode!=='quick_three'||state.status!=='battle'||!view||!Number.isInteger(state.revision)) return;
+  if(tracker.revision!==null&&state.revision<=tracker.revision) return;
+  const consecutive=tracker.revision!==null&&tracker.revision+1===state.revision;
+  // A reconnect can skip the observation in which the bench HP was sampled.
+  // Keep already proven historical questions, but do not build new ones from a discontinuity.
+  if(tracker.revision!==null&&!consecutive) tracker.complete=false;
+  tracker.revision=state.revision;
+  const events=view.recent_events.filter(event=>event.seq>tracker.seq);
+  const latestSwitch=events.findLast(event=>event.actor==='opponent'&&event.kind==='switch');
+  for(const event of events){
+    if(event.seq!==tracker.seq+1) tracker.complete=false;
+    tracker.seq=event.seq;
+    if(!tracker.complete||event.actor!=='opponent') continue;
+    if(event.kind==='fast'||event.kind==='charged'){
+      const id=event.species;
+      if(!tracker.opponents.has(id)){
+        // Some forms use special energy rules. Omit them from this drill.
+        tracker.opponents.set(id,{points:0,gain:0,fast:null,known:!id.startsWith('aegislash'),moves:[]});
+      }
+      const member=tracker.opponents.get(id), move=catalogMoves[event.move_id];
+      if(!member.known) continue;
+      if(event.kind==='fast'){
+        const gain=move?.energyGain;
+        member.known=Number.isInteger(gain)&&gain>0&&(!member.fast||member.fast===event.move_id);
+        if(!member.known) continue;
+        member.gain=gain;
+        member.fast=event.move_id;
+        member.points=Math.min(100,member.points+gain);
+      }else{
+        const cost=move?.energy;
+        member.known=Number.isInteger(cost)&&cost>0&&cost<=member.points;
+        if(!member.known) continue;
+        member.points-=cost;
+      }
+      member.moves.push(event.move_id);
+      if(member.moves.length>4) member.moves.shift();
+    }else if(event===latestSwitch&&consecutive&&event.forced===false&&event.species===view.opponent.active_species){
+      const id=event.previous_species;
+      const member=tracker.opponents.get(id);
+      const visible=view.opponent.revealed.find(row=>row.species===id);
+      const hp=visible?.hp_bucket_5pct;
+      if(member?.known&&member.fast&&visible?.seen_moves.includes(member.fast)&&!visible.fainted&&
+         Number.isInteger(hp)&&hp>=0&&hp<=20){
+        tracker.question={species:id,turn:event.turn,energy:Math.floor(member.points/member.gain),hp,moves:[...member.moves]};
+      }
+    }
+  }
+}
+
+function showRecallQuestion(){
+  const question=recall.question;
+  if(!question) return;
+  $('recall-pokemon').textContent=t(question.turn+'ターン目に控えへ','Switched out on turn '+question.turn)+' · '+name(question.species);
+  if(!$('recall-hp').options.length){
+    $('recall-hp').replaceChildren(...['', '1', '2', '3', '4'].map((value,i)=>
+      new Option([t('選択してください','Select'), '0–25%', '>25–50%', '>50–75%', '>75–100%'][i],value)));
+  }
+}
+resetRecall();
+$('recall-wrap').addEventListener('toggle',()=>{if($('recall-wrap').open) showRecallQuestion();});
+$('recall-skip').addEventListener('click',()=>{$('recall-wrap').open=false;});
+$('recall-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const question=recall.question;
+  if(!question||current?.status!=='terminated') return;
+  const correct=Number($('recall-energy').value)===question.energy&&
+    Number($('recall-hp').value)===Math.max(1,Math.ceil(question.hp/5));
+  const hpText=question.hp===0?t('約0～2.5%（ひんしではない）','About 0–2.5% (not fainted)'):t('約','about ')+question.hp*5+'%';
+  $('recall-feedback').textContent=(correct?t('正解。','Correct. '):t('答え合わせ。','Answer. '))+
+    t('通常技 ','Fast attacks worth: ')+question.energy+t('回分・HP ',' · HP ')+hpText;
+  const bar=$('recall-hp-bar');
+  bar.value=question.hp*5;
+  bar.setAttribute('aria-label',t('交代時の概算HP','Approximate HP when switching out'));
+  bar.hidden=false;
+  $('recall-moves').replaceChildren(...question.moves.map(id=>{
+    const row=document.createElement('li');
+    row.textContent=move(id);
+    return row;
+  }));
+});
 const picks = [];
 let selectionDeadline=0, selectionTimer=null, selectionSeconds=90;
-const TURN_MS=500, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
+const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=8000;
 // The native and disguise 3v3 engines both use 45000 ms and accept a swap from <= one turn.
 const SWITCH_MS=45000;
 $('autotap').checked=false;
+let openingPending=false;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
 const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
@@ -455,6 +589,44 @@ function fillMoveSelect(sel, pool, chosen){
   if(chosen && pool.includes(chosen)) sel.value=chosen;
   else if(pool.length) sel.value=pool[0];
 }
+const savedPartyRevisions = new Map();
+const copiedStats = ['atk','def','hp','level_override'];
+function clearCopiedStats(slot){
+  for(const key of copiedStats) delete slot[key];
+}
+function supportedSavedRows(party, rows){
+  if((party.ruleset!=null && party.ruleset!=='cp1500-lv50') || party.mega_rules && Object.keys(party.mega_rules).length){
+    throw Error('保存パーティの大会・メガ条件はこの対戦では使えません');
+  }
+  if(!Array.isArray(rows) || rows.length!==6) throw Error('保存済みの6体が必要です');
+  for(const row of rows){
+    const raw=String(row?.species||'').trim().toLowerCase();
+    const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
+    const entry=catalog[sid];
+    if(!entry || !isLegalSpecies(sid,entry) ||
+       row.mega_level!=null && row.mega_level!=='' || row.charged3!=null && row.charged3!==''){
+      throw Error('この対戦に未対応の保存メンバーです: '+raw);
+    }
+    if(new Set(entry.chargedMoves||[]).size===1 && !row.charged2){
+      throw Error('練習対戦ではゲージ技が1つのポケモンは未対応です: '+sid);
+    }
+    if(!entry.fastMoves?.includes(row.fast) || !entry.chargedMoves?.includes(row.charged1) ||
+       !entry.chargedMoves?.includes(row.charged2) || row.charged1===row.charged2){
+      throw Error('現在の対戦データと保存技が一致しません: '+raw);
+    }
+  }
+}
+async function readSelectedParty(id){
+  const party=await api('party/get',{id});
+  const revision=savedPartyRevisions.get(id);
+  if(revision!==undefined && livePartyRevision(party)!==revision){
+    throw Error('保存パーティが更新されました。接続し直してから再選択してください');
+  }
+  return party;
+}
+function livePartyRevision(party){
+  return Number.isSafeInteger(party.revision)&&party.revision>0?party.revision:undefined;
+}
 function syncSlotCard(card, slotObj, allowEmpty){
   const input=card.querySelector('.slot-species');
   const info=card.querySelector('.slot-resolved');
@@ -464,6 +636,7 @@ function syncSlotCard(card, slotObj, allowEmpty){
   const raw=input.value.trim();
   const sid=resolveSpecies(raw);
   if(!raw){
+    clearCopiedStats(slotObj);
     slotObj.species='';slotObj.fast='';slotObj.charged1='';slotObj.charged2='';
     info.textContent=allowEmpty?'未指定（自動補完）':'ポケモンを指定してください';
     info.className='slot-resolved'+(allowEmpty?'':' warn');
@@ -471,6 +644,7 @@ function syncSlotCard(card, slotObj, allowEmpty){
     return;
   }
   if(!sid){
+    clearCopiedStats(slotObj);
     slotObj.species='';
     info.textContent='一致するポケモンが見つかりません';
     info.className='slot-resolved warn';
@@ -482,11 +656,14 @@ function syncSlotCard(card, slotObj, allowEmpty){
   const entry=catalog[sid];
   const defs=defaultMovesFor(sid);
   if(changed){
+    clearCopiedStats(slotObj);
     slotObj.fast=defs.fast;
     slotObj.charged1=defs.charged1;
     slotObj.charged2=defs.charged2;
   }
-  info.textContent=name(sid)+' ('+sid+')';
+  const iv=[slotObj.atk,slotObj.def,slotObj.hp];
+  info.textContent=name(sid)+' ('+sid+')'+(iv.every(v=>v!=null)?' / IV '+iv.join('/'):'')+
+    (slotObj.level_override!=null?' / PL '+slotObj.level_override:'');
   info.className='slot-resolved';
   fSel.disabled=busy;c1Sel.disabled=busy;c2Sel.disabled=busy;
   fillMoveSelect(fSel, entry.fastMoves||[], slotObj.fast);
@@ -569,7 +746,10 @@ function applyRowsToEditor(containerId, slots, rows, allowEmpty){
   const cards=[...$(containerId).querySelectorAll('.builder-slot')];
   for(let i=0;i<6;i++){
     const src=rows[i]||{};
-    const sid=String(src.species||'').trim().toLowerCase();
+    const raw=String(src.species||'').trim().toLowerCase();
+    const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
+    clearCopiedStats(slots[i]);
+    for(const key of copiedStats) if(src[key]!=null) slots[i][key]=src[key];
     slots[i].species=sid;
     slots[i].fast=src.fast||'';
     slots[i].charged1=src.charged1||'';
@@ -596,43 +776,46 @@ function validateCustomRoster(slots, {requireAll}){
     if(!s.fast || !s.charged1 || !s.charged2 || s.charged1===s.charged2){
       return {ok:false, reason:(i+1)+'体目の技構成を確認してください'};
     }
-    filled.push({species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2});
+    const row={species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2};
+    for(const key of copiedStats) if(s[key]!=null) row[key]=s[key];
+    filled.push(row);
   }
   if(requireAll && filled.length!==slots.length) return {ok:false, reason:slots.length+'体すべて指定してください'};
   return {ok:true, members:filled};
 }
-function quickDrawSelection(){
-  const seed=$('quick-draw-seed').valueAsNumber;
-  const party_ids=[...$('quick-draw-parties').querySelectorAll('input:checked')].map(input=>input.value);
-  return Number.isInteger(seed)&&seed>=0&&seed<=4294967295&&party_ids.length ? {seed,party_ids}:null;
+function quickSavedEntry(id){
+  const revision=savedPartyRevisions.get(id);
+  return id&&Number.isSafeInteger(revision)&&revision>0 ? {id,revision}:null;
 }
-function updateQuickSourceNote(){
-  const note=$('quick-source-note'), method=$('quick-source-method');
-  const choice=$('quick-opponent').value;
-  const text=choice==='saved' ? t('練習相手：自分で指定した保存パーティ','Practice opponent: a saved team you select')
-    : choice==='saved-random' ? t('練習相手：選んだ保存パーティから均等に抽選','Practice opponent: an equal-weight draw from your selected saved teams')
-    : choice==='custom' ? t('練習相手：この画面で手入力する編成','Practice opponent: a lineup you enter here')
-    : '';
-  note.hidden=!text||!loaded||$('practice-format').value!=='quick';
-  if(method.textContent!==text) method.textContent=text;
+function quickSavedDraw(){
+  const seed=$('quick-draw-seed').valueAsNumber;
+  const candidates=[...$('quick-draw-parties').querySelectorAll(':checked')].map(node=>quickSavedEntry(node.value));
+  return Number.isInteger(seed)&&seed>=0&&seed<=4294967295&&candidates.length&&candidates.every(Boolean)
+    ? {candidates,seed}:null;
+}
+function quickSourceNote(){
+  const mode=$('quick-opponent').value, note=$('quick-source-note');
+  note.hidden=!loaded||$('practice-format').value!=='quick'||mode==='mirror';
+  $('quick-source-method').textContent=mode==='saved' ? t('出典：指定した保存編成','Source: a saved team you select')
+    : mode==='saved-random' ? t('出典：選んだ保存編成を均等抽選','Source: an equal-weight draw from selected saved teams')
+    : t('出典：この画面で入力する練習編成','Source: a practice team entered here');
 }
 function updateSetupControls(){
   const quick=$('practice-format').value==='quick';
-  const quickOpponent=$('quick-opponent').value;
+  const quickMode=$('quick-opponent').value;
   $('six-setup').hidden=quick;
   $('three-setup').hidden=!quick;
-  $('quick-cpu-slots').hidden=quickOpponent!=='custom';
-  $('quick-saved-wrap').hidden=quickOpponent!=='saved';
-  $('quick-draw').hidden=quickOpponent!=='saved-random';
+  $('quick-cpu-slots').hidden=quickMode!=='custom';
+  $('quick-saved-wrap').hidden=quickMode!=='saved';
+  $('quick-draw').hidden=quickMode!=='saved-random';
   $('quick-draw').disabled=busy;
-  updateQuickSourceNote();
+  $('quick-saved').disabled=busy;
+  quickSourceNote();
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
-    (quickOpponent==='custom'&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok)||
-    (quickOpponent==='saved'&&!$('quick-saved').value)||
-    (quickOpponent==='saved-random'&&!quickDrawSelection());
+    (quickMode==='custom'&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok)||
+    (quickMode==='saved'&&!quickSavedEntry($('quick-saved').value))||(quickMode==='saved-random'&&!quickSavedDraw());
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
-  $('quick-saved').disabled=busy;
   const ownSrc=$('own-source').value;
   const oppSrc=$('opponent-source').value;
   const mode=$('cpu-mode').value;
@@ -677,7 +860,8 @@ async function api(path, payload={}){
     body:JSON.stringify(payload)});
   const data=await response.json().catch(()=>null);
   if(!response.ok || !data){
-    const error=Error(data?.error || (response.status===401 ? '接続キーを入力してください。' : '通信に失敗しました。'));
+    const error=Error(response.status===422&&data?.error==='Quick battle roster is unsupported'
+      ?unsupportedBattleMessage():data?.error || (response.status===401 ? '接続キーを入力してください。' : '通信に失敗しました。'));
     error.status=response.status;
     throw error;
   }
@@ -946,12 +1130,28 @@ function resetVisual(){
   }
   lastVisual=null;
 }
+const isResolvedAttack=event=>['fast','charged','charge'].includes(event.kind);
+function latestAttack(view,actor){
+  return [...view.recent_events].reverse().find(event=>event.actor===actor&&event.move_id&&isResolvedAttack(event));
+}
+function renderLatestAttacks(view){
+  for(const [id,actor] of [['last-own-move','self'],['last-move','opponent']]){
+    const event=latestAttack(view,actor);
+    $(id).textContent=event?(event.kind==='fast'?t('技1：','Fast: '):t('スペシャル技：','Charged: '))+
+      move(event.move_id):'';
+  }
+}
+function unsupportedBattleMessage(){
+  return t('この対戦で使われたフォルム変化や特殊技には未対応です。勝敗は付きません。対応している別のポケモン・技で対戦を作り直してください。',
+    'This battle used an unsupported form change or special move. No result was recorded. Start a new battle with supported Pokémon and moves.');
+}
 function updateFighters(view,active,seen){
   const snapshot={
     battle:current.battle_id,revision:current.revision,turn:view.turn,
     ownKey:active.combatant_id||active.species,
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
-    maxSeq:view.recent_events.reduce((max,e)=>Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1)
+    maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1),
+    announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
   fighterIdentity('own',active.species);
@@ -964,7 +1164,8 @@ function updateFighters(view,active,seen){
     showFighterEffect('enemy','enter',snapshot.revision);
     return;
   }
-  const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq);
+  const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
+    (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
   for(const who of ['self','opponent']){
     const impact=[...fresh].reverse().find(e=>e.actor===who&&['fast','charged','charge'].includes(e.kind));
     if(impact) drawAttackImpact(impact,snapshot.revision);
@@ -1001,9 +1202,15 @@ function stopBattleClock({reset=false}={}){
   clearInterval(promptTimer);promptTimer=null;
   if(reset){promptUntil=0;promptKind='';nextTickAt=0;queuedInput=null;}
 }
+function beginOpening(){
+  stopBattleClock({reset:true});
+  resetVisual();
+  openingPending=true;
+}
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):
+    openingPending&&nextTickAt?t('開始まで ','Starts in ')+Math.max(1,Math.ceil((nextTickAt-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
 }
 function scheduleBattle(){
   stopBattleClock();
@@ -1031,9 +1238,13 @@ function scheduleBattle(){
   promptKind='';promptUntil=0;drawPrompt();
   // Wait for the next 500 ms turn without ever batching catch-up requests.
   // One request in flight preserves the authoritative revision under lag.
-  if(nextTickAt<now) nextTickAt=now+TURN_MS;
+  if(!nextTickAt||nextTickAt<now) nextTickAt=now+(openingPending?OPENING_MS:TURN_MS);
+  drawPrompt();
+  if(openingPending) promptTimer=setInterval(drawPrompt,250);
   battleTimer=setTimeout(()=>{
     if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
+    openingPending=false;
+    drawPrompt();
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
     const action=legal.includes(requested)?requested
       : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
@@ -1051,7 +1262,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 function displayOptions(){
   for(const box of document.querySelectorAll('[data-show]'))
-    for(const field of document.querySelectorAll('[data-info="'+box.dataset.show+'"]')) field.hidden=!box.checked;
+    for(const field of document.querySelectorAll('[data-info="'+box.dataset.show+'"]')) field.hidden=!box.checked||(box.dataset.show==='counts'&&!!fastCountExercise);
 }
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
@@ -1131,16 +1342,9 @@ $('battle-hint').addEventListener('cancel',event=>{event.preventDefault();closeB
 $('battle-hint').addEventListener('close',()=>{if(!$('battle-hint').open) resumeBattleFromHint();});
 const translation={"画面・操作の確認用 v6": "Battle controls demo v6", "合成データで動くデモです。本番・対戦計算・保存には接続しません。": "Uses mock data only. No live engine or saved data.", "最初から": "Restart demo", "シールド場面を試す": "Try a shield decision", "練習対戦": "Practice Battle", "⚙ 設定": "⚙ Settings", "対戦設定": "Battle Settings", "表示言語 / Language": "Language / 表示言語", "自分の技の音": "Your attack sounds", "相手の技の音": "Opponent attack sounds", "表示する情報": "Training overlays", "HPの数値": "HP numbers", "スペシャル技のゲージ数値": "Charged attack energy", "技1の回数・あと何回": "Fast attack counts and attacks to go", "相手が最後に使った技": "Last opponent attack", "閉じる": "Close", "技1を自動で打つ": "Auto fast attacks", "技1：手動": "Fast attacks: manual", "1ターン待つ": "Wait one turn", "技のカウント": "Move counts", "控え・公開された相手": "Bench and revealed opponents", "Ⅱ　対戦を一時停止中": "Ⅱ Battle paused", "この場面の技カウント": "Move counts for this position", "閉じて対戦を再開": "Close and resume", "今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。": "Based on current energy. No opponent prediction or best-move calculation.", "← パーティ作成": "← Party Builder", "ログイン": "Log in", "接続キー": "Access key", "接続": "Connect", "対戦パーティの準備": "Prepare your team", "形式": "Format", "6体見せ合いから3体選出": "Bring six, pick three", "3体ですぐ対戦": "Quick 3v3", "自分の編成方法": "Your team source", "保存パーティを使う": "Use a saved party", "自由編成（6体・保存不要）": "Build an unsaved team of six", "自分": "You", "選択中の保存パーティをコピー": "Copy selected saved party", "CPUの編成モード": "Opponent lineup", "手動": "Manual", "ランダム": "Random", "苦手な相手": "Counters", "環境重視": "Meta", "ミラーマッチ": "Mirror", "CPUの指定方法": "Opponent team source", "CPUの保存パーティ": "Opponent saved party", "保存した相手をコピー": "Copy saved opponent", "CPUの固定枠（0〜6体・任意）": "Pin 0–6 opponent slots (optional)", "選出タイマー（秒）": "Selection timer (seconds)", "1〜300秒。時間切れは通知のみです。": "1–300 seconds. Expiration only shows a notice.", "見せ合いを始める": "Start team preview", "1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。": "The first slot leads. Great League, with no team preview.", "相手の3体": "Opponent lineup", "同じ種族と技（ミラーマッチ）": "Same species and moves (mirror)", "指定する": "Custom lineup", "3対3を始める": "Start 3v3", "3体を選ぶ": "Pick three", "チェック順が先発・2番手・3番手になります。": "Selection order determines lead, second, and third.", "CPUの6体": "Opponent roster", "対戦開始": "Start battle", "タップで技1": "Tap to fast attack", "対戦の振り返り": "Battle review", "修正後も同じ対戦": "Rematch", "状態を取得し直す": "Refresh battle state"};
 Object.assign(translation,{
-  '保存済みの3体を使う':'Use a saved team of three',
-  '保存パーティ':'Saved team',
-  '保存順の1体目が先発です。':'The first saved member leads.',
-  '保存済みの編成から抽選':'Draw from saved teams',
-  '抽選する保存編成':'Saved teams to draw from',
-  '抽選する保存編成を選んでください。':'Select the saved teams to draw from.',
-  '実戦の遭遇率：不明':'Live encounter rate: unknown',
-  'この画面には確認済みの対戦記録を接続していません。':'Verified battle records are not connected to this screen.',
-  '抽選番号':'Draw number',
-  '候補と抽選番号が同じなら同じ編成です。保存順の1体目が先発です。':'The same teams and draw number pick the same lineup. The first saved member leads.',
+  '保存編成を指定':'Choose a saved team','保存編成から均等抽選':'Draw equally from saved teams',
+  '保存編成':'Saved team','抽選候補（保存編成）':'Saved teams to draw from','抽選番号':'Draw number',
+  '実戦の遭遇率：不明':'Live encounter rate: unknown'
 });
 const translatedNodes=[];
 {
@@ -1159,10 +1363,31 @@ const translatedAttributes={
   'field-switch':['aria-label','交代','Switch'],
   'prompt':['aria-label','対戦中の選択猶予','Decision time remaining'],
 };
+const fastCountLabels={
+  'fast-count-label':['1ターン技を数える練習（任意）','One-turn fast attack counting (optional)'],
+  'fast-count-side-label':['どちらの先発の技1を数えるか','Choose which lead’s fast attacks to count'],
+  'fast-count-off':['練習なし（通常対戦）','Off (standard battle)'],
+  'fast-count-self':['自分の先発','Your lead'],
+  'fast-count-opponent':['相手の先発','Opponent lead'],
+  'fast-count-rules':['指定した先発の1ターン技の命中を数えます。最初のゲージ技・交代・ひんしなどまで。回答は対戦終了後です。',
+    'Count confirmed one-turn fast hits by the chosen lead until the first charged attack, switch, knockout, or other boundary. Answer after the battle.'],
+  'fast-count-solo':['光と音だけの基礎練習を開く（別タブ）','Open the light and sound drill (new tab)'],
+  'fast-count-title':['1ターン技のカウント結果','One-turn fast attack counting result'],
+  'fast-count-guess-label':['命中は何回？','How many hits?'],
+  'fast-count-submit':['採点する','Check answer'],
+  'fast-count-skip':['スキップ','Skip'],
+};
 function applyLanguage(){
   document.documentElement.lang=language;
+  for(const [id,ja,en] of [
+    ['recall-title','控えのゲージとHPを思い出す','Recall the bench Pokémon’s energy and HP'],
+    ['recall-energy-label','残りゲージ（通常技何回分・端数切り捨て）','Remaining energy (whole fast attacks, rounded down)'],
+    ['recall-hp-label','交代時のおおよその残りHP','Approximate HP when switching out'],
+    ['recall-submit','答え合わせ','Check answer'],['recall-skip','スキップ','Skip'],
+  ]) $(id).textContent=t(ja,en);
+  for(const [id,labels] of Object.entries(fastCountLabels)) $(id).textContent=t(...labels);
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
-  updateQuickSourceNote();
+  quickSourceNote();
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
@@ -1234,13 +1459,12 @@ function renderBattle(view){
   if(pausedAt!==null) updateHint(view,active);
   const showHp=document.querySelector('[data-show="hp"]').checked;
   const showEnergy=document.querySelector('[data-show="energy"]').checked;
-  const showCounts=document.querySelector('[data-show="counts"]').checked;
+  const showCounts=!fastCountExercise&&document.querySelector('[data-show="counts"]').checked;
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?t('場：','Active: '):'')+name(row.species)+
     (showHp?' · HP '+row.hp+'/'+row.max_hp:'')+(showEnergy?t(' · ゲージ ',' · Energy ')+row.energy_points:'')+disguiseText(row.disguise)));
   list('enemy-team',opponent.revealed.map(row=>(row.species===opponent.active_species?t('場：','Active: '):'')+
     name(row.species)+(row.fainted?t(' · ひんし',' · Fainted'):showHp?t(' · HP 約',' · HP ≈')+row.hp_bucket_5pct*5+'%':'')+disguiseText(row.disguise)));
-  const latest=[...view.recent_events].reverse().find(event=>event.move_id && event.actor==='opponent');
-  $('last-move').textContent=latest?t('直前：','Last: ')+move(latest.move_id):'';
+  renderLatestAttacks(view);
   const labels={shield_yes:t('シールドを使う','Use shield'),shield_no:t('使わない','No shield')};
   for(const [i,charged] of active.charged_moves.entries()){
     const action='charge_'+i, button=actionButtons.get(action);
@@ -1293,8 +1517,47 @@ function renderBattle(view){
   }
   displayOptions();
 }
+function renderFastCount(){
+  const ex=fastCountExercise;
+  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current);
+  const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
+  $('fast-count-result').hidden=!finished;
+  if(!finished) return;
+  const state=ex.collector?.current().state??'unverified';
+  $('fast-count-target').textContent=t(...fastCountLabels['fast-count-'+ex.side])+' · '+name(ex.species)+' / '+move(ex.moveId);
+  $('fast-count-form').hidden=state!=='answer';
+  let feedback='';
+  if(state==='unverified') feedback=t('命中を確認できない区間があるため、採点しません。','Not scored: the hit count could not be verified.');
+  if(state==='cancelled') feedback=t('採点をスキップしました。','Scoring skipped.');
+  if(state==='graded'){
+    const {actual,error,correct}=ex.grade;
+    const signed=error>0?'+'+error:String(error);
+    feedback=t((correct?'正解！':'')+'実際の命中：'+actual+'回 · 誤差：'+signed+'回',
+      (correct?'Correct! ':'')+'Confirmed hits: '+actual+' · Error: '+signed);
+  }
+  if($('fast-count-feedback').textContent!==feedback) $('fast-count-feedback').textContent=feedback;
+}
+function resetFastCount(){
+  fastCountExercise=null;
+  $('fast-count-guess').value='';
+  $('fast-count-side').value='';
+}
+$('fast-count-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const input=$('fast-count-guess');
+  if(!input.reportValidity()) return;
+  const grade=fastCountExercise?.collector?.answer(input.valueAsNumber);
+  if(grade?.state==='graded'&&Number.isSafeInteger(grade.actual)) fastCountExercise.grade=grade;
+  renderFastCount();
+});
+$('fast-count-skip').addEventListener('click',()=>{
+  fastCountExercise?.collector?.cancel();
+  renderFastCount();
+});
 function render(){
   const view=current?.observation;
+  recordRecall(current,moves,recall);
+  $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
   $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
@@ -1325,22 +1588,28 @@ function render(){
     }
   }
   scheduleBattle();
+  $('restart-battle').disabled=busy||stale;
+  $('restart-battle').textContent=t('最初から始める','Restart battle');
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  renderFastCount();
   $('review-wrap').hidden=current?.status!=='terminated';
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
     const labels={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け（同時KO）','Draw (double KO)'),
-      timeout:'時間切れ',unsupported:'未対応の対戦条件',unavailable:'対戦エンジンに接続できません'};
+      timeout:'時間切れ',unsupported:unsupportedBattleMessage(),unavailable:'対戦エンジンに接続できません'};
     $('result').textContent=labels[current.result?.outcome || current.status]||'対戦終了';
     $('result-clock').textContent=current.result
       ? current.result.turns+'ターン · 経過 '+(current.result.elapsed_ms/1000)+'秒':'';
   }
 }
 function clearBattle(){
+  openingPending=false;
+  resetFastCount();
   current=null;
+  resetRecall();
   $('review-output').replaceChildren();
   $('scenario-output').replaceChildren();
   confirmedCpuFixed=new Set();
@@ -1357,22 +1626,47 @@ async function perform(task,{quiet=false}={}){
   catch(error){message(error.message);}
   finally{busy=false;render();}
 }
+async function openPartyHandoff(){
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(!fragment.has('party') && !fragment.has('revision')) return;
+  const id=fragment.get('party')||'', version=fragment.get('revision')||'';
+  const revision=Number(version);
+  if(!id.trim() || id.length>64 || !/^[1-9][0-9]*$/.test(version) ||
+     !Number.isSafeInteger(revision) || fragment.getAll('party').length!==1 ||
+     fragment.getAll('revision').length!==1){
+    throw Error('パーティの対戦リンクが無効です。パーティ機能から開き直してください');
+  }
+  if(!savedPartyRevisions.has(id)){
+    throw Error('このパーティは現在のアカウントで開けません');
+  }
+  if(savedPartyRevisions.get(id)!==revision){
+    throw Error('保存パーティが更新されました。パーティ機能から開き直してください');
+  }
+  const party=await readSelectedParty(id);
+  if(party.id!==id || livePartyRevision(party)!==revision){
+    throw Error('保存パーティが更新されました。パーティ機能から開き直してください');
+  }
+  supportedSavedRows(party,party.members);
+  $('practice-format').value='preview';
+  $('own-source').value='saved';
+  $('own').value=id;
+}
 async function loadParties(){
   const {items}=await api('party/list');
+  savedPartyRevisions.clear();
+  for(const party of items){
+    const revision=livePartyRevision(party);
+    if(revision!==undefined) savedPartyRevisions.set(party.id, revision);
+  }
   const options=()=>items.map(party=>new Option(party.name,party.id));
   $('own').replaceChildren(new Option('選択してください',''),...options());
   $('opponent').replaceChildren(new Option('自分のパーティに保存した相手',''),...options());
-  const triples=items.filter(party=>party.member_count===3);
-  const prompt=triples.length?t('選択してください','Select a team'):t('保存済みの3体編成がありません','No saved teams of three');
-  $('quick-saved').replaceChildren(new Option(prompt,''),
+  const triples=items.filter(party=>party.member_count===3&&quickSavedEntry(party.id));
+  $('quick-saved').replaceChildren(new Option(t('保存編成を選択','Choose a saved team'),'',true,true),
     ...triples.map(party=>new Option(party.name,party.id)));
-  const checked=new Set(quickDrawSelection()?.party_ids??[]);
   $('quick-draw-parties').replaceChildren(...triples.map(party=>{
-    const label=document.createElement('label'), input=document.createElement('input');
-    input.type='checkbox';
-    input.value=party.id;
-    input.checked=checked.has(party.id);
-    label.append(input, ' '+party.name);
+    const label=document.createElement('label'), checkbox=document.createElement('input');
+    checkbox.type='checkbox'; checkbox.value=party.id; label.append(checkbox, ' '+party.name);
     return label;
   }));
   loaded=true;
@@ -1389,6 +1683,7 @@ async function loadParties(){
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
+  await openPartyHandoff();
 }
 async function syncState(battle_id){
   stale=true;
@@ -1412,6 +1707,7 @@ function step(action,paced=false){
   }
   perform(async()=>{
     const {battle_id,revision}=current;
+    const before=current.status;
     try{current=await api(route+'step',{battle_id,revision,action});}
     catch(error){
       queuedInput=null;
@@ -1423,6 +1719,7 @@ function step(action,paced=false){
       await syncState(battle_id);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
+    if(before==='select_three'&&current?.status==='battle') beginOpening();
   },{quiet:paced});
 }
 $('login-form').addEventListener('submit',event=>{
@@ -1440,26 +1737,32 @@ $('cpu-mode').addEventListener('change',updateSetupControls);
 $('copy-own-saved').addEventListener('click',()=>perform(async()=>{
   const id=$('own').value;
   if(!id) return;
-  const p=await api('party/get',{id});
-  applyRowsToEditor('own-custom-slots', ownSlots, p.members||[], false);
+  const p=await readSelectedParty(id);
+  if($('own').value!==id) throw Error('パーティの選択が変わりました。コピーし直してください');
+  supportedSavedRows(p,p.members);
+  applyRowsToEditor('own-custom-slots', ownSlots, p.members, false);
 }));
 $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
   const oppId=$('opponent').value, ownId=$('own').value;
-  const p=await api('party/get',{id:oppId||ownId});
-  const rows=oppId ? (p.members||[]) : (p.opponents||[]);
+  const p=await readSelectedParty(oppId||ownId);
+  if($('opponent').value!==oppId || !oppId && $('own').value!==ownId){
+    throw Error('パーティの選択が変わりました。コピーし直してください');
+  }
+  const rows=oppId ? p.members : p.opponents;
+  supportedSavedRows(p,rows);
   applyRowsToEditor('cpu-custom-slots', cpuSlots, rows, false);
 }));
 updateSetupControls();
 $('practice-format').addEventListener('change',updateSetupControls);
 $('quick-opponent').addEventListener('change',()=>{
-  if($('quick-opponent').value==='saved-random'&&$('quick-draw-seed').value===''){
+  if($('quick-opponent').value==='saved-random'&&!$('quick-draw-seed').value){
     $('quick-draw-seed').value=crypto.getRandomValues(new Uint32Array(1))[0];
   }
   updateSetupControls();
 });
-$('quick-draw-seed').addEventListener('input',updateSetupControls);
-$('quick-draw-parties').addEventListener('change',updateSetupControls);
 $('quick-saved').addEventListener('change',updateSetupControls);
+$('quick-draw-parties').addEventListener('change',updateSetupControls);
+$('quick-draw-seed').addEventListener('input',updateSetupControls);
 $('quick-start').addEventListener('click',()=>perform(async()=>{
   const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
   if(!own.ok) throw Error(own.reason);
@@ -1469,12 +1772,22 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     if(!opponent.ok) throw Error(opponent.reason);
     payload.opponent_members=opponent.members;
   }else if($('quick-opponent').value==='saved'){
-    payload.opponent_party_id=$('quick-saved').value;
+    payload.opponent_saved=quickSavedEntry($('quick-saved').value);
   }else if($('quick-opponent').value==='saved-random'){
-    payload.opponent_saved_draw=quickDrawSelection();
-    if(!payload.opponent_saved_draw) throw Error(t('抽選候補と抽選番号を確認してください','Check the draw teams and number'));
+    payload.opponent_saved_draw=quickSavedDraw();
   }
+  const side=$('fast-count-side').value;
+  const lead=side==='opponent'?(payload.opponent_members||payload.own_members)[0]:payload.own_members[0];
+  if(side&&moves[lead.fast]?.cooldown!==TURN_MS) throw Error(t(
+    '練習対象の先発には1ターンの技1を指定してください。通常対戦は「練習なし」で始められます。',
+    'Select a one-turn fast attack for the chosen lead, or turn counting off for a standard battle.'));
   current=await api(route+'start',payload);
+  beginOpening();
+  if(side){
+    const ex={side,species:lead.species,moveId:lead.fast,battleId:current.battle_id};
+    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId]});}catch{}
+    fastCountExercise=ex;
+  }
 }));
 $('start').addEventListener('click',()=>{
   const timer=$('timer-seconds');
@@ -1485,6 +1798,7 @@ $('start').addEventListener('click',()=>{
     const payload={cpu_mode:mode};
     if($('own-source').value==='saved'){
       payload.party_id=$('own').value;
+      if(savedPartyRevisions.has(payload.party_id)) payload.party_revision=savedPartyRevisions.get(payload.party_id);
     }else{
       const check=validateCustomRoster(ownSlots,{requireAll:true});
       if(!check.ok) throw Error(check.reason);
@@ -1492,7 +1806,10 @@ $('start').addEventListener('click',()=>{
     }
     if(mode==='manual'){
       if($('opponent-source').value==='saved'){
-        if($('opponent').value) payload.opponent_party_id=$('opponent').value;
+        if($('opponent').value){
+          payload.opponent_party_id=$('opponent').value;
+          if(savedPartyRevisions.has(payload.opponent_party_id)) payload.opponent_party_revision=savedPartyRevisions.get(payload.opponent_party_id);
+        }
       }else{
         const check=validateCustomRoster(cpuSlots,{requireAll:true});
         if(!check.ok) throw Error(check.reason);
@@ -1510,14 +1827,36 @@ $('start').addEventListener('click',()=>{
   });
 });
 $('select-three').addEventListener('click',()=>step(selectionAction()));
+$('restart-battle').addEventListener('click',()=>perform(async()=>{
+  if(current?.status!=='battle'||stale) return;
+  const {battle_id,revision}=current;
+  const exercise=fastCountExercise;
+  try{current=await api(route+'restart',{battle_id,revision});}
+  catch(error){
+    if(error.status===409||!error.status||error.status>=500) await syncState(battle_id);
+    throw error;
+  }
+  resetRecall();
+  resetFastCount();
+  if(exercise&&current.mode==='quick_three'){
+    const ex={side:exercise.side,species:exercise.species,moveId:exercise.moveId,battleId:current.battle_id};
+    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId]});}catch{}
+    fastCountExercise=ex;
+  }
+  $('review-output').replaceChildren();
+  $('scenario-output').replaceChildren();
+  beginOpening();
+}));
 $('rematch').addEventListener('click',()=>perform(async()=>{
   const {battle_id,revision}=current;
-  try{current=await api(route+'rematch',{battle_id,revision});}
+  try{current=await api(route+'rematch',{battle_id,revision});resetRecall();}
   catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
   if(current?.status==='select_three'){
     picks.length=0;resetSelectionTimer();
   }
   if(current?.status==='select_three'||current?.status==='battle'){
+    if(current.status==='battle') beginOpening();
+    resetFastCount();
     $('review-output').replaceChildren();$('scenario-output').replaceChildren();
   }
 }));
@@ -1609,3 +1948,9 @@ $('close').addEventListener('click',()=>perform(async()=>{
 }));
 perform(loadParties);
 </script></body></html>'''
+
+
+_ADAPTER = (Path(__file__).resolve().parent / "practice" / "fast-count" / "battle-count.mjs")
+HTML = HTML.replace("/*FAST_COUNT_ADAPTER*/",
+                    _ADAPTER.read_text(encoding="utf-8").replace("export function createBattleCount(",
+                                                                "function createBattleCount("))

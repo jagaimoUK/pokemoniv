@@ -89,7 +89,40 @@ const assert = require('node:assert/strict');
     // Type a replacement species into #manualSwapSearch and verify move editor appears
     await page.fill('#manualSwapSearch', 'quagsire_mega');
     await page.waitForSelector('#manualSwapMovesWrap:not([hidden])');
+    const dialog = page.locator('dialog.manual-swap-dialog');
+    const currentSpecies = () => page.locator('#members [data-field=species]').first().getAttribute('data-species');
+    const revisionChange = () => page.locator('#members [data-field=atk]').first().dispatchEvent('input');
+    const beforeSwap = await currentSpecies();
+    let resumeResponse,markRequested;
+    const delayed=new Promise(resolve=>{resumeResponse=resolve;});
+    const requested=new Promise(resolve=>{markRequested=resolve;});
+    const swapRoute='**/app-api/party/compare-swap';
+    await page.route(swapRoute,async route=>{
+      markRequested();
+      const response=await route.fetch();
+      await delayed;
+      await route.fulfill({response});
+    });
     await page.click('#runManualSwap');
+    await requested;
+    await revisionChange();
+    resumeResponse();
+    await page.waitForFunction(()=>document.getElementById('status').textContent.includes('以前の結果は表示しません'));
+    assert.equal(await dialog.isVisible(),false);
+    assert.equal(await currentSpecies(),beforeSwap);
+    await page.unroute(swapRoute);
+
+    const launchCompare=async()=>{
+      await page.fill('#manualSwapSearch','quagsire_mega');
+      await page.click('#runManualSwap');
+      await page.waitForSelector('dialog.manual-swap-dialog[open]');
+    };
+    await launchCompare();
+    await revisionChange();
+    await dialog.getByRole('button',{name:/この交換をパーティに反映/}).click();
+    await page.waitForFunction(()=>document.getElementById('status').textContent.includes('交換は反映していません'));
+    assert.equal(await currentSpecies(),beforeSwap);
+    await launchCompare();
 
     // Wait for the comparison dialog
     await page.waitForSelector('dialog.manual-swap-dialog[open]');
@@ -132,6 +165,17 @@ const assert = require('node:assert/strict');
       return card && card.textContent.includes('自分 1枚 / 相手 1枚');
     });
     console.log('1-1 shield metrics verified');
+
+    // Check all nine directional orientations against one response.
+    let compareRequests=0;
+    page.on('request',req=>{if(req.url().endsWith('/app-api/party/compare-swap'))compareRequests++;});
+    for(let own=0;own<=2;own++)for(let enemy=0;enemy<=2;enemy++){
+      await ownShieldSelect.selectOption(String(own));
+      await enemyShieldSelect.selectOption(String(enemy));
+      const currentMetrics=await dialog.locator('.completion-card').textContent();
+      assert.ok(currentMetrics.includes('自分 '+own+'枚 / 相手 '+enemy+'枚'));
+    }
+    assert.equal(compareRequests,0,'Shield switching must not start a new calculation');
 
     // 7. Test Apply swap to party button
     console.log('Testing apply swap button...');

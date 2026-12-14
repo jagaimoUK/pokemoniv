@@ -300,6 +300,40 @@ class AppSelectionTests(unittest.TestCase):
                 self.assertEqual(e['rating'], data.ratings[e['shield']][row['ivs']][names.index(e['opponent'])])
         self.assertEqual(seen, set(ivs))
 
+    def test_mainstay_champion_keeps_opponent_index_for_disguise_sandbox_matchups(self):
+        from pvpoke_app_selection import _attach_sandbox_matchups
+
+        # `b` wins both matchups (2 wins = champion) without ever being single-cell `best`
+        # or having a 20-pt lead margin (held -> "mainstay"), while `a` and `c` each win one.
+        a, b, c = '0/11/12', '3/13/8', '2/15/13'
+        data = SelectionMatrix(
+            ['Mimikyu', 'Quagsire'], [a, b, c],
+            {s: {a: [518, 490], b: [510, 510], c: [490, 518]} for s in SHIELDS},
+            {'cp_cap': 1500, 'max_level': 50, 'rules': {'league': 'great', 'cup_id': 'all'},
+             'candidate_battle_levels': {a: 25.0, b: 24.5, c: 24.0}},
+        )
+        sel = recommend({'default': data}, {'species': 'rattata_alolan', 'fast': 'QUICK_ATTACK',
+                                          'charged1': 'CRUNCH', 'charged2': 'HYPER_FANG'}, 'Rattata (Alolan)')
+        ev = sel['recommendations'][0]['evidence'][0]
+        self.assertEqual(ev['kind'], 'mainstay')
+        self.assertIn('opponent_index', ev)
+        report = [
+            {'mode': 'default', 'species': 'mimikyu', 'fast': 'SHADOW_CLAW', 'charged1': 'PLAY_ROUGH',
+             'charged2': 'SHADOW_BALL', 'atk': 0, 'def': 15, 'hp': 15, 'level': 35.0},
+            {'mode': 'default', 'species': 'quagsire', 'fast': 'MUD_SHOT', 'charged1': 'AQUA_TAIL',
+             'charged2': 'STONE_EDGE', 'atk': 0, 'def': 15, 'hp': 15, 'level': 28.5},
+            {'mode': 'default', 'species': 'swampert', 'fast': 'MUD_SHOT', 'charged1': 'HYDRO_CANNON',
+             'charged2': 'EARTHQUAKE', 'atk': 0, 'def': 14, 'hp': 14, 'level': 19.0},
+            {'mode': 'default', 'species': 'azumarill', 'fast': 'BUBBLE', 'charged1': 'ICE_BEAM',
+             'charged2': 'PLAY_ROUGH', 'atk': 0, 'def': 15, 'hp': 15, 'level': 45.5},
+        ]
+        _attach_sandbox_matchups(sel, {'species': 'rattata_alolan', 'fast': 'QUICK_ATTACK',
+                                       'charged1': 'CRUNCH', 'charged2': 'HYPER_FANG'}, {'default': data}, report)
+        # Also verify legacy evidence lacking opponent_index does not raise KeyError.
+        sel['recommendations'][0]['evidence'][0].pop('opponent_index', None)
+        _attach_sandbox_matchups(sel, {'species': 'rattata_alolan', 'fast': 'QUICK_ATTACK',
+                                       'charged1': 'CRUNCH', 'charged2': 'HYPER_FANG'}, {'default': data}, report)
+
 
 if __name__ == '__main__':
     unittest.main()

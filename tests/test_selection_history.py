@@ -96,6 +96,78 @@ class SelectionHistoryTests(unittest.TestCase):
         self.assertIsNone(self.latest('quagsire', foreign))
         self.assertEqual(self.history(foreign)['items'], [])
 
+    def test_quota_append_keeps_existing_confirmed_individual_and_history(self):
+        first = self.operation(self.payload())
+        quota = self.payload('quota')
+        quota['preserve_existing'] = True
+        quota['candidates'] = [dict(ivs='1/15/14', role='important', instance_id=None,
+                                    moves=['MUD_SHOT','MUD_BOMB','STONE_EDGE'], evidence=[])]
+        second = self.operation(quota)
+        self.assertEqual(self.operation(quota), second)
+        latest = self.latest('quagsire')
+        self.assertEqual([r['ivs'] for r in latest['candidates']], ['1/15/14'])
+        self.assertEqual([r['ivs'] for r in latest['protected_candidates']], ['0/11/12','0/12/11'])
+        self.assertEqual([r['revision'] for r in self.history()['items']], [first['revision']])
+        pool = self.operation({'action':'selection_pool','species_ids':['quagsire']})['snapshots']['quagsire']
+        self.assertEqual(set(pool['ivs']), {'1/15/14','0/11/12','0/12/11'})
+        self.assertEqual(pool['links'][0]['instance_id'], 'confirmed-individual')
+
+    def test_saved_nickname_flags_and_grade_survive_reopen_without_legacy_mutation(self):
+        old_revision = self.operation(self.payload())['revision']
+        payload = self.payload('save-2')
+        nickname = dict(grade='A', nickname='Quag0BC', nickname_options=dict(grade=False, opponent=False))
+        payload['candidates'][0].update(nickname)
+        self.assertEqual(self.operation(payload), self.operation(payload))
+        reopened = BattleStore(self.store.path)
+        latest = self.latest('quagsire', reopened)['candidates'][0]
+        self.assertEqual({key: latest[key] for key in nickname}, nickname)
+        history = self.history(reopened)['items']
+        self.assertEqual(history[0]['evaluation']['evidence'], ['Synthetic shield matchup'])
+        self.assertEqual(history[1]['revision'], old_revision)
+        self.assertNotIn('nickname', history[1]['evaluation'])
+        links = self.operation(dict(action='selection_pool', species_ids=['quagsire']))['snapshots']['quagsire']['links']
+        self.assertEqual(links[0]['nickname'], nickname['nickname'])
+        self.assertEqual(links[0]['nickname_options'], nickname['nickname_options'])
+        foreign = BattleStore(self.store.path, owner_scope='another-owner')
+        self.assertIsNone(self.latest('quagsire', foreign))
+        for invalid in ('bad nick', 'X' * 13, 'ASS1'):
+            bad = self.payload('bad-nickname')
+            bad['candidates'][0].update(nickname, nickname=invalid)
+            with self.assertRaises(ValueError):
+                self.operation(bad)
+        bad = self.payload('bad-flags')
+        bad['candidates'][0].update(nickname, nickname_options={'grade': 'true', 'opponent': True})
+        with self.assertRaises(ValueError):
+            self.operation(bad)
+
+    def test_species_versions_are_paginated_and_exact_revision_is_scoped(self):
+        versions = dict(action='selection_versions', species_id='quagsire')
+        self.assertEqual(self.operation(versions), {'items': [], 'next_before': None})
+        revisions = [self.operation(self.payload(f'v-{i}'))['revision'] for i in range(12)]
+        regional = self.payload('regional', 'wooper_paldean')
+        regional['candidates'] = regional['candidates'][1:]
+        other_form = self.operation(regional)['revision']
+        foreign = BattleStore(self.store.path, owner_scope='another-owner')
+        foreign_payload = self.payload('foreign')
+        foreign_payload['candidates'] = foreign_payload['candidates'][1:]
+        foreign_rev = self.operation(foreign_payload, foreign)['revision']
+        first = self.operation(versions)
+        self.assertEqual([item['revision'] for item in first['items']], revisions[::-1][:10])
+        self.assertEqual(set(first['items'][0]), {'revision', 'saved_at'})
+        rest = self.operation(dict(versions, before=first['next_before']))
+        self.assertEqual([item['revision'] for item in rest['items']], revisions[::-1][10:])
+        self.assertIsNone(rest['next_before'])
+        self.assertEqual([item['revision'] for item in self.operation(versions, foreign)['items']],
+                         [foreign_rev])
+        read = dict(action='selection_latest', species_id='quagsire')
+        self.assertEqual(self.operation(dict(read, revision=revisions[0]))['snapshot']['revision'], revisions[0])
+        for revision in (foreign_rev, other_form):
+            self.assertIsNone(self.operation(dict(read, revision=revision))['snapshot'])
+        with self.assertRaises(ValueError):
+            self.operation(dict(read, revision=True))
+        with self.assertRaises(ValueError):
+            self.operation(dict(versions, before=0))
+
     def test_backend_route_saves_and_reads_without_computation(self):
         def post(payload, token):
             handler = Mock()

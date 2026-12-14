@@ -232,6 +232,51 @@ class AppInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '種名・フォルムを特定できません'):
             parse_import('#ジグザグマ\n0,11,12', {'species': species, 'presets': []})
 
+    def test_unranked_pre_evolution_filtered_while_ranked_evolution_and_mega_stay(self):
+        species = {
+            'pidgey': {'name': 'Pidgey', 'name_ja': 'ポッポ', 'aliases': ['ポッポ'],
+                       'fastMoves': ['QUICK_ATTACK'], 'chargedMoves': ['AERIAL_ACE', 'AIR_CUTTER'],
+                       'family': {'evolutions': ['pidgeotto', 'pidgeot']}},
+            'pidgeotto': {'name': 'Pidgeotto', 'name_ja': 'ピジョン', 'aliases': ['ピジョン'],
+                          'fastMoves': ['WING_ATTACK'], 'chargedMoves': ['AERIAL_ACE', 'TWISTER'],
+                          'family': {'evolutions': ['pidgeot']}},
+            'pidgeot': {'name': 'Pidgeot', 'name_ja': 'ピジョット', 'aliases': ['ピジョット'],
+                        'fastMoves': ['GUST'], 'chargedMoves': ['TWISTER', 'BRAVE_BIRD'],
+                        'default_moves': {'fast': 'GUST', 'charged1': 'TWISTER', 'charged2': 'BRAVE_BIRD'}},
+            'pidgeot_mega': {'name': 'Pidgeot (Mega)', 'name_ja': 'ピジョット(メガ)', 'aliases': ['ピジョット(メガ)'],
+                             'tags': ['mega'], 'fastMoves': ['GUST'], 'chargedMoves': ['TWISTER', 'BRAVE_BIRD']},
+            'standalone_unranked': {'name': 'Standalone', 'name_ja': '単体未掲載', 'aliases': ['単体未掲載'],
+                                    'fastMoves': ['TACKLE'], 'chargedMoves': ['BODY_SLAM', 'HYPER_BEAM'],
+                                    'default_moves': {'fast': 'TACKLE', 'charged1': 'BODY_SLAM', 'charged2': 'HYPER_BEAM'}},
+            'low_ordinary': {'name': 'LowOrdinary', 'name_ja': '非メガ低スコア', 'aliases': ['非メガ低スコア'],
+                             'fastMoves': ['TACKLE'], 'chargedMoves': ['BODY_SLAM', 'HYPER_BEAM'],
+                             'default_moves': {'fast': 'TACKLE', 'charged1': 'BODY_SLAM', 'charged2': 'HYPER_BEAM'}},
+        }
+        rankings = ({'pidgeotto': 66.9, 'pidgeot': 82.0, 'low_ordinary': 55.0},
+                    {'pidgeotto': 67.6, 'pidgeot': 82.7, 'pidgeot_mega': 69.3, 'low_ordinary': 60.0})
+        catalog = {'species': species, 'presets': []}
+
+        res = parse_import('# ポッポ\n0,15,14 CP123 | ポッポ', catalog, rankings=rankings)
+        job_species = [j['candidate']['species'] for j in res['jobs']]
+        self.assertEqual(job_species, ['pidgeot', 'pidgeot_mega'])
+        self.assertNotIn('pidgey', job_species)
+        self.assertNotIn('pidgeotto', job_species)
+        self.assertEqual(res['jobs'][0]['selection_basis'], '通常GL 82点')
+        self.assertEqual(res['jobs'][1]['selection_basis'], '通常形態 82点（メガGL対象）')
+        self.assertEqual(res['excluded_pre_evolutions'], ['ピジョン（70点未満）', 'ポッポ（ランキング外）'])
+
+        # Standalone unranked without evolutions still fails closed (kept).
+        kept = parse_import('# 単体未掲載\n0,15,14 CP500 | 単体未掲載', catalog, rankings=rankings)
+        self.assertEqual([j['candidate']['species'] for j in kept['jobs']], ['standalone_unranked'])
+
+        # Non-Mega < 70 must be excluded even when mega_gl map has no entry for it.
+        with self.assertRaisesRegex(ValueError, 'ランキング判定で計算対象がありません'):
+            parse_import('# 非メガ低スコア\n0,15,14 CP500 | 非メガ低スコア', catalog, rankings=rankings)
+
+        # All-species mode still keeps Pidgey when explicitly requested.
+        all_res = parse_import('# ポッポ\n0,15,14 CP123 | ポッポ', catalog, rankings=rankings, all_species_mode=True)
+        self.assertIn('pidgey', [j['candidate']['species'] for j in all_res['jobs']])
+
 
 if __name__ == '__main__':
     unittest.main()

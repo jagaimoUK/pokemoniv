@@ -2,7 +2,7 @@
 // Run with an installed Playwright browser, or STRATEGY_CHROMIUM_PATH.
 const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=require('node:fs'),assert=require('node:assert/strict');
 (async()=>{
- const server=spawn('python',['tests/party_strategy_fixture_server.py'],{stdio:['ignore','pipe','pipe']});
+ const server=spawn('python',['tests/party_strategy_fixture_server.py'],{stdio:['ignore','pipe','pipe'],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:'1'}});
  let browser,page,lastStart;
  try{
  const config=await new Promise((resolve,reject)=>{let buffer='';server.stdout.on('data',chunk=>{buffer+=chunk;const at=buffer.indexOf('\n');if(at>=0)try{resolve(JSON.parse(buffer.slice(0,at)))}catch(e){reject(e)}});server.on('exit',c=>reject(Error('Fixture server exited '+c)));server.stderr.on('data',()=>{});});
@@ -73,11 +73,18 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.fill('#partyName','大会A');await page.click('#saveAs');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
  const partyA=await page.inputValue('#saved');
+ const savedLink=page.locator('#partyBattleLink');
+ const link=new URL(await savedLink.getAttribute('href'),config.url);
+ assert.equal(link.pathname,'/app/team-battle');
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(link.hash.slice(1))),{party:partyA,revision:'1'});
+
  const aOwn=await page.locator('#members [data-field=atk]').first().inputValue();
  const aStrategy=await page.inputValue('#strategyEnemy');
  await page.click('[data-tab=compose]');
  await page.locator('#members details').first().evaluate(el=>el.open=true);
  await page.locator('#members [data-field=atk]').first().fill(aOwn==='7'?'8':'7');
+ assert.equal(await savedLink.getAttribute('href'),null,'Unsaved IV changes must not link the old saved revision');
+
  await page.click('[data-tab=selection]');
  await page.locator('#selection details.mon').first().evaluate(el=>el.open=true);
  await page.locator('#selection [data-field=atk]').first().fill('9');
@@ -87,6 +94,8 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.selectOption('#saved',partyA);await page.click('#load');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
  assert.equal(await page.locator('#members [data-field=atk]').first().inputValue(),aOwn);
+ assert.equal(await savedLink.getAttribute('href'),link.pathname+link.hash,'Restoring the same revision restores its exact battle link');
+
  assert.equal(await page.inputValue('#strategyEnemy'),aStrategy);
  assert.equal(await page.locator('#selection [data-field=atk]').first().inputValue(),'0','Restore the attack IV provided by the Japanese CSV');
  await page.selectOption('#saved',partyB);await page.click('#load');
@@ -111,6 +120,9 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
   const r=document.getElementById('swapAdvice').getBoundingClientRect();
   return !document.getElementById('weakness').hidden&&r.top>=0&&r.top<100;
  });
+ const numericDetails=page.locator('#weakResult > details').filter({hasText:'シールド・補完ペア・3体選出の詳細数値'});
+ assert.equal(await numericDetails.evaluate(el=>el.open),false,'Numeric details stay collapsed by default');
+ await numericDetails.locator(':scope > summary').click();
  await pairRoles.first().locator('summary').click();
  assert.equal(await pairRoles.first().evaluate(el=>el.open),true);
  await pairRoles.first().locator('summary').click();

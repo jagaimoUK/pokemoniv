@@ -1,10 +1,13 @@
 FROM node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS node-runtime
 FROM python:3.12-slim-trixie@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PVP_ENGINE=direct PVP_ALLOW_BROWSER=0
-RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy \
+RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 libc-bin libc6 zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 3.0.4 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
+    && for pkg in libc-bin libc6; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge '2.41-12+deb13u6' || exit 1; \
+    done \
     && for pkg in libssl3t64 openssl openssl-provider-legacy; do \
         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge '3.5.10-1~deb13u1' || exit 1; \
     done \
@@ -17,6 +20,7 @@ COPY requirements.lock /app/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
+COPY practice/fast-count/battle-count.mjs /app/practice/fast-count/battle-count.mjs
 COPY tools/cloud_migration_backup.py /app/tools/cloud_migration_backup.py
 # Fetch and verify the approved data while building, not on each container start.
 RUN python -c "from pathlib import Path; from pvpoke_data_snapshot import install_snapshot, SEED; from pvpoke_batch_v2 import urlget; install_snapshot(SEED, urlget)"
@@ -28,6 +32,7 @@ COPY pvpoke_sandbox_runner.js pvpoke_observed_native_runner.js /app/
 COPY pvpoke_rl_step_worker.js pvpoke_rl_stateful_native.js pvpoke_rl_team_native.js pvpoke_team_practice_review.js pvpoke_team_battle_scenario_plan.js /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
+COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_strategy_ui.js pvpoke_party_input.js /app/
 COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Node loads this module at startup for *every* matrix, not just Minior.
@@ -38,8 +43,10 @@ COPY pvpoke_meta_opponents.csv /app/pvpoke_meta_opponents.csv
 # Low-score CP1500 snapshot is a build-time immutable asset, not the Railway /data volume.
 COPY data/cp1500_role_scores_20261015.json /app/data/cp1500_role_scores_20261015.json
 COPY data/pvpoke_gl_overall_79782032.json /app/data/pvpoke_gl_overall_79782032.json
+COPY data/pvpoke_recommended_moves.json /app/data/pvpoke_recommended_moves.json
 COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evolutions_20261019.json
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
+RUN python -c "from pvpoke_app_catalog import load_pvpoke_gl_update_info; info = load_pvpoke_gl_update_info(); assert info['status'] == 'ok' and 'MYSTICAL_FIRE' in info['moves'].get('clefable', [])"
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
 RUN python -c "from pvpoke_meta_presets import bundled; assert any(p['id'] == 'pvpoke:fantasy' for p in bundled()['items'])"
 # Fail deployment at build time instead of returning 500 from /app-api/low-score.

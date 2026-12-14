@@ -560,6 +560,22 @@ if AUTH0_ENABLED:
     for t in TOOLS:
         t['securitySchemes'] = [{'type':'oauth2', 'scopes':[OAUTH_SCOPE] if OAUTH_SCOPE else []}]
 
+FAST_COUNT_PATH = '/practice/fast-count/'
+FAST_COUNT_ASSETS = {
+    FAST_COUNT_PATH: ('index.html', 'text/html'),
+    FAST_COUNT_PATH + 'practice.css': ('practice.css', 'text/css'),
+    FAST_COUNT_PATH + 'practice.js': ('practice.js', 'text/javascript'),
+}
+
+
+@lru_cache(maxsize=len(FAST_COUNT_ASSETS))
+def fast_count_asset(filename):
+    data = (Path(__file__).resolve().parent / 'practice' / 'fast-count' / filename).read_bytes()
+    if filename == 'index.html':
+        data = data.replace(b'../../data/flashcard_catalog.json', b'/reader-api/v1/flashcards')
+    return data
+
+
 @lru_cache(maxsize=1)
 def cached_reader_cleanup():
     """Fixed snapshot / nonpersonal response. Do not cache user sessions."""
@@ -751,7 +767,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
-            return self.respond(status, {'error': messages[status]})
+            diagnostic = (team_battle.diagnostic_message(cause.headers.get(team_battle.DIAGNOSTIC_HEADER))
+                          if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
+            return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
     def app_request(self, reader_instance=None, *, battle_scope=None):
@@ -899,6 +917,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = batch.cancel(bid)
                 elif self.path == '/app-api/batch-resume':
                     result = batch.resume(bid)
+                elif 'species_modes' in args and args.get('species_modes') is not None:
+                    result = batch.update_selection_modes(bid, args.get('species_modes'))
                 else:
                     undo = args.get('undo', False)
                     if type(undo) is not bool:
@@ -915,6 +935,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = parse_import(
                     args.get('text'), cat, args.get('current'), args.get('registered_movesets'),
                     all_species_mode=args.get('all_species_mode', False),
+                    ranking_quota=args.get('ranking_quota'),
                 )
             elif self.path == '/app-api/cancel':
                 result = IV_RUNNER.cancel(args.get('run_ref'))
@@ -1016,6 +1037,20 @@ class Handler(BaseHTTPRequestHandler):
             limit = 300 if is_app_shell else 120
             if not self.rate_allowed(bucket, limit, 60):
                 return
+        if self.path in FAST_COUNT_ASSETS:
+            filename, media_type = FAST_COUNT_ASSETS[self.path]
+            data = fast_count_asset(filename)
+            self.send_response(200)
+            self.send_header('Content-Type', media_type + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            if filename == 'index.html':
+                self.send_header('Content-Security-Policy',
+                                 "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                 "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == '/reader-api/v1/flashcards':
             tag = flashcards.etag()
             if self.headers.get('If-None-Match') == tag:
@@ -1166,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review')
+                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart')
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

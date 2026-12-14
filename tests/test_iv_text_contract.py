@@ -86,6 +86,19 @@ class IvTextContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '指定メガ形態へ進化できません'):
             parse_import('# clefable_mega\n0,14,15 CP350 | clefable_shadow', catalog, rankings=rankings)
 
+    def test_quota_import_allows_sub70_override_without_allowing_unrelated_low_forms(self):
+        observed = '# carvanha\n1,12,13 CP300 | carvanha'
+        self.catalog['species']['sharpedo']['family'] = {'parent':'carvanha'}
+        rankings = ({'carvanha': 44, 'sharpedo': 61}, {'carvanha': 49, 'sharpedo': 64})
+        with self.assertRaises(ValueError):
+            parse_import(observed, self.catalog, rankings=rankings)
+        parsed = parse_import(observed, self.catalog, rankings=rankings,
+                              ranking_quota={'overrides': {'sharpedo': 2}})
+        self.assertEqual([j['candidate']['species'] for j in parsed['jobs']], ['sharpedo'])
+        parsed = parse_import(observed, self.catalog, rankings=rankings,
+                              ranking_quota={'bands': [[0, 1]]})
+        self.assertEqual([j['candidate']['species'] for j in parsed['jobs']], ['carvanha','sharpedo'])
+
     def test_pinned_rankings_keep_mega_clefable_even_without_mega_score(self):
         from pvpoke_app_input import load_gl_import_rankings
         normal, mega = load_gl_import_rankings()

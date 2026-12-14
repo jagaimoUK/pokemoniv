@@ -24,6 +24,7 @@ import pvpoke_meta_live as meta_live
 import pvpoke_iv_modes as iv_modes
 from pvpoke_calculation_version import calculation_version
 from pvpoke_direct_backend import DirectMatrixClient
+from pvpoke_batch_v2 import valid_charged_pair
 
 MAX_POOL = 48
 MAX_META = meta_live.MAX_ROWS
@@ -84,8 +85,7 @@ class PartyBuilder:
         with self._db() as db:
             return {"items": [{"id": x[0], "revision": x[1], "name": x[2], "member_count": x[3]}
                               for x in db.execute(
-                                  """SELECT id,revision,name,json_array_length(content, '$.members')
-                                     FROM parties ORDER BY updated DESC LIMIT ?""",
+                                  "SELECT id,revision,name,json_array_length(content, '$.members') FROM parties ORDER BY updated DESC LIMIT ?",
                                   (MAX_PARTIES,))]}
 
     def get_party(self, pid):
@@ -178,8 +178,7 @@ class PartyBuilder:
             moves = [str(raw.get(k) or "").strip().upper() for k in
                      ("fast", "charged1", "charged2")]
             if (moves[0] not in p["fastMoves"] or
-                any(m not in p["chargedMoves"] for m in moves[1:]) or
-                moves[1] == moves[2]):
+                not valid_charged_pair(moves[1], moves[2], p["chargedMoves"])):
                 raise ValueError(label + ": 技構成が不正です " + sid)
             ivs = [raw.get(k) for k in ("atk", "def", "hp")]
             if all(x is None for x in ivs):
@@ -340,10 +339,18 @@ class PartyBuilder:
 
     def _compute(self, jid, args, catalog, species, cpms, engine, work):
         mega_policy = self._mega_policy_from_args(args, engine_cp_cap=getattr(engine, "CP_CAP", 1500))
+        effective_six_mega_cap = self._effective_six_mega_cap(mega_policy)
         if args["mode"] == "strategy":
             return self._strategy(jid, args, catalog, species, cpms, engine, work)
         own_raw = args.get("members")
         locked_raw = []
+        build_from_meta = False
+        complete_partial = args.get("complete_partial", False)
+        if type(complete_partial) is not bool or (complete_partial and args["mode"] != "build"):
+            raise ValueError("入力枠からの補完は自動構築で指定してください")
+        completion_heatmap = args.get("completion_heatmap", False)
+        if type(completion_heatmap) is not bool or (completion_heatmap and args["mode"] not in ("build", "analyze")):
+            raise ValueError("6体の相性表は構築または分析で指定してください")
         auto_complete = args["mode"] in ("analyze", "select") and args.get("auto_complete") is True
         refine = args.get("strategy_refinement", args["mode"] == "build" or auto_complete)
         if type(refine) is not bool:
@@ -368,22 +375,38 @@ class PartyBuilder:
         if args["mode"] == "build":
             indices = args.get("locked_slots") or []
             if (not isinstance(indices, list) or
-                any(type(i) is not int or i < 0 or i >= len(own_raw) for i in indices)):
+                any(type(i) is not int or i < 0 or i >= min(6, len(own_raw)) for i in indices)):
                 raise ValueError("固定枠の指定が正しくありません")
+            if complete_partial:
+                indices = self._partial_completion_slots(own_raw, indices)
             locked_raw = [own_raw[i] for i in dict.fromkeys(indices)]
-            pool_raw = locked_raw + (args.get("candidate_pool") or [])
+            raw_candidates = args.get("candidate_pool", [])
+            if raw_candidates is None:
+                raw_candidates = []
+            if not isinstance(raw_candidates, list):
+                raise ValueError("自動構築の候補形式が正しくありません")
+            if complete_partial and len(locked_raw) == 6:
+                raw_candidates = []
+            pool_raw = locked_raw + raw_candidates
+            # Only a wholly empty roster may fall back to the selected meta.
+            build_from_meta = (not raw_candidates if complete_partial else
+                               not pool_raw and all(
+                                   isinstance(row, dict) and not (row.get("species") or row.get("raw_name"))
+                                   for row in own_raw
+                               ))
         else:
             pool_raw = own_raw
-        if not isinstance(pool_raw, list) or not 1 <= len(pool_raw) <= MAX_POOL:
+        if not build_from_meta and not 1 <= len(pool_raw) <= MAX_POOL:
             raise ValueError("固定枠を含む候補は1〜48体までです")
         if args["mode"] != "build" and len(own_raw) != 6:
             raise ValueError("分析するパーティは6体必要です")
-        if args["mode"] == "build" and len(pool_raw) < 6:
+        if args["mode"] == "build" and not build_from_meta and len(pool_raw) < 6:
             raise ValueError("自動構築は6体以上の候補が必要です")
-        pool = self._unique(self._normalize(pool_raw, catalog, species, cpms, engine, "自分の候補"))
+        pool = self._unique(self._normalize(
+            pool_raw, catalog, species, cpms, engine, "自分の候補")) if pool_raw else []
         if any(p["species"].startswith("minior") for p in pool):
             raise ValueError("メテノの対面ごとの最良戦略は単一の実行可能戦略ではないため、パーティ計算では未対応です")
-        if len(pool) < 6 and args["mode"] == "build":
+        if len(pool) < 6 and args["mode"] == "build" and not build_from_meta:
             raise ValueError("異なる候補が6体必要です")
         if args["mode"] != "build" and len(pool) != 6:
             raise ValueError("同じポケモン・技・個体値の重複があります")
@@ -405,6 +428,20 @@ class PartyBuilder:
         weights = core.weight_rows(meta, args.get("group_weights"))
         # Excluded groups need neither simulation nor search evaluation.
         meta = [row for row in meta if weights[row["id"]] > 0]
+        if build_from_meta:
+            used = {row["roster_clause_id"] for row in pool}
+            if len(used) < 6:
+                for row in meta:
+                    clause_id = row["roster_clause_id"]
+                    if (clause_id in used or row["species"].startswith("minior") or
+                            (mega_policy["max_megas_in_three"] == 0 and is_mega_form(row["species"]))):
+                        continue
+                    used.add(clause_id)
+                    pool.append(row)
+                    if len(pool) == 24:
+                        break
+            if len(pool) < 6:
+                raise ValueError("選択中のメタに利用可能な候補が6種ありません。別のメタを選ぶか、候補を追加してください")
         base_roster = [p["id"] for p in pool] if seek_swaps else []
         replacement_pool = []
         swap_source = "none"
@@ -452,6 +489,7 @@ class PartyBuilder:
         ids = base_roster if seek_swaps else [p["id"] for p in pool]
         opponents = [p["id"] for p in meta]
         clause = {p["id"]: p["roster_clause_id"] for p in pool}
+        own_mega_ids = {p["id"] for p in pool if is_mega_form(p["species"])}
         if args["mode"] == "build":
             from pvpoke_mega import is_mega_form
             locked = [p["id"] for p in self._normalize(
@@ -461,10 +499,13 @@ class PartyBuilder:
             for p in pool:
                 groups.setdefault(p["roster_clause_id"], []).append(p["id"])
             # Check species and Mega legality constraints in the search output as well.
-            build_mega_ids = {p["id"] for p in pool if is_mega_form(p["species"])}
             result = self._build_legal(
                 ids, opponents, matrix, weights, locked, clause, args,
-                mega_ids=build_mega_ids, mega_policy=mega_policy)
+                mega_ids=own_mega_ids, mega_policy=mega_policy)
+            if complete_partial:
+                result["filled_slots"] = [i for i in range(6) if i not in indices]
+            if build_from_meta and len(locked) < 6:
+                result["source"] = "meta_provisional"
             ids = result["roster"]
         else:
             result = {"roster": ids}
@@ -479,7 +520,8 @@ class PartyBuilder:
             swaps = core.recommend_single_swaps(
                 ids, list(recommendation_ids), opponents, matrix, weights,
                 {p["id"]: p["roster_clause_id"] for p in pool},
-                locked_slots=locked_slots)
+                locked_slots=locked_slots, mega_ids=own_mega_ids,
+                max_megas=effective_six_mega_cap)
             swaps["source"] = swap_source
             swaps["candidate_count"] = len(recommendation_ids)
         optimization = None
@@ -490,44 +532,25 @@ class PartyBuilder:
             optimization = core.iterative_party_optimization(
                 ids, choice_ids, opponents, matrix, weights, clause,
                 locked_slots=locked_slots, max_steps=10, beam_width=8,
-                max_finalists=3)
+                max_finalists=3, mega_ids=own_mega_ids,
+                max_megas=effective_six_mega_cap)
             optimization["source"] = swap_source
             optimization["candidate_count"] = len(recommendation_ids)
             if optimization["finalists"]:
-                # Expand only the original roster and the final proposals, not the search pool.
+                selected = self._completion_targets(enemy, meta, ids, matrix, weights)
+                display_ids = [p["id"] for p in selected]
+                # Obtain all nine directional cells only for the displayed targets
+                # and the original/finalist rosters; reuse already-computed ratings.
                 compare_ids = set(ids)
                 for proposed in optimization["finalists"]:
                     compare_ids.update(proposed["roster"])
                 matrix, extra = self._matrix(
                     jid, [p for p in pool if p["id"] in compare_ids],
-                    self._unique(meta + enemy), version, engine, work,
+                    selected[:20], version, engine, work,
                     enemy_ids={p["id"] for p in enemy}, full_conditions=True, known=matrix)
                 stats = {k: stats[k] + extra[k] for k in stats}
                 optimization["shields"] = [list(s) for s in core.ALL_SHIELDS]
                 optimization["baseline_roster"] = list(ids)
-                # Show requested opposing six first, then the important and
-                # poorly-covered meta opponents. Never mix unknown with losses.
-                selected = []
-                group_ids = set()
-                for target in enemy:
-                    key = target["roster_clause_id"]
-                    if key not in group_ids:
-                        selected.append(target)
-                        group_ids.add(key)
-                def risk_key(target):
-                    ratings = [max((matrix.get((p, target["id"], shield), 500) for p in ids), default=500)
-                               for shield in core.ALL_SHIELDS]
-                    best = min((x for x in ratings if x is not None), default=500)
-                    return (-int(best <= 500), -weights.get(target["id"], 0),
-                            best, target["species"])
-                for target in sorted(meta, key=risk_key):
-                    key = target["roster_clause_id"]
-                    if key not in group_ids:
-                        selected.append(target)
-                        group_ids.add(key)
-                    if len(selected) >= 20:
-                        break
-                display_ids = [p["id"] for p in selected[:20]]
                 optimization["heatmap_targets"] = display_ids
                 optimization["enemy_targets"] = [p["id"] for p in enemy]
                 optimization["baseline_by_shield"] = {
@@ -569,6 +592,35 @@ class PartyBuilder:
                 whole = core.team_summary(ids, opponents, matrix, weights)
             elif optimization:
                 optimization['finalists'] = uncertainty['finalists']
+        if args["mode"] == "build":
+            # Search uses unordered sets for ranking. Restore the screen's fixed
+            # positions only after final ranking/refinement, for every returned roster.
+            fixed = dict(zip(dict.fromkeys(indices), locked))
+            for proposed in result["finalists"]:
+                proposed["roster"] = self._restore_build_slots(proposed["roster"], fixed)
+            ids = result["roster"] = self._restore_build_slots(ids, fixed)
+            whole = core.team_summary(ids, opponents, matrix, weights)
+        lineup_heatmap = None
+        if completion_heatmap and (args["mode"] == "build" or not (optimization and optimization["finalists"])):
+            sheet = result if args["mode"] == "build" else {"finalists": [{"roster": list(ids)}]}
+            if args["mode"] != "build":
+                lineup_heatmap = sheet
+            selected = self._completion_targets(enemy, meta, ids, matrix, weights)
+            display_ids = [p["id"] for p in selected]
+            compare_ids = {p for row in sheet["finalists"] for p in row["roster"]}
+            matrix, extra = self._matrix(
+                jid, [p for p in pool if p["id"] in compare_ids],
+                selected, version, engine, work,
+                enemy_ids={p["id"] for p in enemy}, full_conditions=True, known=matrix)
+            stats = {k: stats[k] + extra[k] for k in stats}
+            sheet["shields"] = [list(s) for s in core.ALL_SHIELDS]
+            sheet["heatmap_targets"] = display_ids
+            sheet["enemy_targets"] = [p["id"] for p in enemy]
+            for proposed in sheet["finalists"]:
+                proposed["by_shield"] = {
+                    f"{a}-{b}": core.party_matchup_heatmap(proposed["roster"], display_ids, matrix, (a, b))
+                    for a, b in core.ALL_SHIELDS}
+                proposed["heatmap"] = proposed["by_shield"]["2-2"]
         # Standard six conditions are diagnostic weights, not battle frequencies.
         condition_weights = {(2, 2): .50, (1, 1): .20, (0, 0): .10,
                              (0, 1): .20 / 3, (0, 2): .20 / 3, (1, 2): .20 / 3}
@@ -598,8 +650,6 @@ class PartyBuilder:
                     r['status'] == 'calculated' for r in roles.values()) else '一部未評価')
             pairs.append(main)
         pairs.sort(key=lambda r: -r["balance"])
-        from pvpoke_mega import is_mega_form
-        own_mega_ids = {p["id"] for p in pool if is_mega_form(p["species"])}
         enemy_mega_ids = {p["id"] for p in enemy if is_mega_form(p["species"])}
         max_megas_3 = mega_policy["max_megas_in_three"]
         triples = [{"members": list(group),
@@ -638,6 +688,7 @@ class PartyBuilder:
                 "pairs": pairs,
                 "triples": triples, "danger_pairs": threats, "selection": chosen, "search": result if args["mode"] == "build" else None,
                 "recommendations": swaps, "optimization": optimization, "refinement": refinement,
+                **({"lineup_heatmap": lineup_heatmap} if lineup_heatmap else {}),
                 "uncertainty": uncertainty, "mega_policy": mega_policy,
                 "calculation_version": version, "evaluation_version": core.EVALUATION_VERSION,
                 "cache": stats, "not_calculated": not_calculated}
@@ -667,17 +718,64 @@ class PartyBuilder:
         return StrategyAnalysis(self, jid, version, engine, work).compute(own, enemy, config)
 
     @staticmethod
+    def _completion_targets(enemy, meta, ids, matrix, weights):
+        # Rank only by the six conditions computed for every meta opponent;
+        # a missing cell isn't a loss or a draw.
+        def risk_key(target):
+            ratings = [max((rating for p in ids
+                            if (rating := matrix.get((p, target["id"], shield))) is not None),
+                           default=None)
+                       for shield in SHIELDS_META]
+            best = min((x for x in ratings if x is not None), default=501)
+            return (-int(best <= 500), -weights.get(target["id"], 0),
+                    best, target["species"])
+
+        selected = []
+        used = set()
+        for target in [*enemy, *sorted(meta, key=risk_key)]:
+            key = target["roster_clause_id"]
+            if key not in used:
+                used.add(key)
+                selected.append(target)
+                if len(selected) == 20:
+                    break
+        return selected
+
+    @staticmethod
+    def _partial_completion_slots(rows, locks):
+        """Retain every populated input slot; never turn an unresolved name into a hole."""
+        if len(rows) != 6 or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("入力枠からの補完は空欄を含む6枠で指定してください")
+        filled = []
+        for i, row in enumerate(rows):
+            if str(row.get("species") or "").strip():
+                filled.append(i)
+            elif str(row.get("raw_name") or "").strip():
+                raise ValueError(f"{i + 1}枠目のポケモン名を候補から選択してください")
+            elif i in locks:
+                raise ValueError(f"{i + 1}枠目は空欄のため固定できません")
+        return filled
+
+    @staticmethod
+    def _effective_six_mega_cap(policy):
+        if policy is None:
+            return None
+        cap = policy["max_megas_in_six"]
+        pick = policy["max_megas_in_three"]
+        return min(cap, 3 + pick) if pick is not None else cap
+
+    @staticmethod
+    def _restore_build_slots(roster, fixed):
+        remaining = iter(x for x in roster if x not in fixed.values())
+        return [fixed[i] if i in fixed else next(remaining) for i in range(len(roster))]
+
+    @staticmethod
     def _build_legal(ids, opponents, matrix, weights, locked, clause, args,
                      *, mega_ids=None, mega_policy=None):
         if len({clause[x] for x in locked}) != len(locked):
             raise ValueError("固定枠に同種が含まれています")
         megas = set(mega_ids or ())
-        if mega_policy is not None:
-            max_in_six = mega_policy["max_megas_in_six"]
-            max_in_three = mega_policy["max_megas_in_three"]
-            effective_six_mega_cap = min(max_in_six, 3 + max_in_three) if max_in_three is not None else max_in_six
-        else:
-            effective_six_mega_cap = None
+        effective_six_mega_cap = PartyBuilder._effective_six_mega_cap(mega_policy)
         if effective_six_mega_cap is not None and sum(1 for x in locked if x in megas) > effective_six_mega_cap:
             raise ValueError("固定枠のメガ候補数が大会・カップの許可上限を超えています")
         # Only choose one variant of each species for each final six.

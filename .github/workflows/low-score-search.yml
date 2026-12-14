@@ -69,9 +69,30 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Verify reader entry against demo compile (NOT a production reader APK)
+        id: demo
         run: |
           cp android-integration/IvSelectionText.kt demo/app/src/main/java/com/example/pokemonivreader/
           cp android-integration/overlayqueue/OverlayPairParser.kt demo/app/src/main/java/com/example/pokemonivreader/overlayqueue/
           cp android-integration/overlayqueue/OverlayQueueStore.kt demo/app/src/main/java/com/example/pokemonivreader/overlayqueue/
           cp android-integration/overlayqueue/OverlayCopyQueueImportActivity.kt demo/app/src/main/java/com/example/pokemonivreader/overlayqueue/
           gradle -p demo :app:assembleDebug :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Report failing demo test causes
+        if: ${{ failure() && steps.demo.outcome == 'failure' }}
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          results = Path("demo/app/build/test-results/testDebugUnitTest")
+          reports = sorted(results.glob("TEST-*.xml"))
+          if not reports:
+              print("No unit-test XML was generated; inspect the Gradle build failure above.")
+          for report in reports:
+              for case in ET.parse(report).getroot().findall("testcase"):
+                  for failure in case.findall("failure"):
+                      print(case.attrib.get("classname", ""), case.attrib.get("name", ""))
+                      lines = (failure.text or "").splitlines()
+                      for line in [*lines[:4], *(row for row in lines[4:] if "Caused by:" in row)][:12]:
+                          print("  " + line.strip()[:500])
+          PYTHON
