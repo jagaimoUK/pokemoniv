@@ -243,6 +243,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="quick-start">3対3を始める</button>
 <!--FARM_DOWN_CARD-->
 <!--BANKED_CHARGE_START-->
+<!--SWITCH_CATCH_START-->
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
@@ -365,6 +366,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   </details>
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
+<p id="switch-catch-result" role="status" hidden></p>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
@@ -1283,6 +1285,8 @@ function applyLanguage(){
   for(const [id,labels] of Object.entries(fastCountLabels)) $(id).textContent=t(...labels);
   const bankedCharge=$('banked-charge-start');
   if(bankedCharge) bankedCharge.textContent=t('ゲージ技を残して交代（固定局面）','Bank a charged move (fixed position)');
+  const switchCatch=$('switch-catch-start');
+  if(switchCatch) switchCatch.textContent=t('交代受け（固定局面）','Catch a charged move (fixed position)');
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
@@ -1487,6 +1491,25 @@ function renderFarmObserved(review){
     values.append(row);
   }
 }
+function renderSwitchCatch(){
+  const panel=$('switch-catch-result');
+  panel.hidden=current?.mode!=='fixed_switch_catch';
+  if(panel.hidden) return;
+  const result=current.exercise_result;
+  let summary=t('相手がゲージ技を使うターンに、控えに交代して受けてみましょう。',
+    'Try switching to a reserve on the turn the opponent uses a charged move.');
+  if(result?.status==='shielded') summary=t('シールドを使いました。交代受けの被弾判定はありません。',
+    'Shield used. There is no unshielded hit to assess.');
+  if(result?.status==='unverified') summary=t('この操作では交代受けの被弾を確認できませんでした。',
+    'A switch catch could not be confirmed on this attempt.');
+  if(['caught','lead_hit'].includes(result?.status)){
+    const receiver=name(result.receiver), attack=move(result.move_id);
+    const hit=t(receiver+'が'+attack+'を受け、HPが'+result.hp_lost+'減りました。',
+      receiver+' took '+attack+' and lost '+result.hp_lost+' HP.');
+    summary=(result.status==='caught'?t('交代受け成功。','Catch confirmed. '):t('先発で受けました。','The lead stayed in. '))+hit;
+  }
+  if(panel.textContent!==summary) panel.textContent=summary;
+}
 function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
@@ -1524,13 +1547,16 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  const fixed=['fixed_farm','fixed_banked_charge'].includes(current?.mode);
+  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch'].includes(current?.mode);
+  renderSwitchCatch();
   $('rematch').textContent=fixed?t('同じ固定局面から再戦','Rematch from the same position'):
     current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount();
   $('review-wrap').hidden=current?.status!=='terminated'||fixed;
   const bankedCharge=$('banked-charge-start');
   if(bankedCharge) bankedCharge.disabled=busy;
+  const switchCatch=$('switch-catch-start');
+  if(switchCatch) switchCatch.disabled=busy;
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1798,6 +1824,9 @@ $('close').addEventListener('click',()=>perform(async()=>{
 }));
 $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
+}));
+$('switch-catch-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'switch-catch-v1'});
 }));
 perform(loadParties);
 </script></body></html>'''

@@ -25,6 +25,7 @@ from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
 import pvpoke_tactical_farm_down as farm
 import pvpoke_tactical_banked_charge as banked
+import pvpoke_tactical_switch_catch as catch
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -610,6 +611,53 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 self.assertEqual(status, 422)
                 self.assertEqual(set(result), {"error"})
                 self.assertFalse(self.sessions._sessions)
+
+    def test_switch_catch_uses_live_public_events_to_grade_both_receivers_and_shields(self):
+        payload = {catch.SELECTOR: catch.PROBLEM_ID}
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", catch.ENABLE: "1"}
+        with patch.dict(os.environ, {**config, catch.ENABLE: "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, config):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "prefix": []})[0], 400)
+            for action, shield, expected in (
+                ("switch_2", "shield_no", {"status": "caught", "turn": 11, "receiver": "azumarill",
+                                           "move_id": "DRILL_PECK", "hp_lost": 52}),
+                ("wait", "shield_no", {"status": "lead_hit", "turn": 11, "receiver": "quagsire",
+                                       "move_id": "DRILL_PECK", "hp_lost": 63}),
+                ("switch_2", "shield_yes", {"status": "shielded"}),
+            ):
+                with self.subTest(action=action, shield=shield):
+                    code, initial = self.request("start", payload)
+                    self.assertEqual(code, 200, initial)
+                    self.battles.append((initial["battle_id"], None))
+                    self.assertEqual(initial["mode"], catch.MODE)
+                    self.assertEqual(set(initial["observation"]["opponent"]), {"active_species", "revealed", "shields"})
+                    self.assertNotIn("DRILL_PECK", initial["observation"]["opponent"]["revealed"][0]["seen_moves"])
+                    self.assertNotIn("exercise_result", initial)
+                    prompt = self.step(initial, action)
+                    self.assertEqual(prompt["observation"]["phase"], "shield")
+                    self.assertNotIn("exercise_result", prompt)
+                    after = self.step(prompt, shield)
+                    self.assertEqual(after["exercise_result"], expected)
+                    self.assertEqual(self.request("state", self.reference(initial))[1]["exercise_result"], expected)
+                    self.assertEqual(self.request("close", self.reference(initial))[0], 200)
+                    self.assertEqual(self.request("state", self.reference(initial))[0], 404)
+                    self.battles.pop()
+
+    def test_switch_catch_refuses_unverified_scenario_and_can_cancel_in_the_shield_prompt(self):
+        payload = {catch.SELECTOR: catch.PROBLEM_ID}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", catch.ENABLE: "1"}):
+            with patch.object(catch, "_branch", side_effect=ValueError("Missing public event")):
+                self.assertEqual(self.request("start", payload)[0], 422)
+                self.assertFalse(self.sessions._sessions)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            pending = self.step(start, "switch_2")
+            self.assertEqual(pending["observation"]["phase"], "shield")
+            self.assertEqual(self.request("close", self.reference(pending))[1],
+                             {"battle_id": start["battle_id"], "closed": True})
+            self.assertEqual(self.request("state", self.reference(pending))[0], 404)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],

@@ -55,6 +55,7 @@ import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_farm_down as tactical_farm
 import pvpoke_tactical_banked_charge as banked_charge
+import pvpoke_tactical_switch_catch as switch_catch
 
 APP_ACCESS = AppAccess()
 
@@ -708,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
                 page = page.replace('<!--FARM_DOWN_CARD-->', card).replace('</body>', SCRIPT + '</body>', 1)
             if banked_charge.enabled():
                 page = page.replace('<!--BANKED_CHARGE_START-->', '<button id="banked-charge-start" type="button"></button>')
+            if switch_catch.enabled():
+                page = page.replace('<!--SWITCH_CATCH_START-->', '<button id="switch-catch-start" type="button"></button>')
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
@@ -777,7 +780,7 @@ class Handler(BaseHTTPRequestHandler):
             if status not in messages:
                 status = 503
             if status in (404, 422) and operation == 'start' and banked_charge.SELECTOR in args:
-                return self.respond(status, {'error': 'ゲージを残す固定局面を確認できません'})
+                return self.respond(status, {'error': '固定局面を確認できません'})
             if status in (404, 422) and (operation == tactical_farm.COMPARE_OPERATION or
                     (operation == 'start' and tactical_farm.REPLAY_SELECTOR in args)):
                 return self.respond(status, {'error': '固定試験局面を確認できません'})
