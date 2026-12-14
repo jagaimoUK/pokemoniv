@@ -26,3 +26,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
+
+// Robolectric resolves instrumented SDKs in the test JVM, separately from
+// Gradle's repositories. Use the canonical Maven Central host there too.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+}

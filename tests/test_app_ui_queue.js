@@ -19,11 +19,11 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  assert(!nodes.some(x=>/重要個体値（コピペ用）|この個体値をコピー/.test(x.textContent)));
  assert.equal(els.allCopyActions.hidden,false);
  for(const b of nodes.filter(x=>x.textContent==='検索式とニックネームをすべてコピー'))await b.onclick();
- assert.equal(copied[0],'swadloon&1attack&1defense&1hp\nASwd>Oth11');assert.equal(copied[1],'leavanny&1attack&1defense&1hp\nALea>Oth11');
+ assert.equal(copied[0],'swadloon&1attack&1defense&1hp\nSwd123');assert.equal(copied[1],'leavanny&1attack&1defense&1hp\nLea123');
  assert.equal(nodes.filter(x=>x.textContent==='検索式をコピー').length,2);
  await els.allCopyActions.children[0].onclick();assert.equal(copied[2],copied[0]+'\n'+copied[1]);
  for(const b of nodes.filter(x=>x.textContent==='ニックネームをコピー'))await b.onclick();
- assert.deepEqual(copied.slice(3),['ASwd>Oth11','ALea>Oth11']);
+ assert.deepEqual(copied.slice(3),['Swd123','Lea123']);
  assert(!storage.has('pvpoke-app-batch'));assert(els.resume.hidden);
  console.log('Sequential grouped execution, retained per-species results, frozen meta and copies: OK');
  // Force choice is frozen for every queued job; reused results remain explicit.
@@ -65,13 +65,13 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  context.stageB=staged('garganacl','1/2/3',680,'Winner','s2',99,'S候補');
  vm.runInContext('render(stageA)',context);
  assert(!/anal/i.test(vm.runInContext('nicknameFor(stageA,stageA.selection.recommendations[0]).text',context)));
- vm.runInContext('render(stageB,true)',context);
+ vm.runInContext("render(stageB,true);el('nicknameIncludeOpponent').checked=true;el('nicknameIncludeOpponent').onchange()",context);
  const bothA=vm.runInContext('nicknameFor(stageA,stageA.selection.recommendations[0])',context);
  const bothB=vm.runInContext('nicknameFor(stageB,stageB.selection.recommendations[0])',context);
  assert.equal(bothA.text,bothB.text,'One physical IV must have one shared nickname');
- assert(bothA.text.endsWith('>Win22'),'Use the higher actual winning Rating (680)');
+ assert(bothA.text.endsWith('>Win'),'Use the higher actual winning Rating (680)');
  assert(bothA.text.length<=12&&!/anal|ass|sex|fuck/i.test(bothA.text));
- assert(bothA.description.includes('ジオヅム')&&bothA.description.includes('キョジオーン'));
+ assert(bothA.description.includes('高レート対面'));
  assert(bothA.description.includes('680'));
  let buttons=flat(els.results).filter(x=>x.textContent==='ニックネームをコピー');
  assert.equal(buttons.length,2);
@@ -91,8 +91,8 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  context.stageB.selection.recommendations[0].evidence[0].rating=710;
  vm.runInContext('refreshNicknames()',context);
  const four=vm.runInContext('nicknameFor(stageA,stageA.selection.recommendations[0])',context);
- assert(four&&four.text.endsWith('>Quag22')&&four.text.length<=12);
- assert(four.description.includes('ジオヅム')&&four.description.includes('キョジオーン'));
+ assert(four&&four.text.endsWith('>Qua')&&four.text.length<=12);
+ assert(four.description.includes('ヌオー'));
 
  console.log('Safe nicknames, shared stages, strongest Rating, precise IV and refreshed copies: OK');
 
@@ -196,6 +196,12 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  assert.deepEqual(calls[0].data.candidates.map(r=>[r.role,r.instance_id,r.goal]),
   [['important','confirmed-individual','PL 29.5'],['alternative',null,'']]);
  assert.equal(calls[0].data.request_id,calls[1].data.request_id);
+ assert.deepEqual(calls[0].data.candidates[0].nickname_options,{grade:false,opponent:true});
+ vm.runInContext('setNicknameSettings({grade:true,opponent:false})',context);
+ await save.onclick();
+ assert.equal(calls[2].data.candidates[0].nickname,calls[0].data.candidates[0].nickname);
+ assert.deepEqual(calls[2].data.candidates[0].nickname_options,{grade:false,opponent:true});
+ assert.deepEqual(calls[2].data.candidates[1].nickname_options,{grade:true,opponent:false});
  assert.equal('disguise_model' in calls[0].data,false);
 
  // Mimikyu (or provisional Disguise opponent) selection_save wires disguise_model from result or activeSelectionContext.
