@@ -1,4 +1,7 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
+from __future__ import annotations
+
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -10,8 +13,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+from tempfile import TemporaryDirectory
 from threading import Lock, Timer
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from pvpoke_app_input import load_gl_import_rankings
 import pvpoke_meta_presets as meta_presets
@@ -20,10 +25,17 @@ import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 
+if TYPE_CHECKING:
+    from pvpoke_tactical_banked_charge import BankedChargeReplay
+    from pvpoke_tactical_farm_down import FixedReplay
+    from pvpoke_tactical_fixed_lessons import LessonReplay
+    from pvpoke_tactical_switch_catch import SwitchCatchReplay
+    from pvpoke_tactical_switch_window import SwitchWindowReplay
+
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close", "farm-down-compare")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1045,6 +1057,10 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
+    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | LessonReplay | None = field(default=None, repr=False)
+    fixed_files: ExitStack | None = field(default=None, repr=False)
+    exercise_opening: dict | None = field(default=None, repr=False)
+    exercise_result: dict | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1056,13 +1072,30 @@ class BattleSession:
     timer: Timer | None = None
     closed: bool = False
 
+    def reset_exercise(self):
+        self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
+        self.exercise_result = None
+
     def snapshot(self, battle_id):
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
-                **({"mode": "quick_three"} if self.quick else {}),
+                **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
+                   if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
+                **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
+                **({"exercise_id": self.fixed_replay.problem_id}
+                   if self.fixed_replay and self.fixed_replay.mode == "fixed_tactical_lesson" else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
+
+
+@contextmanager
+def stage_fixed_gamemaster(content):
+    with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
+        path = Path(directory) / "gamemaster.json"
+        path.write_bytes(content)
+        path.chmod(0o400)
+        yield path
 
 
 class BattleSessions:
@@ -1072,21 +1105,29 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False):
-        with self._lock:
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False,
+              roster_notice=None, quick=False, fixed_replay=None):
+        if fixed_replay is not None and (not quick or gamemaster is not None):
+            raise ValueError("A fixed replay requires its own pinned GameMaster and quick worker")
+        with self._lock, ExitStack() as files:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
             preview = [{key: row[key] for key in ("species", "roster_clause_id")} for row in opponent]
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+            active_master = (files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster))
+                             if fixed_replay else gamemaster)
+            environment = (QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
                            if quick else SixToThreeEnvironment(
                                gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                                ordered_selection=ordered_selection, web_ui=True))
             seed = secrets.randbits(32)
             try:
-                view, _ = environment.reset(seed=seed)
+                if fixed_replay:
+                    view = fixed_replay.restore(environment)
+                else:
+                    view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
                 observation = public_observation(view, environment.ui_fast_timing())
@@ -1099,14 +1140,17 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
-                                    roster_notice=roster_notice, seed=seed, quick=quick,
+                                    roster_notice=roster_notice, seed=seed, quick=quick, fixed_replay=fixed_replay,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
+            session.reset_exercise()
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
                 environment.close()
                 raise
+            if fixed_replay:
+                session.fixed_files = files.pop_all()
             self._sessions[battle_id] = session
             return session.snapshot(battle_id)
 
@@ -1129,7 +1173,8 @@ class BattleSessions:
         session.closed = True
         session.timer.cancel()
         try:
-            session.environment.close()
+            with session.fixed_files or ExitStack():
+                session.environment.close()
         finally:
             with self._lock:
                 del self._sessions[battle_id]
@@ -1160,6 +1205,8 @@ class BattleSessions:
                 self._remove(battle_id, session)
                 return {"battle_id": battle_id, "closed": True}
             try:
+                if session.fixed_replay and operation in ("review", "scenario-review"):
+                    raise BattleRequestError(409, "Ordinary battle review is unavailable for fixed replays")
                 if operation == "step":
                     self._step(session, payload["revision"], payload["action"])
                 elif operation == "review":
@@ -1193,7 +1240,14 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
-                    view, _ = session.environment.reset(seed=session.seed)
+                    if session.fixed_replay:
+                        try:
+                            view = session.fixed_replay.restore(session.environment)
+                        except BattleRequestError:
+                            session.environment.close()
+                            raise
+                    else:
+                        view, _ = session.environment.reset(seed=session.seed)
                     session.observation = public_observation(view, session.environment.ui_fast_timing())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
@@ -1202,6 +1256,7 @@ class BattleSessions:
                     session.review_actions.clear()
                     session.review_result = None
                     session.scenario_result = None
+                    session.reset_exercise()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)
@@ -1221,6 +1276,7 @@ class BattleSessions:
         elif len(session.review_actions) <= 900:
             session.review_actions.append(action)
         session.revision += 1
+        previous = session.observation
         try:
             view, _, terminated, truncated, info = session.environment.step(action)
             if terminated or truncated:
@@ -1231,11 +1287,18 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
+                if session.fixed_replay and session.fixed_replay.mode == "fixed_farm":
+                    session.result["farm_review"] = session.fixed_replay.observed_review(session)
                 session.observation = None
                 session.environment.close()
             else:
                 session.observation = public_observation(view, session.environment.ui_fast_timing())
                 session.status = "battle"
+            if session.exercise_opening is not None:
+                session.exercise_result = session.fixed_replay.observe(
+                    session.exercise_opening, previous, session.observation)
+                if session.exercise_result is not None:
+                    session.exercise_opening = None
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the
             # worker and never retry the action against an uncertain state.
