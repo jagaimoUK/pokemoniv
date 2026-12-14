@@ -53,6 +53,8 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_history as tactical_history
 
 APP_ACCESS = AppAccess()
 
@@ -699,6 +701,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
             page = battle_html
+            if tactical_history.history_enabled():
+                page = page.replace('id="practice-history" hidden', 'id="practice-history"')
+            if generated_shield.enabled():
+                page = page.replace('<!--GENERATED_SHIELD_START-->',
+                                    '<details class="subbox" id="generated-shield-panel">'
+                                    '<summary id="generated-shield-label"></summary>'
+                                    '<button id="generated-shield-start" type="button"></button></details>')
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
@@ -748,13 +757,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'connection': INDIVIDUAL_CONNECTIONS.issue(result['individual']['instance_id'])})
         return self.respond(200, result)
 
-    def team_battle_request(self, args, scope):
+    def team_battle_request(self, args, scope, record_owner=None):
         operation = self.path.removeprefix(team_battle.APP_PATH)
         try:
-            result = backend._request(team_battle.API_PATH + operation, args, headers={
-                'X-PvPoke-Token': backend._token(),
-                team_battle.SCOPE_HEADER: scope,
-            }, timeout=20)
+            headers = {'X-PvPoke-Token': backend._token(), team_battle.SCOPE_HEADER: scope}
+            if record_owner is not None:
+                headers[tactical_history.OWNER_HEADER] = record_owner
+            result = backend._request(team_battle.API_PATH + operation, args, headers=headers, timeout=20)
         except (backend.BridgeError, TimeoutError) as exc:
             cause = exc.__cause__
             status = cause.code if isinstance(cause, HTTPError) else 503
@@ -769,10 +778,12 @@ class Handler(BaseHTTPRequestHandler):
                 status = 503
             diagnostic = (team_battle.diagnostic_message(cause.headers.get(team_battle.DIAGNOSTIC_HEADER))
                           if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
+            if status in (404, 422) and operation == 'start' and generated_shield.SELECTOR in args:
+                return self.respond(status, {'error': 'この編成では比較できる盾の局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
-    def app_request(self, reader_instance=None, *, battle_scope=None):
+    def app_request(self, reader_instance=None, *, battle_scope=None, record_owner=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
         if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
@@ -814,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
             if is_team_battle:
                 if not team_battle.enabled():
                     return self.respond(503, {'error': 'Team battle API is disabled'})
-                return self.team_battle_request(args, battle_scope)
+                return self.team_battle_request(args, battle_scope, record_owner)
             if workspace:
                 sandbox = self.path == SANDBOX_APP_PATH
                 if sandbox and args.get('action') in ('search_start', 'search_step') and os.environ.get(
@@ -1155,9 +1166,10 @@ class Handler(BaseHTTPRequestHandler):
                 APP_REQUEST_SLOTS.release()
         is_api_key = safe_equal(token, 'Bearer ' + API_KEY)
         is_app = self.path.startswith('/app-api/')
-        app_session = is_app and APP_ACCESS.valid(token)
+        record_request = self.path == team_battle.APP_PATH + tactical_history.OPERATION
+        app_session = is_app and not record_request and APP_ACCESS.valid(token)
         cookie_ok = False
-        if is_app:
+        if is_app and not record_request:
             try:
                 cookie_ok = BROWSER_LOGIN.valid(self.headers.get('Cookie', ''))
             except (sqlite3.Error, OSError):
@@ -1178,6 +1190,10 @@ class Handler(BaseHTTPRequestHandler):
         strong_auth = is_api_key or oauth_ok
         bearer_ok = strong_auth or app_session
         authenticated = bearer_ok or cookie_ok
+        record_owner = None
+        if record_request and strong_auth:
+            record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
+                            if oauth_ok else tactical_history.owner_for())
 
         if not authenticated:
             if not self.rate_allowed('unauth-entry', 180, 60):
@@ -1201,7 +1217,7 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart')
+                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart', team_battle.APP_PATH + tactical_history.OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return
@@ -1225,7 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
                 if battle_scope is None:
                     self.app_request()
                 else:
-                    self.app_request(battle_scope=battle_scope)
+                    self.app_request(battle_scope=battle_scope, record_owner=record_owner)
             finally:
                 APP_REQUEST_SLOTS.release()
             return
