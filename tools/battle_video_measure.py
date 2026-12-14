@@ -15,6 +15,11 @@ from collections import deque
 from fractions import Fraction
 from pathlib import Path
 
+if __package__:
+    from .battle_video_hp_outline import locate as locate_opponent_hp
+else:
+    from battle_video_hp_outline import locate as locate_opponent_hp
+
 SCHEMA = "battle_video_observations_v1"
 FIELDS = ("self_hp", "opponent_hp", "self_charge_1", "self_charge_2")
 HUD_TEXT_KEYS = ("species", "cp", "move_name", "shield", "switch", "result")
@@ -82,6 +87,18 @@ def validate_profile(source):
             if direction not in ("left_to_right", "right_to_left"):
                 raise ValueError(f"{key}.direction has an unsupported value")
             item["direction"] = direction
+            outline = spec.get("opponent_outline")
+            if outline is not None:
+                if key!="opponent_hp" or spec.get("track_y") is not None or active is None:
+                    raise ValueError("opponent_outline requires only opponent HP and reviewed active ranges")
+                if (not isinstance(outline,list) or len(outline)!=4 or
+                        any(type(v) not in (int,float) for v in outline)):
+                    raise ValueError("opponent_outline requires normalized bounds")
+                a,t,b,hi=outline
+                if (not .24 <= a < b <= .98 or b-a < .31 or not .17 <= t < hi <= .51
+                        or hi-t > .31):
+                    raise ValueError("opponent_outline band outside the normal opponent HUD")
+                item["opponent_outline"]=tuple(outline)
             search = spec.get("track_y")
             if search is not None:
                 if not isinstance(search, dict):
@@ -122,6 +139,18 @@ def validate_profile(source):
                 "radius_fraction": number(spec.get("radius_fraction", 0.8), 0.2, 0.94, f"{key}.radius_fraction"),
             })
         fields[key] = item
+    if "opponent_outline" in fields["opponent_hp"] and "unavailable" not in fields["self_hp"]:
+        a,t,b,hi=fields["opponent_hp"]["opponent_outline"]
+        x0,y0,x1,y1=fields["self_hp"]["roi"]
+        track=fields["self_hp"].get("track_y")
+        if track:
+            w=x1-x0
+            x1=x0+max(track["x_offsets"])+w*max(track["width_scales"])
+            x0+=min(track["x_offsets"])
+            y0-=track["radius"]
+            y1+=track["radius"]
+        if max(a,x0)<min(b,x1) and max(t,y0)<min(hi,y1):
+            raise ValueError("opponent outline band overlaps player HP calibration")
     ranges = source.get("excluded_ranges_ms", [])
     if not isinstance(ranges, list):
         raise ValueError("excluded_ranges_ms must be a list")
@@ -147,6 +176,9 @@ def samplers(fields, width, height):
     for key, spec in fields.items():
         if "unavailable" in spec:
             result[key] = (spec, [])
+            continue
+        if "opponent_outline" in spec:
+            result[key]=({**spec,"width":width,"height":height},[])
             continue
         x0, y0, x1, y1 = spec["roi"]
         l, t, r, b = round(x0 * width), round(y0 * height), round(x1 * width), round(y1 * height)
@@ -257,6 +289,12 @@ def measure_pixels(frame, samples, time_ms=None):
                 a <= time_ms < b for a,b in spec["active_ranges_ms"])):
             raw[key], quality[key] = None, {}
             flags.append(f"{key}:outside_calibrated_phase")
+            continue
+        if "opponent_outline" in spec:
+            value,reason,bounds=locate_opponent_hp(frame,spec["width"],spec["height"],spec["opponent_outline"])
+            raw[key],quality[key]=value,{"outline_xyxy_px":bounds}
+            if value is None:
+                flags.append(f"{key}:{reason}")
             continue
         if "tracked" in spec:
             cfg = spec["track_y"]

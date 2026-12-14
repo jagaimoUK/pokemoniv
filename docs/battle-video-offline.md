@@ -286,3 +286,17 @@ onsets and independently annotated visual events. Observed nearby
 visual classes are separate references. A correlated jackknife or
 transient is not automatically named as a combat sound, and a visual
 event without a detected audio onset does not imply silence.
+
+### Optional opponent HP outline localization
+
+For a reviewed normal portrait HUD phase, an opponent bar profile can
+set `opponent_outline: [left, top, right, bottom]` to a normalized search
+band rather than measuring at the fixed `roi`. Both upper/lower strokes,
+both sides, relative dimensions, and interior fill have to be consistent.
+The mode requires explicit `active_ranges_ms`, cannot overlap the
+player HP search space, and cannot be combined with `track_y` for
+the same field. Mask cinematics, switch and shield overlays in the
+usual exclusions; a plausible bar in those phases is not automatically
+the current opponent. Multiple candidate outlines, transient orange
+damage bands, hidden edges and inconsistent fill leave the reading unknown.
+The fixed ROI path is unchanged when this option is absent.
