@@ -107,6 +107,20 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
 .hit-spark[data-visible=true]{opacity:1}
+.hit-spark[data-kind=fast]{width:clamp(72px,25vw,112px);height:clamp(66px,22vw,95px);
+  display:grid;place-items:center;line-height:1;text-align:center;color:var(--fx-color,#ffefb4);
+  text-shadow:0 2px 2px #0b1728,0 0 12px currentColor}
+.fast-fx-core{font-size:clamp(32px,11vw,54px);grid-area:1/1}
+.fast-fx-trail{grid-area:1/1;font-size:clamp(17px,5vw,25px);opacity:.8;transform:translate(-27px,13px) rotate(-20deg)}
+.hit-spark[data-target=own] .fast-fx-trail{transform:translate(27px,-13px) rotate(20deg)}
+.fast-fx-name{position:absolute;bottom:-5px;max-width:100%;font-size:.64rem;font-weight:800;
+  color:#f4fafd;background:#111e32e8;padding:3px 5px;border-radius:6px;text-shadow:none;overflow-wrap:anywhere}
+.fighter[data-fast-windup=true] .fighter-body::after{content:'';position:absolute;top:13%;right:7%;
+  width:12px;height:12px;box-sizing:border-box;pointer-events:none;
+  border-top:3px solid #ffefb3;border-right:3px solid #ffefb3;
+  filter:drop-shadow(0 1px 2px #152632);transform:rotate(45deg)}
+.fighter--enemy[data-fast-windup=true] .fighter-body::after{left:7%;right:auto;transform:rotate(225deg)}
+
 #hint-steps li{display:flex;align-items:center;gap:4px}
 .practice-head{display:flex;gap:8px;justify-content:space-between;align-items:center}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
@@ -300,6 +314,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="field-switch" class="action-lane" data-lane="switch" role="group" aria-label="交代" hidden></div>
 </div></div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
+<p id="cue-possible-gap" role="status" hidden></p>
 <div id="actions" aria-label="対戦操作" role="group">
 <div class="action-lane" data-lane="charge" role="group" aria-label="ゲージ技" hidden></div>
 <div class="action-lane" data-lane="shield" role="group" aria-label="シールド" hidden></div>
@@ -878,7 +893,35 @@ function activeKey(view){
   return view?.own?.team?.[view.own.active_slot]?.combatant_id || view?.own?.team?.[view.own.active_slot]?.species;
 }
 // Animation is driven only by a new public observation, never by tap or rerender.
-let lastVisual=null;
+let lastVisual=null, feedbackDelivery=null, feedbackEpoch=0, windupExpiry=null, cueUnreliable=false;
+function markCueUnreliable(){
+  const ex=fastCountExercise;
+  if(ex?.battleId===current?.battle_id&&ex.collector?.acceptsCue()) ex.feedbackUnreliable=true;
+  cueUnreliable=true;
+}
+function drawCueReliability(){
+  const node=$('cue-possible-gap');
+  node.hidden=!cueUnreliable;
+  node.textContent=cueUnreliable?t('技の演出・音が揃わない区間がありました。カウントの練習には使えません。',
+    'Some attack cues could not be delivered. This round is not reliable for counting practice.'):'';
+}
+const FEEDBACK_MAX_LATENCY=850, FEEDBACK_MAX_DRAW_AGE=250;
+function captureFeedback(battle, revision, started, epoch, at){
+  return epoch===feedbackEpoch&&!document.hidden&&pausedAt===null&&
+    current?.status==='battle'&&current.battle_id===battle&&current.revision===revision+1&&
+    at>=started&&at-started<=FEEDBACK_MAX_LATENCY
+    ?{battle,rev:current.revision,at}:null;
+}
+function freshFeedback(view,delivery,now){
+  return !!delivery&&now>=delivery.at&&now-delivery.at<=FEEDBACK_MAX_DRAW_AGE&&
+    delivery.battle===current?.battle_id&&delivery.rev===current.revision&&view===current.observation;
+}
+function suspendFeedback(){
+  clearTimeout(windupExpiry);windupExpiry=null;
+  feedbackEpoch++;
+  feedbackDelivery=null;
+  for(const side of ['own','enemy']) $('fighter-'+side).dataset.fastWindup='false';
+}
 const fighterEffects=new Map();
 const fighterShapes=['round','wing','horn','tail'];
 function shownShape(species){
@@ -932,7 +975,7 @@ function showFighterEffect(side,kind,rev){
   fighterEffects.set(side,{animation,timer});
 }
 let battleAudio=null, pendingResume=null;
-const impacts=new Map(), pendingSounds=new Map();
+const impacts=new Map();
 const audioEnabled=()=>$('battle-sound').checked||$('enemy-sound').checked;
 const soundEnabled=who=>$(who==='self'?'battle-sound':'enemy-sound').checked;
 function showAudioState(){
@@ -941,18 +984,7 @@ function showAudioState(){
     !battleAudio||battleAudio.state==='running';
   button.textContent=t('音を再開','Resume sound');
 }
-function playRecentSounds(){
-  if(battleAudio?.state!=='running') return;
-  for(const [who,hit] of pendingSounds){
-    pendingSounds.delete(who);
-    if(document.hidden||pausedAt!==null||current?.status!=='battle'||
-       current.battle_id!==hit.battle||performance.now()-hit.at>240||!soundEnabled(who)) continue;
-    emitAttackSound(who,hit.turns,hit.charged);
-  }
-}
-function audioStateChanged(){
-  showAudioState();playRecentSounds();
-}
+function audioStateChanged(){showAudioState();}
 function unlockBattleAudio({create=true,retry=false}={}){
   const Audio=window.AudioContext||window.webkitAudioContext;
   if(!audioEnabled()||!Audio||document.hidden) return;
@@ -974,26 +1006,19 @@ function unlockBattleAudio({create=true,retry=false}={}){
     });
   }catch{pendingResume=null;showAudioState();} // Audio never blocks battle.
 }
-function playAttack(who, turns, charged){
-  if(!soundEnabled(who)||document.hidden||pausedAt!==null) return;
-  if(battleAudio?.state==='running'){emitAttackSound(who,turns,charged);return;}
-  // Preserve only a very recent hit during an in-flight resume, never replay a silent backlog.
-  if(pendingResume?.context===battleAudio&&battleAudio)
-    pendingSounds.set(who,{turns,charged,at:performance.now(),battle:current?.battle_id});
-  showAudioState();
-}
-function emitAttackSound(who, turns, charged){
+function playAttack(who, turns, charged, moveId, shielded){
+  if(!soundEnabled(who)||document.hidden||pausedAt!==null||battleAudio?.state!=='running') return;
   const own=who==='self';
   try{
-    const now=battleAudio.currentTime;
-    const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
-    tone.type=charged?'sine':'triangle';
-    const length=charged?.20:.07+Math.max(1,turns)*.014;
-    const pitch=(own?470:250)-(turns-1)*19;
-    tone.frequency.setValueAtTime(charged?pitch*1.28:pitch,now);
-    tone.frequency.exponentialRampToValueAtTime(pitch*.43,now+length*.8);
+    const now=battleAudio.currentTime, tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
+    const hash=moveHash(moveId);
+    tone.type=shielded?'sine':charged?'sine':['triangle','sine','triangle','square'][hash%4];
+    const length=shielded?.08:charged?.15:.060+turns*.010+(hash%7)*.002;
+    const pitch=(own?340:230)+(hash%109)*.8-(turns-1)*12;
+    tone.frequency.setValueAtTime(shielded?pitch*1.6:charged?pitch*1.12:pitch,now);
+    tone.frequency.exponentialRampToValueAtTime(shielded?pitch*1.18:pitch*.67,now+length*.8);
     volume.gain.setValueAtTime(.001,now);
-    volume.gain.linearRampToValueAtTime(own?.1:.065,now+.008);
+    volume.gain.linearRampToValueAtTime(tone.type==='square'?(own?.12:.075):(own?.20:.135),now+.012);
     volume.gain.exponentialRampToValueAtTime(.001,now+length);
     tone.connect(volume);volume.connect(battleAudio.destination);
     tone.onended=()=>{tone.disconnect();volume.disconnect();};
@@ -1005,22 +1030,105 @@ function clearImpact(id){
   if(effect){clearTimeout(effect.timer);effect.animation?.cancel();impacts.delete(id);}
   $(id).dataset.visible='false';
 }
-function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
+function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');}
+// Original visual motifs; no Pokémon GO art or audio assets.
+const fastFxProfiles={
+  SHADOW_CLAW:['╱╱╱','✦','ghost','claw'], HEX:['◈','◇','ghost','orbit'], ASTONISH:['✧','✷','ghost','burst'],
+  MUD_SHOT:['●','••','ground','shot'], MUD_SLAP:['◕','◔','ground','burst'],
+  WATER_GUN:['≋','·','water','shot'], BUBBLE:['◯°','◦','water','orbit'], WATERFALL:['≋','⋮','water','drop'],
+  DRAGON_BREATH:['≋','✦','dragon','wave'], DRAGON_TAIL:['⌁','◆','dragon','sweep'],
+  COUNTER:['✊','✧','fighting','strike'], KARATE_CHOP:['✋','╱','fighting','claw'],
+  CHARM:['♥','♡','fairy','orbit'], FAIRY_WIND:['❋','✦','fairy','wave'],
+  PECK:['››','·','flying','strike'], WING_ATTACK:['⌢⌢','✶','flying','sweep'],
+  THUNDER_SHOCK:['ϟ','✦','electric','shot'], VOLT_SWITCH:['ϟϟ','◇','electric','burst'],
+  BULLET_SEED:['•••','·','grass','shot'], VINE_WHIP:['⌁','❋','grass','sweep'],
+  INCINERATE:['▲','✺','fire','burst'], FIRE_SPIN:['✺','·','fire','orbit'],
+  POWDER_SNOW:['❄','❅','ice','drop'], ICE_SHARD:['◆','◇','ice','shot'],
+  LICK:['◑','~','ghost','sweep'], QUICK_ATTACK:['»','›','normal','strike'],
+};
+const fastFxTints={ghost:'#ddafff',ground:'#edc282',water:'#8bdbff',dragon:'#a5b7ff',
+  fighting:'#ffc28c',fairy:'#ffafe1',flying:'#c6edff',electric:'#ffe985',
+  grass:'#a6f197',fire:'#ffa97d',ice:'#c5f7ff',normal:'#fff2ce',dark:'#d8c0fa',
+  bug:'#c7e09a',rock:'#efd0a9',steel:'#d3e4ef',poison:'#f2aded',psychic:'#ffb7d6'};
+function moveHash(moveId){
+  let hash=0;
+  for(const ch of typeof moveId==='string'?moveId:'') hash=(Math.imul(hash,31)+ch.charCodeAt(0))>>>0;
+  return hash;
+}
+function fastFx(moveId){
+  const hash=moveHash(moveId);
+  const glyphs=['✧','❋','✶','◆','🎯','◈','≋','⊙'];
+  const motion=['slide','orbit','burst','sweep','strike','wave','drop','shot'];
+  const fallback=[glyphs[hash%glyphs.length],glyphs[(hash>>>5)%glyphs.length],
+    String(moves[moveId]?.type||'normal').toLowerCase(),motion[(hash>>>9)%motion.length]];
+  const [symbol,trail,type,style]=Object.hasOwn(fastFxProfiles,moveId)?fastFxProfiles[moveId]:fallback;
+  return {symbol,trail,color:fastFxTints[type]||fastFxTints.normal,style,jitter:(hash%13)-6};
+}
+function fastFxFrames(effect,own){
+  const x=own?-1:1, y=own?1:-1, rev=effect.jitter;
+  const variants={
+    claw:[-28,16,24,1.52],orbit:[-13,-19,65,1.45],burst:[-5,0,12,1.75],
+    shot:[-34,11,0,1.32],drop:[0,-30,-6,1.35],wave:[-22,-9,18,1.46],
+    sweep:[-30,-4,52,1.58],strike:[-34,10,-10,1.48],slide:[-22,8,0,1.38],
+  };
+  const [dx,dy,rotation,scale]=variants[effect.style];
+  const at=(dx,dy,r,scale)=>'translate(-50%,50%) translate('+dx+'px,'+dy+'px) rotate('+r+'deg) scale('+scale+')';
+  return [{opacity:.75,transform:at(x*-dx,y*dy,rev,.65)},
+    {opacity:1,transform:at(0,0,x*rotation/3,scale),offset:.28},
+    {opacity:.90,transform:at(0,0,0,1),offset:.74},
+    {opacity:0,transform:at(x*7,-y*5,0,1.08)}];
+}
 function drawAttackImpact(event,revision){
   const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
   clearImpact(id);
   const charged=event.kind!=='fast';
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
   spark.dataset.outcome=event.shielded?'shield':'hit';
-  spark.textContent=event.shielded?'⬟':charged?'✷':'✴';
-  const duration=charged?330:200;
+  spark.dataset.kind=charged?'charged':'fast';
+  spark.dataset.move=event.move_id||'';
+  let frames;
+  if(charged){
+    delete spark.dataset.effect;
+    spark.textContent=event.shielded?'⬟':'✷';
+    frames=[{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
+      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}];
+  }else{
+    const effect=fastFx(event.move_id);
+    spark.dataset.effect=effect.style;
+    spark.style.setProperty('--fx-color',effect.color);
+    const nodes=[['fast-fx-core',effect.symbol],['fast-fx-trail',effect.trail],['fast-fx-name',move(event.move_id)]]
+      .map(([css,text])=>{const el=document.createElement('span');el.className=css;el.textContent=text;return el;});
+    spark.replaceChildren(...nodes);
+    frames=fastFxFrames(effect,event.actor==='self');
+  }
+  const duration=charged?330:385;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
-    ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
-      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
+    ?spark.animate(frames,{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
   const ms=moves[event.move_id]?.cooldown;
-  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
-  playAttack(event.actor,turns,charged);
+  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:null;
+  if(charged||turns) playAttack(event.actor,turns??1,charged,event.move_id,event.shielded);
+}
+const fastWindupSides=[['own','self'],['enemy','opponent']];
+function setFastWindup(side,show){$('fighter-'+side).dataset.fastWindup=String(show);}
+function drawFastWindup(view){
+  clearTimeout(windupExpiry);windupExpiry=null;
+  // Never turn a local tap or a resolved attack into an invented preparation cue.
+  const allowed=view.phase==='turn'&&!stale&&!document.hidden&&pausedAt===null&&
+    freshFeedback(view,feedbackDelivery,performance.now());
+  for(const [side,who] of fastWindupSides){
+    const pending=(view.fast_timing||[]).find(row=>row.actor===who);
+    const valid=pending&&Number.isInteger(pending.started_turn)&&Number.isInteger(pending.turns)&&
+      Number.isInteger(pending.left)&&pending.turns>=1&&pending.turns<=5&&
+      pending.left>=1&&pending.left<=pending.turns&&pending.started_turn>=0&&
+      pending.started_turn<=view.turn&&view.turn-pending.started_turn<pending.turns&&
+      !view.recent_events.some(e=>e.actor===who&&
+        ['switch','forced_switch'].includes(e.kind)&&e.turn>=pending.started_turn);
+    setFastWindup(side,Boolean(allowed&&valid));
+  }
+  if(allowed) windupExpiry=setTimeout(()=>{
+    for(const [side] of fastWindupSides) setFastWindup(side,false);
+  },Math.max(0,500-(performance.now()-feedbackDelivery.at)));
 }
 function drawTempo(view){
   for(const [side,who] of [['own','self'],['enemy','opponent']]){
@@ -1045,7 +1153,8 @@ function drawTempo(view){
   }
 }
 function resetVisual(){
-  clearFastImpact();
+  clearFastImpact();suspendFeedback();
+  cueUnreliable=false;drawCueReliability();
   if(lastVisual===null) return;
   for(const side of ['own','enemy']){
     cancelFighterEffect(side);
@@ -1078,22 +1187,44 @@ function updateFighters(view,active,seen){
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
+  const sameBattle=previous?.battle===snapshot.battle;
+  if(sameBattle&&snapshot.revision<=previous.revision) return;
+  const observedMax=snapshot.maxSeq;
+  if(sameBattle) snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
   fighterIdentity('own',active.species);
   fighterIdentity('enemy',view.opponent.active_species);
-  if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
   lastVisual=snapshot;
-  if(document.hidden||pausedAt!==null) return;
-  if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
+  if(!sameBattle){
+    if(document.hidden||pausedAt!==null) return;
     showFighterEffect('own','enter',snapshot.revision);
     showFighterEffect('enemy','enter',snapshot.revision);
     return;
   }
-  const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
-    (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
+  // Committed event numbers are monotonic for a battle. Missing windows
+  // never move the watermark backward or make old packets new again.
+  const previousMax=Math.max(0,previous.maxSeq);
+  const unseen=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previousMax);
+  const committed=unseen.filter(e=>e.kind!=='charge_announced');
+  const contiguous=committed.every((event,index)=>event.seq===previousMax+index+1);
+  const receipt=snapshot.revision===previous.revision+1&&!document.hidden&&pausedAt===null&&
+    freshFeedback(view,feedbackDelivery,performance.now());
+  const consistent=contiguous&&(previous.maxSeq<0||observedMax>=previous.maxSeq)&&snapshot.turn>=previous.turn;
+  const currentEvent=e=>Number.isInteger(e.turn)&&e.turn<=snapshot.turn&&snapshot.turn-e.turn<=1;
+  const pending=unseen.filter(e=>e.kind==='charge_announced'&&e.seq!==previous.announcedSeq);
+  const allHits=committed.filter(isResolvedAttack);
+  if(!consistent||(allHits.length&&(!receipt||allHits.some(e=>!currentEvent(e))))) markCueUnreliable();
+  const usable=receipt&&consistent;
+  if(!consistent) feedbackDelivery=null;
+  const fresh=usable?committed.concat(pending).filter(currentEvent):[];
   for(const who of ['self','opponent']){
-    const impact=[...fresh].reverse().find(e=>e.actor===who&&['fast','charged','charge'].includes(e.kind));
-    if(impact) drawAttackImpact(impact,snapshot.revision);
+    const hits=fresh.filter(e=>e.actor===who&&isResolvedAttack(e));
+    if(hits.length===1) drawAttackImpact(hits[0],snapshot.revision);
+    // Multiple impacts for one recipient in a single response have no pacing
+    // evidence for separate sound cues. No guessed rhythm or silent collapse.
+    if(hits.length>1) markCueUnreliable();
   }
+  drawCueReliability();
+  if(!usable) return;
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
     const attacks=fresh.filter(e=>e.actor===who);
     const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>['charged','charge','charge_announced'].includes(e.kind))?'charge'
@@ -1179,7 +1310,7 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){clearFastImpact();pendingResume=null;}
+  if(document.hidden){clearFastImpact();suspendFeedback();pendingResume=null;}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
@@ -1234,14 +1365,13 @@ document.addEventListener('click',event=>{
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
 for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',()=>{
-  if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
   unlockBattleAudio();showAudioState();
 });
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
   if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
-  pausedAt=performance.now();
+  pausedAt=performance.now();suspendFeedback();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
   drawPrompt();
@@ -1319,7 +1449,7 @@ let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
   if(settings.open||$('battle-hint').open) return;
   if(current?.status==='battle'&&pausedAt===null){
-    pausedAt=performance.now(); settingsPaused=true;
+    pausedAt=performance.now();suspendFeedback(); settingsPaused=true;
     stopBattleClock(); clearFastImpact();drawPrompt();
   }
   settings.showModal();
@@ -1362,6 +1492,7 @@ function renderBattle(view){
   drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
   updateFighters(view,active,seen);
   drawTempo(view);
+  drawFastWindup(view);
   $('own-count').textContent=t('直近の通常技：','Recent fast attacks: ')+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+t('回','');
   $('enemy-count').textContent=t('直近に見えた通常技：','Observed fast attacks: ')+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+t('回','');
   const fastQueued=queuedInput?.action==='fast'&&queuedInput.active===activeKey(view);
@@ -1441,7 +1572,7 @@ function renderFastCount(){
   const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
   $('fast-count-result').hidden=!finished;
   if(!finished) return;
-  const state=ex.collector?.current().state??'unverified';
+  const state=ex.feedbackUnreliable?'unverified':(ex.collector?.current().state??'unverified');
   $('fast-count-target').textContent=t(...fastCountLabels['fast-count-'+ex.side])+' · '+name(ex.species)+' / '+move(ex.moveId);
   $('fast-count-form').hidden=state!=='answer';
   let feedback='';
@@ -1464,7 +1595,7 @@ $('fast-count-form').addEventListener('submit',event=>{
   event.preventDefault();
   const input=$('fast-count-guess');
   if(!input.reportValidity()) return;
-  const grade=fastCountExercise?.collector?.answer(input.valueAsNumber);
+  const grade=fastCountExercise?.feedbackUnreliable?null:fastCountExercise?.collector?.answer(input.valueAsNumber);
   if(grade?.state==='graded'&&Number.isSafeInteger(grade.actual)) fastCountExercise.grade=grade;
   renderFastCount();
 });
@@ -1565,7 +1696,7 @@ async function loadParties(){
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
 }
 async function syncState(battle_id){
-  stale=true;
+  stale=true;suspendFeedback();
   try{
     current=await api(route+'state',{battle_id});
     stale=false;
@@ -1587,7 +1718,12 @@ function step(action,paced=false){
   perform(async()=>{
     const {battle_id,revision}=current;
     const before=current.status;
-    try{current=await api(route+'step',{battle_id,revision,action});}
+    const started=performance.now(), epoch=feedbackEpoch;
+    try{
+      current=await api(route+'step',{battle_id,revision,action});
+      const at=performance.now();
+      feedbackDelivery=captureFeedback(battle_id,revision,started,epoch,at);
+    }
     catch(error){
       queuedInput=null;
       if(error.status!==409 && error.status && error.status<500) {
