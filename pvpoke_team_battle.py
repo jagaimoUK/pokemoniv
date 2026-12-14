@@ -203,13 +203,40 @@ def _validate_level_overrides(rows):
             raise ValueError("Invalid saved level override")
 
 
+def _battle_move_catalog(engine):
+    gamemaster, _, _ = engine.game_data()
+    return {row["moveId"]: row for row in gamemaster["moves"]}
+
+
+def _unsupported_move(row, moves):
+    for field in MOVE_FIELDS:
+        move_id = row[field]
+        move = moves.get(move_id)
+        if not move or move.get("formChange") or {"instant", "ignoresFaint"}.intersection(move.get("tags") or ()):
+            return move_id
+    return None
+
+
+def _require_battle_members(rows, species, engine, label):
+    moves = _battle_move_catalog(engine)
+    for row in rows:
+        sid = row["species"]
+        if not _is_legal_cpu_species(sid, species.get(sid)):
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})")
+        move = _unsupported_move(row, moves)
+        if move:
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応の技です ({sid}: {move})")
+
+
 def prepare_roster(rows, *, catalog, species, cpms, engine):
     """Convert Party Builder cards in their original slot order."""
     if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
         raise ValueError("Exactly six saved members are required")
     _validate_level_overrides(rows)
     normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
-    return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+    roster = six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+    _require_battle_members(roster, species, engine, "保存パーティ")
+    return roster
 
 
 def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成", size=6):
@@ -230,6 +257,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
         _validate_level_overrides(rows)
         normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, label)
         cards = [prepared_card(row) for row in normalized]
+        _require_battle_members(cards, species, engine, label)
         if size == 6:
             return six(cards, prepared, with_ids=True)
         result = [prepared(card) for card in cards]
@@ -278,6 +306,7 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
     except ValueError as error:
         raise BattleRequestError(422, str(error)) from error
     result = [prepared(prepared_card(row)) for row in normalized]
+    _require_battle_members(result, species, engine, "CPU固定枠")
     if len({row["roster_clause_id"] for row in result}) != len(result):
         raise BattleRequestError(422, "CPU固定枠に同じ種族（図鑑番号）が重複しています")
     return result
@@ -342,12 +371,13 @@ def public_cards(roster):
 
 def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine, excluded_clauses=frozenset(), limit=CPU_POOL_SIZE):
     pool, used = [], set(excluded_clauses)
+    battle_moves = _battle_move_catalog(engine)
     for sid in sorted(rankings, key=lambda sid: (-rankings[sid], sid)):
         entry, raw = catalog.get(sid), species.get(sid)
         if not entry or not _is_legal_cpu_species(sid, raw):
             continue
         moves = entry.get("default_moves")
-        if not moves:
+        if not moves or _unsupported_move(moves, battle_moves):
             continue
         try:
             normalized, = PartyBuilder._normalize(
@@ -375,6 +405,7 @@ def _load_meta_targets(rankings, pool, *, catalog, species, cpms, engine):
         gl_preset = None
     if gl_preset and gl_preset.get("csv"):
         raw_rows = []
+        battle_moves = _battle_move_catalog(engine)
         for fields in csv.reader(io.StringIO(gl_preset["csv"])):
             if len(fields) < 4:
                 continue
@@ -386,7 +417,9 @@ def _load_meta_targets(rankings, pool, *, catalog, species, cpms, engine):
                 continue
             fast, c1, c2 = fields[1].strip().upper(), fields[2].strip().upper(), fields[3].strip().upper()
             if fast in entry.get("fastMoves", ()) and c1 in entry.get("chargedMoves", ()) and c2 in entry.get("chargedMoves", ()) and c1 != c2:
-                raw_rows.append({"species": sid, "fast": fast, "charged1": c1, "charged2": c2})
+                row = {"species": sid, "fast": fast, "charged1": c1, "charged2": c2}
+                if not _unsupported_move(row, battle_moves):
+                    raw_rows.append(row)
         if len(raw_rows) >= 6:
             normalized = PartyBuilder._normalize(raw_rows, catalog, species, cpms, engine, "メタ")
             dedup = {}
