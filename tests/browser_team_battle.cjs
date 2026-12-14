@@ -98,9 +98,6 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(await page.locator('#own-source').inputValue(),'saved');
       assert(await page.locator('#battle').isHidden());
     }
-    await page.locator('#settings-open').click();
-    await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
-    await page.locator('#settings-close').click();
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.equal(await page.locator('#cpu-mode').inputValue(),'random');
@@ -110,6 +107,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.goto(origin+'/app/team-battle');
       await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
     }
+    await page.locator('#settings-open').click();
+    await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
+    await page.locator('#settings-close').click();
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
       ['manual', 'random', 'counter', 'meta', 'mirror']);
     if (width === 320) {
