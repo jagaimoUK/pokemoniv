@@ -23,10 +23,24 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "restart", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
+DIAGNOSTIC_HEADER = "X-PvPoke-Battle-Diagnostic"
+_DIAGNOSTIC = re.compile(r"(form|move):([a-z0-9_-]{1,64})(?::([A-Z0-9_]{1,96}))?")
+
+
+def diagnostic_message(value):
+    match = _DIAGNOSTIC.fullmatch(value or "")
+    if not match:
+        return None
+    kind, species, move = match.groups()
+    if kind == "form" and move is None:
+        return f"この練習対戦では未対応のポケモンです ({species})"
+    if kind == "move" and move:
+        return f"この練習対戦では未対応の技です ({species}: {move})"
+    return None
 MAX_REQUEST_BYTES = 16384
 RULESET = "cp1500-lv50-v1"
 CPU_MODES = ("manual", "random", "counter", "meta", "mirror")
@@ -105,9 +119,10 @@ def enabled():
 
 
 class BattleRequestError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, diagnostic=None):
         super().__init__(message)
         self.status = status
+        self.diagnostic = diagnostic
 
 
 def _type_multiplier(atk_type, def_types):
@@ -203,13 +218,42 @@ def _validate_level_overrides(rows):
             raise ValueError("Invalid saved level override")
 
 
+def _battle_move_catalog(engine):
+    gamemaster, _, _ = engine.game_data()
+    return {row["moveId"]: row for row in gamemaster["moves"]}
+
+
+def _unsupported_move(row, moves):
+    for field in MOVE_FIELDS:
+        move_id = row[field]
+        move = moves.get(move_id)
+        if not move or move.get("formChange") or {"instant", "ignoresFaint"}.intersection(move.get("tags") or ()):
+            return move_id
+    return None
+
+
+def _require_battle_members(rows, species, engine, label):
+    moves = _battle_move_catalog(engine)
+    for row in rows:
+        sid = row["species"]
+        if not _is_legal_cpu_species(sid, species.get(sid)):
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})",
+                                     diagnostic=f"form:{sid}")
+        move = _unsupported_move(row, moves)
+        if move:
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応の技です ({sid}: {move})",
+                                     diagnostic=f"move:{sid}:{move}")
+
+
 def prepare_roster(rows, *, catalog, species, cpms, engine):
     """Convert Party Builder cards in their original slot order."""
     if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
         raise ValueError("Exactly six saved members are required")
     _validate_level_overrides(rows)
     normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
-    return six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+    roster = six([prepared_card(row) for row in normalized], prepared, with_ids=True)
+    _require_battle_members(roster, species, engine, "保存パーティ")
+    return roster
 
 
 def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成", size=6):
@@ -230,6 +274,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
         _validate_level_overrides(rows)
         normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, label)
         cards = [prepared_card(row) for row in normalized]
+        _require_battle_members(cards, species, engine, label)
         if size == 6:
             return six(cards, prepared, with_ids=True)
         result = [prepared(card) for card in cards]
@@ -237,6 +282,8 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
                for key in ("species", "combatant_id", "roster_clause_id")):
             raise ValueError("同じ種族（図鑑番号）は重複指定できません")
         return result
+    except BattleRequestError:
+        raise
     except ValueError as error:
         raise BattleRequestError(422, str(error)) from error
 
@@ -278,6 +325,7 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
     except ValueError as error:
         raise BattleRequestError(422, str(error)) from error
     result = [prepared(prepared_card(row)) for row in normalized]
+    _require_battle_members(result, species, engine, "CPU固定枠")
     if len({row["roster_clause_id"] for row in result}) != len(result):
         raise BattleRequestError(422, "CPU固定枠に同じ種族（図鑑番号）が重複しています")
     return result
@@ -342,12 +390,13 @@ def public_cards(roster):
 
 def ranked_cpu_pool(rankings, *, catalog, species, cpms, engine, excluded_clauses=frozenset(), limit=CPU_POOL_SIZE):
     pool, used = [], set(excluded_clauses)
+    battle_moves = _battle_move_catalog(engine)
     for sid in sorted(rankings, key=lambda sid: (-rankings[sid], sid)):
         entry, raw = catalog.get(sid), species.get(sid)
         if not entry or not _is_legal_cpu_species(sid, raw):
             continue
         moves = entry.get("default_moves")
-        if not moves:
+        if not moves or _unsupported_move(moves, battle_moves):
             continue
         try:
             normalized, = PartyBuilder._normalize(
@@ -375,6 +424,7 @@ def _load_meta_targets(rankings, pool, *, catalog, species, cpms, engine):
         gl_preset = None
     if gl_preset and gl_preset.get("csv"):
         raw_rows = []
+        battle_moves = _battle_move_catalog(engine)
         for fields in csv.reader(io.StringIO(gl_preset["csv"])):
             if len(fields) < 4:
                 continue
@@ -386,7 +436,9 @@ def _load_meta_targets(rankings, pool, *, catalog, species, cpms, engine):
                 continue
             fast, c1, c2 = fields[1].strip().upper(), fields[2].strip().upper(), fields[3].strip().upper()
             if fast in entry.get("fastMoves", ()) and c1 in entry.get("chargedMoves", ()) and c2 in entry.get("chargedMoves", ()) and c1 != c2:
-                raw_rows.append({"species": sid, "fast": fast, "charged1": c1, "charged2": c2})
+                row = {"species": sid, "fast": fast, "charged1": c1, "charged2": c2}
+                if not _unsupported_move(row, battle_moves):
+                    raw_rows.append(row)
         if len(raw_rows) >= 6:
             normalized = PartyBuilder._normalize(raw_rows, catalog, species, cpms, engine, "メタ")
             dedup = {}
@@ -1042,6 +1094,7 @@ class BattleSession:
     observation: dict | None
     expires_at: float
     disguise_model: str | None
+    make_environment: object = None
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
@@ -1080,10 +1133,13 @@ class BattleSessions:
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
-                           if quick else SixToThreeEnvironment(
-                               gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
-                               ordered_selection=ordered_selection, web_ui=True))
+            def make_environment():
+                if quick:
+                    return QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+                return SixToThreeEnvironment(
+                    gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
+                    ordered_selection=ordered_selection, web_ui=True)
+            environment = make_environment()
             seed = secrets.randbits(32)
             try:
                 view, _ = environment.reset(seed=seed)
@@ -1099,6 +1155,7 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
+                                    make_environment=make_environment,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
@@ -1136,7 +1193,7 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review", "scenario-review"):
+        if operation in ("rematch", "restart", "review", "scenario-review"):
             fields = {"battle_id", "revision"}
         if operation == "scenario-review":
             fields |= {"include_hypothetical"}
@@ -1188,6 +1245,8 @@ class BattleSessions:
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.scenario_result)
+                elif operation == "restart":
+                    self._restart(session, payload["revision"])
                 elif operation == "rematch":
                     if type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Invalid battle revision")
@@ -1207,6 +1266,37 @@ class BattleSessions:
             return session.snapshot(battle_id)
         finally:
             session.lock.release()
+
+    @staticmethod
+    def _restart(session, revision):
+        if type(revision) is not int or revision < 0:
+            raise BattleRequestError(400, "Invalid battle revision")
+        if revision != session.revision or session.status != "battle" or not session.selection:
+            raise BattleRequestError(409, "Restart requires the current active match")
+        # Stage a new worker before retiring the active one. Only server-recorded
+        # lineups/selection and the original seed enter a fresh simulation.
+        fresh = session.make_environment()
+        try:
+            view, _ = fresh.reset(seed=session.seed)
+            if not session.quick:
+                view, _, terminated, truncated, _ = fresh.step(session.selection)
+                if terminated or truncated:
+                    raise ValueError("Could not restart the selected battle")
+            if view is None or view.get("phase") != "turn":
+                raise ValueError("Restart did not produce an opening turn")
+            observation = public_observation(view, fresh.ui_fast_timing())
+        except Exception as error:
+            fresh.close()
+            raise BattleRequestError(503, "Could not restart the selected battle") from error
+        old = session.environment
+        session.environment = fresh
+        session.observation = observation
+        session.revision += 1
+        session.result = None
+        session.review_actions.clear()
+        session.review_result = None
+        session.scenario_result = None
+        old.close()
 
     @staticmethod
     def _step(session, revision, action):
