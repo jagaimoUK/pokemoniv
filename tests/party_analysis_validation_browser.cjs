@@ -52,11 +52,30 @@ const assert=require('node:assert/strict');
   assert.equal(new Set(built).size,6);
   assert(built.every(Boolean));
   assert.match(await page.textContent('#weakResult'),/メタから仮の6体/);
+
+  // The analyzed six can be saved from the visible result, without overriding
+  // the existing saved party. Read back the exact six through the real gateway.
+  const resultSave=page.locator('#saveBuiltParty');
+  await resultSave.locator('input').fill('');
+  await resultSave.getByRole('button',{name:'この6体を新しいパーティとして保存'}).click();
+  await page.waitForFunction(()=>document.querySelector('#saveBuiltParty [role=status]').textContent.includes('パーティ名を入力してください。'));
+  await resultSave.locator('input').fill('分析から保存・テスト');
+  const savedResponse=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+  await resultSave.getByRole('button',{name:'この6体を新しいパーティとして保存'}).click();
+  const saved=await savedResponse;
+  assert.equal(saved.status(),200);
+  assert.equal(saved.request().postDataJSON().id,null);
+  const record=await saved.json();
+  await page.waitForFunction(()=>document.querySelector('#saveBuiltParty [role=status]').textContent.includes('保存しました。'));
+  const stored=await page.evaluate(id=>api('party/get',{id}),record.id);
+  assert.equal(stored.name,'分析から保存・テスト');
+  assert.deepEqual(stored.members.map(p=>p.species),built);
+  assert.equal((await page.evaluate(()=>api('party/list'))).items.length,2);
   requests=[];
   await page.click("[data-tab=compose]");
 
   // Load a real fixture party so the next checks use the actual UI and engine.
-  await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));
+  await page.selectOption('#saved',{label:'Browser fixture'});
   await page.click('#load');
   await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
   const speciesInputs=page.locator('#members [data-field=species]');
