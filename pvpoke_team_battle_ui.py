@@ -1906,7 +1906,13 @@ function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
-  $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
+  const disguiseNotice=$('disguise-model'),model=current?.disguise_model;
+  disguiseNotice.hidden=!['practice-disguise-v1','provisional-v1'].includes(model);
+  if(model==='practice-disguise-v1')disguiseNotice.textContent=t(
+    '練習ルール：盾でばけのかわを温存できます。発動時は1ダメージ（残りHP1ならひんし）。交代後も固有の防御低下は残ります。',
+    'Practice rules: a shield preserves Disguise. Triggering it deals 1 HP (faint at 1 HP). Its Defense penalty persists after switching.');
+  if(model==='provisional-v1')disguiseNotice.textContent=t(
+    'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
