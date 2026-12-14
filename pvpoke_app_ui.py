@@ -1924,7 +1924,9 @@ function metaEditorValidRow(row,cat){
  if(!p)return false;
  const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[];
  const chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
- return Boolean(row.fast&&row.charged1&&row.charged2&&fasts.includes(row.fast)&&chargeds.includes(row.charged1)&&chargeds.includes(row.charged2)&&row.charged1!==row.charged2);
+ return fasts.includes(row.fast)&&chargeds.includes(row.charged1)&&(
+  new Set(chargeds).size===1 ? !row.charged2 : chargeds.includes(row.charged2)&&row.charged1!==row.charged2
+ );
 }
 function createSharedMetaEditor(opts){
  const P=opts.idPrefix||'metaEditor';
@@ -2351,6 +2353,10 @@ function createSharedMetaEditor(opts){
      const poolIds=Array.isArray(p[poolKey])?p[poolKey]:[];
      const slotWrap=mk('div','',fields,'meta-move-slot');
      mk('span',slotLabel,slotWrap,'meta-move-slot-label');
+     if(slotKey==='charged2'&&new Set(poolIds).size===1){
+      mk('span','なし（覚えるゲージ技は1種類）',slotWrap,'meta-move-trigger-text');
+      continue;
+     }
      const ctrl=mk('div','',slotWrap,'meta-move-control');
      const currentVal=row[slotKey]||'';
      const moveText=currentVal?metaEditorFormatMove(currentVal,langPrefs.move,moves):'未選択';
@@ -2383,7 +2389,7 @@ function createSharedMetaEditor(opts){
      if(isOpen)renderMovePicker(slotWrap,row,slotKey,poolIds);
     }
     if(!valid){
-     mk('p','通常技と異なるゲージ技2つを候補から選択してください。',body,'meta-edit-error');
+     mk('p','通常技とゲージ技を候補から選択してください（覚えるゲージ技が2種類以上なら、異なる2つを選択）。',body,'meta-edit-error');
     }
    }
   }
@@ -2436,7 +2442,7 @@ function createSharedMetaEditor(opts){
   }
   const cat=opts.getCatalog();
   if(!draft.rows.length||draft.rows.some(r=>!metaEditorValidRow(r,cat))){
-   setStatus('各行のポケモン・通常技・異なるゲージ技2つを確認してください。空の一覧や未選択の技は保存できません。');
+   setStatus('各行のポケモンと技を確認してください。ゲージ技が2種類以上ある場合は異なる2つ、1種類だけの場合は1つを指定してください。');
    render();
    return;
   }

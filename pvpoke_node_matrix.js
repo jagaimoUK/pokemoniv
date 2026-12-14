@@ -164,16 +164,22 @@ function createPokemon(row, index, battle, {prepareSpecialForms = true, strictPr
   if (poke.cp !== Number(row.cp)) {
     throw Error("CP mismatch: " + row.species + " " + poke.cp + " != " + row.cp);
   }
+  const singleCharge = row.charged2 === "";
+  if (singleCharge && new Set(poke.chargedMovePool.map(m => m.moveId)).size !== 1) {
+    throw Error("Missing second charged move for multi-move species: " + row.species);
+  }
   if (strictPreparation && (!poke.fastMovePool.some(m => m.moveId === row.fast) ||
-      ![row.charged1, row.charged2].every(id => poke.chargedMovePool.some(m => m.moveId === id)))) {
+      !(singleCharge ? [row.charged1] : [row.charged1, row.charged2])
+        .every(id => poke.chargedMovePool.some(m => m.moveId === id)))) {
     throw Error("Moveset is not in the pinned Pokemon move pool");
   }
   poke.selectMove("fast", row.fast);
   poke.selectMove("charged", row.charged1, 0);
-  poke.selectMove("charged", row.charged2, 1);
+  if (singleCharge) poke.chargedMoves.splice(1);
+  else poke.selectMove("charged", row.charged2, 1);
   if (poke.fastMove?.moveId !== row.fast ||
       poke.chargedMoves[0]?.moveId !== row.charged1 ||
-      poke.chargedMoves[1]?.moveId !== row.charged2) {
+      (singleCharge ? poke.chargedMoves.length !== 1 : poke.chargedMoves[1]?.moveId !== row.charged2)) {
     throw Error("Move import mismatch: " + row.species);
   }
   if (row.mega_level !== undefined && row.mega_level !== null) {

@@ -79,6 +79,19 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     await page.locator('#setup').waitFor({state: 'visible'});
     await viewportFits();
+    if(width===320){
+      const link=origin+'/app/team-battle#party='+encodeURIComponent(party);
+      await page.goto(link+'&revision=99');
+      await page.reload();
+      await page.locator('#status').filter({hasText:'保存パーティが更新されました'}).waitFor();
+      assert.equal(await page.locator('#own').inputValue(),'');
+      assert(await page.locator('#battle').isHidden());
+      await page.goto(link+'&revision=1');
+      await page.reload();
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+      assert.equal(await page.locator('#own-source').inputValue(),'saved');
+      assert(await page.locator('#battle').isHidden());
+    }
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -103,7 +116,16 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const fixed = page.locator('#cpu-fixed-slots .builder-slot').first();
       const moveFields = ['.slot-fast', '.slot-c1', '.slot-c2'];
       const fixedMoves = await Promise.all(moveFields.map(selector=>fixed.locator(selector).inputValue()));
-      const preview = await clickAndRead('#start', 'start');
+      const [preview, startRequest, saved] = await Promise.all([
+        clickAndRead('#start', 'start'),
+        page.waitForRequest(origin + prefix + 'start'),
+        context.request.post(origin + '/app-api/party/get', {data:{id:party}}),
+      ]);
+      assert.equal(saved.status(), 200);
+      const {members} = await saved.json();
+      const keys=['species','fast','charged1','charged2','atk','def','hp','level_override'];
+      const project = rows => rows.map(row=>Object.fromEntries(keys.filter(k=>row[k]!=null).map(k=>[k,row[k]])));
+      assert.deepEqual(project(startRequest.postDataJSON().own_members), project(members));
       const opponentSix = preview.observation.opponent_public_six;
       assert.equal(opponentSix.length, 6);
       assert.deepEqual(preview.observation.own_six.map(row=>row.species), unsavedSix);
@@ -213,7 +235,10 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
-    state=await advanceClock(510);
+    assert.match(await page.locator('#prompt').textContent(),/開始まで 2/);
+    await page.clock.fastForward(1850);
+    assert.equal(stepActions.length,0,'opening must not send a tactical action');
+    state=await advanceClock(151);
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -223,6 +248,16 @@ async function checkWidth(browser, origin, party, opponent, width) {
     await page.locator('#settings-close').click();
     state=await advanceClock(510);
     assert.equal(stepActions.at(-1),'wait');
+    const midRevision=state.revision;
+    state=await clickAndRead('#restart-battle','restart');
+    assert.equal(state.revision,midRevision+1);
+    assert.deepEqual(state.observation.own.team.map(row=>row.species),
+      [4,1,0].map(i=>initial.observation.own_six[i].species));
+    await page.getByText(/開始まで 2/).waitFor();
+    const beforeRestartTick=stepActions.length;
+    await page.clock.fastForward(1850);
+    assert.equal(stepActions.length,beforeRestartTick);
+    state=await advanceClock(151);
     const beforeInfo=(await motion()).length;
     const countsOpt=page.locator('[data-show=counts]');
     await page.locator('#settings-open').click();
@@ -439,7 +474,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
       await target.click();
-      const switched=await advanceClock(510);
+      await page.getByText(/開始まで 2/).waitFor();
+      const switched=await advanceClock(2001);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');
       await previous.and(page.locator('[data-switch-state=cooldown]')).waitFor({state:'visible'});
@@ -581,6 +617,13 @@ async function checkFastCount(browser, origin, width) {
     assert(await page.locator('#fast-count-result').isHidden(),'never show an answer during play');
     assert(await page.locator('#enemy-count').isHidden(),'existing numeric counters do not reveal the quiz');
     assert(await page.locator('.move-remaining').first().isHidden());
+    await page.getByText(/開始まで 2/).waitFor();
+    const restarted=await click('#restart-battle','restart');
+    assert.equal(restarted.battle_id,state.battle_id);
+    assert.equal(restarted.revision,state.revision+1);
+    state=restarted;
+    await page.getByText(/開始まで 2/).waitFor();
+    await page.clock.fastForward(1500);
     await page.locator('#autotap').check();
     let cursor=0,hits=0,sealed=false;
     for(let i=0;i<220&&state.status==='battle';i++){

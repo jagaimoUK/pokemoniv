@@ -26,6 +26,22 @@ class MetaPresetTests(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
+    def test_single_charge_meta_round_trips_and_missing_second_is_still_invalid_for_others(self):
+        single = 'pyukumuku,COUNTER,MIRROR_COAT,\n'
+        pools = {**SPECIES, 'pyukumuku': {'fastMoves': ['COUNTER','SOAK'], 'chargedMoves': ['MIRROR_COAT']}}
+        for invalid in ('quagsire,MUD_SHOT,AQUA_TAIL,\n', 'pyukumuku,COUNTER,MIRROR_COAT,MIRROR_COAT\n',
+                        'pyukumuku,COUNTER,,\n'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                live.preview(self.work, invalid, pools)
+        proposal = live.preview(self.work, single + CSV, pools)
+        saved = presets.save(self.work, {'action':'create','revision':0,'name':'単一ゲージ技',
+            'csv':single + CSV,'expected_sha256':proposal['sha256'],'exact_rows':True}, pools)
+        entry = presets.resolve(self.work, saved['saved_id'])
+        self.assertEqual(entry['csv'], single + CSV)
+        exported = presets.export_preset(self.work, saved['saved_id'], entry['sha256'])
+        self.assertEqual(exported['csv'].splitlines()[0], single.rstrip('\n'))
+        self.assertEqual(live._parse(entry['csv'], trusted=True)[0][-1], '')
+
     def test_editor_rows_are_exact_and_old_augmentation_cannot_restore_deletions(self):
         import pvpoke_meta_variants as variants
         made=self.create(csv=CSV+CSV2);pid=made['saved_id'];old=presets.resolve(self.work,pid)

@@ -15,12 +15,16 @@ const corsola={species:'corsola_galarian',fast:'ASTONISH',charged1:'NIGHT_SHADE'
 const quagsire={species:'quagsire',fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'};
 
 const species={
+ pyukumuku:{name:'Pyukumuku',name_ja:'ナマコブシ',aliases:['ナマコブシ'],fastMoves:['COUNTER','SOAK'],chargedMoves:['MIRROR_COAT'],tags:[]},
  clefable:{name:'Clefable',name_ja:'ピクシー',aliases:['ピクシー'],fastMoves:['FAIRY_WIND','CHARM'],chargedMoves:['MYSTICAL_FIRE','MOONBLAST','METEOR_MASH'],tags:[],default_moves:{fast:'FAIRY_WIND',charged1:'MYSTICAL_FIRE',charged2:'MOONBLAST'}},
  corviknight:{name:'Corviknight',name_ja:'アーマーガア',aliases:['アーマーガア'],fastMoves:['SAND_ATTACK','STEEL_WING'],chargedMoves:['IRON_HEAD','AIR_CUTTER'],tags:[],default_moves:{fast:'SAND_ATTACK',charged1:'IRON_HEAD',charged2:'AIR_CUTTER'}},
  corsola_galarian:{name:'Corsola (Galarian)',name_ja:'サニーゴ（ガラル）',aliases:['サニーゴ(ガラル)','ガラルサニーゴ'],fastMoves:['ASTONISH'],chargedMoves:['NIGHT_SHADE','POWER_GEM'],tags:['galarian'],default_moves:{fast:'ASTONISH',charged1:'NIGHT_SHADE',charged2:'POWER_GEM'}},
  quagsire:{name:'Quagsire',name_ja:'ヌオー',aliases:['ヌオー'],fastMoves:['MUD_SHOT'],chargedMoves:['AQUA_TAIL','STONE_EDGE'],tags:[],default_moves:{fast:'MUD_SHOT',charged1:'AQUA_TAIL',charged2:'STONE_EDGE'}},
 };
 const moveLabels={
+ COUNTER:['カウンター','Counter'],
+ SOAK:['みずびたし','Soak'],
+ MIRROR_COAT:['ミラーコート','Mirror Coat'],
  FAIRY_WIND:['ようせいのかぜ','Fairy Wind'],
  CHARM:['あまえる','Charm'],
  MYSTICAL_FIRE:['マジカルフレイム','Mystical Fire'],
@@ -265,6 +269,13 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
  assert.equal(await cards.nth(1).locator('[data-move-slot="fast"]').getAttribute('data-move-id'),'FAIRY_WIND');
  assert.equal(await cards.nth(1).locator('[data-move-slot="charged2"]').getAttribute('data-move-id'),'METEOR_MASH');
 
+ // One real charged move is a complete moveset on both entry points.
+ await page.locator('#'+prefix+'AddSearch').fill('ナマコブシ');
+ await page.locator('#'+prefix+'AddResults button').first().click();
+ await cards.first().locator('.meta-edit-toggle').click();
+ assert.equal(await cards.first().locator('[data-move-slot="charged1"]').getAttribute('data-move-id'),'MIRROR_COAT');
+ assert.equal(await cards.first().locator('[data-move-slot="charged2"]').count(),0);
+ assert.match(await cards.first().innerText(),/覚えるゲージ技は1種類/);
  // Test Save As (create) as well
  await page.locator('#'+prefix+'Name').fill('別名保存テスト');
  await page.locator('#'+prefix+'SaveAs').click();
@@ -272,6 +283,7 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
  const saveAsCall=calls.filter(c=>c.path==='/app-api/meta-preset-save').at(-1).data;
  assert.equal(saveAsCall.action,'create');
  assert.equal(saveAsCall.name,'別名保存テスト');
+ assert(saveAsCall.csv.startsWith('pyukumuku,COUNTER,MIRROR_COAT,\n'));
 }
 
 (async()=>{
