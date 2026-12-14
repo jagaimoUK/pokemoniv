@@ -1206,7 +1206,7 @@ function updateFighters(view,active,seen){
     ownKey:active.combatant_id||active.species,
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
     maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1),
-    ownFainted:view.own.team.filter(e=>e.hp===0).length, enemyFainted:view.opponent.revealed.filter(e=>e.fainted).length,
+    ownFainted:view.own?.team?.filter(e=>e.hp===0).length, enemyFainted:view.opponent?.revealed?.filter(e=>e.fainted).length,
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
