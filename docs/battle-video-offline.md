@@ -201,3 +201,21 @@ A missing or tied outline leaves that frame unknown; static bars don't
 require tracking. Measure a non-battle/cut-scene mask separately. A visible
 charge depth (vertical fill) isn't interchangeable with the older arc
 metric or an absolute energy count.
+
+For alternate HP bar geometry, optionally add a small, pre-calibrated
+`track_x_offsets` (relative full width) and/or `track_width_scales`.
+This checks both side strokes in addition to the upper/lower strokes and
+rejects tied geometries rather than swapping to another bar. Apply each
+configuration only to its known layout. `active_ranges_ms` is an optional
+per-field list of half-open reviewed layout intervals; outside them the
+field is unknown.
+
+For a circular button with bottom-up color fill, use charge-field
+`kind: "vertical"`. `roi` defines sampled interior rows. Optional
+`depth_extent_y: [top, bottom]` records the full visible button's
+normalized vertical extent, allowing conservative interval outputs when
+the true fill line is outside the sampled rows. The reported
+`field_quality.display_depth_fraction` (or `display_depth_bounds`)
+describes UI geometry only. Its corresponding `raw` is null by design,
+so the inference code cannot mistake the vertical depth for arc fraction
+or actual energy. Do not score bounded readings as exact percentages.

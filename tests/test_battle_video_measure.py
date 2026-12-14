@@ -115,6 +115,61 @@ class PixelMeasurementTests(unittest.TestCase):
         self.assertIsNone(data["self_hp"])
         self.assertIn("self_hp:missing_or_ambiguous_bar_outline", flags)
 
+    def test_geometry_verified_hp_moves_and_ignores_half_outline(self):
+        profile = synthetic_profile()
+        profile["fields"]["self_hp"].update(
+            track_y={"radius": .02, "rim": [[250] * 3], "tolerance": 10},
+            track_x_offsets=[0, .0375], track_width_scales=[1, .8])
+        shape = synthetic_profile()
+        left, top, right, bottom = 89, 101, 249, 115
+        shape["fields"]["self_hp"]["roi"] = [left/WIDTH, top/HEIGHT, right/WIDTH, bottom/HEIGHT]
+        vals = dict(zip(FIELDS, (.75,.55,.3,.5)))
+        image = synthetic_frame(shape, vals)
+        frame = samplers(validate_profile(profile)[0], WIDTH, HEIGHT)
+        def pixel(x, y):
+            idx = (y*WIDTH+x)*3
+            image[idx:idx+3] = bytes([250]*3)
+        for j in (top-1, bottom):
+            for i in range(left-1, right+1):
+                pixel(i,j)
+        self.assertIsNone(measure_pixels(image, frame)[0]["self_hp"])
+        for i in (left-1,right):
+            for j in range(top,bottom):
+                pixel(i,j)
+        self.assertAlmostEqual(measure_pixels(image, frame)[0]["self_hp"], .75)
+
+    def test_vertical_gauge_depth_kept_out_of_energy_evidence(self):
+        profile = synthetic_profile()
+        key = "self_charge_1"
+        profile["fields"][key]["kind"] = "vertical"
+        img = bytearray(bytes(EMPTY) * WIDTH * HEIGHT)
+        for y in range(623, 656):
+            for x in range(50,116):
+                idx = (y*WIDTH+x)*3
+                img[idx:idx+3] = bytes(FILL)
+        frame = samplers(validate_profile(profile)[0], WIDTH, HEIGHT)
+        raw, flags, quality = measure_pixels(img, frame)
+        self.assertIsNone(raw[key])
+        self.assertEqual(quality[key]["display_depth_fraction"], .5)
+        self.assertIn(f"{key}:vertical_depth_not_energy",flags)
+        img[(627*WIDTH+50)*3:(647*WIDTH+116)*3] = bytes(OCCLUDED) * (20*WIDTH+66)
+        self.assertIsNone(measure_pixels(img, frame)[2][key]["display_depth_fraction"])
+
+    def test_vertical_cropped_saturation_not_reported_as_full(self):
+        profile = synthetic_profile()
+        key = "self_charge_1"
+        profile["fields"][key].update(kind="vertical", depth_extent_y=[.70,.85],
+                                       active_ranges_ms=[[40,70]])
+        sc = samplers(validate_profile(profile)[0],WIDTH,HEIGHT)
+        img = bytes(FILL) * WIDTH * HEIGHT
+        self.assertIn(key + ":outside_calibrated_phase", measure_pixels(img,sc,70)[1])
+        raw, flags, q = measure_pixels(img,sc,45)
+        self.assertIsNone(raw[key])
+        self.assertIsNone(q[key]["display_depth_fraction"])
+        self.assertAlmostEqual(q[key]["display_depth_bounds"][0], .75)
+        self.assertEqual(q[key]["display_depth_bounds"][1], 1)
+        self.assertIn(key + ":cropped_depth_boundary", flags)
+
     def test_invalid_profiles_fail_before_decode(self):
         profile = synthetic_profile()
         profile["fields"]["self_hp"]["empty"] = profile["fields"]["self_hp"]["fill"]

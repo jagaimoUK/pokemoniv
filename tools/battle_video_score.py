@@ -82,18 +82,21 @@ def coverage(measurement):
     out = {}
     for field in FIELDS:
         missing = Counter()
-        readable = 0
+        readable = vertical_readable = 0
         for row in rows:
             flags = row.get("quality_flags", [])
             if row["raw"][field] is not None:
                 readable += 1
                 continue
+            if row.get("field_quality",{}).get(field,{}).get("display_depth_fraction") is not None:
+                vertical_readable += 1
             tagged = next((x for x in flags if x.startswith("excluded_phase:")), None)
             field_quality = row.get("field_quality", {}).get(field, {})
             specific = [x for x in flags if x.startswith(f"{field}:")]
             reason = tagged or (specific[0].split(":", 1)[1] if specific else None)
             missing[reason or field_quality.get("reason") or "unknown"] += 1
-        out[field] = {"readable": readable, "total": len(rows), "missing_by_reason": dict(missing)}
+        out[field] = {"readable": readable, "display_depth_readable": vertical_readable,
+                      "total": len(rows), "missing_by_reason": dict(missing)}
     return out
 
 
@@ -147,13 +150,20 @@ def score_hud(measurement, annotation):
                 continue
             if not math.isfinite(value) or not 0 <= value <= 100:
                 raise ValueError("invalid HUD annotation percentage")
-            raw = observed["raw"][field]
-            if raw is None or gauge:
+            quality = observed.get("field_quality", {}).get(field, {})
+            raw = quality.get("display_depth_fraction") if gauge else observed["raw"][field]
+            if gauge and raw is None and (bounds := quality.get("display_depth_bounds")):
+                lo, hi = (100*p for p in bounds)
+                tol = tolerances["gauge"]
+                results[field]["interval_contains_truth" if lo <= value + tol and value - tol <= hi
+                               else "interval_excludes_truth"] += 1
+                continue
+            if raw is None:
                 results[field]["missing_or_incompatible_measurement"] += 1
                 continue
             error = round(raw * 100 - value, 4)
             errors[field].append(error)
-            results[field]["within_tolerance" if abs(error) <= tolerances["hp"] else "outside_tolerance"] += 1
+            results[field]["within_tolerance" if abs(error) <= tolerances["gauge" if gauge else "hp"] else "outside_tolerance"] += 1
     return {k: {"sample_outcomes": dict(results[k]), "signed_errors_pp": errors[k],
                 "median_absolute_error_pp": statistics.median(map(abs, errors[k])) if errors[k] else None}
             for k in FIELDS}
