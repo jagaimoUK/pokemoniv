@@ -170,6 +170,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   appearance:none;-webkit-appearance:none;border:1px solid #bed0d1;border-radius:7px;overflow:hidden;
   --hp-color:#64db8b;
   background:linear-gradient(to right,var(--hp-color) var(--hp-fill,0%),#47545a 0) center/100% 62% no-repeat,#243940}
+/* Keep full-screen portrait HP bars close to phone-proportional width. */
+@media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp{width:min(29vw,34%)} }
 .field-hp[data-health=low]{--hp-color:#ef786a}
 .field-hp[data-health=medium]{--hp-color:#edd16b}
 .field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
