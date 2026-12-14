@@ -87,6 +87,8 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 .calc-dock-actions button{min-height:32px;padding:4px 10px;font-size:12px;border-radius:10px}
 @media(max-width:760px){.calc-dock{left:8px;right:8px;width:auto;bottom:108px}}
 @media(max-width:550px){main{padding:12px 10px 124px}section{padding:12px}.mon{padding:8px}.fields{grid-template-columns:1fr}}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.secondary{background:#233d38;border-color:#67887d}.note{font-size:13px;color:#b6cac4}[hidden]{display:none!important}
+/*SHARED_META_EDITOR_CSS*/
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <h1>見せ合い6体・選出3体</h1><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
@@ -148,6 +150,9 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <p>双方合計2枚から消費を引き継ぎます。交代に1ターンを使い、未処理の通常技がなくなる境界まで待つため、実際の遅延も結果に表示します。次の交代・引き直し・残り2体の実対戦はunknown。完全な3対3ではありません。</p></details>
 <button id="runStrategy">詳細条件を比較する</button></section></div>
 <div id="settings" hidden><section><h2>分析条件</h2><label for="meta">メタプリセット</label><select id="meta"></select>
+<div class="tools" style="margin-top:8px"><button id="partyMetaEdit" type="button" class="secondary">選択中のメタの内容を編集</button></div>
+<p id="partyMetaNotice" class="note" role="status" aria-live="polite"></p>
+<div id="partyMetaEditor" class="meta-editor-shell" role="region" aria-label="メタのポケモンと技を編集" hidden></div>
 <p>パーティの保存・切り替えは画面上部から操作できます。</p>
 <h3>メタポケモン別の重要度</h3>
 <p>選択したメタに登録されているポケモンを表示します。同じポケモンの技違いはまとめて扱い、値1が標準・0は評価対象外・大きいほど重視します。</p>
@@ -161,7 +166,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <datalist id="speciesList"></datalist><script>
 'use strict';
 const $=id=>document.getElementById(id);
-let key='',catalog={},metaItems=[],partyId=null,revision=0,activeJob=null,latest=null,inputRevision=0,lastReportRevision=-1,currentTab='compose';
+let key='',catalog={},metaItems=[],partyMetaState=null,partyMetaWorking=false,partyMetaDraft=null,partyId=null,revision=0,activeJob=null,latest=null,inputRevision=0,lastReportRevision=-1,currentTab='compose';
 const name=id=>partyDisplay(id);
 let partyMoveNames={},rosterEditors={};
 let metaWeightRows=[],metaWeightValues={},metaWeightCache=new Map(),metaWeightTicket=0,metaWeightReady=false;
@@ -230,6 +235,43 @@ async function api(path,body={}){
  const data=await r.json().catch(()=>({error:'サーバー応答を読み取れません'}));if(!r.ok)throw Error(data.error||'HTTP '+r.status);return data;
 }
 /*PARTY_INPUT*/
+/*SHARED_META_EDITOR_JS*/
+function populatePartyMetaSelect(items,selectedId){
+ const sel=$('meta');sel.replaceChildren();
+ for(const m of (items||[]).filter(x=>x.available!==false)){sel.append(new Option(m.name+' ('+m.rows+'件)',m.id));}
+ if(selectedId&&items.some(x=>x.id===selectedId&&x.available!==false))sel.value=selectedId;
+}
+function syncPartyMetaControls(){
+ const blocked=!!activeJob||partyMetaWorking||!!partyMetaDraft;
+ if($('meta'))$('meta').disabled=blocked;
+ if($('analyze')&&!$('workspace').hidden)$('analyze').disabled=blocked;
+ if(partyMetaEditor)partyMetaEditor.syncControls();
+}
+const partyMetaEditor=createSharedMetaEditor({
+ idPrefix:'partyMetaEditor',
+ getRoot:()=>$('partyMetaEditor'),
+ getOpenButton:()=>$('partyMetaEdit'),
+ getCatalog:()=>catalog,
+ getMoves:()=>partyMoveNames,
+ getSelectedMeta:()=>metaItems.find(x=>x.id===$('meta').value)||null,
+ getMetaState:()=>partyMetaState,
+ isBlocked:()=>!!activeJob||partyMetaWorking,
+ isWorking:()=>partyMetaWorking,
+ setWorking:v=>{partyMetaWorking=v;syncPartyMetaControls();},
+ apiCall:(path,body)=>api(path,body),
+ onStateChange:d=>{partyMetaDraft=d;syncPartyMetaControls();},
+ onNotice:(msg,err)=>{if($('partyMetaNotice')){$('partyMetaNotice').textContent=msg;$('partyMetaNotice').style.color=err?'#ffb6b6':'';}},
+ onSaved:async(saved,preview)=>{
+  partyMetaState=saved;metaItems=saved.items||[];
+  populatePartyMetaSelect(metaItems,saved.saved_id);
+  metaWeightCache.clear();
+  await loadMetaWeightRows();
+  inputRevision++;
+  if($('partyMetaNotice')){$('partyMetaNotice').textContent='保存しました。'+preview.rows+'構成をパーティ分析・重要度一覧へ反映しました。';$('partyMetaNotice').style.color='';}
+  status('メタプリセットを保存しました（'+preview.rows+'構成）');
+ },
+});
+if($('partyMetaEdit'))$('partyMetaEdit').onclick=()=>partyMetaEditor.open();
 function renderMon(rows=[]){$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createMon(rows[i]||{}))}
 function getMon(){return [...$('members').children].map((box,i)=>readPartyCard(box,i))}
 function locks(){return [...$('members').children].flatMap((box,i)=>box.querySelector('[data-field=locked]').checked?[i]:[])}
@@ -326,7 +368,7 @@ function getWeights(){
  if(metaWeightRows.every(id=>(metaWeightValues[id]??1)===0))throw Error('重要度がすべて0です。少なくとも1体を対象にしてください');
  return result;
 }
-$('meta').addEventListener('change',()=>{inputRevision++;loadMetaWeightRows()});
+$('meta').addEventListener('change',()=>{inputRevision++;syncPartyMetaControls();loadMetaWeightRows()});
 $('metaFilter').addEventListener('input',e=>{e.stopPropagation();renderMetaWeightRows()});
 const pct=v=>(v*100).toFixed(1)+'%';
 function label(id){const r=latest?.labels?.[id];return r?name(r.species)+' '+r.ivs.join('/')+' CP'+r.cp:id.slice(0,8)}
@@ -721,8 +763,8 @@ function populateSaved(items,selected=partyId){$('saved').replaceChildren(new Op
 async function setup(){
  const [cat,presets,saved,defaults]=await Promise.all([api('catalog'),api('meta-presets'),api('party/list'),api('party/meta-weights')]);
  metaWeightDefaults=defaults.weights||{};restoreMetaWeightValues();
- if(!cat.ready)throw Error('ゲームデータがまだ準備中です');catalog=cat.species;partyMoveNames=cat.moves||{};metaItems=presets.items;
- for(const m of metaItems.filter(x=>x.available!==false)){let o=new Option(m.name+' ('+m.rows+'件)',m.id);$('meta').append(o)}$('meta').value=presets.default_id;
+ if(!cat.ready)throw Error('ゲームデータがまだ準備中です');catalog=cat.species;partyMoveNames=cat.moves||{};partyMetaState=presets;metaItems=presets.items;
+ populatePartyMetaSelect(metaItems,presets.default_id);syncPartyMetaControls();
  populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('analyze').disabled=false;status('6体を入力すると分析できます');consumePartyHandoff();}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
 async function saveParty(asNew=false){try{
@@ -761,7 +803,7 @@ $('load').onclick=async()=>{try{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
-  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor'))return;
   inputRevision++;
   megaFormOverrides={};
   manualSwapEditedRow=null;
@@ -1285,6 +1327,9 @@ setup().then(()=>refreshManualSwapControls()).catch(()=>{status('ログインが
 
 
 from pathlib import Path
+from pvpoke_app_ui import SHARED_META_EDITOR_CSS, SHARED_META_EDITOR_JS
+HTML = HTML.replace('/*SHARED_META_EDITOR_CSS*/', SHARED_META_EDITOR_CSS)
+HTML = HTML.replace('/*SHARED_META_EDITOR_JS*/', SHARED_META_EDITOR_JS)
 HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_strategy_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_input.js').read_text(encoding='utf-8'))

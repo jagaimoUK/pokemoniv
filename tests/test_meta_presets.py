@@ -63,6 +63,26 @@ class MetaPresetTests(unittest.TestCase):
         exported=presets.export_preset(self.work,pid,presets.resolve(self.work,pid)['sha256'])
         self.assertEqual(exported['manual_csv'],content)
 
+    def test_update_can_optionally_rename_custom_preset_without_collision(self):
+        first = self.create('カスタムA', CSV)
+        second = self.create('カスタムB', CSV2)
+        pid = first['saved_id']
+        cur = presets.resolve(self.work, pid)
+        updated = presets.save(self.work, {
+            'action': 'update', 'id': pid, 'revision': second['revision'],
+            'expected_previous_sha256': cur['sha256'], 'expected_sha256': live.digest(CSV2),
+            'csv': CSV2, 'name': 'カスタムA改', 'exact_rows': True,
+        }, SPECIES)
+        self.assertEqual(presets.resolve(self.work, pid)['name'], 'カスタムA改')
+        cur2 = presets.resolve(self.work, pid)
+        with self.assertRaisesRegex(ValueError, '同じ名前'):
+            presets.save(self.work, {
+                'action': 'update', 'id': pid, 'revision': updated['revision'],
+                'expected_previous_sha256': cur2['sha256'], 'expected_sha256': live.digest(CSV),
+                'csv': CSV, 'name': 'カスタムB', 'exact_rows': True,
+            }, SPECIES)
+        self.assertEqual(presets.resolve(self.work, pid)['name'], 'カスタムA改')
+
     def create(self, name='日常用', csv=CSV, revision=None):
         if revision is None:
             revision = presets.listing(self.work)['revision']

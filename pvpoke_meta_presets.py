@@ -153,6 +153,14 @@ def save(work: Path, args: dict, species: dict) -> dict:
             obj['legacy_manual_only'] = args.get('exact_rows', False)
         else:
             entry = next(p for p in obj['items'] if p['id'] == preset_id)
+            new_name = args.get('name')
+            if isinstance(new_name, str) and new_name.strip():
+                cleaned = new_name.strip()
+                if not 1 <= len(cleaned) <= 60:
+                    raise ValueError('名前は1〜60文字で入力してください')
+                if any(p['id'] != preset_id and p['name'].casefold() == cleaned.casefold() for p in _entries(work, obj)):
+                    raise ValueError('同じ名前があります。別の名前で保存してください')
+                entry['name'] = cleaned
             entry.update(csv=content, source_csv=content, manual_only=args.get('exact_rows', False))
     elif action in ('default', 'favorite'):
         preset_id = args.get('id')
