@@ -268,8 +268,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
     const switchRail=page.getByRole('group',{name:'交代',exact:true});
     assert(await switchRail.isVisible());
+    // Exiting fullscreen can change viewport and scroll offsets. Compare all
+    // bounds from the same restored layout rather than mixing samples.
     const switchBox=await switchRail.boundingBox();
-    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    const restoredEnemy=await enemyFighter.boundingBox();
+    const restoredActions=await page.locator('#actions').boundingBox();
+    assert(switchBox.x>restoredEnemy.x+restoredEnemy.width/2&&switchBox.y<restoredActions.y,
+      'switch rail sits on the right of the field after fullscreen exit');
     assert.equal(await switchRail.locator('button:visible').count(),2);
     assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
