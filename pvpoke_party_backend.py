@@ -233,6 +233,12 @@ class PartyBuilder:
     def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status, release_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy"):
             raise ValueError("modeはanalyze/select/build/strategyのいずれかです")
+        if "practice_slots" in args:
+            slots = args["practice_slots"]
+            if (args["mode"] != "select" or not isinstance(slots, list) or len(slots) != 3
+                    or any(type(i) is not int or not 0 <= i < 6 for i in slots) or len(set(slots)) != 3
+                    or args.get("auto_replacements") or args.get("auto_complete")):
+                raise ValueError("選出練習は異なる3枠を順に指定してください")
         self._mega_policy_from_args(args, engine_cp_cap=getattr(engine, "CP_CAP", 1500))
         if os.environ.get("PVP_ENGINE", "browser").lower() not in ("direct", "node"):
             raise ValueError("パーティ計算はDirectエンジンが必要です")
@@ -616,6 +622,16 @@ class PartyBuilder:
             enemy_clause={p["id"]: p["roster_clause_id"] for p in enemy},
             enemy_mega_ids=enemy_mega_ids, enemy_max_megas=max_megas_3)
                   if enemy else {"status": "相手6体が未指定"})
+        if "practice_slots" in args:
+            from pvpoke_party_selection_practice import review_after_choice
+            practice = review_after_choice(
+                [ids[i] for i in args["practice_slots"]], ids, [p["id"] for p in enemy], matrix,
+                own_clause=clause, opponent_clause={p["id"]: p["roster_clause_id"] for p in enemy},
+                mega_ids=own_mega_ids | enemy_mega_ids, max_megas=max_megas_3,
+                suggested=[row["selection"] for row in chosen.get("recommendations", [])],
+            )
+            return {"kind": "selection_practice", "review": practice,
+                    "labels": {p["id"]: p["species"] for p in pool + enemy}}
         labels = {p["id"]: {"species": p["species"],
                   "moves": [p["fast"], p["charged1"], p["charged2"]],
                   "ivs": [p["atk"], p["def"], p["hp"]],
