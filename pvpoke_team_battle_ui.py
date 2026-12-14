@@ -341,6 +341,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </details>
 <button id="quick-start">3対3を始める</button>
 <!--GENERATED_SHIELD_START-->
+<!--BANKED_CHARGE_START-->
 <details class="subbox" id="practice-history" hidden>
 <summary id="history-title">保存済みの対戦局面</summary>
 <label id="history-key-label" for="history-key">接続キーで履歴を確認</label>
@@ -1741,6 +1742,8 @@ function applyLanguage(){
     ['history-replay','局面を再現する','Replay this position'],
     ['save-practice-position','この局面を保存','Save this position'],
   ]) $(id).textContent=t(ja,en);
+  const bankedTrial=$('banked-charge-start');
+  if(bankedTrial) bankedTrial.textContent=t('ゲージ温存を練習','Practice banking a charged move');
   const shieldTrial=$('generated-shield-start');
   if(shieldTrial){
     $('generated-shield-label').textContent=t('盾の判断だけ練習する','Practice shield decisions');
@@ -1980,6 +1983,7 @@ function renderFixedLesson(){
   if(panel.hidden) return;
   const result=current.exercise_result;
   const hint={
+    'banked-charge-v1':t('交代してゲージを温存し、同じポケモンに戻って技を撃ちます。','Switch to save energy, then return to the same Pokémon and use its charged move.'),
     'shield-choice-v1':t('盾を使う場合と温存する場合を、同じ攻撃で比べられます。','Compare using and saving a shield against the same attack.'),
     'charge-timing-v1':t('相手が前回のゲージ技を使ってからの通常技を数え、今撃つかもう一度通常技を打つか選びます。',
       'Count completed fast moves since the last charged attack, then choose whether to use a charged move or wait one fast move.'),
@@ -1989,6 +1993,11 @@ function renderFixedLesson(){
   };
   let message=hint[current.exercise_id];
   if(result?.status==='unverified') message=t('盾とHPの差を確認できませんでした。','Shield and HP changes could not be verified.');
+  if(result?.status==='banked_charge_unverified') message=t('交代・ゲージ・命中のつながりを確認できませんでした。','The switch, energy and charged hit could not be verified.');
+  if(['banked_charge_verified','banked_charge_spent'].includes(result?.status)){
+    const label=result.status==='banked_charge_verified'?t('交代後もゲージを温存できました。','You saved the energy across both switches. '):t('交代せずに先に技を使いました。','You used the move before switching. ');
+    message=label+move(result.move_id)+' '+result.energy_before+' → '+result.energy_after+' (−'+result.energy_cost+')';
+  }
   if(result?.status==='shield_compared'){
     const {actual,used,saved}=result;
     const label=actual==='used'?t('今回は盾を使用。','You used a shield. '):t('今回は盾を温存。','You saved the shield. ');
@@ -2277,6 +2286,9 @@ $('quick-opponent').addEventListener('change',()=>{
 $('quick-saved').addEventListener('change',updateSetupControls);
 $('quick-draw-parties').addEventListener('change',updateSetupControls);
 $('quick-draw-seed').addEventListener('input',updateSetupControls);
+$('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
+}));
 $('generated-shield-start')?.addEventListener('click',()=>perform(async()=>{
   const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
   if(!own.ok) throw Error(own.reason);

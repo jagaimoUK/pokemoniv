@@ -43,6 +43,7 @@ import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_history as tactical_history
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
@@ -872,6 +873,10 @@ class Handler(BaseHTTPRequestHandler):
                     exercise = generated_shield
                     if not exercise.enabled():
                         return self.respond(404, {'error': 'Generated practice is unavailable'})
+                elif fixed_lessons.SELECTOR in payload:
+                    if not fixed_lessons.banked_enabled():
+                        return self.respond(404, {'error': 'Banked charge exercise is unavailable'})
+                    exercise = fixed_lessons
 
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
@@ -926,7 +931,9 @@ class Handler(BaseHTTPRequestHandler):
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
-                        if exercise:
+                        if exercise is fixed_lessons:
+                            result = exercise.start_banked(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
+                        elif exercise:
                             result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=PARTY.get_party, **game_data)
                         else:
                             own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
