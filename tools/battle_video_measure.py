@@ -39,6 +39,12 @@ def validate_profile(source):
         kind = "bar" if key.endswith("_hp") else "arc"
         if not isinstance(spec, dict) or spec.get("kind") != kind:
             raise ValueError(f"{key}.kind must be {kind}")
+        unavailable = spec.get("unavailable")
+        if unavailable is not None:
+            if unavailable not in ("not_visible", "uncalibrated_display", "occluded"):
+                raise ValueError(f"{key}.unavailable must be a supported reason")
+            fields[key] = {"kind": kind, "unavailable": unavailable}
+            continue
         roi = spec.get("roi")
         if not isinstance(roi, list) or len(roi) != 4:
             raise ValueError(f"{key}.roi must contain four normalized coordinates")
@@ -67,6 +73,19 @@ def validate_profile(source):
             if direction not in ("left_to_right", "right_to_left"):
                 raise ValueError(f"{key}.direction has an unsupported value")
             item["direction"] = direction
+            search = spec.get("track_y")
+            if search is not None:
+                if not isinstance(search, dict):
+                    raise ValueError(f"{key}.track_y must be a calibration object")
+                radius = number(search.get("radius"), 0.001, 0.1, f"{key}.track_y.radius")
+                stroke_colors = search.get("rim")
+                if not isinstance(stroke_colors, list) or not 1 <= len(stroke_colors) <= 8 or any(
+                        not isinstance(c, list) or len(c) != 3
+                        or any(type(v) is not int or not 0 <= v <= 255 for v in c)
+                        for c in stroke_colors):
+                    raise ValueError(f"{key}.track_y.rim must contain 1-8 RGB triples")
+                rim_tol = number(search.get("tolerance", 36), 0, 75, f"{key}.track_y.tolerance")
+                item["track_y"] = {"radius": radius, "rim": stroke_colors, "tolerance": rim_tol}
         else:
             samples = spec.get("samples", 120)
             if type(samples) is not int or not 20 <= samples <= 360:
@@ -103,6 +122,9 @@ def samplers(fields, width, height):
     """Compile calibrated sample positions once for the original frame size."""
     result = {}
     for key, spec in fields.items():
+        if "unavailable" in spec:
+            result[key] = (spec, [])
+            continue
         x0, y0, x1, y1 = spec["roi"]
         l, t, r, b = round(x0 * width), round(y0 * height), round(x1 * width), round(y1 * height)
         if r - l < 6 or b - t < 5:
@@ -113,6 +135,16 @@ def samplers(fields, width, height):
             if spec["direction"] == "right_to_left":
                 xs.reverse()
             coords = [[(x, y) for y in ys] for x in xs]
+            if "track_y" in spec:
+                cfg = spec["track_y"]
+                radius = round(cfg["radius"] * height)
+                rim_x = [l + round((r-l-1) * fraction) for fraction in (.15, .28, .42, .58, .72, .85)]
+                # Track the two bounding strokes, not effect pixels or the HP color.
+                spec = {**spec, "tracked": [
+                    (dy, [[(y + dy) * width * 3 + 3 * x for x in rim_x] for y in (t-1, b)],
+                     [[((y+dy) * width+x)*3 for x, y in group] for group in coords])
+                    for dy in range(-radius, radius + 1)
+                    if 0 <= t+dy-1 and b+dy < height]}
         else:
             cx, cy = (l + r - 1) / 2, (t + b - 1) / 2
             radius = min(r - l, b - t) / 2 * spec["radius_fraction"]
@@ -166,6 +198,24 @@ def measure_bins(bins):
 def measure_pixels(frame, samples):
     raw, flags, quality = {}, [], {}
     for key, (spec, positions) in samples.items():
+        if "unavailable" in spec:
+            raw[key], quality[key] = None, {}
+            flags.append(f"{key}:{spec['unavailable']}")
+            continue
+        if "tracked" in spec:
+            cfg = spec["track_y"]
+            def rim_votes(group):
+                return sum(any(max(abs(a - b) for a, b in zip(frame[pos:pos+3], c)) <= cfg["tolerance"]
+                               for c in cfg["rim"]) for pos in group)
+            scored = [(min(counts), sum(counts), dy, points)
+                      for dy, rims, points in spec["tracked"]
+                      if min(counts := [rim_votes(rim) for rim in rims]) >= 4]
+            scored.sort(reverse=True)
+            if not scored or (len(scored) > 1 and scored[0][:2] == scored[1][:2]):
+                raw[key], quality[key] = None, {}
+                flags.append(f"{key}:missing_or_ambiguous_bar_outline")
+                continue
+            positions = scored[0][3]
         bins = []
         for group in positions:
             votes = [classify(frame[pos:pos + 3], spec) for pos in group]
@@ -232,6 +282,12 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
     initial_stat = file_signature(source)
     stream, metadata, time_base, pts = ffprobe_video(source)
     width, height = stream["width"], stream["height"]
+    calibrated = profile.get("frame_size")
+    if calibrated is not None and (
+            not isinstance(calibrated, list) or len(calibrated) != 2
+            or any(type(d) is not int or d <= 0 for d in calibrated)
+            or calibrated != [width, height]):
+        raise ValueError("video frame size does not match calibrated profile")
     samples = samplers(fields, width, height)
     selected = selected_frames(pts, time_base, start_ms, end_ms, fps)
     if not selected:
@@ -314,7 +370,7 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
         },
         "options": {"start_ms": start_ms, "end_ms": end_ms, "sample_fps": str(fps) if fps else None,
                     "source_gap_ms": gap_ms},
-        "calibration": {"fields": fields, "excluded_ranges_ms": [
+        "calibration": {"frame_size": calibrated, "fields": fields, "excluded_ranges_ms": [
             {"start_ms": a, "end_ms": b, "reason": reason} for a, b, reason in exclusions
         ]},
         "methods": {

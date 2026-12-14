@@ -93,6 +93,28 @@ class PixelMeasurementTests(unittest.TestCase):
         self.assertEqual(measure_bins([1] * 20 + [None] + [0] * 79)[:2], (0.205, "minor_boundary_uncertainty"))
         self.assertEqual(measure_bins([1] * 99 + [None])[:2], (None, "boundary_obscured"))
 
+    def test_bar_requires_a_unique_visible_outline_when_tracking(self):
+        profile = synthetic_profile()
+        profile["fields"]["self_hp"]["track_y"] = {
+            "radius": .03, "rim": [[250, 250, 250]], "tolerance": 10}
+        profile["fields"]["self_charge_1"] = {"kind": "arc", "unavailable": "not_visible"}
+        vals = dict(zip(FIELDS, (.72, .52, .2, .63)))
+        calibrated = synthetic_profile()
+        coords = calibrated["fields"]["self_hp"]["roi"]
+        calibrated["fields"]["self_hp"]["roi"] = [coords[0], coords[1] + .02, coords[2], coords[3] + .02]
+        actual = synthetic_frame(calibrated, vals)
+        for y in (110, 125):
+            for x in range(75, 275):
+                p = (y * WIDTH + x) * 3
+                actual[p:p + 3] = b"\xfa\xfa\xfa"
+        sample = samplers(validate_profile(profile)[0], WIDTH, HEIGHT)
+        data, flags, _ = measure_pixels(actual, sample)
+        self.assertAlmostEqual(data["self_hp"], .72)
+        self.assertIn("self_charge_1:not_visible", flags)
+        data, flags, _ = measure_pixels(synthetic_frame(calibrated, vals), sample)
+        self.assertIsNone(data["self_hp"])
+        self.assertIn("self_hp:missing_or_ambiguous_bar_outline", flags)
+
     def test_invalid_profiles_fail_before_decode(self):
         profile = synthetic_profile()
         profile["fields"]["self_hp"]["empty"] = profile["fields"]["self_hp"]["fill"]

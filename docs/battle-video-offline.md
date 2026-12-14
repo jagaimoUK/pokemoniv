@@ -163,3 +163,41 @@ automatically. A user-confirmed label can link to a review clip; a replay
 would additionally require an explicit compatible battle state and should
 not synthesize hidden roster information, a winner, or move start times.
 Storage, review/replay integration and training remain out of scope here.
+
+### Independent local evaluation
+
+Keep playback annotations separate from detector outputs. Do not commit recordings,
+frame images, clip-specific annotations, or calibrated profiles containing private
+recording details. A label like a visible HP drop is not a move attribution,
+a player input, or a verified hit sound.
+
+Run:
+
+```sh
+python tools/battle_video_score.py --features local/features.json --labels local/labels.json \
+  --measurement local/observations.json --threshold .04 --threshold .065 --threshold .10 \
+  --tolerance-us 50000
+```
+
+The input label schema is `battle_video_labels_v1`. Define separate
+`channels` (`vision`, `audio`, `self_hp` and/or `opponent_hp`). Each channel
+has `reviewed_us` (inclusive intervals completely reviewed for that event
+class) and `events_us` (inclusive intervals bracketing independent labels).
+Use the same event class when comparing signals; e.g. vision candidates and
+measured HP drops can both be scored against *visible HP-drop onset*.
+No reviewed window means unscored, not zero. Unknown audio never inherits
+a visual label. Optional `fast_counts` entries contain `window_ms`, `side`
+and integer `count` and score against `--inference` for exactly corresponding
+windows; include no entries for windows with uncertain attribution or count.
+Count intervals and unknowns are not treated as exact predictions.
+
+Measure camera/layout phases separately. Optional `frame_size: [width, height]`
+requires that file dimensions match. A field can have `unavailable` set to
+`not_visible`, `uncalibrated_display` or `occluded`, producing an explicit
+null instead of a guessed zero. Optional HP `track_y` (`radius` relative to full
+height, `rim` RGB palette, `tolerance`) uses the calibrated horizontal bar
+and observes both rim strokes before reading a vertically shifted bar.
+A missing or tied outline leaves that frame unknown; static bars don't
+require tracking. Measure a non-battle/cut-scene mask separately. A visible
+charge depth (vertical fill) isn't interchangeable with the older arc
+metric or an absolute energy count.
