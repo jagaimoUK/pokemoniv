@@ -242,6 +242,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </details>
 <button id="quick-start">3対3を始める</button>
 <!--FARM_DOWN_CARD-->
+<!--BANKED_CHARGE_START-->
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
@@ -1280,6 +1281,8 @@ function applyLanguage(){
     ['recall-submit','答え合わせ','Check answer'],['recall-skip','スキップ','Skip'],
   ]) $(id).textContent=t(ja,en);
   for(const [id,labels] of Object.entries(fastCountLabels)) $(id).textContent=t(...labels);
+  const bankedCharge=$('banked-charge-start');
+  if(bankedCharge) bankedCharge.textContent=t('ゲージ技を残して交代（固定局面）','Bank a charged move (fixed position)');
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
@@ -1318,7 +1321,10 @@ function renderBattle(view){
   const active=own.team[own.active_slot];
   const kind=localPrompt(view);
   const phase=kind==='shield'?t('相手のゲージ技！シールドは？','Incoming charged attack! Shield?'):kind==='replace'?t('次に出すポケモンを選ぶ','Pick your next Pokémon'):t('対戦中','Battle in progress');
-  if($('phase').textContent!==phase) $('phase').textContent=phase;
+  const title=current.mode==='fixed_banked_charge'&&view.turn===9&&!kind
+    ?t('合成練習 · 今撃つか、交代して戻ってから撃つか','Practice · Use the charge now, or switch and return')
+    :phase;
+  if($('phase').textContent!==title) $('phase').textContent=title;
   $('battle').dataset.prompt=String(Boolean(kind));
   $('clock').textContent=t('ターン ','Turn ')+view.turn+' · '+(view.elapsed_ms/1000)+t('秒','s');
   $('own-heading').textContent=t('自分 · シールド ','You · Shields ')+own.shields;
@@ -1518,10 +1524,13 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  $('rematch').textContent=current?.mode==='fixed_farm'?t('同じ固定局面から再戦','Rematch from the same position'):
+  const fixed=['fixed_farm','fixed_banked_charge'].includes(current?.mode);
+  $('rematch').textContent=fixed?t('同じ固定局面から再戦','Rematch from the same position'):
     current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount();
-  $('review-wrap').hidden=current?.status!=='terminated'||current.mode==='fixed_farm';
+  $('review-wrap').hidden=current?.status!=='terminated'||fixed;
+  const bankedCharge=$('banked-charge-start');
+  if(bankedCharge) bankedCharge.disabled=busy;
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1786,6 +1795,9 @@ $('close').addEventListener('click',()=>perform(async()=>{
     if(error.status!==404) throw error;
   }
   clearBattle();
+}));
+$('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
 }));
 perform(loadParties);
 </script></body></html>'''
