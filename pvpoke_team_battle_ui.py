@@ -180,6 +180,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hit-spark[data-turns="1"]{font-size:clamp(25px,9cqw,40px)}
 .hit-spark[data-turns="2"]{font-size:clamp(28px,10cqw,44px)}
 .hit-spark[data-turns="3"],.hit-spark[data-turns="4"],.hit-spark[data-turns="5"]{font-size:clamp(31px,11cqw,49px)}
+#swipe-board{position:absolute;inset:0;z-index:7;touch-action:none;user-select:none;overflow:hidden;
+  background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
+#swipe-status{position:absolute;top:22%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
+  color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
+#swipe-targets{position:absolute;inset:0;pointer-events:none}
+.swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
+  background:#cfdae377;display:grid;place-items:center}
+.swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
+#swipe-board[data-inactive=true]{cursor:default}
+#battle[data-swiping=true] #actions,#battle[data-swiping=true] #field-switch,#battle[data-swiping=true] #battle-tap{visibility:hidden}
 .battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
 #autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
@@ -345,9 +355,13 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 </div>
 <div id="battle-center" hidden></div>
+<div id="swipe-board" role="group" aria-label="スピードスターのスワイプ練習" hidden>
+<p id="swipe-status"></p><div id="swipe-targets" aria-hidden="true"></div></div>
 </div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
+<label title="スピードスターのみ。丸をなぞった数で練習用の威力が変わります。">
+<input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">スピードスターのスワイプ練習</span></label>
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
@@ -1233,9 +1247,97 @@ function localPrompt(view){
   if(view?.phase==='replace'&&view.legal_actions.some(action=>action.startsWith('switch_'))) return 'replace';
   return '';
 }
+// Calibrated visual starting point from the 360×800 neutral-type recording,
+ // not the game's private hit thresholds. Sizes are in reference-width pixels.
+const SWIPE_TARGET_COUNT=24, SWIPE_LEAD_MS=850, SWIPE_ACTIVE_MS=4750;
+const swipeNodes=[ [.82,.54],[.83,.72],[.66,.58],[.41,.67],[.28,.75],
+  [.35,.63],[.60,.66],[.72,.72],[.85,.64],[.53,.56],[.28,.67],[.17,.78] ];
+let swipeSession=null;
+function swipeTarget(index,elapsed,width,height){
+ const age=elapsed-index*158;
+ if(age<0||age>1000)return null;
+ const f=age/1000, a=swipeNodes[index%swipeNodes.length], b=swipeNodes[(index+1)%swipeNodes.length];
+ return {x:(a[0]+(b[0]-a[0])*f*.65)*width,y:(a[1]+(b[1]-a[1])*f*.65)*height,
+   radius:(22+23*f)*width/360,phase:f};
+}
+function swipeSegmentHits(x,y,from,to,radius){
+ const dx=to.x-from.x,dy=to.y-from.y,d=dx*dx+dy*dy;
+ const t=d?Math.min(1,Math.max(0,((x-from.x)*dx+(y-from.y)*dy)/d)):0;
+ return (x-from.x-t*dx)**2+(y-from.y-t*dy)**2<=radius*radius;
+}
+function dismissSwipe(){
+ const old=swipeSession;if(!old)return;
+ swipeSession=null;cancelAnimationFrame(old.raf);clearTimeout(old.timer);
+ $('swipe-targets').replaceChildren();$('swipe-board').hidden=true;
+ $('battle').dataset.swiping='false';
+}
+function matchSwipeGuard(svp){
+ return swipeSession===svp&&!document.hidden&&!stale&&current?.battle_id===svp.battle&&
+   current.revision===svp.revision&&current.observation?.legal_actions.includes(svp.action);
+}
+function beginChargeSwipe(action,view){
+ if(!$('swipe-opt').checked||fastCountExercise||!/^charge_[0-2]$/.test(action))return false;
+ const learned=view.own.team[view.own.active_slot].charged_moves[Number(action.at(-1))];
+ if(learned?.move_id!=='SWIFT')return false;
+ stopBattleClock();nextTickAt=0;clearFastImpact();
+ const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
+ const svp={battle:current.battle_id,revision:current.revision,action,starts:performance.now()+SWIPE_LEAD_MS,
+  pointer:null,last:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+   const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
+  })};
+ swipeSession=svp;board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
+ layer.replaceChildren(...svp.circles);
+ function frame(now){
+  if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
+  const time=now-svp.starts,rect=board.getBoundingClientRect();
+  board.dataset.inactive=String(time<0);
+  label.textContent=time<0?t('準備','Get ready'):svp.hits.size?t('命中 ','Hits ')+svp.hits.size+' / '+SWIPE_TARGET_COUNT:t('丸をなぞる','Swipe the circles');
+  svp.circles.forEach((el,index)=>{
+   const target=swipeTarget(index,time,rect.width,rect.height);
+   el.hidden=!target||svp.hits.has(index);
+   if(target&&!el.hidden){el.style.left=target.x+'px';el.style.top=target.y+'px';el.style.width=2*target.radius+'px';}
+  });
+  svp.raf=requestAnimationFrame(frame);
+ }
+ svp.raf=requestAnimationFrame(frame);
+ svp.timer=setTimeout(()=>{
+  if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
+  const payload=svp.action+':'+svp.hits.size;dismissSwipe();step(payload,true);
+ },SWIPE_LEAD_MS+SWIPE_ACTIVE_MS);
+ return true;
+}
+const swipeBoard=$('swipe-board');
+function sampleSwipe(e){
+ const svp=swipeSession;
+ if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
+ const time=performance.now()-svp.starts;if(time<0||time>SWIPE_ACTIVE_MS)return;
+ const bounds=swipeBoard.getBoundingClientRect();
+ const next={x:e.clientX-bounds.left,y:e.clientY-bounds.top,time};
+ const before=svp.last&&time-svp.last.time<110?svp.last:next;
+ for(let i=0;i<SWIPE_TARGET_COUNT;i++){
+  if(svp.hits.has(i))continue;
+  const target=swipeTarget(i,time,bounds.width,bounds.height);
+  if(target&&swipeSegmentHits(target.x,target.y,before,next,target.radius))svp.hits.add(i);
+ }
+ svp.last=next;
+}
+swipeBoard.addEventListener('pointerdown',e=>{
+ const svp=swipeSession;
+ if(!svp||svp.pointer!==null||!e.isPrimary||e.button!==0)return;
+ svp.pointer=e.pointerId;svp.last=null;swipeBoard.setPointerCapture(e.pointerId);sampleSwipe(e);
+});
+swipeBoard.addEventListener('pointermove',sampleSwipe);
+for(const event of ['pointerup','pointercancel','lostpointercapture']){
+ swipeBoard.addEventListener(event,e=>{
+  if(swipeSession?.pointer===e.pointerId){
+   if(event==='pointerup')sampleSwipe(e);
+   swipeSession.pointer=null;swipeSession.last=null;
+  }
+ });
+}
 function chooseBattleAction(action){
   const view=current?.observation;
-  if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null) return;
+  if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null||swipeSession) return;
   if(localPrompt(view)){
     if(!busy&&view.legal_actions.includes(action)) step(action,true);
     return;
@@ -1265,6 +1367,7 @@ function drawPrompt(){
 }
 function scheduleBattle(){
   stopBattleClock();
+  if(swipeSession)return;
   if(current?.status!=='battle'||stale||document.hidden){
     stopBattleClock({reset:true});
     drawPrompt();return;
@@ -1303,11 +1406,11 @@ function scheduleBattle(){
       : legal.includes('wait')?'wait':null;
     // A fast tap during its cooldown is retained for the next legal window.
     if(action===requested||requested!=='fast') queuedInput=null;
-    if(action) step(action,true);
+    if(action&&!beginChargeSwipe(action,view))step(action,true);
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){clearFastImpact();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
+  if(document.hidden){dismissSwipe();clearFastImpact();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
@@ -1368,7 +1471,7 @@ for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
-  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
+  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden||swipeSession) return;
   pausedAt=performance.now();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
@@ -1437,6 +1540,7 @@ function applyLanguage(){
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
+  $('swipe-option-label').textContent=t('スピードスターのスワイプ練習','Swift swipe practice');
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
   }
@@ -1445,7 +1549,7 @@ applyLanguage();
 const settings=$('practice-settings');
 let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
-  if(settings.open||$('battle-hint').open) return;
+  if(settings.open||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
     stopBattleClock(); clearFastImpact();drawPrompt();
@@ -1610,6 +1714,7 @@ function render(){
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
   $('battle').hidden=current?.status!=='battle';
+  if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
   $('controls').hidden=!current;
   $('refresh').hidden=!stale;
@@ -1653,6 +1758,7 @@ function render(){
   }
 }
 function clearBattle(){
+  dismissSwipe();
   openingPending=false;
   resetFastCount();
   current=null;

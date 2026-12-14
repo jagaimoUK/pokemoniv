@@ -477,6 +477,53 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("opponent_public_six", view)
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
+    def test_swift_practice_score_validates_and_changes_real_native_damage(self):
+        def ready():
+            payload = {"quick_three": True, "own_members": [self.rows[i] for i in (5, 1, 3)],
+                       "opponent_members": [self.rows[i] for i in (2, 0, 4)]}
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 200, state)
+            for _ in range(90):
+                view = state["observation"]
+                legal = view["legal_actions"]
+                if "charge_1" in legal and view["own"]["active_slot"] == 0:
+                    if view["opponent"]["shields"] == 0:
+                        return state
+                    state = self.step(state, "charge_1")
+                    continue
+                self.assertEqual(view["own"]["active_slot"], 0)
+                state = self.step(state, "shield_yes" if "shield_yes" in legal else "fast" if "fast" in legal else "wait")
+            self.fail("Wigglytuff never gained enough energy for Swift")
+
+        results = {}
+        for swipe in (0, 12, 24, None):
+            state = ready()
+            try:
+                before = deepcopy(state)
+                if swipe == 0:
+                    for bad in ("charge_1:25", "charge_1:-1", "charge_1:01", "charge_0:24", "fast:12"):
+                        self.assertEqual(self.request("step", self.step_payload(state, bad))[0], 422)
+                    self.assertEqual(self.request("state", self.reference(state)), (200, before))
+                scored = "charge_1" if swipe is None else f"charge_1:{swipe}"
+                state = self.step(state, scored)
+                self.assertEqual(state["revision"], before["revision"] + 1)
+                self.assertEqual(self.request("step", self.step_payload(before, scored))[0], 409)
+                session = self.sessions._sessions[state["battle_id"]]
+                replay = session.environment.private_replay()
+                self.assertEqual(
+                    [(e["move_id"], e["shielded"]) for e in replay["events"] if e["kind"] == "charged" and e["actor"] == 0][-1],
+                    ("SWIFT", False),
+                )
+                hp = replay["state"]["sides"][1]["team"][0]["hp"]
+                cost = replay["state"]["sides"][0]["team"][0]["energy_points"]
+                results[swipe] = (hp, cost, state["observation"]["elapsed_ms"])
+            finally:
+                self.request("close", self.reference(state))
+        self.assertGreater(results[0][0], results[12][0])
+        self.assertGreater(results[12][0], results[24][0])
+        self.assertEqual(results[24], results[None])
+        self.assertEqual(len({(energy, elapsed) for _, energy, elapsed in results.values()}), 1)
+
     def test_saved_party_handoff_preserves_stats_and_blocks_stale_or_unsupported_data(self):
         own = deepcopy(self.rows)
         own[0].update(atk=0, hp=15, level_override=10.5, **{"def": 14})

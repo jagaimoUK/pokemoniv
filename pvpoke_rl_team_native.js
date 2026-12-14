@@ -67,7 +67,7 @@ function validateHandoff(handoff, seed, horizon) {
 }
 
 function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
-  initial = [[], []], shields = [2, 2], entryStudy = null, practiceCramorant = false} = {}) {
+  initial = [[], []], shields = [2, 2], entryStudy = null, practiceCramorant = false, practiceSwipe = false} = {}) {
   validateHandoff(handoff, seed, horizon);
   handoff = structuredClone(handoff);
   initial = structuredClone(initial);
@@ -147,7 +147,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   const random = makeSeededRandom(seed);
   const events = [], decisions = [], randomness = [], disguiseEvents = [];
   let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
-  let shieldPrompt = null, selected = null, result = null;
+  let shieldPrompt = null, selected = null, result = null, userCharge = 1;
   function draw(kind) {
     const roll = random();
     randomness.push({turn: battle.getTurns(), kind, roll});
@@ -212,7 +212,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     const action = selected[actor.index];
     const [kind, value] = action.split("_");
     return new TimelineAction(kind === "charge" ? "charged" : kind, actor.index,
-      native.getTurns(), Number(value ?? 0), {priority: actor.priority, charge: 1});
+      native.getTurns(), Number(value ?? 0), {priority: actor.priority, charge: kind === "charge" && actor.index === 0 ? userCharge : 1});
   };
   battle.shieldPolicy = index =>
     shieldPrompt?.defender === index && shieldPrompt.useShield === true;
@@ -414,13 +414,19 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     }
     return response();
   }
-  function step(actions) {
+  function step(actions, swipe = null) {
     const currentPhase = phase();
     if (result || !Array.isArray(actions) || actions.length !== 2 ||
         ![0, 1].every(index => legalActions(index).includes(actions[index]))) {
       throw Error("Illegal action for current team decision");
     }
-    decisions.push({turn: battle.getTurns(), phase: currentPhase, actions: actions.slice()});
+    if (swipe !== null && (!practiceSwipe || currentPhase !== "turn" ||
+        !integer(swipe, 0, 24) || !actions[0].startsWith("charge_") ||
+        pokemon[0].chargedMoves[Number(actions[0].at(-1))]?.moveId !== "SWIFT")) {
+      throw Error("Invalid swipe result");
+    }
+    decisions.push({turn: battle.getTurns(), phase: currentPhase, actions: actions.slice(),
+      ...(swipe !== null ? {swipe_hits: swipe} : {})});
     try {
       if (currentPhase === "replace") {
         actions.forEach((action, index) => {
@@ -437,6 +443,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         shieldPrompt.useShield = actions[shieldPrompt.defender] === "shield_yes";
       } else {
         selected = actions.slice();
+        // Training calibration, not a claim about GO's hidden damage thresholds.
+        userCharge = swipe === null ? 1 : 0.25 + 0.75 * swipe / 24;
         chargesThisTurn = 0;
       }
       battle.step();
