@@ -314,6 +314,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="timer-seconds">選出タイマー（秒）</label>
 <input id="timer-seconds" type="number" min="1" max="300" value="90" required aria-describedby="timer-info">
 <p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
+<p><a id="pick-only-link" href="/app/party#select-only-practice" target="_blank" rel="noopener">対戦なしで6→3選出を練習（別タブ）</a></p>
+<p>パーティ作成で双方の6体を指定します。ここで選んだパーティは引き継ぎません。</p>
 <button id="start">見せ合いを始める</button></div>
 <div id="three-setup" hidden>
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
@@ -1904,7 +1906,13 @@ function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
-  $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
+  const disguiseNotice=$('disguise-model'),model=current?.disguise_model;
+  disguiseNotice.hidden=!['practice-disguise-v1','provisional-v1'].includes(model);
+  if(model==='practice-disguise-v1')disguiseNotice.textContent=t(
+    '練習ルール：盾でばけのかわを温存できます。発動時は1ダメージ（残りHP1ならひんし）。交代後も固有の防御低下は残ります。',
+    'Practice rules: a shield preserves Disguise. Triggering it deals 1 HP (faint at 1 HP). Its Defense penalty persists after switching.');
+  if(model==='provisional-v1')disguiseNotice.textContent=t(
+    'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';

@@ -85,6 +85,53 @@ class PartyCoverageTests(unittest.TestCase):
         del matrix["g", "y", core.STANDARD]
         self.assertEqual(self.swaps(targets, matrix, weights)["items"], [])
 
+    def test_finalist_limit_is_for_display_not_for_breaking_a_tie(self):
+        pool = self.pool + ["i"]
+        matrix = {(p, "x", sh): 400 for p in pool for sh in core.ALL_SHIELDS}
+        for p, rating in zip("afghi", (620, 501, 510, 520, 550)):
+            matrix[p, "x", core.STANDARD] = rating
+
+        def build(limit, **kwargs):
+            return core.beam_search(pool, ["x"], matrix, {"x": 1},
+                                    locks=self.team[:5], max_finalists=limit, **kwargs)
+
+        for limit in (0, 1, 3, 4):
+            with self.subTest(limit=limit):
+                result = build(limit)
+                self.assertEqual(result["roster"], list("abcdei"))
+                self.assertEqual(result["summary"]["backup_coverage"], 1)
+                self.assertEqual(len(result["finalists"]), limit)
+                if limit:
+                    self.assertEqual(result["finalists"][0]["roster"], result["roster"])
+        # No search widening, and no change to the battle builder's custom rank.
+        self.assertEqual(build(3, width=3)["roster"], list("abcdeh"))
+        self.assertEqual(build(0, rank_fn=lambda roster: (0,))["roster"], self.team)
+        # A new hole disqualifies #4, but not the next best safe candidate.
+        matrix["f", "x", (0, 0)] = matrix["h", "x", (0, 0)] = 510
+        self.assertEqual(build(3)["roster"], list("abcdeh"))
+
+    def test_zero_weight_does_not_turn_missing_evidence_into_a_resolved_hole(self):
+        targets = ["x", "y"]
+        weights = {"x": 1, "y": 0}
+        matrix = {(p, e, core.STANDARD): 400 for p in self.pool for e in targets}
+        matrix["g", "x", core.STANDARD] = 600
+        del matrix["g", "y", core.STANDARD]
+        missing = core.team_summary(list("abcdeg"), targets, matrix, weights)
+        self.assertEqual(missing["unknown_weight"], 0)
+        self.assertEqual(missing["missing"], ["y"])
+        self.assertFalse(missing["complete"])
+        self.assertEqual(self.swaps(targets, matrix, weights)["items"], [])
+        matrix["g", "y", core.STANDARD] = 400
+        self.assertEqual(self.swaps(targets, matrix, weights)["items"][0]["resolved"], ["x"])
+
+    def test_empty_roster_has_no_known_coverage_or_losses(self):
+        summary = core.team_summary([], ["x"], {}, {"x": 1})
+        self.assertEqual(summary["missing"], ["x"])
+        self.assertEqual(summary["unknown_weight"], 1)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["critical"], [])
+        self.assertEqual(summary["d0"], 0)
+
     def test_other_shields_keep_their_own_holes_even_if_2_2_improves(self):
         matrix = {(p, "x", sh): 400 for p in self.pool for sh in core.ALL_SHIELDS}
         matrix["a", "x", (2, 2)] = 610

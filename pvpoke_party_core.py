@@ -75,7 +75,7 @@ def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
     for enemy in opponents:
         w = weights.get(enemy, 0)
         vals = [lookup(matrix, own, enemy, shields) for own in team]
-        if any(x is None for x in vals):
+        if not vals or any(x is None for x in vals):
             unknown += w
             missing.append(enemy)
             continue
@@ -97,7 +97,8 @@ def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
             "severity0": round(severity, 6), "coverage": round(coverage, 6),
             "backup_coverage": round(backup, 6),
             "unknown_weight": round(unknown, 6), "missing": missing,
-            "critical": critical[:15], "complete": unknown < 1e-10}, critical
+            # A zero-weight row still needs evidence to report a hole resolved.
+            "critical": critical[:15], "complete": not missing}, critical
 
 
 def pair_summary(a, b, opponents, matrix, weights, shields=STANDARD):
@@ -462,7 +463,7 @@ def _summary_rank(result):
             result["d1"], -result["coverage"])
 
 
-def _prefer_backup(finalists, opponents, matrix, weights):
+def _prefer_backup(finalists, profiles, opponents, matrix):
     """Break only a first-place static tie, never change beam pruning.
 
     A better second answer is not worth losing the only answer elsewhere.
@@ -472,20 +473,17 @@ def _prefer_backup(finalists, opponents, matrix, weights):
     if len(finalists) < 2:
         return
     original = finalists[0]
-    baseline = team_summary(original, opponents, matrix, weights)
-    if baseline["missing"]:
+    baseline = profiles[original]
+    if not baseline["complete"]:
         return
-    best, margin = original, baseline["backup_coverage"]
-    for other in finalists[1:]:
-        summary = team_summary(other, opponents, matrix, weights)
-        if (summary["missing"] or _summary_rank(summary) != _summary_rank(baseline)
-                or summary["backup_coverage"] <= margin):
-            continue
+    tied = [r for r in finalists[1:] if profiles[r]["complete"]
+            and _summary_rank(profiles[r]) == _summary_rank(baseline)
+            and profiles[r]["backup_coverage"] > baseline["backup_coverage"]]
+    for other in sorted(tied, key=lambda r: -profiles[r]["backup_coverage"]):
         if _preserves_answers(original, other, opponents, matrix):
-            best, margin = other, summary["backup_coverage"]
-    if best != original:
-        finalists.remove(best)
-        finalists.insert(0, best)
+            finalists.remove(other)
+            finalists.insert(0, other)
+            return
 
 
 def _preserves_answers(before, after, opponents, matrix):
@@ -555,13 +553,22 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
         if improved[1] == best:
             break
         best = improved[1]
-    finalists = sorted(set([best, *beam]), key=lambda r: (rank(r), r))[:max_finalists]
+    finalists = list(set([best, *beam]))
     if rank_fn is None:
-        _prefer_backup(finalists, opponents, matrix, weights)
+        # Only the final beam and its local improvement (at most width + 1).
+        # Reuse the summaries for both ranking passes. The output cap must
+        # not hide a tied winner or prevent returning a roster for cap zero.
+        profiles = {r: team_summary(r, opponents, matrix, weights) for r in finalists}
+        finalists.sort(key=lambda r: (_summary_rank(profiles[r]), r))
+        _prefer_backup(finalists, profiles, opponents, matrix)
         best = finalists[0]
+        summary = profiles[best]
+    else:
+        finalists.sort(key=lambda r: (rank(r), r))
+        summary = team_summary(best, opponents, matrix, weights)
     return {"roster": list(best),
-            "finalists": [{"roster": list(r)} for r in finalists],
-            "summary": team_summary(best, opponents, matrix, weights),
+            "finalists": [{"roster": list(r)} for r in finalists[:max_finalists]],
+            "summary": summary,
             "beam_width": width, "expansion": expansion,
             "explored_candidates": len(candidates),
             "scope": "指定候補内の暫定構築。グローバル最適は保証しません"}
