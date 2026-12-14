@@ -767,7 +767,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             if status not in messages:
                 status = 503
-            return self.respond(status, {'error': messages[status]})
+            diagnostic = (team_battle.diagnostic_message(cause.headers.get(team_battle.DIAGNOSTIC_HEADER))
+                          if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
+            return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
     def app_request(self, reader_instance=None, *, battle_scope=None):
