@@ -39,6 +39,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
+  // This legacy queue/timing flow deliberately selects immediate charged moves.
+  // The separate swipe flow verifies the real default and saved overrides.
+  await page.addInitScript(()=>localStorage.setItem('battle-ui-swipe-default','off'));
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
@@ -774,6 +777,18 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
       {headers:{Authorization:'Bearer '+key},data:{}})).status(),200);
     await page.goto(origin+'/app/team-battle');
     await page.locator('#setup').waitFor();
+    assert.equal(await page.locator('#swipe-opt').isChecked(),true);
+    if(profile==='normal'){
+      await page.click('#settings-open');await page.uncheck('#swipe-default');
+      assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+      await page.reload();await page.locator('#setup').waitFor();
+      assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+      await page.click('#settings-open');await page.check('#swipe-default');
+      assert.equal(await page.locator('#swipe-opt').isChecked(),true);
+      await page.click('#settings-close');
+      await page.reload();await page.locator('#setup').waitFor();
+      assert.equal(await page.locator('#swipe-opt').isChecked(),true);
+    }
     await page.locator('#practice-format').selectOption('quick');
     for(const [i,species] of ['wigglytuff','clodsire','fearow'].entries()){
       const slot=page.locator('#quick-own-slots .slot-species').nth(i);
@@ -788,11 +803,10 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+10000));
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
-    assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+    assert.equal(await page.locator('#swipe-opt').isChecked(),true);
     assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
       [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
        {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
-    await page.locator('#swipe-opt').check();
     await page.locator('#autotap').check();
     for(let i=0;i<36;i++){
       const legal=await page.evaluate(()=>current.observation?.legal_actions||[]);
