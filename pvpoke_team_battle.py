@@ -27,6 +27,20 @@ OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", 
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
+DIAGNOSTIC_HEADER = "X-PvPoke-Battle-Diagnostic"
+_DIAGNOSTIC = re.compile(r"(form|move):([a-z0-9_-]{1,64})(?::([A-Z0-9_]{1,96}))?")
+
+
+def diagnostic_message(value):
+    match = _DIAGNOSTIC.fullmatch(value or "")
+    if not match:
+        return None
+    kind, species, move = match.groups()
+    if kind == "form" and move is None:
+        return f"この練習対戦では未対応のポケモンです ({species})"
+    if kind == "move" and move:
+        return f"この練習対戦では未対応の技です ({species}: {move})"
+    return None
 MAX_REQUEST_BYTES = 16384
 RULESET = "cp1500-lv50-v1"
 CPU_MODES = ("manual", "random", "counter", "meta", "mirror")
@@ -105,9 +119,10 @@ def enabled():
 
 
 class BattleRequestError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, diagnostic=None):
         super().__init__(message)
         self.status = status
+        self.diagnostic = diagnostic
 
 
 def _type_multiplier(atk_type, def_types):
@@ -222,10 +237,12 @@ def _require_battle_members(rows, species, engine, label):
     for row in rows:
         sid = row["species"]
         if not _is_legal_cpu_species(sid, species.get(sid)):
-            raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})")
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})",
+                                     diagnostic=f"form:{sid}")
         move = _unsupported_move(row, moves)
         if move:
-            raise BattleRequestError(422, f"{label}: この練習対戦では未対応の技です ({sid}: {move})")
+            raise BattleRequestError(422, f"{label}: この練習対戦では未対応の技です ({sid}: {move})",
+                                     diagnostic=f"move:{sid}:{move}")
 
 
 def prepare_roster(rows, *, catalog, species, cpms, engine):
@@ -265,6 +282,8 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
                for key in ("species", "combatant_id", "roster_clause_id")):
             raise ValueError("同じ種族（図鑑番号）は重複指定できません")
         return result
+    except BattleRequestError:
+        raise
     except ValueError as error:
         raise BattleRequestError(422, str(error)) from error
 
