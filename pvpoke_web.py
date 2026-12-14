@@ -45,7 +45,8 @@ import pvpoke_team_battle as team_battle
 import pvpoke_tactical_farm_down as tactical_farm
 import pvpoke_tactical_banked_charge as banked_charge
 import pvpoke_tactical_switch_catch as switch_catch
-from pvpoke_tactical_fixed_roster import SELECTOR as FIXED_EXERCISE_SELECTOR
+import pvpoke_tactical_switch_window as switch_window
+from pvpoke_tactical_fixed_replay import SELECTOR as FIXED_EXERCISE_SELECTOR
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -79,7 +80,7 @@ MAX_CAND = MAX_CANDIDATES
 MAX_OPPS = 100
 PARTY = PartyBuilder(WORK)
 TEAM_BATTLES = team_battle.BattleSessions()
-FIXED_EXERCISES = {module.PROBLEM_ID: module for module in (banked_charge, switch_catch)}
+FIXED_EXERCISES = {module.PROBLEM_ID: module for module in (banked_charge, switch_catch, switch_window)}
 PRESETS = [
     ('マリルリ', 'azumarill', 'BUBBLE', 'ICE_BEAM', 'PLAY_ROUGH'),
     ('オーダイル', 'feraligatr', 'SHADOW_CLAW', 'HYDRO_CANNON', 'ICE_BEAM'),

@@ -149,12 +149,54 @@ async function checkSwitchCatch(page, origin, width) {
   assert(await feedback.isHidden());
 }
 
-async function check(browser, width, enabled, banked=false, catchEnabled=false) {
+async function checkSwitchWindow(page, origin, width) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now()+1000));
+  const request=async (op, trigger)=>{
+    const pending=page.waitForResponse(origin+'/app-api/team-battle/'+op);
+    await trigger();
+    const response=await pending;
+    assert.equal(response.status(),200,await response.text());
+    return response.json();
+  };
+  const initial=await request('start',()=>page.getByRole('button',{name:'交代時計と通常技（固定局面）'}).tap());
+  const panel=page.locator('#switch-window-result');
+  await panel.waitFor();
+  const selector='#field-switch [data-action="switch_0"]';
+  assert(await page.locator(selector).isDisabled());
+  assert.equal(initial.mode,'fixed_switch_window');
+  const press=(selector)=>request('step',async()=>{
+    if(selector) await page.locator(selector).tap();
+    await page.clock.runFor(500);
+  });
+  const wait=width===320;
+  const before=await press(wait?'#wait-once':'#battle-tap');
+  assert.equal(before.observation.own.switch_timer_ms,500);
+  assert(!before.exercise_result);
+  await page.waitForFunction(()=>!busy);
+  assert.equal(await page.locator(selector).isDisabled(),!wait);
+  const after=await press(wait?selector:null);
+  assert.deepEqual(after.exercise_result,{status:wait?'switched':'fast_delay'});
+  assert.equal(after.observation.own.switch_timer_ms,wait?45000:0);
+  await panel.getByText(wait?/待機したあと、交代できました/:/通常技の動作中で交代できませんでした/).waitFor();
+  if(!wait) assert(await page.locator(selector).isDisabled());
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await request('close',()=>page.locator('#close').tap());
+  await page.locator('#setup').waitFor();
+  assert(await panel.isHidden());
+}
+
+async function check(browser, width, variant) {
+  const enabled=variant==='farm';
+  const banked=variant==='banked';
+  const catchEnabled=variant==='catch';
+  const windowEnabled=variant==='window';
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
-      PVP_TACTICAL_TRIAL_ENABLED:enabled||banked||catchEnabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
+      PVP_TACTICAL_TRIAL_ENABLED:variant==='off'?'0':'1', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
       PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0',
-      PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0'},
+      PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0',
+      PVP_TACTICAL_SWITCH_WINDOW_ENABLED:windowEnabled?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -180,6 +222,12 @@ async function check(browser, width, enabled, banked=false, catchEnabled=false) 
     await page.locator('#setup').waitFor();
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
+    if(windowEnabled){
+      await checkSwitchWindow(page,origin,width);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    assert.equal(await page.locator('#switch-window-start').count(),0);
     if(catchEnabled){
       await checkSwitchCatch(page,origin,width);
       assert.deepEqual(errors,[]);
@@ -287,24 +335,17 @@ async function check(browser, width, enabled, banked=false, catchEnabled=false) 
 }
 
 async function main() {
-  const bankedOnly=process.argv.includes('--banked-only');
-  const catchOnly=process.argv.includes('--catch-only');
-  if(!bankedOnly&&!catchOnly)
+  const options=['banked','catch','window'];
+  const only=options.find(name=>process.argv.includes('--'+name+'-only'));
+  const variants=only?[only]:['off','farm',...options];
+  if(variants.includes('farm'))
     assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try {
     for(const width of [320,390]) {
-      if(!bankedOnly&&!catchOnly){
-        for(const enabled of [false,true]) await check(browser,width,enabled);
-        console.log(width+'px: two farm-down comparisons, played result, rematch, and opt-out');
-      }
-      if(!catchOnly){
-        await check(browser,width,false,true);
-        console.log(width+'px: '+(width===320?'voluntary switch, return and cast':'immediate cast')+', then finish and rematch');
-      }
-      if(!bankedOnly){
-        await check(browser,width,false,false,true);
-        console.log(width+'px: '+(width===320?'catch on the reserve':'stay and take the hit')+', rematch and cancel');
+      for(const variant of variants) {
+        await check(browser,width,variant);
+        console.log(width+'px: '+variant+' passed');
       }
     }
   } finally {await browser.close();}

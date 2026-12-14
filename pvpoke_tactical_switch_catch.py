@@ -4,7 +4,7 @@ import os
 
 import pvpoke_team_battle as battle
 from pvpoke_rl_step_client import NativeStepError
-from pvpoke_tactical_fixed_roster import SELECTOR, start as start_with_fixed_roster
+from pvpoke_tactical_fixed_replay import SELECTOR, new_public_events, start as start_with_fixed_roster, step_public
 
 PROBLEM_ID = "switch-catch-v1"
 ENABLE = "PVP_TACTICAL_SWITCH_CATCH_ENABLED"
@@ -62,14 +62,6 @@ class SwitchCatchReplay:
             return dict(_UNKNOWN)
 
 
-def _new_events(before, after):
-    last = max((event["seq"] for event in before["recent_events"]), default=0)
-    fresh = [event for event in after["recent_events"] if event["seq"] > last]
-    if not fresh or [event["seq"] for event in fresh] != list(range(last + 1, last + 1 + len(fresh))):
-        raise ValueError("The public event sequence is incomplete")
-    return fresh
-
-
 def _verify_hit(opening, prompt, result):
     turn = opening["turn"]
     if (prompt["phase"] != "shield" or prompt["turn"] != turn
@@ -91,8 +83,8 @@ def _verify_hit(opening, prompt, result):
     identities = [row["combatant_id"] for row in old_team]
     if any([row["combatant_id"] for row in team] != identities for team in (prompt_team, new_team)):
         raise ValueError("The public team slots changed")
-    start_events = _new_events(opening, prompt)
-    hit_events = _new_events(prompt, result)
+    start_events = new_public_events(opening, prompt)
+    hit_events = new_public_events(prompt, result)
     expected = ["switch", "charge_announced"] if switched else ["charge_announced"]
     if [event["kind"] for event in start_events] != expected or len(hit_events) != 1:
         raise ValueError("The charge cannot be isolated from the public events")
@@ -127,22 +119,13 @@ def _verify_hit(opening, prompt, result):
             "receiver": new_team[target]["species"], "move_id": hit["move_id"], "hp_lost": losses[target]}
 
 
-def _step(environment, current, action):
-    if not current or action not in current["legal_actions"]:
-        raise ValueError("The fixed exercise requires a legal action")
-    next_view, _, ended, stopped, _ = environment.step(action)
-    if not next_view or ended or stopped:
-        raise ValueError("The fixed exercise ended before the decision could be verified")
-    return battle.public_observation(next_view, environment.ui_fast_timing())
-
-
 def _open(environment):
     raw, _ = environment.reset(seed=_SEED)
     if not raw:
         raise ValueError("The fixed roster is unavailable")
     view = battle.public_observation(raw, environment.ui_fast_timing())
     for action in _PREFIX:
-        view = _step(environment, view, action)
+        view = step_public(environment, view, action)
     if (view["turn"] != 11 or view["phase"] != "turn" or view["own"]["active_slot"] != 0
             or not {"wait", "switch_2"} <= set(view["legal_actions"])):
         raise ValueError("The fixed switch-catch decision no longer occurs")
@@ -150,8 +133,8 @@ def _open(environment):
 
 
 def _branch(environment, opening, action, expected):
-    prompt = _step(environment, opening, action)
-    resolved = _step(environment, prompt, "shield_no")
+    prompt = step_public(environment, opening, action)
+    resolved = step_public(environment, prompt, "shield_no")
     evidence = _verify_hit(opening, prompt, resolved)
     if evidence["status"] != expected:
         raise ValueError("The opening does not support both move targets")
