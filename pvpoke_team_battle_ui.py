@@ -256,6 +256,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div><p id="fullscreen-note" role="status" hidden></p>
 <label for="practice-language">表示言語 / Language</label>
 <select id="practice-language"><option value="ja">日本語</option><option value="en">English</option></select>
+<label><input type="checkbox" id="swipe-default" autocomplete="off" checked><span id="swipe-default-label">ゲージ技のスワイプ練習を初期状態でオン</span></label>
 <label><input type="checkbox" id="battle-sound" checked>自分の技の音</label>
 <label><input type="checkbox" id="enemy-sound">相手の技の音</label>
 <label><input type="checkbox" id="scene-sound" checked><span id="scene-sound-label">開始・スワイプ・結果の音</span></label>
@@ -419,7 +420,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
 <label title="全18タイプ。丸をなぞった数で練習用の威力が変わります。">
-<input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">ゲージ技のスワイプ練習</span></label>
+<input type="checkbox" id="swipe-opt" autocomplete="off" checked><span id="swipe-option-label">ゲージ技のスワイプ練習</span></label>
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
@@ -484,6 +485,15 @@ const $ = id => document.getElementById(id);
 let language='ja';
 try{if(localStorage.getItem('battle-ui-language')==='en') language='en';}catch{}
 const t=(ja,en)=>language==='en'?en:ja;
+const SWIPE_DEFAULT_KEY='battle-ui-swipe-default';
+let swipeDefault=true, swipeBattleId=null;
+try{swipeDefault=localStorage.getItem(SWIPE_DEFAULT_KEY)!=='off';}catch{}
+$('swipe-default').checked=$('swipe-opt').checked=swipeDefault;
+$('swipe-default').addEventListener('change',()=>{
+  swipeDefault=$('swipe-default').checked;
+  $('swipe-opt').checked=swipeDefault;
+  try{localStorage.setItem(SWIPE_DEFAULT_KEY,swipeDefault?'on':'off');}catch{}
+});
 const createFastCount=(()=>{
 /*FAST_COUNT_ADAPTER*/
 return createBattleCount;
@@ -1751,6 +1761,7 @@ function applyLanguage(){
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
   $('scene-sound-label').textContent=t('開始・スワイプ・結果の音','Start, swipe and result sounds');
   $('sfx-volume-label').textContent=t('対戦の音量','Battle volume');
+  $('swipe-default-label').textContent=t('ゲージ技のスワイプ練習を初期状態でオン','Enable charged move swipes by default');
   $('swipe-option-label').textContent=t('ゲージ技のスワイプ練習','Charged move swipe practice');
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
@@ -1993,6 +2004,11 @@ function renderFixedLesson(){
   if(panel.textContent!==message) panel.textContent=message||'';
 }
 function render(){
+  const nextSwipeBattleId=current?.battle_id??null;
+  if(nextSwipeBattleId!==swipeBattleId){
+    swipeBattleId=nextSwipeBattleId;
+    $('swipe-opt').checked=swipeDefault;
+  }
   const view=current?.observation;
   recordRecall(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
