@@ -25,5 +25,53 @@ vm.createContext(ctx);vm.runInContext(script,ctx);
  ctx.handleCalculationError(Error('Failed to fetch'));
  assert(vm.runInContext('!!batchState.start_request_id',ctx),'lost start replies retain the request identity for Resume');
  assert(storage.has('pvpoke-app-batch'));
+ // Real localhost transport: accept start, persist its request identity, then
+ // close the socket before sending any response. Temporary work never runs twice.
+ const http=require('node:http');
+ const jobs=new Map(), received=[];
+ let lostStatus=false, launches=0;
+ const token='fixture-account-not-for-diagnostics';
+ const endpoint=http.createServer(async(req,res)=>{
+  let text='';
+  for await(const chunk of req)text+=chunk;
+  const body=JSON.parse(text), account=req.headers.authorization;
+  received.push({path:req.url,body,account});
+  if(req.url==='/app-api/batch-start'){
+   const key=account+'|'+body.request_id;
+   if(!jobs.has(key)){
+    jobs.set(key,{batch_id:'same-fixture-job',state:'done'});
+    launches++;
+    req.socket.destroy();return;
+   }
+   res.end(JSON.stringify(jobs.get(key)));return;
+  }
+  if(!lostStatus){lostStatus=true;req.socket.destroy();return;}
+  res.end(JSON.stringify({batch_id:body.batch_id,state:'done'}));
+ });
+ await new Promise((resolve,reject)=>endpoint.listen(0,'127.0.0.1',resolve).once('error',reject));
+ try{
+  const origin='http://127.0.0.1:'+endpoint.address().port;
+  ctx.fetch=(path,opts)=>fetch(origin+path,opts);
+  ctx.AbortController=AbortController;ctx.clearTimeout=clearTimeout;
+  ctx.setTimeout=(fn,delay)=>setTimeout(fn,delay>=45000?delay:3);
+  vm.runInContext("credential='"+token+"'",ctx);
+  const req={request_id:'already-saved-request',plan:{ivs:'fixture-IV-input'}};
+  const reply=await ctx.api('batch-start',req);
+  assert.equal(reply.batch_id,'same-fixture-job');
+  assert.equal(launches,1);assert.equal(received.length,2);
+  assert.deepEqual(received[0],received[1]);
+  assert.equal(received[0].account,'Bearer '+token);
+  assert.deepEqual(received[0].body,req);
+  await assert.rejects(ctx.api('batch-status',{batch_id:reply.batch_id}),err=>{
+   const report=ctx.buildErrorLog({messageText:err.message,apiPath:err.apiPath,status:err.status});
+   assert(report.includes('API: /app-api/batch-status'));
+   assert(!/HTTP|127\.0\.0\.1|Authorization|same-fixture-job|fixture-account|fixture-IV/.test(report));
+   return true;
+  });
+  assert.equal(received.length,3,'a failed status poll is not automatically replayed');
+  const resumed=await ctx.api('batch-status',{batch_id:reply.batch_id});
+  assert.equal(resumed.batch_id,reply.batch_id);
+  assert.equal(launches,1);
+ }finally{endpoint.closeAllConnections();await new Promise(resolve=>endpoint.close(resolve));}
  console.log('Transient run/result recovery, stable request IDs, mutation and auth boundaries: OK');
 })().catch(e=>{console.error(e);process.exitCode=1});
