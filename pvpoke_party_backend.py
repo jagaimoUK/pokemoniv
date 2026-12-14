@@ -93,9 +93,10 @@ class PartyBuilder:
     def list_parties(self):
         with self._db() as db:
             scope = self._legacy_scope(db, "parties")
-            return {"items": [{"id": x[0], "revision": x[1], "name": x[2]}
+            return {"items": [{"id": x[0], "revision": x[1], "name": x[2], "member_count": x[3]}
                               for x in db.execute(
-                                  f"SELECT id,revision,name FROM parties WHERE {scope} ORDER BY updated DESC LIMIT ?",
+                                  f"SELECT id,revision,name,json_array_length(content, '$.members') "
+                                  f"FROM parties WHERE {scope} ORDER BY updated DESC LIMIT ?",
                                   (MAX_PARTIES,))]}
 
     def get_party(self, pid):

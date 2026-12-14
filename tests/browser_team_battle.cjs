@@ -20,6 +20,8 @@ try:
             import json
             test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
+    test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
+    test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
     for row in test.rows:
@@ -514,10 +516,34 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(await page.locator('#picks input:checked').count(),0);
     await clickAndRead('#close', 'close');
     await page.locator('#setup').waitFor({state: 'visible'});
+    await page.locator('#practice-format').selectOption('quick');
+    for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(row.species);
+      await slot.dispatchEvent('change');
+    }
+    await page.locator('#quick-opponent').selectOption('saved');
+    assert.equal(await page.locator('#quick-source-note strong').textContent(),'実戦の遭遇率：不明');
+    const pick=page.locator('#quick-saved');
+    await pick.selectOption({label:'Saved three A'});
+    assert(!(await page.locator('#quick-start').isDisabled()));
+    await page.locator('#quick-opponent').selectOption('saved-random');
+    const draw=page.locator('#quick-draw');
+    await draw.getByLabel('Saved three A',{exact:true}).check();
+    await draw.getByLabel('Saved three B',{exact:true}).check();
+    await page.locator('#quick-draw-seed').fill('123');
+    assert(!(await page.locator('#quick-start').isDisabled()));
+    if(width===320){
+      const study=await clickAndRead('#quick-start','start');
+      assert.equal(study.observation.opponent.revealed.length,1);
+      assert(await page.locator('#quick-source-note').isHidden());
+      await clickAndRead('#close','close');
+      await page.locator('#setup').waitFor({state:'visible'});
+    }
+    await page.locator('#quick-opponent').selectOption('mirror');
     if (width === 390) {
       await page.locator('#practice-format').selectOption('quick');
       assert(await page.locator('#six-setup').isHidden());
-      assert(await page.locator('#quick-start').isDisabled());
       const quick = page.locator('#quick-own-slots .slot-species');
       assert.equal(await quick.count(),3);
       for(const [i,row] of initial.observation.own_six.slice(0,3).entries()){

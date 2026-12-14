@@ -5,6 +5,7 @@ from functools import lru_cache
 import csv
 import io
 import json
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -1033,14 +1034,57 @@ def choose_cpu_three(scores, rng):
     return choose_cpu_three(row_scores, rng)
 
 
-def setup_quick_rosters(payload, **game_data):
+def _quick_saved_roster(entry, get_party, **game_data):
+    if not isinstance(entry, dict) or set(entry) != {"id", "revision"}:
+        raise BattleRequestError(400, "保存編成と版を指定してください")
+    pid, revision = entry["id"], entry["revision"]
+    if (not isinstance(pid, str) or not 1 <= len(pid) <= 64
+            or type(revision) is not int or not 1 <= revision <= 2**53-1):
+        raise BattleRequestError(400, "保存編成と版を指定してください")
+    try:
+        rows = saved_party(get_party, pid, revision).get("members")
+    except BattleRequestError as error:
+        if error.status == 404:
+            raise BattleRequestError(409, "保存編成が変更されました。再接続して選び直してください") from error
+        raise
+    if not isinstance(rows, list) or len(rows) != 3 or any(not isinstance(row, dict) for row in rows):
+        raise BattleRequestError(422, "保存した相手の編成は3体必要です")
+    fields = ("species", *MOVE_FIELDS, "atk", "def", "hp", "level_override")
+    return prepare_free_roster([{k: row[k] for k in fields if k in row} for row in rows],
+                               size=3, label="CPUの3体", **game_data)
+
+
+def setup_quick_rosters(payload, get_party, **game_data):
+    sources = {"opponent_members", "opponent_saved", "opponent_saved_draw"}
     if payload.get("quick_three") is not True or not (
-            {"quick_three", "own_members"} <= payload.keys() <=
-            {"quick_three", "own_members", "opponent_members"}):
+            {"quick_three", "own_members"} <= payload.keys() <= {"quick_three", "own_members"} | sources):
         raise BattleRequestError(400, "Invalid quick battle setup")
+    if len(sources & payload.keys()) > 1:
+        raise BattleRequestError(400, "相手の編成方法を1つ選んでください")
     own = prepare_free_roster(payload["own_members"], size=3, label="自分の3体", **game_data)
-    opposing = payload.get("opponent_members", public_cards(own))
-    cpu = prepare_free_roster(opposing, size=3, label="CPUの3体", **game_data)
+    if "opponent_saved" in payload:
+        cpu = _quick_saved_roster(payload["opponent_saved"], get_party, **game_data)
+    elif "opponent_saved_draw" in payload:
+        draw = payload["opponent_saved_draw"]
+        if not isinstance(draw, dict) or set(draw) != {"candidates", "seed"}:
+            raise BattleRequestError(400, "抽選条件が不正です")
+        entries, seed = draw["candidates"], draw["seed"]
+        if (not isinstance(entries, list) or not 1 <= len(entries) <= 32
+                or type(seed) is not int or not 0 <= seed <= 0xffffffff):
+            raise BattleRequestError(400, "抽選条件が不正です")
+        rosters = {}
+        for entry in entries:
+            roster = _quick_saved_roster(entry, get_party, **game_data)
+            if entry["id"] in rosters:
+                raise BattleRequestError(400, "抽選候補が重複しています")
+            rosters[entry["id"]] = roster
+        chosen = min(rosters, key=lambda pid: (sha256(
+            json.dumps(["saved-3v3-v1", seed, pid], separators=(",", ":")).encode("ascii")
+        ).digest(), pid))
+        cpu = rosters[chosen]
+    else:
+        cpu = prepare_free_roster(payload.get("opponent_members", public_cards(own)),
+                                  size=3, label="CPUの3体", **game_data)
     return own, cpu
 
 
