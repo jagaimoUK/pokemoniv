@@ -51,12 +51,14 @@ def get_video_window(source, start_us, end_us):
     origin_us = to_us(frames[0]["best_effort_timestamp_time"])
     relative = [(i, to_us(f["best_effort_timestamp_time"]) - origin_us)
                 for i, f in enumerate(frames) if "best_effort_timestamp_time" in f]
-    if any(b[1] <= a[1] for a, b in zip(relative, relative[1:])):
-        raise ValueError("non-increasing video timestamps: cannot safely bind features to frames")
-    window = [(i, t) for i, t in relative if start_us <= t < end_us]
+    if any(b[1] < a[1] for a, b in zip(relative, relative[1:])):
+        raise ValueError("backward video timestamps: cannot safely bind features to frames")
+    duplicate_times = {a[1] for a, b in zip(relative, relative[1:]) if a[1] == b[1]}
+    window = [(i, t) for i, t in relative if start_us <= t < end_us and t not in duplicate_times]
+    ambiguous = sum(start_us <= t < end_us and t in duplicate_times for _, t in relative)
     if not window or len(window) > MAX_FRAMES:
         raise ValueError("empty or too-large video window")
-    return origin_us, window, len(frames) - len(relative)
+    return origin_us, window, len(frames) - len(relative), ambiguous
 
 
 def get_visual(source, window, origin_us):
@@ -219,7 +221,7 @@ def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metad
         raise ValueError("only a local regular input file is supported")
     signature = source_signature(source)
     start_us, end_us = 1000 * start_ms, 1000 * end_ms
-    origin_us, window, missing = get_video_window(source, start_us, end_us)
+    origin_us, window, missing, ambiguous = get_video_window(source, start_us, end_us)
     media = probe(source, "-show_streams", "-show_entries", "stream=index,codec_type,start_time")
     visual = get_visual(source, window, origin_us)
     audio = get_audio(source, media.get("streams", []), origin_us, start_us, end_us)
@@ -249,7 +251,8 @@ def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metad
         labels.update(metadata)
     report = {"schema": SCHEMA, "source": "local_video",
             "window_ms": [start_ms, end_ms], "video_origin_source_pts_us": origin_us,
-            "missing_video_timestamps_in_input": missing, "bgm": bgm, "label_metadata": labels,
+            "missing_video_timestamps_in_input": missing, "ambiguous_duplicate_frames_in_window": ambiguous,
+            "bgm": bgm, "label_metadata": labels,
             "video": visual, "audio": audio, "coincidences": matches}
     if observations is not None:
         report["bar_alignment"] = align_bar_changes(observations, visual, audio, start_us, end_us)

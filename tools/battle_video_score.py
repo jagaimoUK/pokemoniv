@@ -1,0 +1,391 @@
+"""Compare local detector signals with independently annotated presentation time."""
+import argparse
+import json
+import math
+import statistics
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+from battle_video_measure import FIELDS
+from battle_video_audio_audit import window_audit
+from battle_video_review_context import audio_context, fast_labels
+
+
+def integer(x):
+    if type(x) is not int or x < 0:
+        raise ValueError("expected a nonnegative integer microsecond timestamp")
+    return x
+
+
+def span(x):
+    lo, hi = map(integer, x)
+    if lo > hi:
+        raise ValueError("invalid timestamp interval")
+    return lo, hi
+
+
+def distance(t, bounds):
+    lo, hi = bounds
+    return t - min(max(t, lo), hi)
+
+
+def score(candidates, truth, reviewed, tolerance_us):
+    """Maximize one-to-one matches, then minimize total distance to label intervals."""
+    tolerance_us = integer(tolerance_us)
+    reviewed = sorted(map(span, reviewed))
+    truth = sorted(map(span, truth))
+    if any(a[1] >= b[0] for a, b in zip(reviewed, reviewed[1:])):
+        raise ValueError("overlapping reviewed windows")
+    if any(not any(a <= lo <= hi <= b for a, b in reviewed) for lo, hi in truth):
+        raise ValueError("event label outside jointly reviewed windows")
+    raw = sorted(map(integer, candidates))
+    times = [t for t in raw if any(a <= t <= b for a, b in reviewed)]
+    if len(times) * len(truth) > 2_000_000:
+        raise ValueError("evaluation span too large; split into reviewed clips")
+    if not reviewed:
+        return {"status": "unreviewed", "tp": None, "fp": None, "fn": None,
+                "precision": None, "recall": None, "unscored_candidates": len(raw)}
+    rows = [[(0, 0, 0)] * (len(times) + 1)]
+    for bounds in truth:
+        row = [(0, 0, 0)]
+        for j, time in enumerate(times, 1):
+            options = [(*rows[-1][j][:2], 1), (*row[-1][:2], 2)]
+            d = abs(distance(time, bounds))
+            if d <= tolerance_us:
+                n, err, _ = rows[-1][j - 1]
+                options.append((n + 1, err - d, 3))
+            row.append(max(options))
+        rows.append(row)
+    i, j = len(truth), len(times)
+    matched = []
+    while i and j:
+        action = rows[i][j][2]
+        if action == 3:
+            matched.append(distance(times[j - 1], truth[i - 1]))
+            i -= 1
+            j -= 1
+        elif action == 1:
+            i -= 1
+        else:
+            j -= 1
+    tp = len(matched)
+    return {"status": "scored", "tp": tp, "fp": len(times)-tp, "fn": len(truth)-tp,
+            "precision": tp / len(times) if times else None,
+            "recall": tp / len(truth) if truth else None,
+            "unscored_candidates": len(raw)-len(times),
+            "signed_interval_errors_us": list(reversed(matched)),
+            "median_abs_interval_error_us": statistics.median(map(abs, matched)) if matched else None}
+
+
+def coverage(measurement):
+    # Coverage measures whether the tool emitted a readable estimate, not correctness.
+    rows = measurement.get("frames", [])
+    out = {}
+    for field in FIELDS:
+        missing = Counter()
+        readable = vertical_readable = 0
+        for row in rows:
+            flags = row.get("quality_flags", [])
+            if row["raw"][field] is not None:
+                readable += 1
+                continue
+            if row.get("field_quality",{}).get(field,{}).get("display_depth_fraction") is not None:
+                vertical_readable += 1
+            tagged = next((x for x in flags if x.startswith("excluded_phase:")), None)
+            field_quality = row.get("field_quality", {}).get(field, {})
+            specific = [x for x in flags if x.startswith(f"{field}:")]
+            reason = tagged or (specific[0].split(":", 1)[1] if specific else None)
+            missing[reason or field_quality.get("reason") or "unknown"] += 1
+        out[field] = {"readable": readable, "display_depth_readable": vertical_readable,
+                      "total": len(rows), "missing_by_reason": dict(missing)}
+    return out
+
+
+def visible_hp_drops(measurement, field, minimum_drop=.025):
+    # Measured display changes are not authoritative move actions.
+    last = None
+    times = []
+    gap_ms = measurement["options"]["source_gap_ms"]
+    for row in measurement["frames"]:
+        current = row["raw"][field]
+        t = round(row["t_seconds"] * 1_000_000)
+        if current is None or row["phase"] is not None:
+            last = None
+            continue
+        flags = row["quality_flags"]
+        if last is not None and not any(
+                f in flags for f in ("duplicate_source_pts", "source_pts_gap_candidate",
+                                      "gap_between_sampled_frames", "gap_across_excluded_phase")):
+            older_t, older = last
+            if 0 < t - older_t <= gap_ms * 1000 and older - current >= minimum_drop:
+                times.append(t)
+        last = t, current
+    return times
+
+
+def hud_binding(measurement, annotation):
+    opts = measurement.get("options",{})
+    lo = opts.get("start_ms",0)*1000
+    hi = opts.get("end_ms")
+    if hi is None:
+        hi = max((row.get("t_us",round(row["t_seconds"]*1_000_000))
+                  for row in measurement["frames"]),default=lo)+1
+    else:
+        hi *= 1000
+    source = measurement.get("source_identity",{})
+    ref = annotation.get("measurement_ref")
+    if ref is None:
+        return "legacy_unverified", 0, [(lo,hi)], (lo,hi)
+    if not re.fullmatch(r"[0-9a-f]{64}",ref.get("sha256","")) or (
+            ref.get("sha256")!=source.get("sha256") or
+            ref.get("stream_index")!=source.get("stream_index") or
+            type(ref.get("first_video_pts_us")) is not int or
+            ref["first_video_pts_us"]!=source.get("first_video_pts_us") or
+            source.get("measurement_time_reference")!="first_video_frame"):
+        raise ValueError("HUD label source identity or first-frame PTS mismatch")
+    origin = ref.get("label_time_reference")
+    if origin not in ("first_video_frame","container_pts"):
+        raise ValueError("HUD annotation must declare its time reference")
+    shift = ref["first_video_pts_us"] if origin=="container_pts" else 0
+    windows = [(a-shift,b-shift) for a,b in map(span,annotation.get("scored_ranges_us",[]))]
+    windows.sort()
+    if not windows or any(not 0<=a<b for a,b in windows) or any(a[1]>b[0] for a,b in zip(windows,windows[1:])):
+        raise ValueError("strict HUD labels require explicit non-overlapping scored_ranges_us")
+    return "verified_source_and_origin",shift,windows,(lo,hi)
+
+
+def score_hud(measurement, annotation):
+    if not annotation:
+        return None
+    binding,shift,scope,measurement_window = hud_binding(measurement,annotation)
+    frames={}
+    for row in measurement["frames"]:
+        t=row.get("t_us",round(row["t_seconds"]*1_000_000))
+        frames.setdefault(t,[]).append(row)
+    labelled=set()
+    tolerances = annotation["tolerance_pp"]
+    results = {key: Counter() for key in FIELDS}
+    errors = {key: [] for key in FIELDS}
+    # Manual gauge depth is not the same observable as ring arc coverage.
+    columns = {"player_hp_pct": "self_hp", "opponent_hp_pct": "opponent_hp",
+               "fire_punch_fill_pct": "self_charge_1", "swift_fill_pct": "self_charge_2"}
+    labels = annotation["columns"]
+    if len(labels) != len(set(labels)) or set(labels)-{"frame_index"} != {"frame_us", *columns}:
+        raise ValueError("unexpected HUD label columns")
+    for values in annotation["samples"]:
+        if len(values) != len(labels):
+            raise ValueError("incomplete HUD label row")
+        sample = dict(zip(labels, values))
+        t = integer(sample["frame_us"]) - shift
+        index=integer(sample["frame_index"]) if "frame_index" in sample else None
+        if (t,index) in labelled:
+            raise ValueError("duplicate HUD label for the same time/frame")
+        labelled.add((t,index))
+        in_scope=any(a<=t<b for a,b in scope)
+        if not in_scope:
+            issue="outside_scored_scope"
+        elif not measurement_window[0]<=t<measurement_window[1]:
+            issue="measurement_window_excludes"
+        elif not (choices:=frames.get(t)):
+            issue="expected_frame_absent"
+        else:
+            if index is not None:
+                choices=[row for row in choices if row.get("frame_index")==index]
+            issue=("frame_index_time_conflict" if not choices else
+                   "duplicate_timestamp_ambiguous" if len(choices)>1 else None)
+        observed=choices[0] if issue is None else None
+        for column, field in columns.items():
+            value = sample[column]
+            gauge = field.startswith("self_charge_")
+            if not in_scope:
+                results[field]["outside_scored_scope"] += 1
+                continue
+            if value is None:
+                results[field]["truth_unknown"] += 1
+                continue
+            if not math.isfinite(value) or not 0 <= value <= 100:
+                raise ValueError("invalid HUD annotation percentage")
+            if issue is not None:
+                results[field][issue] += 1
+                continue
+            quality = observed.get("field_quality", {}).get(field, {})
+            raw = quality.get("display_depth_fraction") if gauge else observed["raw"][field]
+            if gauge and raw is None and (bounds := quality.get("display_depth_bounds")):
+                lo, hi = (100*p for p in bounds)
+                tol = tolerances["gauge"]
+                results[field]["interval_contains_truth" if lo <= value + tol and value - tol <= hi
+                               else "interval_excludes_truth"] += 1
+                continue
+            if raw is None:
+                flags = observed.get("quality_flags",[])
+                reason = ("excluded_or_uncalibrated_frame" if observed.get("phase") is not None or
+                          f"{field}:outside_calibrated_phase" in flags else
+                          "incompatible_display_metric" if gauge and
+                          (observed["raw"].get(field) is not None or
+                           f"{field}:uncalibrated_display" in flags) else "detector_missing_value")
+                results[field][reason] += 1
+                continue
+            error = round(raw * 100 - value, 4)
+            errors[field].append(error)
+            results[field]["within_tolerance" if abs(error) <= tolerances["gauge" if gauge else "hp"] else "outside_tolerance"] += 1
+    report={}
+    for k in FIELDS:
+        r=results[k]
+        total=sum(v for name,v in r.items() if name not in ("outside_scored_scope","truth_unknown"))
+        report[k]={"source_binding":binding,"sample_outcomes":dict(r),
+                   "eligible_known_labels":total,
+                   "within_tolerance_rate":r["within_tolerance"]/total if total else None,
+                   "within_or_interval_rate":(r["within_tolerance"]+r["interval_contains_truth"])/total if total else None,
+                   "signed_errors_pp":errors[k],
+                   "median_absolute_error_pp":statistics.median(map(abs,errors[k])) if errors[k] else None}
+    return report
+
+
+
+def score_counts(inference, labeled_counts, unknown_windows=()):
+    estimates = {(row["from_ms"], row["to_ms"], side): data
+                 for row in inference["windows"] for side, data in row["inference"].items()}
+    result = {"matched_exact": 0, "overcount": 0, "undercount": 0,
+              "interval_contains_truth": 0, "interval_excludes_truth": 0, "unresolved": 0}
+    unknown = []
+    for row in unknown_windows:
+        a, b = span(row["window_ms"])
+        if not a < b or row["side"] not in ("self","opponent") or row["reason"] not in (
+                "actor_unattributed", "hit_unobservable", "motion_overlap", "video_gap", "timing_unknown"):
+            raise ValueError("unknown count interval requires a side and supported reason")
+        unknown.append((a,b,row["side"],row["reason"]))
+    for row in labeled_counts:
+        a, b = span(row["window_ms"])
+        true = integer(row["count"])
+        side = row["side"]
+        if side not in ("self", "opponent"):
+            raise ValueError("invalid count side")
+        if any(side == other and max(a,c)<min(b,d) for c,d,other,_ in unknown):
+            raise ValueError("count truth overlaps a declared unknown interval")
+        estimate = estimates.get((a, b, side), {})
+        values = estimate.get("candidate_counts", [])
+        if estimate.get("status") == "conditional_unique" and len(values) == 1:
+            result["matched_exact" if values[0] == true else
+                   "overcount" if values[0] > true else "undercount"] += 1
+        elif values and estimate.get("status") != "contradiction":
+            result["interval_contains_truth" if true in values else "interval_excludes_truth"] += 1
+        else:
+            result["unresolved"] += 1
+    return {"status": "scored" if labeled_counts else "unreviewed", "windows": len(labeled_counts),
+            "counts": result if labeled_counts else None,
+            "not_scored_unknown": dict(Counter(reason for *_, reason in unknown))}
+
+
+EVENT_KINDS = {"shield_visible", "move_title_visible", "opponent_hp_drop",
+               "self_hp_drop", "classified_audio_effect", "fast_hit_confirmed"}
+
+
+def score_event_classes(event_data, event_labels, window, tolerance_us):
+    output = {}
+    for name, annotation in event_labels.items():
+        if name not in EVENT_KINDS:
+            raise ValueError(f"unsupported event class: {name}")
+        windows = annotation.get("reviewed_us", [])
+        if any(not window[0]<=a<=b<=window[1] for a,b in map(span,windows)):
+            raise ValueError("reviewed event window outside feature span")
+        detector = event_data.get(name)
+        if detector is None:
+            output[name] = {**score([],[],[],0),"status":"detector_unavailable"}
+        else:
+            output[name] = {**score(detector["candidates_us"],annotation.get("events_us",[]),
+                                    windows,tolerance_us),"candidate_method":detector["method"]}
+    return output
+
+
+def evaluate(features, labels, tolerance_us, thresholds, measurement=None, inference=None, review_radius_us=None):
+    if labels.get("schema") != "battle_video_labels_v1":
+        raise ValueError("unsupported independent label schema")
+    if features.get("schema") != "battle_video_features_v1":
+        raise ValueError("unsupported feature schema")
+    channels = labels.get("channels", {})
+    streams = {
+        "vision": ([r["t_us"] for r in features["video"] if r["visual_candidate"]], True),
+        "audio": (features["audio"]["candidates_t_us"], features["audio"]["status"] == "present"),
+    }
+    for v in thresholds:
+        if not math.isfinite(v) or not 0 < v <= 1:
+            raise ValueError("threshold outside (0,1]")
+        streams[f"vision@{v:g}"] = ([r["t_us"] for r in features["video"]
+                                    if r["visual_delta"] is not None and r["visual_delta"] >= v], True)
+    if measurement is not None:
+        for field in ("self_hp", "opponent_hp"):
+            observed = measurement["frames"]
+            subject = channels.get(field, {})
+            eligible = subject.get("reviewed_us", [])
+            start = measurement["options"]["start_ms"] * 1000
+            end_ms = measurement["options"]["end_ms"]
+            end = end_ms * 1000 if end_ms is not None else max(
+                (round(row["t_seconds"] * 1_000_000) for row in observed), default=start)
+            if any(not start <= a <= b <= end for a, b in map(span, eligible)):
+                raise ValueError("reviewed HUD window outside measurement span")
+            streams[field] = (visible_hp_drops(measurement, field), True)
+    result = {"schema": "battle_video_evaluation_v1", "tolerance_us": tolerance_us, "channels": {}}
+    coverage_window = tuple(int(x * 1000) for x in features["window_ms"])
+    for name, (candidates, available) in streams.items():
+        anno = channels.get(name.split("@")[0], {})
+        windows = anno.get("reviewed_us", [])
+        if any(not coverage_window[0] <= a <= b <= coverage_window[1] for a, b in map(span, windows)):
+            raise ValueError("reviewed window outside feature extraction span")
+        item = score(candidates, anno.get("events_us", []) if available else [],
+                     windows if available else [], tolerance_us)
+        if not available:
+            item["status"] = "source_unavailable"
+        result["channels"][name] = item
+    if measurement is not None:
+        result["hud"] = coverage(measurement)
+        result["hud_accuracy"] = score_hud(measurement, labels.get("manual_hud"))
+    new_fast = fast_labels(labels["fast_episode_windows"]) if "fast_episode_windows" in labels else None
+    if new_fast is not None:
+        result["fast_episode_review"] = {**new_fast,"prediction_available":inference is not None}
+        if labels.get("fast_counts"):
+            raise ValueError("use explicit episode reviews or legacy count labels, not both")
+    countable = labels.get("fast_counts", []) if new_fast is None else new_fast["countable"]
+    if inference is not None or labels.get("fast_unknown_windows"):
+        result["fast_counts"] = score_counts(inference or {"windows":[]}, countable,
+                                             labels.get("fast_unknown_windows", []))
+    if "event_labels" in labels:
+        event_data = dict(features.get("event_candidates", {}))
+        if measurement is not None:
+            for side in ("opponent", "self"):
+                event_data[f"{side}_hp_drop"] = {"candidates_us":visible_hp_drops(measurement, f"{side}_hp"),
+                                                "method":"displayed_hp_decline"}
+        result["event_classes"] = score_event_classes(event_data,labels["event_labels"],coverage_window,tolerance_us)
+    if "audio_audit_windows" in labels:
+        result["audio_audit"] = window_audit(features["audio"], labels["audio_audit_windows"],
+                                              coverage_window, span, score, tolerance_us)
+    if review_radius_us is not None:
+        result["audio_review"] = audio_context(features, labels.get("event_labels",{}), review_radius_us)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--features", type=Path, required=True)
+    p.add_argument("--labels", type=Path, required=True)
+    p.add_argument("--measurement", type=Path)
+    p.add_argument("--inference", type=Path)
+    p.add_argument("--audio-review-radius-us", type=int)
+    p.add_argument("--threshold", type=float, action="append", default=[])
+    p.add_argument("--tolerance-us", type=int, default=50000)
+    args = p.parse_args()
+    try:
+        parsed = lambda pth: json.loads(pth.read_text())
+        data = evaluate(parsed(args.features), parsed(args.labels), args.tolerance_us,
+                        args.threshold, parsed(args.measurement) if args.measurement else None,
+                        parsed(args.inference) if args.inference else None, args.audio_review_radius_us)
+        print(json.dumps(data, indent=2))
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        print(f"Cannot score battle video: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
