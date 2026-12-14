@@ -331,7 +331,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
 
     const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
     let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
-    let sawOwnTempo=false, sawEnemyTempo=false;
+    let sawOwnTempo=false, sawEnemyTempo=false, checkedWindup=false;
+    let sawOwnWindup=false, sawEnemyWindup=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
       const legal = state.observation.legal_actions;
       const revision = state.revision;
@@ -371,6 +372,54 @@ async function checkWidth(browser, origin, party, opponent, width) {
         if(timing.actor==='self') sawOwnTempo=true;
         if(timing.actor==='opponent') sawEnemyTempo=true;
       }
+      // Verify against real gateway observations; a resolved hit alone is not a windup.
+      if(state.observation?.phase==='turn'){
+        const expected=['self','opponent'].map(actor=>state.observation.fast_timing.some(timing=>
+          timing.actor===actor&&!state.observation.recent_events.some(event=>
+            event.actor===actor&&['switch','forced_switch'].includes(event.kind)&&event.turn>=timing.started_turn)));
+        await page.waitForFunction(expected=>['own','enemy'].every((side,index)=>
+          document.getElementById('fighter-'+side).dataset.fastWindup===String(expected[index])),expected);
+        sawOwnWindup ||= expected[0];
+        sawEnemyWindup ||= expected[1];
+        if(!checkedWindup&&expected.some(Boolean)){
+          checkedWindup=true;
+          const side=expected[0]?'own':'enemy';
+          const canSee=await page.locator('#fighter-'+side+' .fighter-body').evaluate(el=>
+            getComputedStyle(el,'::after').content!=='none');
+          assert(canSee,'the preparation cue is visible on the attacker even with reduced motion');
+          const observation=await page.evaluate(()=>{
+            const observed=current.observation;
+            const nodes=['own','enemy'].map(side=>document.getElementById('fighter-'+side));
+            const observer=new MutationObserver(()=>{});
+            nodes.forEach(node=>observer.observe(node,{attributeFilter:['data-fast-windup']}));
+            const initialSound=window.hitAudio;
+            drawFastWindup(observed);drawFastWindup(observed);
+            const duplicateWrites=observer.takeRecords().length;
+            drawFastWindup({...observed,fast_timing:[]});
+            const withoutPending=nodes.map(node=>node.dataset.fastWindup);
+            drawFastWindup(observed);
+            const fakeOneTurn={actor:'self',turns:1,left:1,started_turn:observed.turn-1};
+            drawFastWindup({...observed,fast_timing:[fakeOneTurn]});
+            const expired=nodes[0].dataset.fastWindup;
+            drawFastWindup({...observed,phase:'shield'});
+            const shield=nodes.map(node=>node.dataset.fastWindup);
+            drawFastWindup(observed);
+            observer.disconnect();
+            return {duplicateWrites,withoutPending,expired,shield,sounds:window.hitAudio-initialSound};
+          });
+          assert.deepEqual(observation,{duplicateWrites:0,withoutPending:['false','false'],
+            expired:'false',shield:['false','false'],sounds:0});
+          await page.locator('#hint-open').click();
+          await page.locator('#battle-hint').waitFor();
+          for(const s of ['own','enemy'])
+            assert.equal(await page.locator('#fighter-'+s).getAttribute('data-fast-windup'),'false');
+          await page.locator('#hint-close').click();
+          await page.locator('#battle-hint').waitFor({state:'hidden'});
+          for(const s of ['own','enemy'])
+            assert.equal(await page.locator('#fighter-'+s).getAttribute('data-fast-windup'),'false',
+              'resuming must not replay the interrupted revision');
+        }
+      }
       const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
       if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
         await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
@@ -381,6 +430,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(sawPrompt && sawCharge && pausedPrompt);
     assert(sawFastDamage&&sawChargedDamage,'engine logs both attack types reducing opponent HP');
     assert(sawOwnTempo&&sawEnemyTempo,'ongoing attacks expose both sides without moveset data');
+    assert(checkedWindup&&sawOwnWindup&&sawEnemyWindup,'both sides show preparation from the public feed');
     assert.equal(state.status, 'terminated', JSON.stringify(state));
     const observations=await motion();
     if(width===390){
