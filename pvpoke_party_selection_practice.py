@@ -113,5 +113,51 @@ def choose_practice_opponent(mode, candidates, own_cards, simulate_matrix, rng, 
     matches = [roster for roster in candidates if coverage_band(
         ours, [r["combatant_id"] for r in roster], matrix, shields) == mode]
     if not matches:
-        raise ValueError("今回の候補に指定の相性は見つかりませんでした。別の相性かランダムを選べます")
+        raise MissingPracticeBand("今回の候補に指定の相性は見つかりませんでした。別の相性かランダムを選べます")
     return rng.choice(matches), mode
+
+
+
+class MissingPracticeBand(ValueError):
+    """No exactly classified roster in the existing bounded candidate list."""
+
+
+FALLBACK_TRIALS = 512
+FALLBACK_EXACT_LIMIT = 16
+FALLBACK_MAX_POOL = 24
+
+
+def recover_practice_opponent(mode, own, pool, simulate, shields, verify, rng):
+    """Bounded sampling after an empty even/easy bin; never weaker quality."""
+    from hashlib import sha256
+    import json
+    from random import Random
+
+    if mode not in ('even', 'easy') or not 6 <= len(pool) <= FALLBACK_MAX_POOL:
+        return None
+    by_id = {row['combatant_id']: row for row in pool}
+    ids = sorted(by_id)
+    if len(ids) != len(pool):
+        return None
+    ours = [row['combatant_id'] for row in own]
+    seed = sha256(json.dumps(['6v3-bin-fallback-v1', mode, ours, ids],
+                            separators=(',', ':')).encode()).digest()
+    sample = Random(seed)
+    measurements = simulate(own, [by_id[cid] for cid in ids], shields)
+    tested, candidates, seen = 0, [], set()
+    for _ in range(FALLBACK_TRIALS):
+        roster = tuple(sorted(sample.sample(ids, 6)))
+        if roster in seen:
+            continue
+        seen.add(roster)
+        if len({by_id[cid]['roster_clause_id'] for cid in roster}) != 6:
+            continue
+        if coverage_band(ours, roster, measurements, shields) != mode:
+            continue
+        if tested >= FALLBACK_EXACT_LIMIT:
+            break
+        tested += 1
+        item = verify(list(roster))
+        if item is not None:
+            candidates.append(item)
+    return rng.choice(candidates) if candidates else None

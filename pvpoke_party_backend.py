@@ -850,7 +850,7 @@ class PartyBuilder:
                 "candidate_count": len(candidates), "scope": "候補内の暫定結果。全探索ではありません"}
 
     def _practice_draw(self, jid, mode, pool, catalog, species, cpms, engine, work):
-        from pvpoke_party_selection_practice import choose_practice_opponent
+        from pvpoke_party_selection_practice import choose_practice_opponent, recover_practice_opponent
         from pvpoke_team_battle import (
             BattleRequestError, EVAL_SHIELDS, generate_cpu_roster, prepare_roster, public_cards,
         )
@@ -868,6 +868,18 @@ class PartyBuilder:
                                      full_conditions=True, shields_list=shields)
             return matrix
 
+        # Retain only this job's exact public-team comparison. A fallback
+        # fills unseen columns, never re-dispatches already measured pairs.
+        comparison = {}
+
+        def compare(candidates, opponents, shields):
+            missing = [b for b in opponents if any(
+                (a["combatant_id"], b["combatant_id"], sh) not in comparison
+                for a in candidates for sh in shields)]
+            if missing:
+                comparison.update(simulate(candidates, missing, shields))
+            return comparison
+
         band = None
 
         def pick(diverse, by_id, qualified):
@@ -875,13 +887,22 @@ class PartyBuilder:
             scored = diverse if mode == "random" else qualified
             candidates = [[by_id[cid] for cid in item[2]] for item in scored]
             own = prepare_roster(public, **game_data) if mode != "random" else []
-            chosen, band = choose_practice_opponent(mode, candidates, own, simulate, rng, EVAL_SHIELDS)
+            chosen, band = choose_practice_opponent(mode, candidates, own, compare, rng, EVAL_SHIELDS)
             ids = {row["combatant_id"] for row in chosen}
             return next(item for item in scored if set(item[2]) == ids)
 
+        def recover(candidates, verify):
+            nonlocal band
+            own = prepare_roster(public, **game_data)
+            chosen = recover_practice_opponent(mode, own, candidates, compare, EVAL_SHIELDS, verify, rng)
+            if chosen is not None:
+                band = mode
+            return chosen
+
         try:
             roster, _, _ = generate_cpu_roster("random", public, [], rng=rng,
-                simulate_matrix=simulate, game_data=game_data, practice_pick=pick)
+                simulate_matrix=simulate, game_data=game_data, practice_pick=pick,
+                practice_recover=recover if mode in ("even", "easy") else None)
         except BattleRequestError as exc:
             raise ValueError(str(exc)) from exc
         return {"kind": "practice_opponent", "opponents": public_cards(roster), "band": band}
