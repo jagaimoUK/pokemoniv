@@ -1346,7 +1346,7 @@ class BattleSessions:
         if swipe:
             own = session.observation["own"]
             learned = own["team"][own["active_slot"]]["charged_moves"]
-            if learned[int(decision[-1])]["move_id"] != "SWIFT":
+            if learned[int(decision[-1])]["move_id"] not in {"SWIFT", "DOUBLE_IRON_BASH"}:
                 raise BattleRequestError(422, "Swipe practice is not calibrated for this move")
         if session.status == "select_three":
             session.selection = action

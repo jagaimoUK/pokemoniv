@@ -187,6 +187,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #swipe-targets{position:absolute;inset:0;pointer-events:none}
 .swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
   background:#cfdae377;display:grid;place-items:center}
+#swipe-board[data-profile=steel] .swipe-target{background:#5998a680;border-color:#c4e7ee}
 .swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
 #swipe-board[data-inactive=true]{cursor:default}
 #battle[data-swiping=true] #actions,#battle[data-swiping=true] #field-switch,#battle[data-swiping=true] #battle-tap{visibility:hidden}
@@ -355,13 +356,13 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 </div>
 <div id="battle-center" hidden></div>
-<div id="swipe-board" role="group" aria-label="スピードスターのスワイプ練習" hidden>
+<div id="swipe-board" role="group" aria-label="ゲージ技のスワイプ練習" hidden>
 <p id="swipe-status"></p><div id="swipe-targets" aria-hidden="true"></div></div>
 </div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
 <label title="スピードスターのみ。丸をなぞった数で練習用の威力が変わります。">
-<input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">スピードスターのスワイプ練習</span></label>
+<input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">ゲージ技のスワイプ練習</span></label>
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
@@ -1253,7 +1254,20 @@ const SWIPE_TARGET_COUNT=24, SWIPE_LEAD_MS=850, SWIPE_ACTIVE_MS=4750;
 const swipeNodes=[ [.82,.54],[.83,.72],[.66,.58],[.41,.67],[.28,.75],
   [.35,.63],[.60,.66],[.72,.72],[.85,.64],[.53,.56],[.28,.67],[.17,.78] ];
 let swipeSession=null;
-function swipeTarget(index,elapsed,width,height){
+// Double Iron Bash shows repeated groups descending diagonally on alternating sides.
+const steelSwipeWaves=[
+  [.68,.44,-1],[.38,.44,1],[.74,.43,-1],[.31,.44,1],[.64,.44,-1],[.39,.43,1],
+];
+function swipeTarget(index,elapsed,width,height,profile){
+ if(profile==='steel'){
+  const wave=Math.floor(index/4), order=index%4;
+  const age=elapsed-wave*715-order*50;
+  if(age<0||age>760)return null;
+  const f=age/760,[x,y,side]=steelSwipeWaves[wave];
+  const travel=order*.067+f*.245;
+  return {x:(x+side*travel*.63)*width,y:(y+travel)*height,
+    radius:(16+33*f)*width/360,phase:f};
+ }
  const age=elapsed-index*158;
  if(age<0||age>1000)return null;
  const f=age/1000, a=swipeNodes[index%swipeNodes.length], b=swipeNodes[(index+1)%swipeNodes.length];
@@ -1278,14 +1292,15 @@ function matchSwipeGuard(svp){
 function beginChargeSwipe(action,view){
  if(!$('swipe-opt').checked||fastCountExercise||!/^charge_[0-2]$/.test(action))return false;
  const learned=view.own.team[view.own.active_slot].charged_moves[Number(action.at(-1))];
- if(learned?.move_id!=='SWIFT')return false;
+ const profile=learned?.move_id==='SWIFT'?'neutral':learned?.move_id==='DOUBLE_IRON_BASH'?'steel':null;
+ if(!profile)return false;
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
- const svp={battle:current.battle_id,revision:current.revision,action,starts:performance.now()+SWIPE_LEAD_MS,
+ const svp={battle:current.battle_id,revision:current.revision,action,profile,starts:performance.now()+SWIPE_LEAD_MS,
   pointer:null,last:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
- swipeSession=svp;board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
+ swipeSession=svp;board.dataset.profile=profile;board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
  layer.replaceChildren(...svp.circles);
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
@@ -1293,7 +1308,7 @@ function beginChargeSwipe(action,view){
   board.dataset.inactive=String(time<0);
   label.textContent=time<0?t('準備','Get ready'):svp.hits.size?t('命中 ','Hits ')+svp.hits.size+' / '+SWIPE_TARGET_COUNT:t('丸をなぞる','Swipe the circles');
   svp.circles.forEach((el,index)=>{
-   const target=swipeTarget(index,time,rect.width,rect.height);
+   const target=swipeTarget(index,time,rect.width,rect.height,svp.profile);
    el.hidden=!target||svp.hits.has(index);
    if(target&&!el.hidden){el.style.left=target.x+'px';el.style.top=target.y+'px';el.style.width=2*target.radius+'px';}
   });
@@ -1316,7 +1331,7 @@ function sampleSwipe(e){
  const before=svp.last&&time-svp.last.time<110?svp.last:next;
  for(let i=0;i<SWIPE_TARGET_COUNT;i++){
   if(svp.hits.has(i))continue;
-  const target=swipeTarget(i,time,bounds.width,bounds.height);
+  const target=swipeTarget(i,time,bounds.width,bounds.height,svp.profile);
   if(target&&swipeSegmentHits(target.x,target.y,before,next,target.radius))svp.hits.add(i);
  }
  svp.last=next;
@@ -1540,7 +1555,7 @@ function applyLanguage(){
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
-  $('swipe-option-label').textContent=t('スピードスターのスワイプ練習','Swift swipe practice');
+  $('swipe-option-label').textContent=t('ゲージ技のスワイプ練習','Charged move swipe practice');
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
   }
