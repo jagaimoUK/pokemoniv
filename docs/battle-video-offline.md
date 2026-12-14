@@ -300,3 +300,7 @@ usual exclusions; a plausible bar in those phases is not automatically
 the current opponent. Multiple candidate outlines, transient orange
 damage bands, hidden edges and inconsistent fill leave the reading unknown.
 The fixed ROI path is unchanged when this option is absent.
+
+### Mixed soundtrack controls (optional)
+Add `audio_audit_windows` to independently curated local labels. Each non-overlapping record declares `group` (`shield_scene` or `unrelated_control`), `reviewed_us` (same origin as the feature window), and `transient_reviewed`. If true also provide `transients_us` (explicit empty array only for an independently reviewed negative); if false omit that field. `source_identity` defaults to `unknown`; use `masked` for indistinguishable overlap, or `separately_verified` only alongside `independent_source_evidence`. The extractor still produces no source identification or score for any source.
+The score CLI distinguishes decoded temporal coverage, generic audible transient detection versus a separate independent reference, and source identity. Mix level percentiles and candidate rates compare scene/control without attributing audio; they are not ambient-noise measurements, raw peaks, or sound-source fingerprints. Missing segments and internal gaps are not silence. Use visual reviewed controls and native PTS separately; do not publish private clip annotations.

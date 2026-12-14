@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from battle_video_measure import FIELDS
+from battle_video_audio_audit import window_audit
 from battle_video_review_context import audio_context, fast_labels
 
 
@@ -356,6 +357,9 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
                 event_data[f"{side}_hp_drop"] = {"candidates_us":visible_hp_drops(measurement, f"{side}_hp"),
                                                 "method":"displayed_hp_decline"}
         result["event_classes"] = score_event_classes(event_data,labels["event_labels"],coverage_window,tolerance_us)
+    if "audio_audit_windows" in labels:
+        result["audio_audit"] = window_audit(features["audio"], labels["audio_audit_windows"],
+                                              coverage_window, span, score, tolerance_us)
     if review_radius_us is not None:
         result["audio_review"] = audio_context(features, labels.get("event_labels",{}), review_radius_us)
     return result
