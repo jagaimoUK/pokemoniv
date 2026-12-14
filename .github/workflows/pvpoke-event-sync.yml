@@ -94,6 +94,13 @@ jobs:
           git switch -c "$branch"
           git commit -m "data: propose latest PvPoke GameMaster and GL recommended moves"
           git push -u origin HEAD:"$branch"
+          {
+            printf '\n### Validated candidate (not a pull request)\n'
+            printf 'Commit: `%s`\n\n' "$(git rev-parse HEAD)"
+            printf 'If automatic Draft creation fails, [review this candidate and open a Draft manually](%s/%s/compare/main...%s).\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$branch"
+            printf 'Review the generated data and CI before merging. Nothing was deployed.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
           gh pr create --base main --head "$branch" --draft \
             --title "data: update PvPoke GameMaster and GL recommendations" \
             --body "Automated upstream data proposal. Not deployed. Verify new moves, battle engine compatibility, recommended moves, and regression tests before manually merging. Personal saved presets and archives are not modified."
