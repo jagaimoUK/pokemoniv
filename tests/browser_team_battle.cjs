@@ -926,8 +926,8 @@ const audio=[];const playAttack=(...args)=>audio.push(args);const openingAudioCy
 let current={battle_id:'test',revision:0},lastVisual=null,pausedAt=null,fastSyncBoundary=null;
 const showFighterEffect=()=>{},fighterIdentity=()=>{},showCenterMoves=()=>{},playBattleCue=()=>{};
 const moveset=[1,2,3].map(seq=>({kind:'fast',actor:'self',species:'test',move_id:'A',seq,turn:seq}));
-function call(revision, turn, recent_events){
-  current.revision=revision;updateFighters({turn,recent_events,opponent:{active_species:'enemy'}},{species:'own',hp:100},{hp_bucket_5pct:100});
+function call(revision, turn, recent_events, enemy='enemy'){
+  current.revision=revision;updateFighters({turn,recent_events,opponent:{active_species:enemy}},{species:'own',hp:100},{hp_bucket_5pct:100});
 }
 const visible=()=>Array.from(document.querySelectorAll('.hit-spark[data-visible="true"]'));
 function need(ok,message){if(!ok)throw Error(message);}
@@ -941,6 +941,11 @@ try{
    fastSyncBoundary={battle:'test',revision:2};call(2,4,[{...moveset[2],seq:4,turn:4}]);
    need(visible().length===0,'sync replay');call(3,5,[{...moveset[2],seq:5,turn:5}]);
    need(visible().length===1,'fresh event after sync');
+   const hit={...moveset[2],seq:6,turn:5}, faint={...hit,seq:7,turn:6,actor:'opponent',kind:'faint'};
+   call(4,6,[hit,faint]);need(visible().length===1&&audio.length===3,'keep KO on same displayed opponent');
+   call(5,7,[{...hit,seq:8,turn:7},{...faint,seq:9,turn:7,kind:'switch'}],'replacement');
+   need(visible().length===0&&audio.length===3,'never attribute previous hit to replacement');
+
    document.body.dataset.result='PASS '+rects.join('-');
 }catch(e){document.body.dataset.result='FAIL '+e.message;}
 `;

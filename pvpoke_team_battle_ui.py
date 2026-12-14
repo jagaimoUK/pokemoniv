@@ -1318,7 +1318,7 @@ function packetFastImpacts(fresh,turn,identityChanged){
   let boundary=-1;
   for(const event of fresh){
     if(!['self','opponent'].includes(event.actor))continue;
-    if(['switch','forced_switch','faint'].includes(event.kind))boundary=Math.max(boundary,event.seq);
+    if(['switch','forced_switch'].includes(event.kind))boundary=Math.max(boundary,event.seq);
     if(event.kind!=='fast'||typeof event.move_id!=='string'||!event.move_id.trim()||
        typeof event.species!=='string'||!event.species.trim()||
        !Number.isSafeInteger(event.seq)||event.seq<1||!Number.isSafeInteger(event.turn)||
@@ -1328,8 +1328,9 @@ function packetFastImpacts(fresh,turn,identityChanged){
        known.species!==event.species))conflicts.add(event.seq);
     unique.set(event.seq,event);
   }
-  // Without a public switch/faint boundary, the old target/actor cannot be
-  // reconstructed from a changed roster. Never put a hit on the new sprite.
+  // A faint alone can leave the same combatant displayed: keep its KO hit.
+  // A switch changes the bound sprite. If an identity changed with no public
+  // switch marker, do not guess when an event should be shown.
   if(identityChanged&&boundary<0)return [];
   return [...unique.values()].filter(e=>e.seq>boundary&&!conflicts.has(e.seq)).sort((a,b)=>b.seq-a.seq);
 }

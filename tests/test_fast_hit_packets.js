@@ -58,6 +58,16 @@ v(11,17,[e(21,16),e(22,17)],{foe:'switched'});assert.equal(fx.length,9);
 reduced=true;v(12,18,[e(23,17),e(24,18)],{foe:'switched'});assert.equal(fx.length,9);
 assert.equal(bundledImpacts.size,1); // reduced-motion still shows both static marks
 clearFastImpact();assert.equal(bundledImpacts.size,0);assert.equal(timed.size,0);
+reduced=false;
+const beforeKo=fx.length,audioBeforeKo=sounds.length;
+v(13,19,[e(25,18),e(26,19,'opponent','faint')],{foe:'switched'});
+assert.equal(fx.length,beforeKo+1);assert.equal(fx.at(-1),$('hit-spark'));
+assert.equal(sounds.length,audioBeforeKo+1);assert.match(sounds.at(-1)[3],/:25$/);
+v(14,20,[e(27,20),e(28,20,'opponent','faint'),e(29,20,'opponent','switch')],{foe:'replacement'});
+assert.equal(fx.length,beforeKo+1);assert.equal(sounds.length,audioBeforeKo+1);
+v(15,21,[e(30,21),e(31,21,'opponent','faint')],{foe:'unknown replacement'});
+assert.equal(fx.length,beforeKo+1); // never attach a KO to an unidentified target
+
 console.log("bundled hit sprites, overlap/reorder, boundaries, reconnect, pause and reduced motion: PASS");
 `;
 vm.runInNewContext(impl+fixture,{assert,console});
