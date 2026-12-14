@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from pvpoke_tactical_banked_charge import BankedChargeReplay
     from pvpoke_tactical_farm_down import FixedReplay
     from pvpoke_tactical_switch_catch import SwitchCatchReplay
+    from pvpoke_tactical_switch_window import SwitchWindowReplay
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1055,7 +1056,7 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | None = field(default=None, repr=False)
+    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | None = field(default=None, repr=False)
     fixed_files: ExitStack | None = field(default=None, repr=False)
     exercise_opening: dict | None = field(default=None, repr=False)
     exercise_result: dict | None = None

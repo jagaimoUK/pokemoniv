@@ -244,6 +244,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--FARM_DOWN_CARD-->
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
+<!--SWITCH_WINDOW_START-->
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
@@ -367,6 +368,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <p id="switch-catch-result" role="status" hidden></p>
+<p id="switch-window-result" role="status" hidden></p>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
@@ -1287,6 +1289,8 @@ function applyLanguage(){
   if(bankedCharge) bankedCharge.textContent=t('ゲージ技を残して交代（固定局面）','Bank a charged move (fixed position)');
   const switchCatch=$('switch-catch-start');
   if(switchCatch) switchCatch.textContent=t('交代受け（固定局面）','Catch a charged move (fixed position)');
+  const switchWindow=$('switch-window-start');
+  if(switchWindow) switchWindow.textContent=t('交代時計と通常技（固定局面）','Switch clock and fast moves (fixed position)');
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
@@ -1510,6 +1514,20 @@ function renderSwitchCatch(){
   }
   if(panel.textContent!==summary) panel.textContent=summary;
 }
+function renderSwitchWindow(){
+  const panel=$('switch-window-result');
+  panel.hidden=current?.mode!=='fixed_switch_window';
+  if(panel.hidden) return;
+  const status=current.exercise_result?.status;
+  let summary=t('待機した場合と通常技を打った場合で、交代できるタイミングを試しましょう。',
+    'Try waiting and using a fast move to see when you can switch.');
+  if(status==='switched') summary=t('待機したあと、交代できました。','Waiting let you switch.');
+  if(status==='fast_delay') summary=t('交代時計が0になっても、通常技の動作中で交代できませんでした。',
+    'The switch clock reached zero while the fast move was still in progress.');
+  if(status==='unverified') summary=t('この操作では交代の条件を確認できませんでした。',
+    'The switch conditions could not be verified on this attempt.');
+  if(panel.textContent!==summary) panel.textContent=summary;
+}
 function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
@@ -1547,8 +1565,9 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch'].includes(current?.mode);
+  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window'].includes(current?.mode);
   renderSwitchCatch();
+  renderSwitchWindow();
   $('rematch').textContent=fixed?t('同じ固定局面から再戦','Rematch from the same position'):
     current?.mode==='quick_three'?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount();
@@ -1557,6 +1576,8 @@ function render(){
   if(bankedCharge) bankedCharge.disabled=busy;
   const switchCatch=$('switch-catch-start');
   if(switchCatch) switchCatch.disabled=busy;
+  const switchWindow=$('switch-window-start');
+  if(switchWindow) switchWindow.disabled=busy;
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1827,6 +1848,9 @@ $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('switch-catch-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'switch-catch-v1'});
+}));
+$('switch-window-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:'switch-window-v1'});
 }));
 perform(loadParties);
 </script></body></html>'''

@@ -4,14 +4,13 @@ import os
 
 import pvpoke_team_battle as battle
 from pvpoke_rl_step_client import NativeStepError
+from pvpoke_tactical_fixed_replay import SELECTOR, start as start_with_fixed_roster
 
-from pvpoke_tactical_fixed_roster import SELECTOR, start as start_with_fixed_roster
 PROBLEM_ID = "banked-charge-v1"
 ENABLE = "PVP_TACTICAL_BANKED_CHARGE_ENABLED"
 MODE = "fixed_banked_charge"
 _SEED = 31
 _PREFIX = ("fast", "wait") * 4
-
 
 
 def enabled():

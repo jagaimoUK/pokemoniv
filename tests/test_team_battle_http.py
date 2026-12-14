@@ -26,6 +26,7 @@ import pvpoke_team_battle as battle
 import pvpoke_tactical_farm_down as farm
 import pvpoke_tactical_banked_charge as banked
 import pvpoke_tactical_switch_catch as catch
+import pvpoke_tactical_switch_window as window
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -658,6 +659,34 @@ class TeamBattleHTTPTests(unittest.TestCase):
             self.assertEqual(self.request("close", self.reference(pending))[1],
                              {"battle_id": start["battle_id"], "closed": True})
             self.assertEqual(self.request("state", self.reference(pending))[0], 404)
+
+    def test_switch_window_compares_legal_switch_with_fast_move_still_in_progress(self):
+        payload = {window.SELECTOR: window.PROBLEM_ID}
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", window.ENABLE: "1"}
+        with patch.dict(os.environ, {**config, window.ENABLE: "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, config):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            self.assertEqual(self.request("start", {**payload, "seed": 131})[0], 400)
+            for first, follow, timer, status in (("wait", "switch_0", 45000, "switched"),
+                                                ("fast", "wait", 0, "fast_delay")):
+                with self.subTest(first=first):
+                    code, initial = self.request("start", payload)
+                    self.assertEqual(code, 200, initial)
+                    self.battles.append((initial["battle_id"], None))
+                    self.assertEqual(initial["mode"], window.MODE)
+                    self.assertEqual(initial["observation"]["own"]["switch_timer_ms"], 1000)
+                    self.assertNotIn("switch_0", initial["observation"]["legal_actions"])
+                    intermediate = self.step(initial, first)
+                    self.assertEqual(intermediate["observation"]["own"]["switch_timer_ms"], 500)
+                    self.assertNotIn("exercise_result", intermediate)
+                    if first == "fast":
+                        self.assertEqual(self.request("step", self.step_payload(intermediate, "switch_0"))[0], 422)
+                    after = self.step(intermediate, follow)
+                    self.assertEqual(after["observation"]["own"]["switch_timer_ms"], timer)
+                    self.assertEqual(after["exercise_result"], {"status": status})
+                    self.assertEqual(self.request("close", self.reference(after))[0], 200)
+                    self.battles.pop()
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
