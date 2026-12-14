@@ -110,7 +110,12 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
     def step(self, action):
         if self._observation is None:
             raise NativeStepError("No active team decision")
-        if type(action) is not str or action not in self.legal_actions():
+        decision = action
+        if self._web_ui and type(action) is str:
+            action_name, sep, count = action.partition(":")
+            if sep and action_name in ("charge_0", "charge_1", "charge_2") and count in {str(i) for i in range(25)}:
+                decision = action_name
+        if type(action) is not str or decision not in self.legal_actions():
             raise ValueError("Illegal action for the current team decision")
         return self._read_result(self._rpc({"op": "team_step", "action": action}))
 
@@ -124,6 +129,10 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
             })["review"]
 
     def evaluate_practice_scenarios(self, handoff, actions, result, seed):
+        # Scenario search has not been calibrated to optimize user execution skill.
+        # The ordinary replay still reuses the measured swipe outcomes.
+        if any(":" in action for action in actions):
+            return {"status": "unverified", "reason": "swipe_scenario_not_calibrated"}
         # Keep the counterfactual anchored at a decision with an observable choice.
         index = next((i for i, action in enumerate(actions)
                       if action.startswith(("charge_", "shield_", "switch_"))), 0)

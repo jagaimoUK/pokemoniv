@@ -688,6 +688,72 @@ async function checkFastCount(browser, origin, width) {
   }finally{await context.close();}
 }
 
+async function checkSwiftSwipe(browser,origin){
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const prefix=origin+'/app-api/team-battle/';
+  let sent=[];
+  page.on('request',r=>{if(r.url()===prefix+'step')sent.push(r.postDataJSON().action);});
+  try{
+    assert.equal((await context.request.post(origin+'/app-api/session',
+      {headers:{Authorization:'Bearer '+key},data:{}})).status(),200);
+    await page.goto(origin+'/app/team-battle');
+    await page.locator('#setup').waitFor();
+    await page.locator('#practice-format').selectOption('quick');
+    for(const [i,species] of ['wigglytuff','clodsire','fearow'].entries()){
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(species);await slot.dispatchEvent('change');
+    }
+    await page.locator('#quick-opponent').selectOption('custom');
+    for(const [i,species] of ['azumarill','quagsire','skarmory'].entries()){
+      const slot=page.locator('#quick-cpu-slots .slot-species').nth(i);
+      await slot.fill(species);await slot.dispatchEvent('change');
+    }
+    await page.locator('#quick-own-slots .slot-c2').first().selectOption('SWIFT');
+    await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+10000));
+    await page.locator('#quick-start').click();
+    await page.locator('#battle').waitFor();
+    assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+    await page.locator('#swipe-opt').check();
+    await page.locator('#autotap').check();
+    for(let i=0;i<36;i++){
+      const legal=await page.evaluate(()=>current.observation?.legal_actions||[]);
+      if(legal.includes('charge_1'))break;
+      const reply=page.waitForResponse(prefix+'step');
+      if(legal.includes('shield_yes'))await page.locator('[data-action=shield_yes]').click();
+      else await page.clock.fastForward(i===0?2001:510);
+      const got=await reply;assert.equal(got.status(),200);
+      const st=await got.json();await page.waitForFunction(r=>current.revision===r&&!busy,st.revision);
+    }
+    await page.locator('[data-action=charge_1]').click();
+    const before=sent.length;
+    await page.clock.fastForward(510);
+    const board=page.locator('#swipe-board');
+    await board.waitFor();
+    assert.equal(sent.length,before,'no turn or damage is sent before the timed gesture');
+    await board.scrollIntoViewIfNeeded();
+    await page.clock.runFor(910);
+    const target=page.locator('.swipe-target:visible').first();
+    const position=await target.boundingBox();
+    assert(position.width>=40&&position.width<=100);
+    const cdp=await context.newCDPSession(page);
+    const x=position.x+position.width/2,y=position.y+position.height/2;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-8,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+8,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await page.clock.runFor(35);
+    assert.match(await page.locator('#swipe-status').textContent(),/命中 1 \/ 24/);
+    const result=page.waitForResponse(prefix+'step');
+    await page.clock.fastForward(5000);
+    assert.equal((await result).status(),200);
+    await board.waitFor({state:'hidden'});
+    assert.equal(sent[before],'charge_1:1','same target counts once and its score reaches the real engine');
+    assert.deepEqual(errors,[]);
+    console.log('390px Swift swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
+  }finally{await context.close();}
+}
+
 async function withNativeGateway(check) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
@@ -715,6 +781,10 @@ async function main() {
   try{
     // Keep production-like rate limits intact. Each rapidly simulated match
     // needs a fresh isolated gateway budget, not a looser production limit.
+    if(process.argv.includes('--swipe-only')){
+      await withNativeGateway(origin=>checkSwiftSwipe(browser,origin));return;
+    }
+    if(!process.argv.includes('--fast-count-only'))await withNativeGateway(origin=>checkSwiftSwipe(browser,origin));
     for(const width of [390,320]){
       if(!process.argv.includes('--fast-count-only')){
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));

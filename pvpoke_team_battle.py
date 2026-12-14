@@ -1339,8 +1339,15 @@ class BattleSessions:
             raise BattleRequestError(400, "Invalid battle action or revision")
         if revision != session.revision or session.observation is None:
             raise BattleRequestError(409, "Battle revision has changed or battle has ended")
-        if action not in session.observation["legal_actions"]:
+        swipe = re.fullmatch(r"(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])", action)
+        decision = swipe[1] if swipe else action
+        if decision not in session.observation["legal_actions"]:
             raise BattleRequestError(422, "Action is not legal for the current decision")
+        if swipe:
+            own = session.observation["own"]
+            learned = own["team"][own["active_slot"]]["charged_moves"]
+            if learned[int(decision[-1])]["move_id"] != "SWIFT":
+                raise BattleRequestError(422, "Swipe practice is not calibrated for this move")
         if session.status == "select_three":
             session.selection = action
         elif len(session.review_actions) <= 900:
