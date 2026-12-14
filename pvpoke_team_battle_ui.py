@@ -162,14 +162,13 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   width:min(100%,clamp(54px,24cqw,94px));height:auto;aspect-ratio:1;border-radius:50%;position:relative;
   border:3px solid #b8cad7;background:#172f41df;isolation:isolate}
 #actions .move-gauge i{position:absolute;inset:0;width:auto;height:auto;border-radius:50%;
-  background:linear-gradient(to top,#61d8d2 var(--readiness,0%),transparent 0);transition:none}
+  background:linear-gradient(to top,#185067 var(--later,0%),transparent 0),
+    linear-gradient(to top,#367f87 var(--second,0%),transparent 0),
+    linear-gradient(to top,#a9e6df var(--readiness,0%),transparent 0);transition:none}
 #actions .move-gauge::after{content:'';position:absolute;inset:16%;border:1px solid #d5e4ea88;border-radius:50%}
-#actions [data-full=true] .move-gauge i{background:linear-gradient(to top,#f5cd78 var(--readiness,0%),transparent 0)}
 #actions [data-full=true]:not(:disabled) .move-gauge{border-color:#f5cd78;box-shadow:0 0 0 2px #20190b88}
-#actions [data-extra=true] .move-gauge::before{content:'';position:absolute;inset:0;z-index:1;border-radius:50%;
-  background:conic-gradient(#215a7a 0 var(--extra,0%),#0b2334 var(--extra,0%) 100%);
-  mask-image:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px))}
-#actions .move-stacks{position:relative;z-index:2;color:#102431;font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
+#actions .move-stacks{position:relative;z-index:2;color:#fff;text-shadow:0 1px 2px #132932;
+  font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
 #actions .move-title{font-size:clamp(10px,3cqw,14px);line-height:1.12;overflow-wrap:anywhere;
   color:#fff;text-shadow:0 1px 3px #000,0 0 3px #000}
 #actions .move-state{min-height:0;color:#ffe9a5}
@@ -1709,8 +1708,8 @@ function renderBattle(view){
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
     button.style.setProperty('--readiness',percent+'%');
-    button.dataset.extra=String(rounds>=1&&nextPercent>0);
-    button.style.setProperty('--extra',nextPercent+'%');
+    button.style.setProperty('--second',(rounds>=2?100:rounds===1?nextPercent:0)+'%');
+    button.style.setProperty('--later',(rounds>=2?nextPercent:0)+'%');
     const stacks=button.querySelector('.move-stacks');
     stacks.hidden=rounds<2;
     stacks.textContent=rounds>=2?'×'+rounds:'';
