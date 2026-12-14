@@ -64,7 +64,7 @@ def load_meta(path: Path, species: dict) -> tuple[list[dict], list[dict]]:
                 continue
             p = species[sid]
             charged = engine.charged_move_pool(p)
-            if moves[0] not in p.get('fastMoves', ()) or any(m not in charged for m in moves[1:]) or moves[1] == moves[2]:
+            if moves[0] not in p.get('fastMoves', ()) or not engine.valid_charged_pair(moves[1], moves[2], charged):
                 errors.append({'line': line_number, 'reason': '現在のPvPokeデータにない技', 'row': ','.join(parts)})
                 continue
             result.append(dict(zip(POKE_FIELDS, key)))
