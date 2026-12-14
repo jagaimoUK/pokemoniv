@@ -11,7 +11,7 @@ const nodes={}; const $=id=>nodes[id]??={textContent:"",dataset:{}};
 const t=x=>x, move=x=>"name:"+x; let now=1000;
 const performance={now:()=>now}, document={hidden:false};
 const current={battle_id:"a",revision:0,status:"battle"};
-let pausedAt=null,stale=false, queue=[]; const clearTimeout=()=>{};
+let pausedAt=null,stale=false, queue=[],fastCountExercise=null; const clearTimeout=()=>{};
 const setTimeout=fn=>{queue.push(fn);};
 const fighterIdentity=()=>{}, showFighterEffect=()=>{};
 const impacts=[];
@@ -56,7 +56,7 @@ send(6,7,[...hidden,event(6,"fast","self","WATER_GUN",4)]);
 assert.equal(impacts.length,3);
 const profileKeys=new Set();
 for(const [i,id] of ["WATER_GUN","PECK","BUBBLE","VOLT_SWITCH","INCINERATE"].entries()){
- const received=send(7+i,8+i,[],{timing:[{actor:"self",started_turn:8+i,turns:i+1,left:1}]});
+ const received=send(7+i,8+i,[...hidden,event(6,"fast","self","WATER_GUN",4)],{timing:[{actor:"self",started_turn:8+i,turns:i+1,left:1}]});
  assert.equal($("fighter-own").dataset.fastWindup,"true");
  assert.equal($("fighter-enemy").dataset.fastWindup,"false");
  now+=501;queue.at(-1)();drawFastWindup(received);
@@ -66,6 +66,21 @@ for(const [i,id] of ["WATER_GUN","PECK","BUBBLE","VOLT_SWITCH","INCINERATE"].ent
 }
 assert.equal(profileKeys.size,5);assert.equal(new Set(tones).size,5);
 document.hidden=true;playAttack("self",1,false,"WATER_GUN",false);assert.equal(tones.length,5);
+document.hidden=false;
+lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a"};
+const sequence5=[event(5,"fast","self","WATER_GUN",1)];
+send(0,2,sequence5);send(1,3,[]);send(2,4,sequence5);
+assert.equal(impacts.length,3,"an empty receipt cannot lower the watermark");
+assert.equal(fastCountExercise.feedbackUnreliable,true);
+assert.equal($("cue-possible-gap").hidden,false);
+lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a"};
+const first=[event(1,"fast","self","WATER_GUN",0)];
+send(0,1,first);
+send(1,2,[...first,event(2,"fast","self","WATER_GUN",1),event(3,"fast","self","WATER_GUN",2),
+ event(4,"fast","opponent","PECK",2)]);
+assert.equal(impacts.length,4,"two events for one actor cannot turn into a plausible single hit");
+assert.deepEqual(impacts.at(-1),["fast","opponent","PECK",1]);
+assert.equal(fastCountExercise.feedbackUnreliable,true);
 console.log("receiver and cues: two actors, five durations, frame delay, suspension, duplicate and shield PASS");
 `;
 vm.runInNewContext(mock+
