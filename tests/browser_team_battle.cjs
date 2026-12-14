@@ -207,7 +207,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     ]);
     assert(ownBox.y>enemyBox.y && ownBox.x<enemyBox.x && ownBox.width>enemyBox.width);
     assert(hudBox.y+hudBox.height<=enemyBox.y+4);
-    assert(actionsBox.y>ownBox.y);
+    const field=await page.locator('.field-plane').boundingBox();
+    assert(actionsBox.y>ownBox.y && actionsBox.y+actionsBox.height<=field.y+field.height+1,'Charge actions remain inside the lower battle field');
+    const ring=page.locator('#actions .move-gauge:visible').first();
+    const ringBox=await ring.boundingBox();
+    assert(Math.abs(ringBox.width-ringBox.height)<=2 && ringBox.width>=54,'Charge gauge keeps the reference circular silhouette');
+    assert.equal(await ring.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'50%');
+    const meters=await Promise.all(['#own-hp','#enemy-hp'].map(id=>page.locator(id).boundingBox()));
+    assert(meters[0].y>meters[1].y && meters[0].x<meters[1].x,'HP in front of the two fighters, not in the top team cards');
     assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
     assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
     assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
