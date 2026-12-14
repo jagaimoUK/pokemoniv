@@ -67,3 +67,51 @@ def review_after_choice(chosen, own_roster, opponent_roster, matrix, *,
         patterns.append({**row, "selection": [lead, back_b, back_a]})
     return {"kind": "static_relative_comparison", "backline_order_scored": False,
             "selected": current, "opponent_patterns": patterns, "alternatives": alternates}
+
+
+OPPONENT_MODES = ("random", "hard", "even", "easy")
+# PvPoke 1v1 rating margins, not win rates. Treat very small differences as noise.
+MIN_DECISIVE_SHIELDS = 2
+CLEAR_MARGIN = 20
+EVEN_MARGIN = 12
+
+
+def coverage_band(ours, theirs, matrix, shields):
+    """Compare clean 1v1 answers on the public six, consistently across shields."""
+    if len(ours) != 6 or len(theirs) != 6 or len(shields) < MIN_DECISIVE_SHIELDS:
+        return None
+    gaps = []
+    for shield in shields:
+        values = [[lookup(matrix, a, b, shield) for b in theirs] for a in ours]
+        if any(v is None for row in values for v in row):
+            return None
+        # Compare the strongest available answer to each of the six cards on
+        # both sides. Number of wins alone saturates when both teams cover all six.
+        own_margin = sum(max(col) - 500 for col in zip(*values)) / 6
+        enemy_margin = sum(500 - min(row) for row in values) / 6
+        gaps.append(own_margin - enemy_margin)
+    if min(gaps) >= -EVEN_MARGIN and sum(x >= CLEAR_MARGIN for x in gaps) >= MIN_DECISIVE_SHIELDS:
+        return "easy"
+    if max(gaps) <= EVEN_MARGIN and sum(x <= -CLEAR_MARGIN for x in gaps) >= MIN_DECISIVE_SHIELDS:
+        return "hard"
+    # A large reversal across shields is not evidence that the teams are even.
+    if all(abs(x) <= 30 for x in gaps) and abs(sum(gaps) / len(gaps)) <= EVEN_MARGIN:
+        return "even"
+    return None
+
+
+def choose_practice_opponent(mode, candidates, own_cards, simulate_matrix, rng, shields):
+    if mode not in OPPONENT_MODES:
+        raise ValueError("相手の抽選条件が不正です")
+    if not candidates:
+        raise ValueError("環境メタへの相性補完を確認できた相手候補がありません")
+    if mode == "random":
+        return rng.choice(candidates), None
+    unique = {r["combatant_id"]: r for roster in candidates for r in roster}
+    matrix = simulate_matrix(own_cards, list(unique.values()), shields)
+    ours = [r["combatant_id"] for r in own_cards]
+    matches = [roster for roster in candidates if coverage_band(
+        ours, [r["combatant_id"] for r in roster], matrix, shields) == mode]
+    if not matches:
+        raise ValueError("今回の候補に指定の相性は見つかりませんでした。別の相性かランダムを選べます")
+    return rng.choice(matches), mode

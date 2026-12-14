@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import os
 import sqlite3
 import threading
@@ -249,8 +250,12 @@ class PartyBuilder:
         return list({r["id"]: r for r in reversed(rows)}.values())[::-1]
 
     def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status, release_owner=None):
-        if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy"):
-            raise ValueError("modeはanalyze/select/build/strategyのいずれかです")
+        if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
+            raise ValueError("パーティ計算モードが不正です")
+        if args["mode"] == "practice_draw":
+            from pvpoke_party_selection_practice import OPPONENT_MODES
+            if args.get("opponent_mode") not in OPPONENT_MODES or args.get("opponents"):
+                raise ValueError("相手の抽選条件が不正です")
         if "practice_slots" in args:
             slots = args["practice_slots"]
             if (args["mode"] != "select" or not isinstance(slots, list) or len(slots) != 3
@@ -440,6 +445,10 @@ class PartyBuilder:
         from pvpoke_mega import is_mega_form
         if args["mode"] != "build" and sum(1 for p in pool if is_mega_form(p["species"])) > mega_policy["max_megas_in_six"]:
             raise ValueError(f"6体登録のメガ候補上限（最大{mega_policy['max_megas_in_six']}体）を超えています")
+        if args["mode"] == "practice_draw":
+            if args.get("ruleset", "cp1500-lv50") != "cp1500-lv50" or args.get("mega_rules"):
+                raise ValueError("相手の自動抽選はスーパーリーグ標準のみです。他のルールでは相手を指定してください")
+            return self._practice_draw(jid, args["opponent_mode"], pool, catalog, species, cpms, engine, work)
         preset_id = args.get("meta_preset_id") or "legacy"
         meta_file, preset = presets.snapshot(work, preset_id, catalog,
                                               args.get("meta_sha256"))
@@ -839,6 +848,43 @@ class PartyBuilder:
         return {"roster": built["roster"], "finalists": built["finalists"],
                 "locked": locked, "beam_width": width,
                 "candidate_count": len(candidates), "scope": "候補内の暫定結果。全探索ではありません"}
+
+    def _practice_draw(self, jid, mode, pool, catalog, species, cpms, engine, work):
+        from pvpoke_party_selection_practice import choose_practice_opponent
+        from pvpoke_team_battle import (
+            BattleRequestError, EVAL_SHIELDS, generate_cpu_roster, prepare_roster, public_cards,
+        )
+        version = calculation_version(engine.DATA)
+        if version is None:
+            raise ValueError("エンジンの計算版を検証できません")
+        game_data = dict(catalog=catalog, species=species, cpms=cpms, engine=engine)
+        rng = secrets.SystemRandom()
+        public = public_cards(pool)
+
+        def simulate(candidates, opponents, shields):
+            own = [{**row, "id": row["combatant_id"]} for row in candidates]
+            foes = [{**row, "id": row["combatant_id"]} for row in opponents]
+            matrix, _ = self._matrix(jid, own, foes, version, engine, work, enemy_ids=set(),
+                                     full_conditions=True, shields_list=shields)
+            return matrix
+
+        band = None
+
+        def pick(diverse, by_id, qualified):
+            nonlocal band
+            scored = diverse if mode == "random" else qualified
+            candidates = [[by_id[cid] for cid in item[2]] for item in scored]
+            own = prepare_roster(public, **game_data) if mode != "random" else []
+            chosen, band = choose_practice_opponent(mode, candidates, own, simulate, rng, EVAL_SHIELDS)
+            ids = {row["combatant_id"] for row in chosen}
+            return next(item for item in scored if set(item[2]) == ids)
+
+        try:
+            roster, _, _ = generate_cpu_roster("random", public, [], rng=rng,
+                simulate_matrix=simulate, game_data=game_data, practice_pick=pick)
+        except BattleRequestError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"kind": "practice_opponent", "opponents": public_cards(roster), "band": band}
 
     def _matrix(self, jid, pool, opponents, version, engine, work, *, enemy_ids,
                 recommendation_only_ids=frozenset(), full_conditions=False, known=None,
