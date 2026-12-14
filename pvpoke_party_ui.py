@@ -874,6 +874,34 @@ function showBuiltMatchups(result){
  const root=$('swapAdvice');
  root.append(partyComparisonHeading(result,isBuild?'構築候補の相性':'採用中の6体',isBuild?'候補を表で比較':'相性表',undefined,!isBuild),panel);
 }
+function showMatchupBrief(result,root){
+ const brief=result.matchup_brief;if(!brief)return;
+ const panel=node('section');panel.dataset.matchupBrief='true';
+ panel.append(node('h3','有利・不利対面の要点'));
+ addLine(panel,(brief.source==='configured'?'指定相手の設定技':'メタの想定技')+
+  'での参考（シールド2対2）。相手の実際の技が不明なら結果は変わります。3対3勝率や交代成功の保証ではありません。');
+ const short=id=>name(result.labels?.[id]?.species||id);
+ const sections=[
+  ['difficult','不利・互角：有利な担当なし',r=>r.rating===500
+   ?'互角の候補：'+short(r.member)+'。有利とは判定していません。'
+   :'比較上の最善：'+short(r.member)+'。単独で任せず、選出の組み合わせを見直す。'],
+  ['narrow','注意：担当が1体',r=>'担当候補：'+short(r.member)+'。この相手に備えて温存を検討。'],
+  ['favorable','有利：担当候補が複数',r=>'担当候補：'+short(r.member)+'ほか'+(r.answers-1)+'体。'],
+  ['unknown','保留：未計算の対面あり',()=> 'データ不足。有利・不利や担当は判定しません。'],
+ ];
+ for(const [key,title,advice] of sections){
+  const rows=brief.rows?.[key]||[];if(!rows.length)continue;
+  panel.append(node('h4',title));const list=node('ul');
+  for(const row of rows){
+   const li=node('li',short(row.opponent)+'：'+advice(row));
+   const profile=result.labels?.[row.opponent]?.moves;
+   if(profile?.length)li.append(node('small','（計算に使用した技：'+profile.filter(Boolean).map(partyMoveLabel).join('・')+'）'));
+   list.append(li);
+  }
+  panel.append(list);
+ }
+ root.append(panel);
+}
 function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.search){const fixed=new Set(result.search.locked||[]),filled=result.search.filled_slots;
  const current=getMon();
@@ -907,6 +935,7 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  addLine(overview,'相手メタの重要度で重み付けした割合です。未計算は有利・不利に含めず、勝率でもありません。');
  if(t.unknown_weight>0)addLine(overview,'未計算の対面があります。未計算は有利・不利に含めません。');
  if(result.search?.source==='meta_provisional')addLine(overview,'候補未入力のためメタから仮の6体を提案しました。手持ち・技・個体値は確認してください。');
+ showMatchupBrief(result,overview);
  const root=node('details');root.append(node('summary','シールド・補完ペア・3体選出の詳細数値'));overview.append(root);
  const candidateData=result.uncertainty||result.refinement;
  if(candidateData){
