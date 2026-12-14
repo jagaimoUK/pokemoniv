@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const {createInterface} = require('node:readline');
 const {chromium} = require('playwright');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+require('./test_battle_move_feedback.js');
+require('./test_fast_hit_packets.js');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
@@ -909,9 +913,59 @@ async function withNativeGateway(check,charged='') {
   }
 }
 
+async function checkPacketImpactDom(browser, width) {
+  const context=await browser.newContext({viewport:{width,height:800},reducedMotion:'no-preference'});
+  const page=await context.newPage();
+const raw=readFileSync(join(__dirname,'..','pvpoke_team_battle_ui.py'),'utf8');
+const cut=(a,b)=>raw.slice(raw.indexOf(a),raw.indexOf(b,raw.indexOf(a)));
+const actual=cut("function clearImpact(id)","function drawCenter()")+"\n"+cut("function packetFastImpacts(","function localPrompt(");
+const css=cut(".hit-spark{","#hint-steps li");
+const fixture=`
+const $=id=>document.getElementById(id),impacts=new Map(),pendingSounds=new Map(),moves={A:{cooldown:500}};
+const audio=[];const playAttack=(...args)=>audio.push(args);const openingAudioCycle=1;
+let current={battle_id:'test',revision:0},lastVisual=null,pausedAt=null,fastSyncBoundary=null;
+const showFighterEffect=()=>{},fighterIdentity=()=>{},showCenterMoves=()=>{},playBattleCue=()=>{};
+const moveset=[1,2,3].map(seq=>({kind:'fast',actor:'self',species:'test',move_id:'A',seq,turn:seq}));
+function call(revision, turn, recent_events, enemy='enemy'){
+  current.revision=revision;updateFighters({turn,recent_events,opponent:{active_species:enemy}},{species:'own',hp:100},{hp_bucket_5pct:100});
+}
+const visible=()=>Array.from(document.querySelectorAll('.hit-spark[data-visible="true"]'));
+function need(ok,message){if(!ok)throw Error(message);}
+try{
+   call(0,0,[]);call(1,3,[moveset[2],moveset[0],moveset[1]]);
+   const shown=visible();const rects=shown.map(x=>Math.round(x.getBoundingClientRect().left));
+   need(shown.length===3 && new Set(rects).size===3,'simultaneous distinct positions: '+rects);
+   need(shown.every(x=>x.getAnimations().length===1),'native animation missing');
+   need(audio.length===1,'audio changed');call(1,3,moveset);need(visible().length===3,'duplicate packet');
+   clearFastImpact();need(visible().length===0&&document.querySelectorAll('.hit-spark').length===2,'cleanup');
+   fastSyncBoundary={battle:'test',revision:2};call(2,4,[{...moveset[2],seq:4,turn:4}]);
+   need(visible().length===0,'sync replay');call(3,5,[{...moveset[2],seq:5,turn:5}]);
+   need(visible().length===1,'fresh event after sync');
+   const hit={...moveset[2],seq:6,turn:5}, faint={...hit,seq:7,turn:6,actor:'opponent',kind:'faint'};
+   call(4,6,[hit,faint]);need(visible().length===1&&audio.length===3,'keep KO on same displayed opponent');
+   call(5,7,[{...hit,seq:8,turn:7},{...faint,seq:9,turn:7,kind:'switch'}],'replacement');
+   need(visible().length===0&&audio.length===3,'never attribute previous hit to replacement');
+
+   document.body.dataset.result='PASS '+rects.join('-');
+}catch(e){document.body.dataset.result='FAIL '+e.message;}
+`;
+  try {
+    await page.setContent('<!doctype html><style>.field{position:relative;width:100vw;height:600px}'+css+
+      '</style><body><div class="field"><span id="hit-spark" class="hit-spark">✴</span>'+
+      '<span id="hit-own" class="hit-spark" data-target="own">✴</span></div><script>'+actual+'\n'+fixture+'</script></body>');
+    const evidence=await page.locator('body').getAttribute('data-result');
+    assert.match(evidence,/^PASS /);
+    console.log(width+'px batched fast impacts: '+evidence);
+  } finally {await context.close();}
+}
+
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    if(!process.argv.includes('--swipe-only')){
+      for(const width of [320,390])await checkPacketImpactDom(browser,width);
+    }
+    if(process.argv.includes('--packet-impact-only'))return;
     // Keep production-like rate limits intact. Each rapidly simulated match
     // needs a fresh isolated gateway budget, not a looser production limit.
     if(!process.argv.includes('--fast-count-only')){
