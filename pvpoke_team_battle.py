@@ -245,11 +245,31 @@ def _require_battle_members(rows, species, engine, label):
                                      diagnostic=f"move:{sid}:{move}")
 
 
+def _require_two_charged_moves(row, sid, catalog):
+    """Party analysis can use a blank second move; the battle contract cannot."""
+    pool = (catalog.get(sid) or {}).get("chargedMoves") or ()
+    if len(set(pool)) == 1 and not str(row.get("charged2") or "").strip():
+        raise BattleRequestError(422, f"練習対戦ではゲージ技が1つのポケモンは未対応です ({sid})",
+                                 diagnostic=f"single_charged:{sid}")
+
+
 def prepare_roster(rows, *, catalog, species, cpms, engine):
     """Convert Party Builder cards in their original slot order."""
     if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
         raise ValueError("Exactly six saved members are required")
     _validate_level_overrides(rows)
+    # The current simulator cannot represent Mega or a third charged move.
+    # Never silently flatten a saved card when constructing a live roster.
+    from pvpoke_mega import is_mega_form
+    for row in rows:
+        sid = str(row.get("species") or "").strip().lower()
+        if sid.endswith("_shadow-shadow"):
+            sid = sid.removesuffix("-shadow")
+        _require_two_charged_moves(row, sid, catalog)
+        if row.get("mega_level") not in (None, "") or row.get("charged3") not in (None, ""):
+            raise BattleRequestError(422, "保存パーティのメガ段階・追加ゲージ技はこの対戦で使えません")
+        if is_mega_form(sid) or "mega" in ((species.get(sid) or {}).get("tags") or ()):
+            raise BattleRequestError(422, "保存パーティのメガ・ゲンシ形態はこの対戦で使えません")
     normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
     roster = six([prepared_card(row) for row in normalized], prepared, with_ids=True)
     _require_battle_members(roster, species, engine, "保存パーティ")
@@ -267,6 +287,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
         sid = str(row.get("species") or "").strip().lower()
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
+        _require_two_charged_moves(row, sid, catalog)
         raw = species.get(sid)
         if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
@@ -339,6 +360,12 @@ def cpu_mode(payload):
     """Validate battle setup payload and return cpu_mode."""
     mode = payload.get("cpu_mode", "manual")
     allowed = {"party_id", "own_members", "opponent_party_id", "opponent_members", "cpu_mode", "cpu_fixed"}
+    for id_key in ("party_id", "opponent_party_id"):
+        revision_key = id_key.removesuffix("_id") + "_revision"
+        allowed.add(revision_key)
+        if revision_key in payload and (id_key not in payload
+                or type(payload[revision_key]) is not int or payload[revision_key] < 1):
+            raise BattleRequestError(400, "Invalid saved party revision")
     if not payload.keys() <= allowed or mode not in CPU_MODES:
         raise BattleRequestError(400, "Invalid battle setup")
     has_party = "party_id" in payload
@@ -374,12 +401,14 @@ def cpu_mode(payload):
     return mode
 
 
-def saved_party(get_party, party_id):
+def saved_party(get_party, party_id, expected_revision=None):
     try:
         party = get_party(party_id)
     except ValueError as error:
         raise BattleRequestError(404, "Saved party not found") from error
-    if party.get("ruleset") not in (None, "cp1500-lv50"):
+    if expected_revision is not None and party.get("revision") != expected_revision:
+        raise BattleRequestError(409, "保存パーティが更新されました。接続し直してから再選択してください")
+    if party.get("ruleset") not in (None, "cp1500-lv50") or party.get("mega_rules"):
         raise BattleRequestError(422, "Unsupported saved ruleset")
     return party
 
@@ -1014,13 +1043,16 @@ def setup_quick_rosters(payload, **game_data):
 
 def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=None, **game_data):
     mode = cpu_mode(payload)
-    own = saved_party(get_party, payload["party_id"]) if "party_id" in payload else None
+    own = saved_party(get_party, payload["party_id"], payload.get("party_revision")) if "party_id" in payload else None
     opponent_id = payload.get("opponent_party_id")
     opponent = (
-        saved_party(get_party, opponent_id)
+        saved_party(get_party, opponent_id, payload.get("opponent_party_revision"))
         if opponent_id is not None and (own is None or opponent_id != payload.get("party_id"))
         else own
     )
+    if opponent_id is not None and opponent is own and "opponent_party_revision" in payload:
+        if own["revision"] != payload["opponent_party_revision"]:
+            raise BattleRequestError(409, "保存された相手パーティが更新されました。再選択してください")
     try:
         if own is not None:
             own_six = prepare_roster(own.get("members"), **game_data)

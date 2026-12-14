@@ -47,11 +47,30 @@ const assert=require('node:assert/strict');
   assert.equal(requests[0].mode,'build');
   assert(requests[0].members.every(p=>!p.species));
   assert.deepEqual(requests[0].candidate_pool,[]);
+  assert.equal(requests[0].complete_partial,true);
+  assert.equal(requests[0].completion_heatmap,true);
   await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
   const built=await page.evaluate(()=>getMon().map(p=>p.species));
   assert.equal(new Set(built).size,6);
   assert(built.every(Boolean));
   assert.match(await page.textContent('#weakResult'),/メタから仮の6体/);
+  const matchups=page.locator('#build-matchups');
+  await matchups.locator('summary').click();
+  await matchups.locator('table').waitFor({state:'visible'});
+  assert.match(await page.textContent('#build-matchup-summary'),/有利.*互角.*不利.*未計算/);
+  const requestsBeforeSwitch=requests.length;
+  for(let own=0;own<3;own++)for(let enemy=0;enemy<3;enemy++){
+   await page.selectOption('#build-matchup-own',String(own));
+   await page.selectOption('#build-matchup-enemy',String(enemy));
+   assert.equal(await matchups.locator('table').getAttribute('data-shields'),own+'-'+enemy);
+   assert.equal(await matchups.locator('tbody tr').count(),6);
+  }
+  assert.equal(requests.length,requestsBeforeSwitch,'Shield selectors do not start calculations');
+  for(const width of [320,390]){
+   await page.setViewportSize({width,height:844});
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }
+
 
   // The analyzed six can be saved from the visible result, without overriding
   // the existing saved party. Read back the exact six through the real gateway.
@@ -82,12 +101,22 @@ const assert=require('node:assert/strict');
   assert.equal(await speciesInputs.count(),6);
   const original=await page.evaluate(()=>getMon());
 
-  // Case 1b: editing the fourth card to blank must identify slot 4.
+  // Clearing slot four fills only that position. Original visible entries do not change.
   await page.locator('#members details.mon').nth(3).evaluate(e=>e.open=true);
   await speciesInputs.nth(3).fill('');
+  const partialStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
-  await page.waitForFunction(()=>document.getElementById('status').textContent.includes('4枠目のポケモンが未選択'));
-  assert.equal(requests.length,0,'Fourth blank must not call party/start');
+  assert.equal((await partialStarted).status(),200);
+  assert.equal(requests[0].mode,'build');
+  assert.equal(requests[0].complete_partial,true);
+  assert(!requests[0].members[3].species);
+  await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
+  const completed=await page.evaluate(()=>getMon());
+  assert(completed[3].species);
+  for(const i of [0,1,2,4,5])assert.deepEqual(completed[i],original[i]);
+  assert.match(await page.textContent('#swapAdvice'),/補完した枠：4/);
+  requests=[];
+  await page.click('[data-tab=compose]');
 
   // Case 1c: typing an unresolvable mega name into slot 2 must identify slot 2.
   await page.locator('#members details.mon').nth(1).evaluate(e=>e.open=true);
@@ -127,6 +156,15 @@ const assert=require('node:assert/strict');
   // Await the exact job to finish; a 200/queued response alone is not success.
   await page.waitForFunction(()=>activeJob===null,null,{timeout:90000});
   assert((await page.textContent('#status')).includes('計算完了'),'Regular six must finish');
+  const sixTable=page.locator('#build-matchups');
+  assert.match(await sixTable.locator('summary').textContent(),/現在の6体/);
+  await sixTable.locator('summary').click();
+  await page.selectOption('#build-matchup-own','2');
+  await page.selectOption('#build-matchup-enemy','0');
+  assert.equal(await sixTable.locator('table').getAttribute('data-shields'),'2-0');
+  assert.equal(await sixTable.locator('tbody tr').count(),6);
+  assert.deepEqual(await page.evaluate(()=>getMon()),restored);
+
   assert(!/未登録ポケモン/.test(await page.textContent('#status')));
 
   // Case B: real Mega species (Mega Sableye / sableye_mega) under great_mega ruleset.
@@ -147,6 +185,32 @@ const assert=require('node:assert/strict');
   assert((await page.textContent('#status')).includes('計算完了'),'Real Mega six must finish evaluation');
   assert(!/未登録ポケモン/.test(await page.textContent('#status')));
 
+  // A second action while start is pending cannot open another job. An edit
+  // reverted before the response is still a new input revision.
+  await page.click('[data-tab=compose]');
+  let letStartFinish,markStartRequested;
+  const startGate=new Promise(resolve=>{letStartFinish=resolve;});
+  const startRequested=new Promise(resolve=>{markStartRequested=resolve;});
+  const routeStart='**/app-api/party/start';
+  await page.route(routeStart,async route=>{
+   markStartRequested();
+   const reply=await route.fetch();
+   await startGate;
+   await route.fulfill({response:reply});
+  });
+  const beforeStart=requests.length;
+  await page.click('#analyze');
+  await startRequested;
+  await page.evaluate(()=>{
+   const atk=document.querySelector('#members [data-field=atk]'),original=atk.value;
+   atk.value=original==='14'?'15':'14';atk.dispatchEvent(new Event('input',{bubbles:true}));
+   atk.value=original;atk.dispatchEvent(new Event('input',{bubbles:true}));
+   document.querySelector('#build').click();
+  });
+  letStartFinish();
+  await page.waitForFunction(()=>!startPending&&document.getElementById('status').textContent.includes('以前の入力の結果は表示しません'),null,{timeout:90000});
+  assert.equal(requests.length,beforeStart+1);
+  await page.unroute(routeStart);
   assert.deepEqual(errors,[],'No page errors');
   console.log('Party browser validation PASS: Case A normal six, Case B real Mega Sableye, Case C invalid/unselected slot identification passed');
  }finally{
