@@ -169,17 +169,26 @@ def score_hud(measurement, annotation):
             for k in FIELDS}
 
 
-def score_counts(inference, labeled_counts):
+def score_counts(inference, labeled_counts, unknown_windows=()):
     estimates = {(row["from_ms"], row["to_ms"], side): data
                  for row in inference["windows"] for side, data in row["inference"].items()}
     result = {"matched_exact": 0, "overcount": 0, "undercount": 0,
               "interval_contains_truth": 0, "interval_excludes_truth": 0, "unresolved": 0}
+    unknown = []
+    for row in unknown_windows:
+        a, b = span(row["window_ms"])
+        if not a < b or row["side"] not in ("self","opponent") or row["reason"] not in (
+                "actor_unattributed", "hit_unobservable", "motion_overlap", "video_gap", "timing_unknown"):
+            raise ValueError("unknown count interval requires a side and supported reason")
+        unknown.append((a,b,row["side"],row["reason"]))
     for row in labeled_counts:
         a, b = span(row["window_ms"])
         true = integer(row["count"])
         side = row["side"]
         if side not in ("self", "opponent"):
             raise ValueError("invalid count side")
+        if any(side == other and max(a,c)<min(b,d) for c,d,other,_ in unknown):
+            raise ValueError("count truth overlaps a declared unknown interval")
         estimate = estimates.get((a, b, side), {})
         values = estimate.get("candidate_counts", [])
         if estimate.get("status") == "conditional_unique" and len(values) == 1:
@@ -190,7 +199,29 @@ def score_counts(inference, labeled_counts):
         else:
             result["unresolved"] += 1
     return {"status": "scored" if labeled_counts else "unreviewed", "windows": len(labeled_counts),
-            "counts": result if labeled_counts else None}
+            "counts": result if labeled_counts else None,
+            "not_scored_unknown": dict(Counter(reason for *_, reason in unknown))}
+
+
+EVENT_KINDS = {"shield_visible", "move_title_visible", "opponent_hp_drop",
+               "self_hp_drop", "classified_audio_effect", "fast_hit_confirmed"}
+
+
+def score_event_classes(event_data, event_labels, window, tolerance_us):
+    output = {}
+    for name, annotation in event_labels.items():
+        if name not in EVENT_KINDS:
+            raise ValueError(f"unsupported event class: {name}")
+        windows = annotation.get("reviewed_us", [])
+        if any(not window[0]<=a<=b<=window[1] for a,b in map(span,windows)):
+            raise ValueError("reviewed event window outside feature span")
+        detector = event_data.get(name)
+        if detector is None:
+            output[name] = {**score([],[],[],0),"status":"detector_unavailable"}
+        else:
+            output[name] = {**score(detector["candidates_us"],annotation.get("events_us",[]),
+                                    windows,tolerance_us),"candidate_method":detector["method"]}
+    return output
 
 
 def evaluate(features, labels, tolerance_us, thresholds, measurement=None, inference=None):
@@ -235,8 +266,16 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
     if measurement is not None:
         result["hud"] = coverage(measurement)
         result["hud_accuracy"] = score_hud(measurement, labels.get("manual_hud"))
-    if inference is not None:
-        result["fast_counts"] = score_counts(inference, labels.get("fast_counts", []))
+    if inference is not None or labels.get("fast_unknown_windows"):
+        result["fast_counts"] = score_counts(inference or {"windows":[]}, labels.get("fast_counts", []),
+                                             labels.get("fast_unknown_windows", []))
+    if "event_labels" in labels:
+        event_data = dict(features.get("event_candidates", {}))
+        if measurement is not None:
+            for side in ("opponent", "self"):
+                event_data[f"{side}_hp_drop"] = {"candidates_us":visible_hp_drops(measurement, f"{side}_hp"),
+                                                "method":"displayed_hp_decline"}
+        result["event_classes"] = score_event_classes(event_data,labels["event_labels"],coverage_window,tolerance_us)
     return result
 
 

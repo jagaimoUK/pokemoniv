@@ -219,3 +219,28 @@ the true fill line is outside the sampled rows. The reported
 describes UI geometry only. Its corresponding `raw` is null by design,
 so the inference code cannot mistake the vertical depth for arc fraction
 or actual energy. Do not score bounded readings as exact percentages.
+
+### Score visually identified events separately (experimental)
+
+`tools/battle_video_shield.py` accepts the same local MP4 and clip window
+as the feature extractor. In a calibrated portrait crop it detects
+persistent diagonal violet strokes on the field, then emits
+`event_candidates.shield_visible` with the original frame PTS. Compare with
+`--method color_baseline` on the same labels. Do not interpret this
+candidate as a verified tap, a shield-stock change, a blocked attack
+outcome or an audio hit. A gap erases the prior state, and a window
+that begins with a shield already visible does not generate an onset.
+
+In independent label JSON add `event_labels` keyed by event kind, e.g.
+`shield_visible`, `move_title_visible`, `opponent_hp_drop`,
+`classified_audio_effect`, or `fast_hit_confirmed`. Each uses its own
+`reviewed_us` and `events_us`. Only a same-kind detector can be scored.
+No detector or no reliable annotation means unavailable or unreviewed,
+not zero. The coarse audio-peak and motion-change streams do not become
+event-class labels. Automatic OCR/audio identification is not implemented.
+
+Use `fast_unknown_windows` entries with `window_ms`, `side` and
+`reason` to record unscorable counts (actor attribution, visibility,
+overlap, missing frames or unresolved timing). A known zero is still a
+valid separate count label. The score refuses a count label overlapping
+an explicitly unknown window of the same side.
