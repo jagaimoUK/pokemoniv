@@ -523,11 +523,12 @@ function showCompletion(result){
     const reason=step.reason;
     if(reason){
      addLine(li,'交換直前の6体・2枚対2枚で比較。改善した相手 '+reason.benefit_count+' / 悪化した相手 '+reason.cost_count+'（重要度順に各最大5件）');
+     const backup=r=>Number.isFinite(r.before_backup)&&Number.isFinite(r.after_backup)?'、2番目のRating '+r.before_backup+'→'+r.after_backup:'';
      for(const r of reason.benefits||[])addLine(li,
       display(r.opponent)+'：'+(r.weak_members.length?r.weak_members.map(display).join('・')+'が勝てない（Rating 500以下）':'担当の厚みを改善')+
       '。勝てる担当 '+r.before_answers+'→'+r.after_answers+'体、6体の最高Rating '+r.before_best+'→'+r.after_best+
-      '。'+display(step.out)+' '+r.out_rating+' → '+display(step.in)+' '+r.in_rating);
-     for(const r of reason.costs||[])addLine(li,'注意：'+display(r.opponent)+'への担当 '+r.before_answers+'→'+r.after_answers+'体、最高Rating '+r.before_best+'→'+r.after_best);
+      backup(r)+'。'+display(step.out)+' '+r.out_rating+' → '+display(step.in)+' '+r.in_rating);
+     for(const r of reason.costs||[])addLine(li,'注意：'+display(r.opponent)+'への担当 '+r.before_answers+'→'+r.after_answers+'体、最高Rating '+r.before_best+'→'+r.after_best+backup(r));
      if(!reason.benefits?.length)addLine(li,'個別の対応数・最高Ratingが増えた相手はありません。総合指標の改善に基づく交換です。');
     }
     ol.append(li);
@@ -587,10 +588,12 @@ function partyReadableTable(root,title,columns,rows,empty='該当なし'){
 }
 function partyBeforeAfter(parent,before,after){
  partyReadableTable(parent,'入れ替え前後',['指標','変更前','変更後'],
-  [['未対応（D0）','d0',true],['担当1体（D1）','d1',true],['深刻度','severity0',false],['補完度','coverage',true]]
+  [['未対応（D0）','d0',true],['担当1体（D1）','d1',true],['深刻度','severity0',false],['補完度','coverage',true],
+   ['2体目の余裕','backup_coverage',true]]
    .map(([title,key,percent])=>[title,
      partyBar(before?.unknown_weight>=1-1e-9?null:before?.[key],percent),
      partyBar(after?.unknown_weight>=1-1e-9?null:after?.[key],percent)]));
+ if(before?.complete&&after?.complete)addLine(parent,'2体目の余裕は、相手ごとに2番目のRatingを500以下で0、550以上で満点として重み付けした参考値。交換順位には使いません。');
 }
 function partyCoverageRows(summary){
  const unknown=summary?.unknown_weight;
@@ -914,6 +917,8 @@ function show(result){latest=result;lastReportRevision=inputRevision;
   else showRefinement(result,ranking);
   overview.append(ranking);
  }
+ if(result.search&&t.complete&&Number.isFinite(t.backup_coverage))
+  addLine(root,'2体目の余裕（2枚対2枚）：'+pct(t.backup_coverage)+'。相手ごとに2番目のRatingを500以下で0、550以上で満点として重み付け。構築の一次候補が同点なら、比較できる各条件で新たな未対応を作らない範囲で優先します。');
  addLine(root,'未対応の深刻度（0〜1）：'+(t.unknown_weight>=1-1e-9?'未計算':t.severity0.toFixed(3)));
  partyReadableTable(root,'シールド条件別の未対応',['自分–相手','未対応 D0','担当1体 D1','未計算'],
   Object.entries(result.scenarios||{}).map(([k,v])=>[k,...partyCoverageRows(v)]));
@@ -1510,6 +1515,8 @@ function openSwapComparisonDialog(res,isCurrent){
   addLine(metricsBox,'シールド条件: 自分 '+own.value+'枚 / 相手 '+enemy.value+'枚');
   addLine(metricsBox,'補完率: '+fmt(s.before.coverage)+' → '+fmt(s.after.coverage)+'（'+signedPct(s.coverage_delta)+'）');
   addLine(metricsBox,'深刻度: '+s.before.severity0.toFixed(3)+' → '+s.after.severity0.toFixed(3)+'（'+signedNum(s.severity_delta)+'）');
+  if(s.before.complete&&s.after.complete&&Number.isFinite(s.before.backup_coverage)&&Number.isFinite(s.after.backup_coverage))
+   addLine(metricsBox,'2体目の余裕（Rating 500〜550を0〜100%に換算）: '+fmt(s.before.backup_coverage)+' → '+fmt(s.after.backup_coverage));
   addLine(metricsBox,'改善した相手: '+s.benefit_count+'件 / 悪化した相手: '+s.cost_count+'件');
   if(res.mega_policy&&res.mega_policy.max_megas_in_three===0&&isPartyMegaSpecies(res.replacement?.species,catalog[res.replacement?.species])){
    addLine(metricsBox,'※ 現在の大会ルール（3体選出メガ0体）では対戦選出にメガ枠を使えません。');
