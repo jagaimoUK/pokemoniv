@@ -49,6 +49,34 @@ class PartyCoreTests(unittest.TestCase):
         self.assertEqual(r["unknown_weight"], .5)
         self.assertFalse(r["complete"])
 
+    def test_matchup_brief_uses_only_declared_shields_and_does_not_guess(self):
+        matrix = {}
+        for enemy, entries in {
+            "good": (630, 610, 420), "one": (520, 500, 450),
+            "tie": (500, 480, 460), "bad": (490, 450, 400),
+            "partial": (700, None, 400), "missing": (None, None, None),
+        }.items():
+            for member, score in zip("abc", entries):
+                if score is not None:
+                    matrix[(member, enemy, (2, 2))] = score
+        matrix[("c", "bad", (0, 0))] = 900
+        result = core.party_matchup_brief(list("abc"),
+            ["good", "one", "tie", "bad", "partial", "missing", "good"], matrix, {})
+        self.assertEqual(result["favorable"], [
+            {"opponent": "good", "member": "a", "rating": 630, "answers": 2}])
+        self.assertEqual(result["narrow"][0]["answers"], 1)
+        self.assertEqual([x["rating"] for x in result["difficult"]], [490, 500])
+        self.assertEqual({r["opponent"] for r in result["unknown"]}, {"partial", "missing"})
+        self.assertTrue(all(row["member"] is None and row["rating"] is None and
+                            row["answers"] is None for row in result["unknown"]))
+
+    def test_matchup_brief_limits_each_group_and_prioritizes_weight(self):
+        ratings = {("a", e, (2, 2)): 450 for e in "xyz"}
+        result = core.party_matchup_brief(["a"], ["z", "y", "x"], ratings,
+                                         {"y": 1}, limit=2)
+        self.assertEqual([r["opponent"] for r in result["difficult"]], ["y", "x"])
+        self.assertEqual(core.party_matchup_brief([], ["x"], ratings, {})["unknown"], [])
+
     def test_6_coverage_does_not_mean_each_triple_covers(self):
         matrix = {}
         for i in range(6):

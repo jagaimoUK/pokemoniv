@@ -457,6 +457,36 @@ def party_matchup_heatmap(roster, opponents, matrix, shields=STANDARD):
             for enemy in opponents]
 
 
+def party_matchup_brief(roster, opponents, matrix, weights, *, limit=3):
+    """Summarize existing 2-2 cells, not live 3v3 or unknown opponent moves."""
+    rows = {key: [] for key in ("favorable", "narrow", "difficult", "unknown")}
+    if not roster:
+        return rows
+    for enemy in dict.fromkeys(opponents):
+        values = [(member, lookup(matrix, member, enemy)) for member in roster]
+        known = sorted(((member, rating) for member, rating in values if rating is not None),
+                       key=lambda pair: -pair[1])
+        winners = sum(rating > 500 for _, rating in known)
+        if len(known) != len(values):
+            bucket = "unknown"
+        elif winners >= 2:
+            bucket = "favorable"
+        elif winners == 1:
+            bucket = "narrow"
+        else:
+            bucket = "difficult"
+        best = known[0] if known and bucket != "unknown" else (None, None)
+        rows[bucket].append({"opponent": enemy, "member": best[0], "rating": best[1],
+                             "answers": winners if bucket != "unknown" else None})
+    for key, candidates in rows.items():
+        candidates.sort(key=lambda row: (
+            -weights.get(row["opponent"], 0),
+            -(row["rating"] or 0) if key == "favorable" else (row["rating"] or 0),
+            row["opponent"]))
+        rows[key] = candidates[:limit]
+    return rows
+
+
 def rank_partial(roster, opponents, matrix, weights):
     result = team_summary(roster, opponents, matrix, weights)
     # Same-depth comparisons only. A missing cell cannot be assigned a loss.

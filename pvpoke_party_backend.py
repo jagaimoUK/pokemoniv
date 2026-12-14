@@ -632,6 +632,11 @@ class PartyBuilder:
         return {"roster": ids, "meta": {"id": preset_id, "sha256": preset["sha256"],
                 "hypotheses": len(meta), "assumption": "仮説等分は使用率ではありません"},
                 "labels": labels, "team": whole, "scenarios": scenarios,
+                "matchup_brief": {
+                    "source": "configured" if enemy else "preset",
+                    "rows": core.party_matchup_brief(
+                        ids, [p["id"] for p in enemy] or opponents, matrix, weights),
+                },
                 "condition_weights": {"2-2": .50, "1-1": .20, "0-0": .10,
                     "0-1": .20 / 3, "0-2": .20 / 3, "1-2": .20 / 3},
                 "pairs": pairs,
