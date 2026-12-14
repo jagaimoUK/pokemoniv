@@ -537,10 +537,32 @@ class TeamBattleHTTPTests(unittest.TestCase):
 
         self.species["fearow"]["formChange"] = {"trigger": "activate_charged", "alternativeFormId": "fearow"}
         self.master.write_text(json.dumps(self.gm))
-        state = self.step(self.start(), "0,1,3|0")
+        with patch.object(battle, "_require_battle_members"):
+            state = self.step(self.start(), "0,1,3|0")
         self.assertEqual((state["status"], state["result"]["outcome"]), ("truncated", "unsupported"))
         self.assertIsNone(state["observation"])
         self.assertNotIn("reward", state["result"])
+
+    def test_saved_unsupported_form_and_explicit_move_are_rejected_before_start(self):
+        supported = self.start()
+        self.assertEqual(supported["status"], "select_three")
+
+        self.species["fearow"]["formChange"] = {
+            "trigger": "activate_charged", "alternativeFormId": "fearow"}
+        self.master.write_text(json.dumps(self.gm))
+        status, rejected = self.request("start", {"party_id": self.party["id"]})
+        self.assertEqual(status, 422, rejected)
+        self.assertIn("fearow", rejected["error"])
+        self.assertNotIn("battle_id", rejected)
+
+        del self.species["fearow"]["formChange"]
+        drill_peck = next(move for move in self.gm["moves"] if move["moveId"] == "DRILL_PECK")
+        drill_peck["tags"] = ["instant"]
+        self.master.write_text(json.dumps(self.gm))
+        status, rejected = self.request("start", {"quick_three": True, "own_members": self.rows[1:4]})
+        self.assertEqual(status, 422, rejected)
+        self.assertIn("fearow: DRILL_PECK", rejected["error"])
+        self.assertNotIn("battle_id", rejected)
 
     def test_idle_expiry_releases_the_session_without_another_request(self):
         sessions = battle.BattleSessions(capacity=1, idle_seconds=0.2)
