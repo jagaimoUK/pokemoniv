@@ -98,11 +98,18 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(await page.locator('#own-source').inputValue(),'saved');
       assert(await page.locator('#battle').isHidden());
     }
+    await page.locator('#own').selectOption(party);
+    assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
+    assert.equal(await page.locator('#cpu-mode').inputValue(),'random');
+    if(width===320){
+      await page.evaluate(id=>localStorage.setItem('pokemoniv-practice-party-recent-v1',
+        JSON.stringify([{id,at:Date.now()}])),party);
+      await page.goto(origin+'/app/team-battle');
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+    }
     await page.locator('#settings-open').click();
     await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
     await page.locator('#settings-close').click();
-    await page.locator('#own').selectOption(party);
-    assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
       ['manual', 'random', 'counter', 'meta', 'mirror']);
     if (width === 320) {
@@ -158,9 +165,23 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.clock.install();
     }
 
+    await page.locator('#cpu-mode').selectOption('manual'); // Fixed opposing roster for the existing battle fixture.
     const initial = await clickAndRead('#start', 'start');
     assert.equal(initial.status, 'select_three');
     await page.locator('#preview-enemy li').last().waitFor();
+    assert.equal(await page.locator('#picks li').count(),6);
+    assert.equal(await page.locator('#preview-enemy li').count(),6);
+    assert(await page.evaluate(()=>{
+      const own=[...document.querySelectorAll('#picks li')],cpu=[...document.querySelectorAll('#preview-enemy li')];
+      return own.every((row,i)=>Math.abs(row.getBoundingClientRect().top-cpu[i].getBoundingClientRect().top)<1);
+    }),'Both parties share the corresponding row even with unequal move disclosure');
+    assert.deepEqual(await page.evaluate(()=>{
+      const n=1900000000000,known=new Map([['a',1],['b',1]]);
+      const mk=(id,at)=>({id,at});
+      return [recentPartyId([mk('a',n-10),mk('b',n-20),mk('b',n-30)],known,n),
+        recentPartyId([mk('gone',n),mk('a',n-3600000000),mk('b',n+1)],known,n),
+        recentPartyId([mk('a',n-20),mk('b',n-10)],known,n)];
+    }),['b','','b']);
     assert.equal(await page.locator('#preview-enemy li').count(), 6);
     assert.equal(await page.locator('#preview-enemy .roster-fixed').count(), 0);
     assert.equal(await page.locator('#picks li').count(), 6);
@@ -224,6 +245,18 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(await ring.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'50%');
     const meters=await Promise.all(['#own-hp','#enemy-hp'].map(id=>page.locator(id).boundingBox()));
     assert(meters[0].y>meters[1].y && meters[0].x<meters[1].x,'HP in front of the two fighters, not in the top team cards');
+    assert(meters.every(x=>x.width>70&&x.height>=8),'visible mobile HP tracks are not hairlines');
+    assert.equal(await page.locator('#settings-in-battle #settings-open').count(),1);
+    await page.locator('#settings-open').click();
+    const canFullscreen=await page.evaluate(()=>document.fullscreenEnabled);
+    await page.locator('#fullscreen-toggle').click();
+    await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='true');
+    if(canFullscreen)assert.equal(await page.evaluate(()=>document.fullscreenElement?.id),'practice-shell');
+    await page.locator('#menu-end-battle').waitFor();
+    assert(await page.locator('.practice-head').isHidden());
+    await page.locator('#fullscreen-toggle').click();
+    await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='false');
+    await page.locator('#settings-close').click();
     assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
     assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
     assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
@@ -235,8 +268,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
     const switchRail=page.getByRole('group',{name:'交代',exact:true});
     assert(await switchRail.isVisible());
+    // Exiting fullscreen can change viewport and scroll offsets. Compare all
+    // bounds from the same restored layout rather than mixing samples.
     const switchBox=await switchRail.boundingBox();
-    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    const restoredEnemy=await enemyFighter.boundingBox();
+    const restoredActions=await page.locator('#actions').boundingBox();
+    assert(switchBox.x>restoredEnemy.x+restoredEnemy.width/2&&switchBox.y<restoredActions.y,
+      'switch rail sits on the right of the field after fullscreen exit');
     assert.equal(await switchRail.locator('button:visible').count(),2);
     assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
@@ -725,6 +763,9 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
     assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+    assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
+      [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
+       {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
     await page.locator('#swipe-opt').check();
     await page.locator('#autotap').check();
     for(let i=0;i<36;i++){
