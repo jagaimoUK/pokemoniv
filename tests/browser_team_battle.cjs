@@ -100,6 +100,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
+    assert.equal(await page.locator('#cpu-mode').inputValue(),'random');
+    if(width===320){
+      await page.evaluate(id=>localStorage.setItem('pokemoniv-practice-party-recent-v1',
+        JSON.stringify([{id,at:Date.now()}])),party);
+      await page.goto(origin+'/app/team-battle');
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+    }
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
       ['manual', 'random', 'counter', 'meta', 'mirror']);
     if (width === 320) {
@@ -155,9 +162,23 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.clock.install();
     }
 
+    await page.locator('#cpu-mode').selectOption('manual'); // Fixed opposing roster for the existing battle fixture.
     const initial = await clickAndRead('#start', 'start');
     assert.equal(initial.status, 'select_three');
     await page.locator('#preview-enemy li').last().waitFor();
+    assert.equal(await page.locator('#picks li').count(),6);
+    assert.equal(await page.locator('#preview-enemy li').count(),6);
+    assert(await page.evaluate(()=>{
+      const own=[...document.querySelectorAll('#picks li')],cpu=[...document.querySelectorAll('#preview-enemy li')];
+      return own.every((row,i)=>Math.abs(row.getBoundingClientRect().top-cpu[i].getBoundingClientRect().top)<1);
+    }),'Both parties share the corresponding row even with unequal move disclosure');
+    assert.deepEqual(await page.evaluate(()=>{
+      const n=1900000000000,known=new Map([['a',1],['b',1]]);
+      const mk=(id,at)=>({id,at});
+      return [recentPartyId([mk('a',n-10),mk('b',n-20),mk('b',n-30)],known,n),
+        recentPartyId([mk('gone',n),mk('a',n-3600000000),mk('b',n+1)],known,n),
+        recentPartyId([mk('a',n-20),mk('b',n-10)],known,n)];
+    }),['b','','b']);
     assert.equal(await page.locator('#preview-enemy li').count(), 6);
     assert.equal(await page.locator('#preview-enemy .roster-fixed').count(), 0);
     assert.equal(await page.locator('#picks li').count(), 6);

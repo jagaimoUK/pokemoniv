@@ -18,8 +18,17 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 :focus-visible{outline:2px solid #baf4c9;outline-offset:2px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .pick{min-height:44px;display:flex;gap:7px;align-items:center;padding:4px 0}
-.preview-grid{gap:6px}.preview-grid>*{min-width:0}
+.preview-grid{column-gap:8px;row-gap:0}.preview-grid>*{min-width:0}
 .preview-grid ul{list-style:none;padding:0;margin:0}
+.preview-grid h3{margin:0 0 8px}
+.preview-grid .pick{align-items:flex-start;min-width:0}
+.preview-grid .pick-order:empty{display:none}
+.preview-grid .pick>span{min-width:0}
+@supports(grid-template-rows:subgrid){
+ .preview-grid{grid-template-rows:auto repeat(6,auto)}
+ .preview-column{display:grid;grid-row:span 7;grid-template-rows:subgrid}
+ .preview-column ul{display:grid;grid-row:span 6;grid-template-rows:subgrid}
+}
 .roster-card{border-top:1px solid #47645d;margin:0;padding:8px 0;overflow-wrap:anywhere}
 .roster-card small{display:block;color:#cde9d9;font-size:.82rem}
 .roster-card .roster-fixed{color:#baf4c9;font-weight:bold}
@@ -250,7 +259,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <label for="cpu-mode">CPUの編成モード</label>
 <select id="cpu-mode" aria-describedby="cpu-description">
-<option value="manual">手動</option><option value="random">ランダム</option>
+<option value="manual">手動</option><option value="random" selected>ランダム</option>
 <option value="counter">苦手な相手</option><option value="meta">環境重視</option>
 <option value="mirror">ミラーマッチ</option></select>
 <p id="cpu-description"></p>
@@ -300,8 +309,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="selection-time" role="timer" aria-label="選出の残り時間"></p>
 <p id="selection-expired" role="status" aria-live="polite"></p>
 <div class="grid preview-grid">
-<fieldset><legend id="selection-count">自分 0 / 3</legend><ul id="picks"></ul></fieldset>
-<div><h3>CPUの6体</h3><ul id="preview-enemy"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="selection-count"><h3 id="selection-count">自分 0 / 3</h3><ul id="picks"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="preview-enemy-heading"><h3 id="preview-enemy-heading">CPUの6体</h3><ul id="preview-enemy"></ul></div>
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden>
@@ -1829,6 +1838,7 @@ function render(){
   }
 }
 function clearBattle(){
+  preparedPartyId=null;
   dismissSwipe();
   openingPending=false;
   resetFastCount();
@@ -1875,6 +1885,42 @@ async function openPartyHandoff(){
   $('own-source').value='saved';
   $('own').value=id;
 }
+const PARTY_RECENT_KEY='pokemoniv-practice-party-recent-v1';
+const PARTY_RECENT_AGE=30*24*60*60*1000, PARTY_RECENT_LIMIT=30;
+let preparedPartyId=null;
+function recentPartyRows(rows, known, now=Date.now()){
+  if(!Array.isArray(rows))return [];
+  return rows.filter(row=>row&&known.has(row.id)&&Number.isSafeInteger(row.at)&&
+    row.at>now-PARTY_RECENT_AGE&&row.at<=now)
+    .sort((a,b)=>b.at-a.at).slice(0,PARTY_RECENT_LIMIT);
+}
+function recentPartyId(rows, known, now=Date.now()){
+  const tally=new Map();
+  for(const {id} of recentPartyRows(rows,known,now))tally.set(id,(tally.get(id)||0)+1);
+  // Samples are newest first, so equal counts prefer the more recently used roster.
+  return [...tally].sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
+}
+function readPartyUsage(){
+  try{return JSON.parse(localStorage.getItem(PARTY_RECENT_KEY)||'[]');}catch{return [];}
+}
+function recordPartyUsage(){
+  if(!preparedPartyId||!savedPartyRevisions.has(preparedPartyId))return;
+  try{
+    const at=Date.now(),rows=recentPartyRows(readPartyUsage(),savedPartyRevisions,at);
+    localStorage.setItem(PARTY_RECENT_KEY,JSON.stringify([{id:preparedPartyId,at},...rows].slice(0,PARTY_RECENT_LIMIT)));
+  }catch{} // Disabled storage must not stop a battle.
+}
+async function chooseRecentParty(){
+  const id=recentPartyId(readPartyUsage(),savedPartyRevisions);
+  if(!id||$('own').value)return;
+  try{
+    const party=await readSelectedParty(id);
+    if(party.id!==id||livePartyRevision(party)!==savedPartyRevisions.get(id))return;
+    if(!Array.isArray(party.members)||party.members.length!==6)return;
+    supportedSavedRows(party,party.members);
+    if(!$('own').value&&$('own-source').value==='saved')$('own').value=id;
+  }catch{} // Deleted, edited or incompatible rosters never become the default.
+}
 async function loadParties(){
   const {items}=await api('party/list');
   savedPartyRevisions.clear();
@@ -1899,7 +1945,9 @@ async function loadParties(){
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
-  await openPartyHandoff();
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
+  else await chooseRecentParty();
 }
 async function syncState(battle_id){
   stale=true;
@@ -1935,7 +1983,7 @@ function step(action,paced=false){
       await syncState(battle_id);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
-    if(before==='select_three'&&current?.status==='battle') beginOpening();
+    if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
   },{quiet:paced});
 }
 $('login-form').addEventListener('submit',event=>{
@@ -2025,6 +2073,7 @@ $('start').addEventListener('click',()=>{
       if(check.members.length) payload.cpu_fixed=check.members;
     }
     current=await api(route+'start',payload);
+    preparedPartyId=payload.party_id||null;
     confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
     selectionSeconds=seconds;
     resetSelectionTimer();
