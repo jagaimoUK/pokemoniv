@@ -27,6 +27,7 @@ import pvpoke_tactical_farm_down as farm
 import pvpoke_tactical_banked_charge as banked
 import pvpoke_tactical_switch_catch as catch
 import pvpoke_tactical_switch_window as window
+import pvpoke_tactical_fixed_lessons as lessons
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -687,6 +688,54 @@ class TeamBattleHTTPTests(unittest.TestCase):
                     self.assertEqual(after["exercise_result"], {"status": status})
                     self.assertEqual(self.request("close", self.reference(after))[0], 200)
                     self.battles.pop()
+
+    def test_fixed_lesson_roster_is_opt_in_and_all_openings_are_verified(self):
+        config = {"PVP_TACTICAL_TRIAL_ENABLED": "1", lessons.ENABLE: "1"}
+        sample = {"tactical_problem": "shield-choice-v1"}
+        with patch.dict(os.environ, {**config, lessons.ENABLE: "0"}):
+            self.assertEqual(self.request("start", sample)[0], 404)
+        with patch.dict(os.environ, config):
+            self.assertEqual(self.request("start", sample, headers={})[0], 401)
+            self.assertEqual(self.request("start", dict(sample, prefix=[]))[0], 400)
+            for problem, fixture in lessons.PROBLEMS.items():
+                with self.subTest(problem=problem):
+                    status, opened = self.request("start", {"tactical_problem": problem})
+                    self.assertEqual(status, 200, opened)
+                    self.battles.append((opened["battle_id"], None))
+                    view = opened["observation"]
+                    self.assertEqual((opened["exercise_id"], view["turn"], view["phase"]),
+                                     (problem, fixture.turn, fixture.phase))
+                    self.assertTrue(set(fixture.choices) <= set(view["legal_actions"]))
+                    self.assertFalse({"seed", "prefix", "exercise_result"} & opened.keys())
+                    self.assertNotIn("energy_points", view["opponent"])
+                    self.assertEqual(self.request("close", self.reference(opened))[0], 200)
+                    self.battles.pop()
+
+    def test_shield_lesson_compares_one_public_attack_and_preserves_the_actual_choice(self):
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", lessons.ENABLE: "1"}):
+            for action, choice in (("shield_yes", "used"), ("shield_no", "saved")):
+                with self.subTest(choice=choice):
+                    status, opened = self.request("start", {"tactical_problem": "shield-choice-v1"})
+                    self.assertEqual(status, 200, opened)
+                    self.battles.append((opened["battle_id"], None))
+                    self.assertNotIn("DRILL_PECK", opened["observation"]["opponent"]["revealed"][0]["seen_moves"])
+                    after = self.step(opened, action)
+                    report = after["exercise_result"]
+                    self.assertEqual((report["status"], report["actual"]), ("shield_compared", choice))
+                    self.assertEqual(report["used"], {"choice": "used", "move_id": "DRILL_PECK",
+                                                       "hp_lost": 1, "shields_used": 1})
+                    self.assertEqual(report["saved"], {"choice": "saved", "move_id": "DRILL_PECK",
+                                                        "hp_lost": 63, "shields_used": 0})
+                    self.assertEqual(self.request("close", self.reference(after))[0], 200)
+                    self.battles.pop()
+
+    def test_unproved_lesson_opens_no_session(self):
+        with (patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", lessons.ENABLE: "1"}),
+              patch.object(lessons.LessonReplay, "_prove_hold_lead", side_effect=ValueError("Changed witness"))):
+            status, rejected = self.request("start", {"tactical_problem": "hold-lead-v1"})
+            self.assertEqual(status, 422)
+            self.assertNotIn("battle_id", rejected)
+            self.assertFalse(self.sessions._sessions)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],

@@ -245,6 +245,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
 <!--SWITCH_WINDOW_START-->
+<!--FIXED_LESSON_MENU-->
 </div></section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
@@ -369,6 +370,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <p id="switch-catch-result" role="status" hidden></p>
 <p id="switch-window-result" role="status" hidden></p>
+<p id="fixed-lesson-result" role="status" hidden></p>
 <div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
@@ -1291,6 +1293,15 @@ function applyLanguage(){
   if(switchCatch) switchCatch.textContent=t('交代受け（固定局面）','Catch a charged move (fixed position)');
   const switchWindow=$('switch-window-start');
   if(switchWindow) switchWindow.textContent=t('交代時計と通常技（固定局面）','Switch clock and fast moves (fixed position)');
+  const lessons=$('fixed-lesson-select');
+  if(lessons){
+    $('fixed-lesson-label').textContent=t('固定局面を選ぶ','Choose a fixed position');
+    $('fixed-lesson-start').textContent=t('固定局面を始める','Start fixed position');
+    for(const item of lessons.options){
+      item.dataset.ja??=item.textContent;
+      item.textContent=t(item.dataset.ja,item.dataset.en);
+    }
+  }
   for(const [node,ja,en] of translatedNodes) node.nodeValue=t(ja,en);
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
@@ -1528,6 +1539,31 @@ function renderSwitchWindow(){
     'The switch conditions could not be verified on this attempt.');
   if(panel.textContent!==summary) panel.textContent=summary;
 }
+function renderFixedLesson(){
+  const panel=$('fixed-lesson-result');
+  panel.hidden=current?.mode!=='fixed_tactical_lesson';
+  if(panel.hidden) return;
+  const result=current.exercise_result;
+  const hint={
+    'shield-choice-v1':t('盾を使う場合と温存する場合を、同じ攻撃で比べられます。','Compare using and saving a shield against the same attack.'),
+    'charge-timing-v1':t('相手が前回のゲージ技を使ってからの通常技を数え、今撃つかもう一度通常技を打つか選びます。',
+      'Count completed fast moves since the last charged attack, then choose whether to use a charged move or wait one fast move.'),
+    'comeback-v1':t('残り1体から、通常技とゲージ技を組み合わせて勝ち筋を探します。','Find a winning line with one Pokémon left.'),
+    'hold-lead-v1':t('残り体数の差を生かし、どの控えを終盤に残すか考えます。','Use your team advantage and decide which reserve to keep.'),
+    'faint-replacement-v1':t('先発を残すために交代するか、そのまま控えを無傷で出すか選びます。','Switch out to save the lead, or let it faint to bring in a healthy reserve.'),
+  };
+  let message=hint[current.exercise_id];
+  if(result?.status==='unverified') message=t('盾とHPの差を確認できませんでした。','Shield and HP changes could not be verified.');
+  if(result?.status==='shield_compared'){
+    const {actual,used,saved}=result;
+    const label=actual==='used'?t('今回は盾を使用。','You used a shield. '):t('今回は盾を温存。','You saved the shield. ');
+    message=label+t('同じ攻撃「'+move(used.move_id)+'」：盾を使うとHP −'+used.hp_lost+'・盾 −'+used.shields_used+
+      '、温存するとHP −'+saved.hp_lost+'・盾 −'+saved.shields_used+'。',
+      'Same attack ('+move(used.move_id)+'): use shield: HP −'+used.hp_lost+', shields −'+used.shields_used+
+      '; save shield: HP −'+saved.hp_lost+', shields −'+saved.shields_used+'.');
+  }
+  if(panel.textContent!==message) panel.textContent=message||'';
+}
 function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
@@ -1565,7 +1601,8 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window'].includes(current?.mode);
+  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window','fixed_tactical_lesson'].includes(current?.mode);
+  renderFixedLesson();
   renderSwitchCatch();
   renderSwitchWindow();
   $('rematch').textContent=fixed?t('同じ固定局面から再戦','Rematch from the same position'):
@@ -1578,6 +1615,7 @@ function render(){
   if(switchCatch) switchCatch.disabled=busy;
   const switchWindow=$('switch-window-start');
   if(switchWindow) switchWindow.disabled=busy;
+  if($('fixed-lesson-start')) $('fixed-lesson-start').disabled=busy;
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -1851,6 +1889,9 @@ $('switch-catch-start')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('switch-window-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'switch-window-v1'});
+}));
+$('fixed-lesson-start')?.addEventListener('click',()=>perform(async()=>{
+  current=await api(route+'start',{tactical_problem:$('fixed-lesson-select').value});
 }));
 perform(loadParties);
 </script></body></html>'''
