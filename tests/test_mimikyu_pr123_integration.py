@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from pvpoke_rl_team_env import SixToThreeEnvironment
 from pvpoke_rl_team_state import ThreeVThreeSnapshot
+from pvpoke_team_battle import BattleSession
 from pvpoke_team_battle_ui import HTML as TEAM_BATTLE_HTML
 from test_battle_service import FIXTURES, ROWS
 from test_rl_team_env import action_for
@@ -154,6 +155,15 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ThreeVThreeSnapshot(bad)
 
+    def test_quick_practice_marker_only_uses_visible_opponent(self):
+        session = BattleSession("scope", None, {"opponent": {
+            "active_species": "quagsire",
+            "revealed": [{"species": "quagsire"}],
+        }}, 0, None, quick=True)
+        self.assertNotIn("disguise_model", session.snapshot("test"))
+        session.observation["opponent"]["revealed"].append({"species": "mimikyu", "disguise": "busted"})
+        self.assertEqual(session.snapshot("test")["disguise_model"], "practice-disguise-v1")
+
     def test_team_battle_http_and_ui_handle_mimikyu_disguise(self):
         self.assertIn("ばけのかわ未発動", TEAM_BATTLE_HTML)
         self.assertIn("ばけのかわ発動済", TEAM_BATTLE_HTML)
@@ -186,7 +196,7 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
 
                 code, start = helper.request("start", {"party_id": party["id"]})
                 self.assertEqual(code, 200, start)
-                self.assertEqual(start["disguise_model"], "provisional-v1")
+                self.assertEqual(start["disguise_model"], "practice-disguise-v1")
                 helper.battles.append((start["battle_id"], None))
                 code, after_sel = helper.request("step", helper.step_payload(start, "0,1,2|0"))
                 self.assertEqual(code, 200, after_sel)
@@ -194,6 +204,12 @@ class MimikyuPR123IntegrationTests(unittest.TestCase):
                 self.assertEqual(own_lead["species"], "mimikyu")
                 self.assertEqual(own_lead["disguise"], "intact")
                 self.assertNotIn("buffs", after_sel["observation"]["opponent"])
+                code, quick = helper.request("start", {"quick_three": True,
+                                                      "own_members": party_rows[:3]})
+                self.assertEqual(code, 200, quick)
+                helper.battles.append((quick["battle_id"], None))
+                self.assertEqual(quick["disguise_model"], "practice-disguise-v1")
+                self.assertEqual(quick["observation"]["own"]["team"][0]["disguise"], "intact")
         finally:
             helper.doCleanups()
 

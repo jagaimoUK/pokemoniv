@@ -53,6 +53,21 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.locator('#enemy').blur();
  assert.equal(await page.locator('#selection [data-field=fast]').first().inputValue(),'MUD_SHOT');
  assert.equal(await page.locator('#selection [data-field=fast]').first().locator('option:checked').textContent(),'マッドショット');
+ const previousOpponent=await page.inputValue('#enemy');
+ let liveStarts=0;
+ page.on('request',r=>{if(/battle.*(?:start|create)/.test(new URL(r.url()).pathname))liveStarts++;});
+ await page.fill('#enemy',csv);await page.locator('#enemy').blur();
+ await page.click('#practiceOpen');
+ assert.equal(await page.locator('#practiceReview').textContent(),'');
+ const pick=page.locator('#practicePick .tools button');
+ await pick.nth(2).click();await pick.nth(0).click();await pick.nth(1).click();
+ assert.equal(await page.locator('#practiceReview').textContent(),'');
+ await launch('#practicePick > button');await done();
+ assert.deepEqual(lastStart.practice_slots,[2,0,1]);
+ assert((await page.locator('#practiceReview').textContent()).includes('選出の振り返り'));
+ assert((await page.locator('#practiceReview summary').textContent()).includes('相手の合法パターン'));
+ assert.equal(liveStarts,0);
+ await page.fill('#enemy',previousOpponent);await page.locator('#enemy').blur();
  await page.click('[data-tab=strategy]');await page.locator('details').filter({has:page.locator('#strategyEnemy')}).locator('summary').click();await page.fill('#strategyEnemy',csv);await page.locator('#strategyEnemy').blur();
  await page.selectOption('#strategySelf','2');await page.getByText('初手→交代→後追い（限定モデル）',{exact:true}).click();await page.selectOption('#strategyLead','1');await page.selectOption('#strategyCloser','3');
  await page.check('#includeBranch');
@@ -108,28 +123,111 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  // Autocomplete the whole party, compare endpoints and inspect a real 2-2 heatmap.
  await page.click('[data-tab=compose]');
  await launch('#autoComplete');await done();
+ await page.waitForFunction(()=>{
+  const r=document.getElementById('swapAdvice').getBoundingClientRect();
+  return !document.getElementById('weakness').hidden&&r.top>=0&&r.top<100;
+ });
  assert((await page.textContent('#swapAdvice')).includes('自動補完の最終候補'));
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
  assert((await page.textContent('#weakResult')).includes('一次探索'));
+ const detailTable=page.getByRole('table',{name:'詳細比較',exact:true});
+ const shortlist=page.getByRole('dialog',{name:'候補をまとめて比較'});
+ assert.equal(await detailTable.count(),0,'No advanced metrics are expanded by default');
+ await page.locator('#swapAdvice').getByRole('button',{name:'候補を表で比較',exact:true}).first().click();
+ await shortlist.waitFor();
+ const combined=shortlist.getByRole('table',{name:/相手ごとの候補比較/});
+ const count=await page.evaluate(()=>latest.optimization.finalists.length);
+ assert.equal(await combined.locator('thead th').count(),count+1);
+ const firstRatings=await page.evaluate(()=>{
+  const id=latest.optimization.finalists[0].by_shield['2-2'][0].opponent;
+  return latest.optimization.finalists.map(p=>p.by_shield['2-2'].find(x=>x.opponent===id)?.ratings||[]);
+ });
+ const firstRow=await combined.locator('tbody tr').first().locator('td').allTextContents();
+ firstRatings.forEach((ratings,i)=>{
+  if(ratings.length!==6||!ratings.every(Number.isFinite))assert.equal(firstRow[i],'未計算');
+  else assert(firstRow[i].startsWith(String(Math.max(...ratings))));
+ });
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert(await combined.evaluate(t=>t.getBoundingClientRect().right<=innerWidth));
+ }
+ await shortlist.getByLabel('自分のシールド').selectOption('0');
+ assert(await combined.isVisible());
+ await page.keyboard.press('Escape');await shortlist.waitFor({state:'detached'});
+ assert.equal(await page.evaluate(()=>lastReportRevision),await page.evaluate(()=>inputRevision),'Table controls do not invalidate the analysis');
+ // Real auto-complete fixture has one finalist. Add two labelled fixture lineups
+ // to verify the same renderer compares three columns, preserving unknown cells.
+ await page.evaluate(()=>{
+  const prior=latest;
+  const fixture=structuredClone(prior);
+  const opt=fixture.optimization,seed=opt.finalists[0],id=seed.by_shield['2-2'][0].opponent;
+  fixture.refinement=null;fixture.uncertainty=null;
+  for(const [mark,ratings] of [['B',[610,510,500,0,20,400]],['C',[null,750,735,720,800,840]]]){
+   const roster=[...seed.roster],id2=roster[0]+mark;
+   fixture.labels[id2]=fixture.labels[roster[0]];roster[0]=id2;
+   opt.finalists.push({...seed,roster,by_shield:{'2-2':[{opponent:id,ratings}]}});
+  }
+  latest=fixture;
+  try{showPartyCandidateComparison(fixture);}finally{latest=prior;}
+ });
+ await shortlist.waitFor();
+ assert.equal(await combined.locator('thead th').count(),4);
+ const sideBySide=await combined.locator('tbody tr').first().locator('td').allTextContents();
+ assert.match(sideBySide[1],/^610有利 2体$/);
+ assert.equal(sideBySide[2],'未計算');
+ await shortlist.getByLabel('表示内容').selectOption('slots');
+ await shortlist.getByLabel('6枠を見る候補').selectOption('1');
+ assert.equal(await shortlist.getByRole('table',{name:'6枠の相性表'}).locator('tbody tr').count(),6);
+ await shortlist.getByRole('button',{name:'閉じる',exact:true}).click();
+ await shortlist.waitFor({state:'detached'});
+ await page.getByText('候補の順位・評価根拠',{exact:true}).click();
+ assert(await detailTable.isVisible());
+ assert.equal(await detailTable.locator('tbody tr').count(),5);
+ const refinement=await page.evaluate(()=>latest.refinement.finalists.map(p=>p.detail));
+ const displayed=await detailTable.locator('tbody tr').evaluateAll(rows=>rows.map(row=>({
+  metric:row.dataset.metric, cells:Array.from(row.querySelectorAll('td')).map(td=>({text:td.textContent,hasMeter:!!td.querySelector('meter')}))
+ })));
+ for(const {metric,cells} of displayed)cells.forEach((cell,i)=>{
+  const source=refinement[i],m=source.metrics[metric];
+  const value=metric==='total'?source.score:m?.known_weight>=1-1e-9?m.coverage:null;
+  assert.equal(cell.text,value==null?'未評価':value.toFixed(3));
+  assert.equal(cell.hasMeter,value!=null,'Unknown must never display a zero bar');
+ });
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await detailTable.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ }
+
  assert((await page.textContent('#weakResult')).includes('通常技の圧力'));
  assert((await page.textContent('#weakResult')).includes('ゲージ技を受ける役割'));
  const pairRoles=page.locator('#weakResult details[data-pair-roles]');
  assert.equal(await pairRoles.count(),15);
  assert.equal(await pairRoles.first().evaluate(el=>el.open),false,'Role evidence starts collapsed on mobile');
- await page.waitForFunction(()=>{
-  const r=document.getElementById('swapAdvice').getBoundingClientRect();
-  return !document.getElementById('weakness').hidden&&r.top>=0&&r.top<100;
- });
  const numericDetails=page.locator('#weakResult > details').filter({hasText:'シールド・補完ペア・3体選出の詳細数値'});
  assert.equal(await numericDetails.evaluate(el=>el.open),false,'Numeric details stay collapsed by default');
  await numericDetails.locator(':scope > summary').click();
+ const summaryTable=page.getByRole('table',{name:'6体の対応力（2枚対2枚）',exact:true});
+ assert(await summaryTable.isVisible());
+ const actual=await summaryTable.locator('tbody td').evaluateAll(cells=>cells.map(cell=>Number(cell.querySelector('meter')?.value)));
+ const expected=await page.evaluate(()=>[latest.team.d0,latest.team.d1,latest.team.unknown_weight]);
+ assert.deepEqual(actual,expected);
+ const guard=await page.evaluate(()=>partyCoverageRows({d0:0,d1:0,unknown_weight:1}).map(el=>[el.textContent,!!el.querySelector('meter')]));
+ assert.deepEqual(guard,[['未計算',false],['未計算',false],['100.0%',true]]);
+ assert.equal(await page.getByRole('table',{name:'全15ペアの相互補完',exact:true}).locator('tbody tr').count(),15);
+ assert(await page.getByRole('table',{name:'シールド条件別の未対応',exact:true}).isVisible());
+ for(const width of [320,390]){
+  await page.setViewportSize({width,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ }
+
  await pairRoles.first().locator('summary').click();
  assert.equal(await pairRoles.first().evaluate(el=>el.open),true);
  await pairRoles.first().locator('summary').click();
  assert(await page.locator('#swapAdvice .completion-card').count()>=1);
  assert(await page.locator('#swapAdvice .completion-card').count()<=3);
  const firstPlan=page.locator('#swapAdvice .completion-card').first();
- await firstPlan.getByRole('button',{name:'弱点を視覚化'}).click();
+ await firstPlan.getByRole('button',{name:'相性表',exact:true}).click();
  const comparison=page.locator('.party-comparison');
  assert(await comparison.locator('table.heatmap tbody tr').count()>=1,'comparison must include real meta opponents');
  assert(await comparison.locator('table.heatmap tbody tr').count()<=8,'page remains compact');
@@ -166,13 +264,14 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.waitForFunction(()=>!document.querySelector('.party-comparison').open&&document.body.style.overflow==='');
  assert.equal(await comparison.evaluate(el=>el.open),false);
  assert.equal(await page.evaluate(()=>document.body.style.overflow),'');
- await firstPlan.getByRole('button',{name:'弱点を視覚化'}).click();
+ await firstPlan.getByRole('button',{name:'相性表',exact:true}).click();
  await comparison.getByRole('button',{name:'比較を閉じる'}).click();
  await page.waitForFunction(()=>!document.querySelector('.party-comparison').open&&document.body.style.overflow==='');
  assert.equal(await comparison.evaluate(el=>el.open),false);
  assert.equal(await page.evaluate(()=>document.body.style.overflow),'');
- const history=firstPlan.locator('details').filter({hasText:'入れ替え履歴'});
+ const history=firstPlan.locator('details').filter({has:page.getByText('入れ替え履歴',{exact:true})}).last();
  if(await history.count()){
+  await firstPlan.getByText('入れ替えの効果と理由',{exact:true}).click();
   await history.locator('summary').click();
   assert((await history.textContent()).includes('交換直前の6体・2枚対2枚'));
   assert((await history.textContent()).includes('改善した相手'));
@@ -180,14 +279,17 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  // Visual controls must not invalidate the proposal before applying it.
 
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Heatmap must fit mobile viewport with own scrolling');
- await firstPlan.getByRole('button',{name:'この6体を反映'}).click();
- assert((await page.textContent('#partyState')).includes('未保存の変更あり'));
- assert((await page.textContent('#status')).includes('再分析'));
+ const applyFirst=firstPlan.getByRole('button',{name:'この6体を反映',exact:true});
+ if(await applyFirst.count()){
+  await applyFirst.click();
+  assert((await page.textContent('#partyState')).includes('未保存の変更あり'));
+  assert((await page.textContent('#status')).includes('再分析'));
+ }else assert(await firstPlan.getByRole('button',{name:'採用中の6体',exact:true}).isDisabled());
  await page.click('[data-tab=compose]');
  await launch('#recommend');await done();
  assert((await page.textContent('#swapAdvice')).includes('次に何をすればよい？'));
  assert((await page.textContent('#swapAdvice')).includes('仮候補'));
- const proposals=page.locator('#swapAdvice button');
+ const proposals=page.locator('#swapAdvice').getByRole('button',{name:/案を6体に反映/});
  if(await proposals.count()){
   const old=await page.locator('#members [data-field=species]').allTextContents();
   await proposals.first().click();
@@ -203,12 +305,15 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
  assert(await page.locator('#weakResult .completion-card').count()<=3);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- const refinedApply=page.locator('#weakResult .completion-card button:not([disabled])').first();
+ await page.getByText('候補の順位・評価根拠',{exact:true}).click();
+ const refinedApply=page.locator('#weakResult .completion-card button:not([disabled])').filter({hasText:'この6体を反映'}).first();
  if(await refinedApply.count()){
   await refinedApply.click();
   assert((await page.textContent('#status')).includes('再分析'));
  }
- await page.click('[data-tab=compose]');await page.uncheck('#strategyRefinement');
+ await page.click('[data-tab=compose]');
+ await page.getByText('探索・評価オプション',{exact:true}).click();
+ await page.uncheck('#strategyRefinement');
  await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));
  await page.check('#strategyRefinement');await page.click('#load');
  await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
@@ -231,6 +336,21 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.equal(await page.isChecked('#opponentUncertainty'),true);
  assert((await page.inputValue('#hypotheses')).includes('SLUDGE_BOMB'));
  await launch('#build');await done();
+ const previousComparison=page.getByRole('table',{name:'詳細比較（技・IV感度比較前）',exact:true});
+ assert.equal(await previousComparison.count(),0,'Intermediate ranking is not displayed until requested');
+ await page.getByText('候補の順位・評価根拠',{exact:true}).click();
+ await page.getByText('技・IV感度比較前の詳細戦略の順位',{exact:true}).click();
+ assert(await previousComparison.isVisible(),'Intermediate ranking is still available');
+ const syntheticUnknown=await page.evaluate(()=>{
+  const example=structuredClone(latest.refinement);
+  example.finalists[0].detail.score=null;
+  example.finalists[0].detail.metrics.pressure={coverage:0,known_weight:0.6};
+  const root=document.createElement('div');
+  showRefinementTable(example,root,false);
+  return [...root.querySelectorAll('[data-metric=total] td:first-of-type,[data-metric=pressure] td:first-of-type')]
+    .map(el=>[el.textContent,el.querySelector('meter')!==null]);
+ });
+ assert.deepEqual(syntheticUnknown,[['未評価',false],['未評価',false]]);
  const sensitivity=page.locator('#weakResult [data-uncertainty]');
  assert.equal(await sensitivity.count(),1);
  assert((await sensitivity.textContent()).includes('最大2グループ・各2技構成'));
@@ -247,7 +367,8 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  }
  await page.click('[data-tab=compose]');await launch('#build');await done();
  assert.equal(await page.evaluate(()=>latest.uncertainty.cache.computed),0,'Same normalized hypotheses reuse the detail cache');
- const chooseSensitivity=page.locator('#weakResult [data-uncertainty] button:not([disabled])').first();
+ await page.getByText('候補の順位・評価根拠',{exact:true}).click();
+ const chooseSensitivity=page.locator('#weakResult [data-uncertainty] button:not([disabled])').filter({hasText:'この6体を反映'}).first();
  if(await chooseSensitivity.count()){
   await chooseSensitivity.click();assert((await page.textContent('#status')).includes('再分析'));
  }

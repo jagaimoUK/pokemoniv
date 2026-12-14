@@ -6,13 +6,19 @@ const {chromium} = require('playwright');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = String.raw`
-import sys
+import os, sys
 from unittest.mock import patch
 from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 
 test = TeamBattleHTTPTests()
 try:
     test.setUp()
+    if charged := os.environ.get("TEST_SWIPE_MOVE"):
+        test.allow_swipe_move_fixture(charged)
+        if charged == "DRAGON_PULSE":
+            next(m for m in test.gm["moves"] if m["moveId"] == charged)["energy"] = 35
+            import json
+            test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
     test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
@@ -96,6 +102,16 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
+    assert.equal(await page.locator('#cpu-mode').inputValue(),'random');
+    if(width===320){
+      await page.evaluate(id=>localStorage.setItem('pokemoniv-practice-party-recent-v1',
+        JSON.stringify([{id,at:Date.now()}])),party);
+      await page.goto(origin+'/app/team-battle');
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+    }
+    await page.locator('#settings-open').click();
+    await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
+    await page.locator('#settings-close').click();
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
       ['manual', 'random', 'counter', 'meta', 'mirror']);
     if (width === 320) {
@@ -151,9 +167,23 @@ async function checkWidth(browser, origin, party, opponent, width) {
       await page.clock.install();
     }
 
+    await page.locator('#cpu-mode').selectOption('manual'); // Fixed opposing roster for the existing battle fixture.
     const initial = await clickAndRead('#start', 'start');
     assert.equal(initial.status, 'select_three');
     await page.locator('#preview-enemy li').last().waitFor();
+    assert.equal(await page.locator('#picks li').count(),6);
+    assert.equal(await page.locator('#preview-enemy li').count(),6);
+    assert(await page.evaluate(()=>{
+      const own=[...document.querySelectorAll('#picks li')],cpu=[...document.querySelectorAll('#preview-enemy li')];
+      return own.every((row,i)=>Math.abs(row.getBoundingClientRect().top-cpu[i].getBoundingClientRect().top)<1);
+    }),'Both parties share the corresponding row even with unequal move disclosure');
+    assert.deepEqual(await page.evaluate(()=>{
+      const n=1900000000000,known=new Map([['a',1],['b',1]]);
+      const mk=(id,at)=>({id,at});
+      return [recentPartyId([mk('a',n-10),mk('b',n-20),mk('b',n-30)],known,n),
+        recentPartyId([mk('gone',n),mk('a',n-3600000000),mk('b',n+1)],known,n),
+        recentPartyId([mk('a',n-20),mk('b',n-10)],known,n)];
+    }),['b','','b']);
     assert.equal(await page.locator('#preview-enemy li').count(), 6);
     assert.equal(await page.locator('#preview-enemy .roster-fixed').count(), 0);
     assert.equal(await page.locator('#picks li').count(), 6);
@@ -209,7 +239,26 @@ async function checkWidth(browser, origin, party, opponent, width) {
     ]);
     assert(ownBox.y>enemyBox.y && ownBox.x<enemyBox.x && ownBox.width>enemyBox.width);
     assert(hudBox.y+hudBox.height<=enemyBox.y+4);
-    assert(actionsBox.y>ownBox.y);
+    const field=await page.locator('.field-plane').boundingBox();
+    assert(actionsBox.y>ownBox.y && actionsBox.y+actionsBox.height<=field.y+field.height+1,'Charge actions remain inside the lower battle field');
+    const ring=page.locator('#actions .move-gauge:visible').first();
+    const ringBox=await ring.boundingBox();
+    assert(Math.abs(ringBox.width-ringBox.height)<=2 && ringBox.width>=54,'Charge gauge keeps the reference circular silhouette');
+    assert.equal(await ring.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'50%');
+    const meters=await Promise.all(['#own-hp','#enemy-hp'].map(id=>page.locator(id).boundingBox()));
+    assert(meters[0].y>meters[1].y && meters[0].x<meters[1].x,'HP in front of the two fighters, not in the top team cards');
+    assert(meters.every(x=>x.width>70&&x.height>=8),'visible mobile HP tracks are not hairlines');
+    assert.equal(await page.locator('#settings-in-battle #settings-open').count(),1);
+    await page.locator('#settings-open').click();
+    const canFullscreen=await page.evaluate(()=>document.fullscreenEnabled);
+    await page.locator('#fullscreen-toggle').click();
+    await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='true');
+    if(canFullscreen)assert.equal(await page.evaluate(()=>document.fullscreenElement?.id),'practice-shell');
+    await page.locator('#menu-end-battle').waitFor();
+    assert(await page.locator('.practice-head').isHidden());
+    await page.locator('#fullscreen-toggle').click();
+    await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='false');
+    await page.locator('#settings-close').click();
     assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
     assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
     assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
@@ -221,8 +270,13 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert(await page.getByRole('group',{name:'ゲージ技',exact:true}).isVisible());
     const switchRail=page.getByRole('group',{name:'交代',exact:true});
     assert(await switchRail.isVisible());
+    // Exiting fullscreen can change viewport and scroll offsets. Compare all
+    // bounds from the same restored layout rather than mixing samples.
     const switchBox=await switchRail.boundingBox();
-    assert(switchBox.x>enemyBox.x+enemyBox.width/2&&switchBox.y<actionsBox.y,'switch rail sits on the right of the field');
+    const restoredEnemy=await enemyFighter.boundingBox();
+    const restoredActions=await page.locator('#actions').boundingBox();
+    assert(switchBox.x>restoredEnemy.x+restoredEnemy.width/2&&switchBox.y<restoredActions.y,
+      'switch rail sits on the right of the field after fullscreen exit');
     assert.equal(await switchRail.locator('button:visible').count(),2);
     assert.equal(await switchRail.locator('button[data-switch-state=ready]').count(),2);
 
@@ -237,10 +291,17 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
-    assert.match(await page.locator('#prompt').textContent(),/開始まで 2/);
+    const center=page.locator('#battle-center');
+    assert.equal(await center.textContent(),'2');
+    assert.equal(await center.getAttribute('data-cue'),'countdown');
+    const middle=await center.boundingBox(),stage=await page.locator('.arena-stage').boundingBox();
+    assert(Math.abs((middle.x+middle.width/2)-(stage.x+stage.width/2))<2);
+    assert(Math.abs((middle.y+middle.height/2)-(stage.y+stage.height/2))<2);
     await page.clock.fastForward(1850);
     assert.equal(stepActions.length,0,'opening must not send a tactical action');
+    assert.equal(await center.textContent(),'1');
     state=await advanceClock(151);
+    assert.equal(await center.textContent(),'GO');
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -255,7 +316,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(state.revision,midRevision+1);
     assert.deepEqual(state.observation.own.team.map(row=>row.species),
       [4,1,0].map(i=>initial.observation.own_six[i].species));
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     const beforeRestartTick=stepActions.length;
     await page.clock.fastForward(1850);
     assert.equal(stepActions.length,beforeRestartTick);
@@ -422,7 +483,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const observations=await motion();
     if(width===390){
       assert(observations.some(row=>row[1]==='fast'),'new attack from public events animates');
-      assert(observations.some(row=>row[1]==='charge'||row[1]==='hit'),'charge or damage animates');
+      assert(observations.some(row=>row[1]==='hit'),'fast damage animates');
+      assert(!observations.some(row=>row[1]==='charge'),'charged moves do not animate');
       const keys=observations.map(row=>row.join(':'));
       assert.equal(new Set(keys).size,keys.length,'do not repeat effects for a rendered revision');
     }else assert.deepEqual(observations,[],'reduced motion keeps static cues');
@@ -500,7 +562,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
       await target.click();
-      await page.getByText(/開始まで 2/).waitFor();
+      await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
       const switched=await advanceClock(2001);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');
@@ -643,12 +705,12 @@ async function checkFastCount(browser, origin, width) {
     assert(await page.locator('#fast-count-result').isHidden(),'never show an answer during play');
     assert(await page.locator('#enemy-count').isHidden(),'existing numeric counters do not reveal the quiz');
     assert(await page.locator('.move-remaining').first().isHidden());
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     const restarted=await click('#restart-battle','restart');
     assert.equal(restarted.battle_id,state.battle_id);
     assert.equal(restarted.revision,state.revision+1);
     state=restarted;
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     await page.clock.fastForward(1500);
     await page.locator('#autotap').check();
     let cursor=0,hits=0,sealed=false;
@@ -699,9 +761,121 @@ async function checkFastCount(browser, origin, width) {
   }finally{await context.close();}
 }
 
-async function withNativeGateway(check) {
+async function checkChargeSwipe(browser,origin,profile='normal'){
+  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE'}[profile];
+  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const prefix=origin+'/app-api/team-battle/';
+  let sent=[];
+  page.on('request',r=>{if(r.url()===prefix+'step')sent.push(r.postDataJSON().action);});
+  try{
+    assert.equal((await context.request.post(origin+'/app-api/session',
+      {headers:{Authorization:'Bearer '+key},data:{}})).status(),200);
+    await page.goto(origin+'/app/team-battle');
+    await page.locator('#setup').waitFor();
+    await page.locator('#practice-format').selectOption('quick');
+    for(const [i,species] of ['wigglytuff','clodsire','fearow'].entries()){
+      const slot=page.locator('#quick-own-slots .slot-species').nth(i);
+      await slot.fill(species);await slot.dispatchEvent('change');
+    }
+    await page.locator('#quick-opponent').selectOption('custom');
+    for(const [i,species] of ['azumarill','quagsire','skarmory'].entries()){
+      const slot=page.locator('#quick-cpu-slots .slot-species').nth(i);
+      await slot.fill(species);await slot.dispatchEvent('change');
+    }
+    await page.locator('#quick-own-slots .slot-c2').first().selectOption(charged);
+    await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+10000));
+    await page.locator('#quick-start').click();
+    await page.locator('#battle').waitFor();
+    assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+    assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
+      [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
+       {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
+    await page.locator('#swipe-opt').check();
+    await page.locator('#autotap').check();
+    for(let i=0;i<36;i++){
+      const legal=await page.evaluate(()=>current.observation?.legal_actions||[]);
+      if(legal.includes('charge_1'))break;
+      const reply=page.waitForResponse(prefix+'step');
+      if(legal.includes('shield_yes'))await page.locator('[data-action=shield_yes]').click();
+      else await page.clock.fastForward(i===0?2001:510);
+      const got=await reply;assert.equal(got.status(),200);
+      const st=await got.json();await page.waitForFunction(r=>current.revision===r&&!busy,st.revision);
+    }
+    await page.locator('[data-action=charge_1]').click();
+    const before=sent.length;
+    await page.clock.fastForward(510);
+    const board=page.locator('#swipe-board');
+    await board.waitFor();
+    assert.equal(sent.length,before,'no turn or damage is sent before the timed gesture');
+    await board.scrollIntoViewIfNeeded();
+    assert.equal(await board.getAttribute('data-profile'),profile);
+    if(profile==='normal'){
+      const got=await page.evaluate(()=>{
+        const result={};
+        for(const k of Object.keys(swipeTraits)){
+          const samples=[];
+          for(let i=0;i<24;i++){
+            const arc=[];
+            for(let t=0;t<4750;t+=10){
+              const v=swipeTarget(i,t,320,440,k);
+              if(v)arc.push([v.x,v.y,v.radius]);
+            }
+            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<23.9||r*360/320>55))return null;
+            samples.push([arc[0],arc.at(-1)]);
+          }
+          result[k]=samples;
+        }
+        return result;
+      });
+      assert.equal(Object.keys(got).length,18);
+      assert.equal(new Set(Object.values(got).map(v=>JSON.stringify(v))).size,18);
+    }
+    assert.deepEqual(await page.evaluate(()=>{
+      const c={x:100,y:100,radius:24},old={x:80,y:100,radius:24}, at=(x,y)=>({x,y});
+      return [movingSwipeHit(c,null,at(100,131),at(100,131),8),
+        movingSwipeHit(c,null,at(100,133),at(100,133),8),
+        movingSwipeHit(c,old,at(78,55),at(102,145),8),
+        movingSwipeHit(c,null,at(80,55),at(102,145),8)];
+    }),[true,false,true,false]);
+    await page.evaluate(()=>{
+      window.swipeAudioAccepted=0;
+      const original=battleSfx.play.bind(battleSfx);
+      battleSfx.play=(context,kind,options)=>{
+        const accepted=original(context,kind,options);
+        if(accepted&&kind==='swipe')window.swipeAudioAccepted++;
+        return accepted;
+      };
+    });
+    await page.clock.runFor(profile==='normal'?910:875);
+    const target=page.locator('.swipe-target:visible').first();
+    const position=await target.boundingBox();
+    assert(position.width>=(profile==='steel'?30:40)&&position.width<=100);
+    const cdp=await context.newCDPSession(page);
+    const x=position.x+position.width/2,y=position.y+position.height/2;
+    // Normal: stay just outside the visible disk but inside the touch allowance.
+    const touchY=profile==='normal'?y+position.width/2+3:y;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-4,y:touchY}]});
+    if(profile!=='normal')await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y:touchY}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await page.clock.runFor(35);
+    const hitCount=Number(await board.getAttribute('data-hit-count'));
+    assert(profile==='dragon'?hitCount>=1&&hitCount<=3:hitCount===1);
+    if(profile==='normal')assert.equal(await page.evaluate(()=>window.swipeAudioAccepted),1,'one audible cue for the accepted touch, no replay on touchend');
+    const result=page.waitForResponse(prefix+'step');
+    await page.clock.fastForward(5000);
+    assert.equal((await result).status(),200);
+    await board.waitFor({state:'hidden'});
+    assert.equal(sent[before],'charge_1:'+hitCount,'the gesture score reaches the real engine only after the timer');
+    assert.deepEqual(errors,[]);
+    console.log('390px '+profile+'-type swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
+  }finally{await context.close();}
+}
+
+async function withNativeGateway(check,charged='') {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: ''},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -726,6 +900,12 @@ async function main() {
   try{
     // Keep production-like rate limits intact. Each rapidly simulated match
     // needs a fresh isolated gateway budget, not a looser production limit.
+    if(!process.argv.includes('--fast-count-only')){
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin));
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'steel'),'DOUBLE_IRON_BASH');
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'dragon'),'DRAGON_PULSE');
+    }
+    if(process.argv.includes('--swipe-only'))return;
     for(const width of [390,320]){
       if(!process.argv.includes('--fast-count-only')){
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));

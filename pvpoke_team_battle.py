@@ -52,7 +52,9 @@ EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
 SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
-DISGUISE_MODEL = "provisional-v1"
+# User-approved Web practice rules only; this is not a Pokémon GO parity claim.
+# Engine/RL and IV analysis have independent version and eligibility metadata.
+DISGUISE_MODEL = "practice-disguise-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
 
@@ -201,11 +203,12 @@ def load_role_scores():
     return scores
 
 
-def _is_legal_cpu_species(sid, raw):
+def _is_legal_cpu_species(sid, raw, *, allow_cramorant=False):
     return (bool(raw)
             and "mega" not in (raw.get("tags") or ())
             and not sid.startswith("minior")
-            and not (raw.get("formChange") and sid != "mimikyu"))
+            and not (raw.get("formChange") and sid != "mimikyu"
+                     and not (allow_cramorant and sid == "cramorant")))
 
 
 def _validate_level_overrides(rows):
@@ -237,7 +240,7 @@ def _require_battle_members(rows, species, engine, label):
     moves = _battle_move_catalog(engine)
     for row in rows:
         sid = row["species"]
-        if not _is_legal_cpu_species(sid, species.get(sid)):
+        if not _is_legal_cpu_species(sid, species.get(sid), allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})",
                                      diagnostic=f"form:{sid}")
         move = _unsupported_move(row, moves)
@@ -290,7 +293,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
             sid = sid.removesuffix("-shadow")
         _require_two_charged_moves(row, sid, catalog)
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
     try:
         _validate_level_overrides(rows)
@@ -325,7 +328,7 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"CPU固定枠: このルールで使用できないポケモンです ({sid or '未選択'})")
         if all(row.get(k) for k in MOVE_FIELDS):
             entry = {"species": sid, **{k: str(row[k]).strip().upper() for k in MOVE_FIELDS}}
@@ -1142,9 +1145,14 @@ def public_observation(view, fast_timing=()):
     team = []
     for row in own["team"]:
         member = pick(row, "species hp max_hp energy_points buffs cooldown_ms combatant_id fast_move")
-        if "disguise" in row:
-            member["disguise"] = row["disguise"]
-        member["charged_moves"] = [pick(move, "move_id energy_cost") for move in row["charged_moves"]]
+        for field in ("disguise", "gulp_form"):
+            if field in row:
+                member[field] = row[field]
+        member["charged_moves"] = [
+            {**pick(move, "move_id energy_cost"),
+             **({"swipe_profile": move["swipe_profile"]} if "swipe_profile" in move else {})}
+            for move in row["charged_moves"]
+        ]
         team.append(member)
     event_fields = ("seq", "turn", "kind", "actor", "species",
                     "move_id", "shielded", "previous_species", "forced", "by_move", "disguise")
@@ -1152,8 +1160,9 @@ def public_observation(view, fast_timing=()):
                  "revealed": [{**pick(row, "species fainted hp_bucket_5pct seen_moves"),
                                **({"disguise": row["disguise"]} if "disguise" in row else {})}
                               for row in opponent["revealed"]]}
-    if "active_disguise" in opponent:
-        enemy_out["active_disguise"] = opponent["active_disguise"]
+    for field in ("active_disguise", "active_gulp_form"):
+        if field in opponent:
+            enemy_out[field] = opponent[field]
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
@@ -1186,8 +1195,16 @@ class BattleSession:
     closed: bool = False
 
     def snapshot(self, battle_id):
+        disguise_model = self.disguise_model
+        if self.quick and self.observation:
+            # Quick practice doesn't publish the opponent bench. The metadata
+            # must not reveal a rule before a matching opponent is visible.
+            public_enemy = self.observation.get("opponent", {})
+            if (public_enemy.get("active_species") == "mimikyu" or
+                    any(row.get("species") == "mimikyu" for row in public_enemy.get("revealed", []))):
+                disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
-                **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
+                **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
@@ -1226,9 +1243,10 @@ class BattleSessions:
                 environment.close()
                 raise
             battle_id = secrets.token_urlsafe(24)
-            # Both rosters of six are public. The model marker must not disclose
-            # whether an unrevealed opponent was actually selected.
-            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
+            # Both rosters of six are public; in quick practice only the user's
+            # roster is known at start. Opponent disclosure comes from its view.
+            known_roster = own if quick else own + opponent
+            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in known_roster) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     make_environment=make_environment,
@@ -1380,8 +1398,15 @@ class BattleSessions:
             raise BattleRequestError(400, "Invalid battle action or revision")
         if revision != session.revision or session.observation is None:
             raise BattleRequestError(409, "Battle revision has changed or battle has ended")
-        if action not in session.observation["legal_actions"]:
+        swipe = re.fullmatch(r"(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])", action)
+        decision = swipe[1] if swipe else action
+        if decision not in session.observation["legal_actions"]:
             raise BattleRequestError(422, "Action is not legal for the current decision")
+        if swipe:
+            own = session.observation["own"]
+            learned = own["team"][own["active_slot"]]["charged_moves"]
+            if not learned[int(decision[-1])].get("swipe_profile"):
+                raise BattleRequestError(422, "Swipe practice is not calibrated for this move")
         if session.status == "select_three":
             session.selection = action
         elif len(session.review_actions) <= 900:
