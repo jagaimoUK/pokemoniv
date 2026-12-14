@@ -172,8 +172,14 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions .move-state:empty,#actions .move-readiness:not(:has([data-info]:not([hidden]))){display:none}
 .hit-spark{left:70%;bottom:66%}
 .hit-spark[data-target=own]{left:27%;bottom:42%}
-.hit-spark[data-visual=swift]{color:#ffe46a;text-shadow:10px -8px #fff0ab,-10px 5px #f8bb51;letter-spacing:.05em}
-.hit-spark[data-visual=barrier]{color:#eaa9fa;text-shadow:0 0 12px #57ceff,0 0 6px #f469df;letter-spacing:-.13em}
+#battle-center{position:absolute;z-index:5;inset:50% auto auto 50%;translate:-50% -50%;
+  max-width:85%;font-size:clamp(17px,5cqw,24px);line-height:1.17;text-align:center;font-weight:800;
+  color:white;text-shadow:0 2px 5px #000,0 0 4px #000;overflow-wrap:anywhere;pointer-events:none;
+  padding:5px 10px;border-radius:8px;background:#102020dd}
+#battle-center[data-cue=countdown],#battle-center[data-cue=go]{font-size:clamp(60px,23cqw,104px);background:transparent}
+.hit-spark[data-turns="1"]{font-size:clamp(25px,9cqw,40px)}
+.hit-spark[data-turns="2"]{font-size:clamp(28px,10cqw,44px)}
+.hit-spark[data-turns="3"],.hit-spark[data-turns="4"],.hit-spark[data-turns="5"]{font-size:clamp(31px,11cqw,49px)}
 .battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
 #autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
@@ -337,7 +343,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="action-lane" data-lane="charge" role="group" aria-label="ゲージ技" hidden></div>
 <div class="action-lane" data-lane="shield" role="group" aria-label="シールド" hidden></div>
 </div>
-</div></div>
+</div>
+<div id="battle-center" hidden></div>
+</div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
@@ -513,6 +521,7 @@ const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=800
 const SWITCH_MS=45000;
 $('autotap').checked=false;
 let openingPending=false;
+let centerGoUntil=0,centerMove=null,centerTimer=null,centerChargeSeq=null;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
 const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
@@ -1090,32 +1099,58 @@ function clearImpact(id){
 }
 function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
 function drawAttackImpact(event,revision){
-  const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
+  if(event.kind!=='fast')return;
+  const id=event.actor==='self'?'hit-spark':'hit-own',spark=$(id);
   clearImpact(id);
-  const charged=event.kind!=='fast';
+  const ms=moves[event.move_id]?.cooldown;
+  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:null;
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
-  spark.dataset.outcome=event.shielded?'shield':'hit';
-  // The reference distinguishes the stars for Swift from the hexagonal shield.
-  // These are original glyphs, driven by confirmed impact events (not by taps).
-  const variant=event.shielded?'barrier':charged&&event.move_id==='SWIFT'?'swift':'generic';
-  spark.dataset.visual=variant;
-  spark.textContent=variant==='barrier'?'⬡⬡':variant==='swift'?'✦★✦':charged?'✷':'✴';
-  const duration=charged?330:200;
+  spark.dataset.outcome='hit';spark.dataset.turns=turns??'';
+  // One mark per confirmed hit. The silhouette varies, never the number of marks.
+  spark.textContent=({1:'✴',2:'◆',3:'▲',4:'✦',5:'✺'})[turns]||'•';
+  const duration=turns===1?180:240;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
     ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
       {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
-  const ms=moves[event.move_id]?.cooldown;
-  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
-  playAttack(event.actor,turns,charged);
+  if(turns!==null)playAttack(event.actor,turns,false);
+}
+function drawCenter(){
+  clearTimeout(centerTimer);centerTimer=null;
+  const el=$('battle-center'),now=performance.now();
+  let cue='',value='',until=0;
+  if(current?.status==='battle'&&!stale&&!document.hidden){
+    const left=nextTickAt-(pausedAt??now);
+    if(openingPending&&nextTickAt>0&&left>0){cue='countdown';value=String(Math.ceil(left/1000));}
+    else if(pausedAt===null){
+      if(centerGoUntil>now){cue='go';value='GO';until=centerGoUntil;}
+      else if(centerMove?.until>now&&document.querySelector('[data-show="lastmove"]').checked){
+        cue='move';until=centerMove.until;
+        value=centerMove.entries.map(e=>t(e.actor==='self'?'自分：':'相手：',e.actor==='self'?'You: ':'Opponent: ')+move(e.move_id)).join(' / ');
+      }
+    }
+  }
+  if(el.textContent!==value)el.textContent=value;
+  el.dataset.cue=cue;el.hidden=!value;
+  if(until>now)centerTimer=setTimeout(drawCenter,Math.ceil(until-now));
+}
+function showCenterMoves(fresh){
+  const had=centerChargeSeq;
+  const charged=fresh.filter(e=>e.move_id&&['charge_announced','charged','charge'].includes(e.kind)&&e.seq!==had);
+  if(charged.length){
+    centerChargeSeq=charged.at(-1).seq;centerMove={entries:charged.slice(-1),until:performance.now()+800};
+  }else if(!(centerMove?.until>performance.now()&&centerMove.entries.some(e=>e.kind!=='fast'))){
+    const fast=['self','opponent'].map(who=>fresh.findLast(e=>e.actor===who&&e.kind==='fast'&&e.move_id)).filter(Boolean);
+    if(fast.length)centerMove={entries:fast,until:performance.now()+410};
+  }
+  drawCenter();
 }
 function drawTempo(view){
   for(const [side,who] of [['own','self'],['enemy','opponent']]){
     const node=$('tempo-'+side), pending=(view.fast_timing||[]).find(e=>e.actor===who);
     const latest=[...view.recent_events].reverse().find(e=>e.actor===who&&
       ['fast','charged','charge','charge_announced','switch','forced_switch'].includes(e.kind));
-    const charged=latest&&['charged','charge','charge_announced'].includes(latest.kind)&&
-      view.turn-latest.turn<=1;
+    const charged=false; // Charged moves have a name cue, not a separate visual meter animation.
     const ms=moves[latest?.move_id]?.cooldown;
     const count=pending?.turns??(charged?5:latest?.kind==='fast'&&Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:0);
     const lit=pending?Math.max(1,count-pending.left)
@@ -1133,6 +1168,7 @@ function drawTempo(view){
 }
 function resetVisual(){
   clearFastImpact();
+  centerGoUntil=0;centerMove=null;centerChargeSeq=null;drawCenter();
   if(lastVisual===null) return;
   for(const side of ['own','enemy']){
     cancelFighterEffect(side);
@@ -1179,14 +1215,16 @@ function updateFighters(view,active,seen){
   }
   const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
     (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
+  showCenterMoves(fresh);
   for(const who of ['self','opponent']){
-    const impact=[...fresh].reverse().find(e=>e.actor===who&&['fast','charged','charge'].includes(e.kind));
+    const impact=fresh.findLast(e=>e.actor===who&&e.kind==='fast');
     if(impact) drawAttackImpact(impact,snapshot.revision);
   }
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
     const attacks=fresh.filter(e=>e.actor===who);
-    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>['charged','charge','charge_announced'].includes(e.kind))?'charge'
-      :attacks.some(e=>e.kind==='fast')?'fast':Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
+    const hitByFast=fresh.some(e=>e.actor!==who&&e.kind==='fast');
+    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>e.kind==='fast')?'fast'
+      :hitByFast&&Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
     if(kind) showFighterEffect(side,kind,snapshot.revision);
   }
 }
@@ -1222,8 +1260,8 @@ function beginOpening(){
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):
-    openingPending&&nextTickAt?t('開始まで ','Starts in ')+Math.max(1,Math.ceil((nextTickAt-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  drawCenter();
 }
 function scheduleBattle(){
   stopBattleClock();
@@ -1256,6 +1294,7 @@ function scheduleBattle(){
   if(openingPending) promptTimer=setInterval(drawPrompt,250);
   battleTimer=setTimeout(()=>{
     if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
+    if(openingPending)centerGoUntil=performance.now()+370;
     openingPending=false;
     drawPrompt();
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
@@ -1268,7 +1307,7 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){clearFastImpact();pendingResume=null;}
+  if(document.hidden){clearFastImpact();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
