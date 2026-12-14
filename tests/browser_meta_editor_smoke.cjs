@@ -6,7 +6,7 @@ const {chromium}=require('playwright');
 
 const ROOT=path.resolve(__dirname,'..');
 const pyEnv={...process.env,PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8'};
-const appHtml=execFileSync('python',['-c','import pvpoke_app_ui; print(pvpoke_app_ui.HTML)'],{cwd:ROOT,encoding:'utf8',env:pyEnv});
+const appHtml=execFileSync('python',['-c','import pvpoke_app_ui; print(pvpoke_app_ui.HTML)'],{cwd:ROOT,encoding:'utf8',env:pyEnv}).replace('<!--MISSING_ANALYSIS_NAV-->','<a href="/app/missing">不足<br>分析</a>');
 const partyHtml=execFileSync('python',['-c','import pvpoke_party_ui; print(pvpoke_party_ui.HTML)'],{cwd:ROOT,encoding:'utf8',env:pyEnv});
 
 const clefable={species:'clefable',fast:'FAIRY_WIND',charged1:'MYSTICAL_FIRE',charged2:'MOONBLAST'};
@@ -125,6 +125,14 @@ const server=http.createServer(async(req,res)=>{
   out=savedParty;
  }else if(urlPath==='/app-api/party/meta-weights'){
   out={weights:{corviknight:2}};
+ }else if(urlPath==='/app-api/missing-analysis'){
+  if(data.action==='selection_versions'){
+   out=data.before?{items:[{revision:1,saved_at:'2026-12-08'}],next_before:null}:{items:[{revision:2,saved_at:'2026-12-10'}],next_before:2};
+  }else if(data.action==='selection_latest'){
+   out={snapshot:{saved_at:'2026-12-10T01:02Z',revision:2,species_id:'quagsire',needs_reevaluation:true,candidates:[{ivs:'0/11/12',role:'important',grade:'A',moves:['MUD_SHOT','AQUA_TAIL','STONE_EDGE'],evidence:['有利対面A'],nickname:'Quag0BC',goal:'育成する',instance_id:'private-id',search_string:'DO-NOT-COPY'}]}};
+  }else{
+   out={items:[]};
+  }
  }else if(urlPath.startsWith('/app-api/')){
   res.writeHead(400,{'Content-Type':'application/json'});res.end('{}');return;
  }else if(urlPath==='/app/party'){
@@ -261,6 +269,20 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
    await verifyMetaEditorFlow(selPage,'metaEditor',width,'selection');
    // Verify screening start button (#run) is enabled after closing/saving editor!
    assert.equal(await selPage.locator('#run').isDisabled(),false,`selection ${width}px: #run must stay enabled after editor save`);
+   // Verify #238 saved selection history & old-version memo copy coexist cleanly after meta edit!
+   await selPage.evaluate(()=>{
+    window.__copiedMemo='';
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window.__copiedMemo=t;}}});
+   });
+   await selPage.locator('#savedSelectionOpen').click();
+   await selPage.locator('#savedSelectionSpecies').selectOption('quagsire');
+   await selPage.getByRole('button',{name:'保存した版を一覧で見る'}).click();
+   await selPage.getByRole('button',{name:'2026-12-10｜保存版 2'}).click();
+   await selPage.getByRole('button',{name:'この保存結果をメモとしてコピー'}).click();
+   const memo=await selPage.evaluate(()=>window.__copiedMemo);
+   assert(memo.includes('記録用・GO操作には使えません')&&memo.includes('Quag0BC')&&memo.includes('評価 A')&&!memo.includes('DO-NOT-COPY'),`selection ${width}px: #238 history memo copy intact`);
+   const histOverflow=await selPage.evaluate(()=>({scrollW:document.documentElement.scrollWidth,innerW:window.innerWidth}));
+   assert(histOverflow.scrollW<=histOverflow.innerW+1,`selection ${width}px history horizontal overflow`);
    assert.deepEqual(selErrors,[],`selection ${width}px pageerrors`);
    await selPage.close();
 
