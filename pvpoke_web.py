@@ -44,6 +44,8 @@ from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_farm_down as tactical_farm
 import pvpoke_tactical_banked_charge as banked_charge
+import pvpoke_tactical_switch_catch as switch_catch
+from pvpoke_tactical_fixed_roster import SELECTOR as FIXED_EXERCISE_SELECTOR
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -77,6 +79,7 @@ MAX_CAND = MAX_CANDIDATES
 MAX_OPPS = 100
 PARTY = PartyBuilder(WORK)
 TEAM_BATTLES = team_battle.BattleSessions()
+FIXED_EXERCISES = {module.PROBLEM_ID: module for module in (banked_charge, switch_catch)}
 PRESETS = [
     ('マリルリ', 'azumarill', 'BUBBLE', 'ICE_BEAM', 'PLAY_ROUGH'),
     ('オーダイル', 'feraligatr', 'SHADOW_CLAW', 'HYDRO_CANNON', 'ICE_BEAM'),
@@ -847,9 +850,14 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     release_compute(token)
             elif operation == 'start':
-                banked = banked_charge.SELECTOR in payload
-                if banked and not banked_charge.enabled():
-                    return self.respond(404, {'error': 'Fixed exercise is unavailable'})
+                exercise = None
+                if FIXED_EXERCISE_SELECTOR in payload:
+                    problem = payload[FIXED_EXERCISE_SELECTOR]
+                    exercise = FIXED_EXERCISES.get(problem) if isinstance(problem, str) else None
+                    if exercise is None:
+                        return self.respond(400, {'error': 'Invalid fixed exercise selector'})
+                    if not exercise.enabled():
+                        return self.respond(404, {'error': 'Fixed exercise is unavailable'})
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:
@@ -898,13 +906,13 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
-                if banked or "quick_three" in payload:
+                if exercise or "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
-                        if banked:
-                            result = banked_charge.start(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
+                        if exercise:
+                            result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
                         else:
                             own, opponent = team_battle.setup_quick_rosters(payload, **game_data)
                             result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)

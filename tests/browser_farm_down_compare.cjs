@@ -95,11 +95,66 @@ async function checkBankedCharge(page, origin, width) {
   await page.locator('#setup').waitFor();
 }
 
-async function check(browser, width, enabled, banked=false) {
+async function checkSwitchCatch(page, origin, width) {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now()+1000));
+  const response=async (op, act) => {
+    const pending=page.waitForResponse(origin+'/app-api/team-battle/'+op);
+    await act();
+    const reply=await pending;
+    assert.equal(reply.status(),200,await reply.text());
+    return reply.json();
+  };
+  const initial=await response('start',()=>page.getByRole('button',{name:'交代受け（固定局面）'}).tap());
+  const feedback=page.locator('#switch-catch-result');
+  assert.equal(initial.mode,'fixed_switch_catch');
+  assert(!initial.observation.opponent.revealed[0].seen_moves.includes('DRILL_PECK'));
+  assert(!initial.exercise_result);
+  await feedback.waitFor();
+  const first=width===320?'switch_2':'wait';
+  const begin=()=>response('step',async()=>{
+    await page.locator(first==='wait'?'#wait-once':'#field-switch [data-action="switch_2"]').tap();
+    await page.clock.runFor(500);
+  });
+  const prompt=await begin();
+  assert.equal(prompt.observation.phase,'shield');
+  assert(!prompt.exercise_result);
+  const hit=await response('step',()=>page.locator('[data-action="shield_no"]').tap());
+  const expected=width===320?'caught':'lead_hit';
+  assert.equal(hit.exercise_result.status,expected);
+  assert.equal(hit.exercise_result.hp_lost,width===320?52:63);
+  await feedback.getByText(width===320?/交代受け成功.*52減りました/:/先発で受けました.*63減りました/).waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.waitForFunction(()=>!busy);
+  await page.evaluate(async state=>{
+    stopBattleClock();
+    const evaluated=state.exercise_result;
+    for(let i=0;i<400&&state.status==='battle';i++){
+      const legal=state.observation.legal_actions;
+      const action=['shield_yes','fast','wait'].find(choice=>legal.includes(choice))??legal[0];
+      state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+    }
+    if(state.status!=='terminated'||state.exercise_result?.status!==evaluated.status)
+      throw Error('The completed battle did not retain the verified decision');
+    await perform(()=>syncState(state.battle_id));
+  },hit);
+  const again=await response('rematch',()=>page.locator('#rematch').tap());
+  assert.deepEqual(again.observation,initial.observation);
+  assert(!again.exercise_result);
+  await feedback.getByText(/控えに交代して受けて/).waitFor();
+  const againPrompt=await begin();
+  assert.equal(againPrompt.observation.phase,'shield');
+  await response('close',()=>page.locator('#close').tap());
+  await page.locator('#setup').waitFor();
+  assert(await feedback.isHidden());
+}
+
+async function check(browser, width, enabled, banked=false, catchEnabled=false) {
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
-      PVP_TACTICAL_TRIAL_ENABLED:enabled||banked?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
-      PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0'},
+      PVP_TACTICAL_TRIAL_ENABLED:enabled||banked||catchEnabled?'1':'0', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
+      PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0',
+      PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -125,6 +180,12 @@ async function check(browser, width, enabled, banked=false) {
     await page.locator('#setup').waitFor();
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
+    if(catchEnabled){
+      await checkSwitchCatch(page,origin,width);
+      assert.deepEqual(errors,[]);
+      return;
+    }
+    assert.equal(await page.locator('#switch-catch-start').count(),0);
     if(banked){
       await checkBankedCharge(page,origin,width);
       assert.deepEqual(errors,[]);
@@ -227,17 +288,24 @@ async function check(browser, width, enabled, banked=false) {
 
 async function main() {
   const bankedOnly=process.argv.includes('--banked-only');
-  if(!bankedOnly)
+  const catchOnly=process.argv.includes('--catch-only');
+  if(!bankedOnly&&!catchOnly)
     assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try {
     for(const width of [320,390]) {
-      if(!bankedOnly){
+      if(!bankedOnly&&!catchOnly){
         for(const enabled of [false,true]) await check(browser,width,enabled);
         console.log(width+'px: two farm-down comparisons, played result, rematch, and opt-out');
       }
-      await check(browser,width,false,true);
-      console.log(width+'px: '+(width===320?'voluntary switch, return and cast':'immediate cast')+', then finish and rematch');
+      if(!catchOnly){
+        await check(browser,width,false,true);
+        console.log(width+'px: '+(width===320?'voluntary switch, return and cast':'immediate cast')+', then finish and rematch');
+      }
+      if(!bankedOnly){
+        await check(browser,width,false,false,true);
+        console.log(width+'px: '+(width===320?'catch on the reserve':'stay and take the hit')+', rematch and cancel');
+      }
     }
   } finally {await browser.close();}
 }

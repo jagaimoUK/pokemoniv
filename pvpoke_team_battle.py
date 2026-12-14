@@ -28,6 +28,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 if TYPE_CHECKING:
     from pvpoke_tactical_banked_charge import BankedChargeReplay
     from pvpoke_tactical_farm_down import FixedReplay
+    from pvpoke_tactical_switch_catch import SwitchCatchReplay
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
@@ -1054,8 +1055,10 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    fixed_replay: FixedReplay | BankedChargeReplay | None = field(default=None, repr=False)
+    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | None = field(default=None, repr=False)
     fixed_files: ExitStack | None = field(default=None, repr=False)
+    exercise_opening: dict | None = field(default=None, repr=False)
+    exercise_result: dict | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
     review_result: dict | None = None
@@ -1067,12 +1070,17 @@ class BattleSession:
     timer: Timer | None = None
     closed: bool = False
 
+    def reset_exercise(self):
+        self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
+        self.exercise_result = None
+
     def snapshot(self, battle_id):
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
+                **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1131,6 +1139,7 @@ class BattleSessions:
                                     roster_notice=roster_notice, seed=seed, quick=quick, fixed_replay=fixed_replay,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
+            session.reset_exercise()
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
@@ -1243,6 +1252,7 @@ class BattleSessions:
                     session.review_actions.clear()
                     session.review_result = None
                     session.scenario_result = None
+                    session.reset_exercise()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             return session.snapshot(battle_id)
@@ -1262,6 +1272,7 @@ class BattleSessions:
         elif len(session.review_actions) <= 900:
             session.review_actions.append(action)
         session.revision += 1
+        previous = session.observation
         try:
             view, _, terminated, truncated, info = session.environment.step(action)
             if terminated or truncated:
@@ -1279,6 +1290,11 @@ class BattleSessions:
             else:
                 session.observation = public_observation(view, session.environment.ui_fast_timing())
                 session.status = "battle"
+            if session.exercise_opening is not None:
+                session.exercise_result = session.fixed_replay.observe(
+                    session.exercise_opening, previous, session.observation)
+                if session.exercise_result is not None:
+                    session.exercise_opening = None
         except Exception as error:
             # A step may have advanced before the transport failed. Discard the
             # worker and never retry the action against an uncertain state.
