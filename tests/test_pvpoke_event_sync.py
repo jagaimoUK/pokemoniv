@@ -16,6 +16,32 @@ import pvpoke_event_sync as sync
 
 
 class EventSyncTests(unittest.TestCase):
+    def test_stage_verification_accepts_reported_bytes_but_rejects_tamper_and_duplicates(self):
+        commit = "a" * 40
+        pinned = f"COMMIT = '{commit}'".encode()
+        recommendations = json.dumps({
+            "schema": 1, "league": "great", "moves": {"clefable": ["MYSTICAL_FIRE"]},
+            "source_commit": "b" * 40,  # Unchanged moves retain their own provenance.
+        }).encode()
+        report = {
+            "status": "ok", "due": True, "changed": True, "commit": commit,
+            "source_repo": sync.PVP_REPO, "source_url": f"https://github.com/{sync.PVP_REPO}/commit/{commit}",
+            "game_changed": True, "recommendations_changed": False, "recommended_count": 1,
+            "diff_summary": {"gamemaster": {"available": True, "duplicate_additions": []}},
+            "staged_sha256": {
+                "snapshot": hashlib.sha256(pinned).hexdigest(),
+                "recommendations": hashlib.sha256(recommendations).hexdigest(),
+            },
+        }
+        sync.verify_staged_report(report, pinned, recommendations)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            sync.verify_staged_report(report, pinned, recommendations + b" ")
+        with self.assertRaisesRegex(ValueError, "missing eligibility"):
+            sync.verify_staged_report({"status": "ok"}, pinned, recommendations)
+        report["diff_summary"]["gamemaster"]["duplicate_additions"] = ["swalotm"]
+        with self.assertRaisesRegex(ValueError, "require review"):
+            sync.verify_staged_report(report, pinned, recommendations)
+
     def test_ics_utc_jst_and_folding(self):
         ics = (b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"
                b"SUMMARY:Community\r\n Day\r\n"
