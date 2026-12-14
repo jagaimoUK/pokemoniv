@@ -48,6 +48,7 @@ import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_window as switch_window
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_history as tactical_history
 from pvpoke_tactical_fixed_replay import SELECTOR as FIXED_EXERCISE_SELECTOR
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
@@ -854,6 +855,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
+            if operation == tactical_history.OPERATION:
+                owners = self.headers.get_all(tactical_history.OWNER_HEADER, [])
+                if len(owners) != 1 or not tactical_history.OWNER.fullmatch(owners[0]):
+                    return self.respond(403, {'error': 'Record owner required'})
+                if payload.get('action') == 'replay':
+                    token = try_reserve_compute('team_battle')
+                    if token is None:
+                        return self.respond(409, {'error': 'Another calculation is running'})
+                    try:
+                        result = tactical_history.request(TEAM_BATTLES, scope, owners[0], payload,
+                                                          engine.DATA / 'gamemaster.json')
+                    finally:
+                        release_compute(token)
+                else:
+                    result = tactical_history.request(TEAM_BATTLES, scope, owners[0], payload,
+                                                      engine.DATA / 'gamemaster.json')
+                return self.respond(200, result)
             replay = operation == 'start' and tactical_farm.REPLAY_SELECTOR in payload
             if operation == tactical_farm.COMPARE_OPERATION or replay:
                 if not (tactical_farm.fixed_replay_enabled() if replay else tactical_farm.fixed_problems_enabled()):

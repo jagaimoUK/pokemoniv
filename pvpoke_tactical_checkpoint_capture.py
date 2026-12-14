@@ -40,6 +40,11 @@ class ServerCheckpoint:
     def __reduce_ex__(self, _protocol):
         raise TypeError("Internal checkpoint cannot be serialized")
 
+    def save_to(self, store, owner, authenticated_scope):
+        if not _has_scope(self._scope, authenticated_scope):
+            raise BattleRequestError(404, "Battle session not found")
+        return store.save_native(owner, self._archive)
+
     def verify(self, authenticated_scope, *, engine_revision):
         """Return only the eligibility; never return the checkpoint to a client."""
         if not _has_scope(self._scope, authenticated_scope):
@@ -57,7 +62,7 @@ class ServerCheckpoint:
             return ReplayEligibility("verification_unavailable")
 
 
-def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revision):
+def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revision, expected_revision=None):
     """Capture a candidate decision without modifying the battle or its expiry."""
     if (type(authenticated_scope) is not str or SCOPE.fullmatch(authenticated_scope) is None or
             type(battle_id) is not str or SESSION_ID.fullmatch(battle_id) is None):
@@ -73,6 +78,8 @@ def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revis
             raise BattleRequestError(404, "Battle session not found")
         if type(engine_revision) is not str or ENGINE_REVISION.fullmatch(engine_revision) is None:
             raise BattleRequestError(422, "Verified engine revision required")
+        if expected_revision is not None and expected_revision != session.revision:
+            raise BattleRequestError(409, "Battle revision changed")
         frontier = session.fixed_replay
         if (not isinstance(frontier, GeneratedShieldReplay) or not session.quick or frontier.prefix is None
                 or session.status != "battle" or session.observation is None):
@@ -89,8 +96,11 @@ def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revis
                 raise ValueError("Inconsistent native capture")
             # Session IDs are URL-safe and may start with "-" or "_". The
             # archive contract needs an alphanumeric first character.
+            record_id = "sim:" + battle_id
+            if expected_revision is not None:
+                record_id += f":{expected_revision}"
             archive = json.dumps(
-                {"schema": CHECKPOINT_SCHEMA, "battle_id": "sim:" + battle_id, "engine_revision": engine_revision,
+                {"schema": CHECKPOINT_SCHEMA, "battle_id": record_id, "engine_revision": engine_revision,
                  "elapsed_ms": observation["elapsed_ms"],
                  "player_actions": [*frontier.prefix, *session.review_actions], "history": history},
                 allow_nan=False, ensure_ascii=False, separators=(",", ":"),

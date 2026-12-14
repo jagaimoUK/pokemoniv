@@ -247,7 +247,18 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--SWITCH_CATCH_START-->
 <!--SWITCH_WINDOW_START-->
 <!--FIXED_LESSON_MENU-->
-</div></section>
+</div>
+<details class="subbox" id="practice-history">
+<summary id="history-title">保存済みの対戦局面</summary>
+<label id="history-key-label" for="history-key">接続キーで履歴を確認</label>
+<input id="history-key" type="password" autocomplete="off">
+<button id="history-load" type="button">自分の記録を表示</button>
+<label id="history-select-label" for="history-select" hidden>保存済み記録を選ぶ</label>
+<select id="history-select" hidden></select>
+<button id="history-replay" type="button" hidden>局面を再現する</button>
+<p id="history-status" role="status"></p>
+</details>
+</section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
 <p id="roster-notice" role="note" hidden></p>
@@ -372,7 +383,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="switch-catch-result" role="status" hidden></p>
 <p id="switch-window-result" role="status" hidden></p>
 <p id="fixed-lesson-result" role="status" hidden></p>
-<div id="controls" hidden><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
+<div id="controls" hidden><button id="save-practice-position" type="button" hidden>この局面を保存</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
 'use strict';
@@ -790,9 +801,9 @@ function list(id, values){
     return row;
   }));
 }
-async function api(path, payload={}){
+async function api(path, payload={}, credential=key){
   const headers={'Content-Type':'application/json'};
-  if(key) headers.Authorization='Bearer '+key;
+  if(credential) headers.Authorization='Bearer '+credential;
   const response=await fetch('/app-api/'+path,{method:'POST',headers,credentials:'same-origin',
     body:JSON.stringify(payload)});
   const data=await response.json().catch(()=>null);
@@ -1284,6 +1295,14 @@ const fastCountLabels={
 function applyLanguage(){
   document.documentElement.lang=language;
   for(const [id,ja,en] of [
+    ['history-title','保存済みの対戦局面','Saved battle positions'],
+    ['history-key-label','接続キーで履歴を確認','Access key for history'],
+    ['history-load','自分の記録を表示','Show my records'],
+    ['history-select-label','保存済み記録を選ぶ','Choose saved record'],
+    ['history-replay','局面を再現する','Replay this position'],
+    ['save-practice-position','この局面を保存','Save this position'],
+  ]) $(id).textContent=t(ja,en);
+  for(const [id,ja,en] of [
     ['recall-title','控えのゲージとHPを思い出す','Recall the bench Pokémon’s energy and HP'],
     ['recall-energy-label','残りゲージ（通常技何回分・端数切り捨て）','Remaining energy (whole fast attacks, rounded down)'],
     ['recall-hp-label','交代時のおおよその残りHP','Approximate HP when switching out'],
@@ -1585,6 +1604,10 @@ function render(){
   $('end').hidden=!current||!!view;
   renderFarmObserved(current?.result?.farm_review);
   $('controls').hidden=!current;
+  $('save-practice-position').hidden=current?.mode!=='generated_shield'||current.status!=='battle'||!key;
+  $('save-practice-position').disabled=busy||stale;
+  $('history-load').disabled=busy;
+  $('history-replay').disabled=busy||!$('history-select').value;
   $('refresh').hidden=!stale;
   $('refresh').disabled=busy;
   $('close').disabled=busy;
@@ -1610,7 +1633,7 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window','fixed_tactical_lesson','generated_shield'].includes(current?.mode);
+  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window','fixed_tactical_lesson','generated_shield','saved_tactical_replay'].includes(current?.mode);
   renderFixedLesson();
   renderSwitchCatch();
   renderSwitchWindow();
@@ -1909,6 +1932,78 @@ $('switch-window-start')?.addEventListener('click',()=>perform(async()=>{
 }));
 $('fixed-lesson-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:$('fixed-lesson-select').value});
+}));
+const historyStatus=$('history-status');
+const historySelect=$('history-select');
+let historyCredential='';
+const historyReasons={
+  not_native_source:['手入力の記録からは局面を再現できません。','Manual records do not contain an exact battle position.'],
+  missing_data:['局面の記録が不足しています。','The position record is incomplete.'],
+  version_mismatch:['対戦エンジンまたは技データの版が一致しません。','The battle engine or game data version differs.'],
+  invalid_checkpoint:['局面の記録が欠落しているか、連続したイベントを確認できません。','The archived position or event sequence is incomplete.'],
+  replay_mismatch:['同じ公開局面を確認できませんでした。','The public position could not be reproduced.'],
+  terminal_checkpoint:['決着後の記録からは再開できません。','A completed battle cannot be resumed from its terminal position.'],
+  unsupported_checkpoint:['この局面の開始条件は再現に対応していません。','The initial conditions of this position are unsupported.'],
+  verification_unavailable:['局面を検証できませんでした。','The position could not be verified.'],
+};
+const historyFields={
+  turn:['ターン','turn'], actions:['行動','actions'], hp:['HP','HP'], energy:['ゲージ','energy'],
+  clock:['時計','clock'], engine_provenance:['エンジンと技データの版','engine and data version'],
+  events:['連続したイベント','continuous events'],
+};
+$('history-key').addEventListener('input',()=>{
+  historySelect.replaceChildren();
+  historySelect.hidden=true;
+  $('history-select-label').hidden=true;
+  $('history-replay').hidden=true;
+  historyStatus.textContent='';
+});
+$('history-load').addEventListener('click',()=>perform(async()=>{
+  historyCredential=$('history-key').value.trim()||key;
+  historyStatus.textContent='';
+  historySelect.replaceChildren();
+  historySelect.hidden=true;
+  $('history-select-label').hidden=true;
+  $('history-replay').hidden=true;
+  try{
+    const {items}=await api(route+'history',{action:'list'},historyCredential);
+    $('history-key').value='';
+    for(const {kind,battle_id,saved_at} of items){
+      const label=kind==='native'?t('保存した局面','Saved position'):t('手入力の対戦','Manual record');
+      const date=Number.isInteger(saved_at)?new Date(saved_at*1000).toLocaleString():'';
+      historySelect.add(new Option([label,date,battle_id].filter(Boolean).join(' · '),kind+':'+battle_id));
+    }
+    historySelect.hidden=!items.length;
+    $('history-select-label').hidden=historySelect.hidden;
+    $('history-replay').hidden=historySelect.hidden;
+    if(!items.length) historyStatus.textContent=t('自分の保存済み記録がありません。','No saved records for this owner.');
+  }catch(error){
+    historyStatus.textContent=error.message;
+  }
+}));
+historySelect.addEventListener('change',()=>{historyStatus.textContent='';});
+$('history-replay').addEventListener('click',()=>perform(async()=>{
+  historyStatus.textContent='';
+  const value=historySelect.value;
+  const delimiter=value.indexOf(':');
+  if(delimiter<0) return;
+  try{
+    const answer=await api(route+'history',{action:'replay',kind:value.slice(0,delimiter),battle_id:value.slice(delimiter+1)},historyCredential);
+    if(answer.status==='verified_native_exact'){
+      if(historyCredential) key=historyCredential;
+      current=answer.session;
+      return;
+    }
+    const labels=historyReasons[answer.status]||historyReasons.verification_unavailable;
+    const missing=(answer.missing||[]).filter(field=>Object.hasOwn(historyFields,field)).map(field=>t(...historyFields[field]));
+    historyStatus.textContent=t(...labels)+(missing.length?' '+missing.join(' · '):'');
+  }catch(error){
+    historyStatus.textContent=error.message;
+  }
+}));
+$('save-practice-position').addEventListener('click',()=>perform(async()=>{
+  await api(route+'history',{action:'save',battle_id:current.battle_id,revision:current.revision});
+  message(t('この局面を自分の履歴に保存しました。','Saved this position to your history.'));
 }));
 perform(loadParties);
 </script></body></html>'''

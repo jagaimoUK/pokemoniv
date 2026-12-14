@@ -132,14 +132,8 @@ def _check_fields(checkpoint, history):
     return invalid, tuple(key for key in MISSING_FIELDS if key in missing)
 
 
-def assess_past_replay(record, *, trusted_checkpoint=None, gamemaster=None, engine_revision=None):
-    """Verify a decision from a trusted stored native checkpoint, or fail closed.
-
-    The archived engine revision is checked against a caller-supplied trusted
-    running revision. The native replay is compared privately, including both
-    sides' action sequence, RNG, events, states, moves and GameMaster hash.
-    Exact means the same simulator decision, never Pokémon GO engine fidelity.
-    """
+def inspect_past_replay(record, *, trusted_checkpoint=None, engine_revision=None):
+    """Check source, completeness and version before creating a worker."""
     if type(record) is not dict:
         return ReplayEligibility("invalid_record")
     battle_id, source = record.get("battle_id"), record.get("source")
@@ -171,37 +165,57 @@ def assess_past_replay(record, *, trusted_checkpoint=None, gamemaster=None, engi
     if (history.get("initial_conditions") != [[], []] or type(shields) is not list or
             len(shields) != 2 or any(not _is_int(value, 2, 2) for value in shields) or "studied_entry" in history):
         return ReplayEligibility("unsupported_checkpoint")
-    if gamemaster is None or type(engine_revision) is not str:
+    if type(engine_revision) is not str:
         return ReplayEligibility("verification_unavailable")
     if engine_revision != trusted_checkpoint["engine_revision"]:
         return ReplayEligibility("version_mismatch")
+    return ReplayEligibility("ready")
+
+
+def restore_verified_checkpoint(environment, checkpoint, reset):
+    """Compare inside the worker that will serve the confirmed playable position."""
+    history = checkpoint["history"]
     try:
         expected = _canonical(history)
         deadline = monotonic() + MAX_TIME
-        with ThreeVThreeEnvironment(gamemaster, timeout=WORKER_TIMEOUT_SECONDS, web_ui=True) as env:
-            view, _ = env.reset(history["handoff"], seed=history["seed"], horizon=history["horizon"])
-            if view is None:
-                return ReplayEligibility("replay_mismatch")
-            # Compare the chosen runtime snapshot before traversing the prefix.
-            if env.private_replay()["game_data_sha256"] != history["game_data_sha256"]:
-                return ReplayEligibility("version_mismatch")
-            # One UI action may advance several native decisions, e.g. a
-            # CPU-side shield prompt. Never infer UI inputs from native pairs.
-            for action in trusted_checkpoint["player_actions"]:
-                if monotonic() >= deadline:
-                    return ReplayEligibility("verification_unavailable")
-                if action not in view["legal_actions"]:
-                    return ReplayEligibility("replay_mismatch")
-                view, _, terminated, truncated, _ = env.step(action)
-                if terminated or truncated or view is None:
-                    return ReplayEligibility("replay_mismatch")
+        view, _ = reset()
+        if view is None:
+            return ReplayEligibility("replay_mismatch"), None
+        if environment.private_replay()["game_data_sha256"] != history["game_data_sha256"]:
+            return ReplayEligibility("version_mismatch"), None
+        for action in checkpoint["player_actions"]:
             if monotonic() >= deadline:
-                return ReplayEligibility("verification_unavailable")
-            if (view["elapsed_ms"] != trusted_checkpoint["elapsed_ms"] or
-                    _canonical(env.private_replay()) != expected):
-                return ReplayEligibility("replay_mismatch")
+                return ReplayEligibility("verification_unavailable"), None
+            if action not in view["legal_actions"]:
+                return ReplayEligibility("replay_mismatch"), None
+            view, _, terminated, truncated, _ = environment.step(action)
+            if terminated or truncated or view is None:
+                return ReplayEligibility("replay_mismatch"), None
+        if monotonic() >= deadline:
+            return ReplayEligibility("verification_unavailable"), None
+        if (view["elapsed_ms"] != checkpoint["elapsed_ms"] or
+                _canonical(environment.private_replay()) != expected):
+            return ReplayEligibility("replay_mismatch"), None
+    except (OSError, NativeStepError, RuntimeError):
+        return ReplayEligibility("verification_unavailable"), None
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return ReplayEligibility("invalid_checkpoint"), None
+    return ReplayEligibility("verified_native_exact"), view
+
+
+def assess_past_replay(record, *, trusted_checkpoint=None, gamemaster=None, engine_revision=None):
+    """Reproduce a trusted owner record in a separate internal worker."""
+    status = inspect_past_replay(record, trusted_checkpoint=trusted_checkpoint, engine_revision=engine_revision)
+    if status.status != "ready":
+        return status
+    if gamemaster is None:
+        return ReplayEligibility("verification_unavailable")
+    history = trusted_checkpoint["history"]
+    try:
+        with ThreeVThreeEnvironment(gamemaster, timeout=WORKER_TIMEOUT_SECONDS, web_ui=True) as env:
+            status, _ = restore_verified_checkpoint(
+                env, trusted_checkpoint, lambda: env.reset(
+                    history["handoff"], seed=history["seed"], horizon=history["horizon"]))
+            return status
     except (OSError, NativeStepError, RuntimeError):
         return ReplayEligibility("verification_unavailable")
-    except (ValueError, TypeError, KeyError, RecursionError):
-        return ReplayEligibility("invalid_checkpoint")
-    return ReplayEligibility("verified_native_exact")

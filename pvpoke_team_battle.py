@@ -30,13 +30,14 @@ if TYPE_CHECKING:
     from pvpoke_tactical_farm_down import FixedReplay
     from pvpoke_tactical_fixed_lessons import LessonReplay
     from pvpoke_tactical_generated_shield import GeneratedShieldReplay
+    from pvpoke_tactical_history import SavedReplay
     from pvpoke_tactical_switch_catch import SwitchCatchReplay
     from pvpoke_tactical_switch_window import SwitchWindowReplay
 
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close", "farm-down-compare")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close", "farm-down-compare", "history")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1058,7 +1059,7 @@ class BattleSession:
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
-    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | LessonReplay | GeneratedShieldReplay | None = field(default=None, repr=False)
+    fixed_replay: FixedReplay | BankedChargeReplay | SwitchCatchReplay | SwitchWindowReplay | LessonReplay | GeneratedShieldReplay | SavedReplay | None = field(default=None, repr=False)
     fixed_files: ExitStack | None = field(default=None, repr=False)
     exercise_opening: dict | None = field(default=None, repr=False)
     exercise_result: dict | None = None

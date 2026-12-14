@@ -9,7 +9,9 @@ const fixture = `
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
+from pvpoke_tactical_history import HistoryStore, engine_revision
 from contextlib import ExitStack
 from unittest.mock import patch
 from test_team_battle_http import TeamBattleHTTPTests, gateway, web
@@ -29,6 +31,19 @@ try:
             overrides.enter_context(patch.object(web.engine, "game_data", return_value=(gm, test.cpms, species)))
             overrides.enter_context(patch.object(web, "CATALOG", {"ready": True, "species": catalog, "presets": []}))
             overrides.enter_context(patch.object(web.team_battle.secrets, "randbits", return_value=153))
+        if os.environ.get("TASK86_HISTORY_BROWSER") == "1":
+            root = test.work / "pvpoke_archives"
+            root.mkdir()
+            overrides.enter_context(patch.dict(os.environ, {"PVP_ARCHIVE_DIR": str(test.work)}))
+            with sqlite3.connect(root / "match_records.sqlite3") as legacy:
+                legacy.execute("""CREATE TABLE match_records_v1 (
+                    owner TEXT, battle_id TEXT, record_json TEXT, PRIMARY KEY(owner,battle_id))""")
+                legacy.execute("INSERT INTO match_records_v1 VALUES (?, ?, ?)", ("instance","manual-mine","{}"))
+                legacy.execute("INSERT INTO match_records_v1 VALUES (?, ?, ?)", ("oauth:"+"a"*64,"manual-other","{}"))
+            saved = {"schema": "tactical-native-checkpoint-v1", "battle_id": "sim:missing-events",
+                     "engine_revision": engine_revision(), "elapsed_ms": 0, "player_actions": [], "history": {}}
+            HistoryStore(root).save_native("instance", json.dumps(saved).encode())
+
         print(origin, flush=True)
         sys.stdin.read()
 finally:
@@ -273,7 +288,7 @@ async function checkFixedLessons(page, origin, width) {
   }
 }
 
-async function checkGeneratedShield(page, origin, width) {
+async function checkGeneratedShield(page, origin, width, historyMode=false) {
   const fillSlots=async (parent, members)=>{
     for(const [i,[species,fast,first,second]] of members.entries()){
       const row=page.locator(parent+' .builder-slot').nth(i);
@@ -310,6 +325,7 @@ async function checkGeneratedShield(page, origin, width) {
   assert.equal(start.tactical_data.source_commit,'551be0ea72262a7902443c76a31bfe6677c71525');
   assert.deepEqual(Object.keys(start.observation.opponent).sort(),['active_species','revealed','shields']);
   assert(!('seed' in start) && !('exercise_result' in start));
+  if(historyMode) return checkSavedHistory(page,origin,start);
   const decision=page.waitForResponse(origin+'/app-api/team-battle/step');
   await page.locator('[data-action="'+(width===320?'shield_yes':'shield_no')+'"]').tap();
   const after=await (await decision).json();
@@ -339,13 +355,66 @@ async function checkGeneratedShield(page, origin, width) {
   await page.locator('#setup').waitFor();
 }
 
+async function checkSavedHistory(page, origin, start) {
+  const request=async (route, trigger)=>{
+    const pending=page.waitForResponse(origin+'/app-api/team-battle/'+route);
+    await trigger();
+    const result=await pending;
+    assert.equal(result.status(),200,await result.text());
+    return result.json();
+  };
+  const saved=await request('history',()=>page.getByRole('button',{name:'この局面を保存'}).tap());
+  await request('close',()=>page.locator('#close').tap());
+  await page.locator('#setup').waitFor();
+  await page.getByText('保存済みの対戦局面',{exact:true}).tap();
+  const rows=await request('history',()=>page.getByRole('button',{name:'自分の記録を表示'}).tap());
+  assert.deepEqual(rows.items.map(row=>row.battle_id).sort(),[saved.saved.battle_id,'manual-mine','sim:missing-events'].sort());
+  const list=page.locator('#history-select');
+  const play=page.getByRole('button',{name:'局面を再現する'});
+  await list.selectOption('legacy:manual-mine');
+  const refused=await request('history',()=>play.tap());
+  assert.equal(refused.status,'not_native_source');
+  assert(!refused.session);
+  await page.locator('#history-status').getByText(/手入力の記録からは/).waitFor();
+  assert(await page.locator('#battle').isHidden());
+  await list.selectOption('native:sim:missing-events');
+  const missing=await request('history',()=>play.tap());
+  assert.equal(missing.status,'missing_data');
+  assert(!missing.session);
+  await page.locator('#history-status').getByText(/連続したイベント/).waitFor();
+  assert(await page.locator('#battle').isHidden());
+  await list.selectOption('native:'+saved.saved.battle_id);
+  const accepted=await request('history',()=>play.tap());
+  assert.equal(accepted.status,'verified_native_exact');
+  assert.equal(accepted.session.mode,'saved_tactical_replay');
+  assert.deepEqual(accepted.session.observation,start.observation);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const acted=await request('step',()=>page.locator('[data-action="shield_no"]').tap());
+  assert.equal(acted.revision,1);
+  await page.evaluate(async state=>{
+    stopBattleClock();
+    for(let i=0;i<400&&state.status==='battle';i++){
+      const choices=state.observation.legal_actions;
+      const action=['shield_yes','fast','wait'].find(choice=>choices.includes(choice))??choices[0];
+      state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+    }
+    if(state.status!=='terminated') throw Error('Saved replay did not reach a KO result');
+    await perform(()=>syncState(state.battle_id));
+  },acted);
+  const rematch=await request('rematch',()=>page.locator('#rematch').tap());
+  assert.deepEqual(rematch.observation,start.observation);
+  await request('close',()=>page.locator('#close').tap());
+  await page.locator('#setup').waitFor();
+}
+
 async function check(browser, width, variant) {
   const enabled=variant==='farm';
   const banked=variant==='banked';
   const catchEnabled=variant==='catch';
   const windowEnabled=variant==='window';
   const lessonsEnabled=variant==='lessons';
-  const generatedEnabled=variant==='generated';
+  const historyMode=variant==='history';
+  const generatedEnabled=variant==='generated'||historyMode;
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
       PVP_TACTICAL_TRIAL_ENABLED:variant==='off'?'0':'1', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
@@ -353,7 +422,8 @@ async function check(browser, width, variant) {
       PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0',
       PVP_TACTICAL_SWITCH_WINDOW_ENABLED:windowEnabled?'1':'0',
       PVP_TACTICAL_FIXED_LESSONS_ENABLED:lessonsEnabled||generatedEnabled?'1':'0',
-      TASK86_GENERATED_BROWSER_DATA:generatedEnabled?process.env.TASK86_APPROVED_DATA_DIR:''},
+      TASK86_GENERATED_BROWSER_DATA:generatedEnabled?process.env.TASK86_APPROVED_DATA_DIR:'',
+      TASK86_HISTORY_BROWSER:historyMode?'1':'0'},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -366,13 +436,13 @@ async function check(browser, width, variant) {
     const origin=ready.value;
     const page=await context.newPage(), errors=[];
     page.on('pageerror', error=>errors.push(error.message));
-    if(width===320) {
+    if(width===320&&!historyMode) {
       const cookie=await context.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
       assert.equal(cookie.status(),200);
     }
     await page.goto(origin+'/app/party');
     await page.getByRole('link',{name:'練習対戦'}).click();
-    if(width===390) {
+    if(width===390||historyMode) {
       await page.locator('#key').fill(key);
       await page.getByRole('button',{name:'接続',exact:true}).click();
     }
@@ -380,7 +450,7 @@ async function check(browser, width, variant) {
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
     if(generatedEnabled){
-      await checkGeneratedShield(page,origin,width);
+      await checkGeneratedShield(page,origin,width,historyMode);
       assert.deepEqual(errors,[]);
       return;
     }
@@ -506,9 +576,10 @@ async function main() {
   const options=['banked','catch','window','lessons'];
   const only=options.find(name=>process.argv.includes('--'+name+'-only'));
   const generatedOnly=process.argv.includes('--generated-only');
-  const variants=generatedOnly?['generated']:only?[only]:
+  const historyOnly=process.argv.includes('--history-only');
+  const variants=historyOnly?['history']:generatedOnly?['generated']:only?[only]:
     process.argv.includes('--without-pinned')?['off',...options]:['off','farm',...options];
-  if(generatedOnly) assert(process.env.TASK86_APPROVED_DATA_DIR,'Supply the approved local GameMaster');
+  if(generatedOnly||historyOnly) assert(process.env.TASK86_APPROVED_DATA_DIR,'Supply the approved local GameMaster');
   if(variants.includes('farm'))
     assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
