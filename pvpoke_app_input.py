@@ -18,6 +18,7 @@ import unicodedata
 from pvpoke_app_sizes import FAMILIES
 from pvpoke_form_rules import battle_entry_species, battle_entry_notice
 from pvpoke_app_selection import search_string
+from pvpoke_selection_quota import load_snapshot, validate_quota
 from pvpoke_mega import (compute_cp, load_cpms, base_species_id, can_mega_evolve, discover_reachable_forms,
                          evaluate_gl_mega_score_70_or, is_mega_form, is_shadow_form)
 
@@ -51,22 +52,16 @@ def app_presets(species: dict, legacy: list[dict], meta_text: str) -> list[dict]
     return rows
 
 
-@lru_cache(maxsize=1)
 def load_gl_import_rankings() -> tuple[dict, dict]:
-    path = Path(__file__).resolve().parent / 'data' / 'pvpoke_gl_overall_79782032.json'
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-        normal, mega = data['normal_gl'], data['mega_gl']
-        if isinstance(normal, dict) and isinstance(mega, dict):
-            return normal, mega
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return {}, {}
+    data = load_snapshot()
+    normal, mega = data.get('normal_gl'), data.get('mega_gl')
+    return tuple(scores if isinstance(scores, dict) else {} for scores in (normal, mega))
 
 
 def parse_import(text: str, catalog: dict, current: dict | None = None,
                  registered_movesets: dict | None = None, *, all_species_mode: bool = False,
-                 rankings: tuple[dict, dict] | None = None) -> dict:
+                 rankings: tuple[dict, dict] | None = None,
+                 ranking_quota: dict | None = None) -> dict:
     if not isinstance(text, str) or not text.strip() or len(text) > MAX_IMPORT_CHARS:
         raise ValueError('ポケモン名と個体値、またはCSVを貼り付けてください')
     if type(all_species_mode) is not bool:
@@ -260,6 +255,10 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         return selected
 
     normal_scores, mega_scores = load_gl_import_rankings() if rankings is None else rankings
+    quota_settings = validate_quota(ranking_quota) if ranking_quota is not None else None
+    quota_overrides = quota_settings["overrides"] if quota_settings else {}
+    score_floor = min((floor for floor, count in quota_settings["bands"] if count),
+                      default=70) if quota_settings else 70
     reachable, verdicts = {}, {}
     mega_by_base = {}
     for sid in species:
@@ -359,7 +358,10 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     mega_score = mega_scores.get(sid)
                     verdict = evaluate_gl_mega_score_70_or(
                         normal_gl_overall=normal_score,
-                        mega_gl_overall=mega_score)
+                        mega_gl_overall=mega_score, threshold=max(1, score_floor),
+                        all_species_mode=score_floor < 1)
+                    if quota_overrides.get(sid, 0) > 0:
+                        verdict = {**verdict, "keep": True, "reason": "ranking_quota_override"}
                     if verdict['keep'] and verdict['reason'] == 'ranking_unverified' and normal_score is None and mega_score is None:
                         if sid not in reachable:
                             forms = discover_reachable_forms(sid, species, ())
@@ -490,7 +492,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 warnings.append('貼り付け元のレベルは使わず計算時にCP1500以下へ調整します')
             job['warnings'] = list(dict.fromkeys([*job['warnings'], *warnings]))
     if filtered:
-        notices.append('ランキング70点未満の評価対象: ' + '、'.join(
+        notices.append(f'ランキング{score_floor:g}点未満の評価対象: ' + '、'.join(
             species[sid].get('name_ja') or species[sid].get('name') or sid for sid in sorted(filtered)))
     cp_notes = []
     if over_cap:

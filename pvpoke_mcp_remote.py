@@ -933,6 +933,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = parse_import(
                     args.get('text'), cat, args.get('current'), args.get('registered_movesets'),
                     all_species_mode=args.get('all_species_mode', False),
+                    ranking_quota=args.get('ranking_quota'),
                 )
             elif self.path == '/app-api/cancel':
                 result = IV_RUNNER.cancel(args.get('run_ref'))
