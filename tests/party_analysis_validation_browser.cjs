@@ -38,10 +38,22 @@ const assert=require('node:assert/strict');
   await page.click('#login');
   await page.waitForSelector('#workspace:not([hidden])');
 
-  // Case 1: the page initially has six blank cards. The API must not be called.
+  // An entirely blank party builds and analyzes six from the selected meta.
+  const blankStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
-  await page.waitForFunction(()=>document.getElementById('status').textContent.includes('1枠目のポケモンが未選択'));
-  assert.equal(requests.length,0,'Blank party must not call party/start');
+  const blankResponse=await blankStarted;
+  assert.equal(blankResponse.status(),200);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].mode,'build');
+  assert(requests[0].members.every(p=>!p.species));
+  assert.deepEqual(requests[0].candidate_pool,[]);
+  await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
+  const built=await page.evaluate(()=>getMon().map(p=>p.species));
+  assert.equal(new Set(built).size,6);
+  assert(built.every(Boolean));
+  assert.match(await page.textContent('#weakResult'),/メタから仮の6体/);
+  requests=[];
+  await page.click("[data-tab=compose]");
 
   // Load a real fixture party so the next checks use the actual UI and engine.
   await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));

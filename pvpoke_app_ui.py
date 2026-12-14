@@ -2325,6 +2325,26 @@ function createSharedMetaEditor(opts){
    // Expanded body: one-tap move triggers + one-tap clear + candidate picker
    if(expanded){
     const body=mk('div','',card,'meta-edit-body');
+    const clone=mk('button','構成を複製',body,'secondary meta-edit-clone');
+    clone.type='button';
+    clone.setAttribute?.('aria-label',speciesText+'の構成を複製');
+    clone.disabled=opts.isBlocked()||draft.rows.length>=500;
+    clone.onclick=()=>{
+     if(opts.isBlocked()||draft.rows.length>=500)return;
+     const copy={...row,_uid:nextUid++,invalid:{...row.invalid},_copied:true};
+     draft.rows.unshift(copy);
+     draft.dirty=true;
+     expandedUids.delete(row._uid);
+     expandedUids.add(copy._uid);
+     jumpedUid=copy._uid;
+     openPicker=null;
+     if(refs.filterInput)refs.filterInput.value='';
+     render();
+     const card=refs.rows.querySelector?.('[data-meta-index="0"]');
+     card?.scrollIntoView?.({block:'nearest'});
+     card?.querySelector?.('.meta-edit-toggle')?.focus?.();
+     setStatus(speciesText+'の構成を先頭に複製しました。両方を残すには、複製したカードの技を1つ以上変えてください。');
+    };
     const fields=mk('div','',body,'meta-edit-fields');
     const p=cat?.[row.species]||{};
     for(const [slotKey,slotLabel,poolKey] of [['fast','通常技','fastMoves'],['charged1','ゲージ技1','chargedMoves'],['charged2','ゲージ技2','chargedMoves']]){
@@ -2418,6 +2438,16 @@ function createSharedMetaEditor(opts){
   if(!draft.rows.length||draft.rows.some(r=>!metaEditorValidRow(r,cat))){
    setStatus('各行のポケモン・通常技・異なるゲージ技2つを確認してください。空の一覧や未選択の技は保存できません。');
    render();
+   return;
+  }
+  const rowKey=r=>[r.species,r.fast,r.charged1,r.charged2].join(',');
+  const rowCounts=new Map;
+  for(const row of draft.rows){
+   const key=rowKey(row);
+   rowCounts.set(key,(rowCounts.get(key)||0)+1);
+  }
+  if(draft.rows.some(row=>row._copied&&rowCounts.get(rowKey(row))>1)){
+   setStatus('複製した構成が既存の構成と同じです。両方を残すには技を1つ以上変えてください。');
    return;
   }
   const presetName=(refs.nameInput?.value||'').trim();
