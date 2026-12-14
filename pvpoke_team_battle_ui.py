@@ -166,6 +166,10 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions .move-gauge::after{content:'';position:absolute;inset:16%;border:1px solid #d5e4ea88;border-radius:50%}
 #actions [data-full=true] .move-gauge i{background:linear-gradient(to top,#f5cd78 var(--readiness,0%),transparent 0)}
 #actions [data-full=true]:not(:disabled) .move-gauge{border-color:#f5cd78;box-shadow:0 0 0 2px #20190b88}
+#actions [data-extra=true] .move-gauge::before{content:'';position:absolute;inset:0;z-index:1;border-radius:50%;
+  background:conic-gradient(#215a7a 0 var(--extra,0%),#0b2334 var(--extra,0%) 100%);
+  mask-image:radial-gradient(farthest-side,transparent calc(100% - 6px),#000 calc(100% - 5px))}
+#actions .move-stacks{position:relative;z-index:2;color:#102431;font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
 #actions .move-title{font-size:clamp(10px,3cqw,14px);line-height:1.12;overflow-wrap:anywhere;
   color:#fff;text-shadow:0 1px 3px #000,0 0 3px #000}
 #actions .move-state{min-height:0;color:#ffe9a5}
@@ -548,14 +552,15 @@ for(const action of visibleActions){
   if(action.startsWith('charge_')){
     const title=document.createElement('strong'),readiness=document.createElement('span');
     const energy=document.createElement('b'),remaining=document.createElement('span');
-    const gauge=document.createElement('span'),state=document.createElement('span');
+    const gauge=document.createElement('span'),state=document.createElement('span'),stacks=document.createElement('b');
     state.className='move-state';
     title.className='move-title';readiness.className='move-readiness';
     energy.dataset.info='energy';energy.hidden=true;
     remaining.dataset.info='counts';remaining.hidden=true;
     energy.className='move-energy';remaining.className='move-remaining';
     gauge.className='move-gauge';gauge.setAttribute('aria-hidden','true');
-    gauge.append(document.createElement('i'));readiness.append(energy,remaining);
+    stacks.className='move-stacks';stacks.hidden=true;
+    gauge.append(document.createElement('i'),stacks);readiness.append(energy,remaining);
     button.append(title,gauge,state,readiness);
   }else if(action.startsWith('switch_')){
     const face=document.createElement('span'), status=document.createElement('span');
@@ -1493,6 +1498,11 @@ function displayOptions(){
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
 });
+function chargeRounds(energy,cost){
+  if(!Number.isFinite(energy)||!Number.isFinite(cost)||cost<=0)return {rounds:0,nextPercent:0};
+  const units=Math.max(0,energy),rounds=Math.floor(units/cost);
+  return {rounds,nextPercent:rounds?100*(units%cost)/cost:0};
+}
 function chargeReadiness(active,charged){
   const gain=moves[active.fast_move]?.energyGain;
   const cost=charged.energy_cost, energy=active.energy_points;
@@ -1693,19 +1703,26 @@ function renderBattle(view){
     if(!button) continue;
     const {energy,cost,hits,percent}=chargeReadiness(active,charged);
     const full=hits===0, ready=view.legal_actions.includes(action);
+    const {rounds,nextPercent}=chargeRounds(energy,cost);
     const chargeKey=current.battle_id+':'+activeKey(view)+':'+charged.move_id;
     button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
     button.style.setProperty('--readiness',percent+'%');
+    button.dataset.extra=String(rounds>=1&&nextPercent>0);
+    button.style.setProperty('--extra',nextPercent+'%');
+    const stacks=button.querySelector('.move-stacks');
+    stacks.hidden=rounds<2;
+    stacks.textContent=rounds>=2?'×'+rounds:'';
     const title=move(charged.move_id);
     const state=full?(ready?t('発動可','Ready'):t('充填済み','Charged')):'';
     const remaining=!full&&hits!==null?t('技1あと'+hits+'回',hits+' fast attacks to go'):'';
     button.querySelector('.move-title').textContent=title;
     button.querySelector('.move-state').textContent=state;
-    button.querySelector('.move-energy').textContent=Math.min(energy,cost)+' / '+cost;
+    button.querySelector('.move-energy').textContent=energy+' / '+cost;
     button.querySelector('.move-remaining').textContent=remaining;
-    labels[action]=[title,state,showEnergy?t('ゲージ ','Energy ')+Math.min(energy,cost)+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
+    const stored=rounds>=2?t(rounds+'発分',rounds+' charges'):'';
+    labels[action]=[title,state,stored,showEnergy?t('ゲージ ','Energy ')+energy+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
     button.setAttribute('aria-label',labels[action]);
   }
   for(const [i,row] of own.team.entries()){

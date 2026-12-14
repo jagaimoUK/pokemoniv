@@ -722,6 +722,9 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
     assert.equal(await page.locator('#swipe-opt').isChecked(),false);
+    assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
+      [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
+       {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
     await page.locator('#swipe-opt').check();
     await page.locator('#autotap').check();
     for(let i=0;i<36;i++){
