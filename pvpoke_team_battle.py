@@ -1102,7 +1102,11 @@ def public_observation(view, fast_timing=()):
         for field in ("disguise", "gulp_form"):
             if field in row:
                 member[field] = row[field]
-        member["charged_moves"] = [pick(move, "move_id energy_cost") for move in row["charged_moves"]]
+        member["charged_moves"] = [
+            {**pick(move, "move_id energy_cost"),
+             **({"swipe_profile": move["swipe_profile"]} if "swipe_profile" in move else {})}
+            for move in row["charged_moves"]
+        ]
         team.append(member)
     event_fields = ("seq", "turn", "kind", "actor", "species",
                     "move_id", "shielded", "previous_species", "forced", "by_move", "disguise")
@@ -1346,7 +1350,7 @@ class BattleSessions:
         if swipe:
             own = session.observation["own"]
             learned = own["team"][own["active_slot"]]["charged_moves"]
-            if learned[int(decision[-1])]["move_id"] not in {"SWIFT", "DOUBLE_IRON_BASH"}:
+            if not learned[int(decision[-1])].get("swipe_profile"):
                 raise BattleRequestError(422, "Swipe practice is not calibrated for this move")
         if session.status == "select_three":
             session.selection = action
