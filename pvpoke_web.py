@@ -730,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith('/api/status'):
             super().log_message(fmt, *args)
 
-    def respond(self, code, body, content_type='application/json; charset=utf-8'):
+    def respond(self, code, body, content_type='application/json; charset=utf-8', *, battle_diagnostic=None):
         if isinstance(body, (dict, list)):
             payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
         elif isinstance(body, str):
@@ -743,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        if code == 422 and battle_diagnostic and team_battle.diagnostic_message(battle_diagnostic):
+            self.send_header(team_battle.DIAGNOSTIC_HEADER, battle_diagnostic)
         self.end_headers()
         try:
             self.wfile.write(payload)
@@ -921,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 result = TEAM_BATTLES.operate(scope, operation, payload)
         except team_battle.BattleRequestError as exc:
-            return self.respond(exc.status, {'error': str(exc)})
+            return self.respond(exc.status, {'error': str(exc)}, battle_diagnostic=exc.diagnostic)
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             logging.warning('Team battle service failed: %s', type(exc).__name__)
             return self.respond(503, {'error': 'Team battle service unavailable'})
