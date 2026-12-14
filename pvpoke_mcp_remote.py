@@ -54,6 +54,7 @@ import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_history as tactical_history
 
 APP_ACCESS = AppAccess()
@@ -703,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
             page = battle_html
             if tactical_history.history_enabled():
                 page = page.replace('id="practice-history" hidden', 'id="practice-history"')
+            if fixed_lessons.banked_enabled():
+                page = page.replace('<!--BANKED_CHARGE_START-->',
+                    '<button class="ghost" id="banked-charge-start" type="button">ゲージ温存を練習</button>')
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -780,6 +784,8 @@ class Handler(BaseHTTPRequestHandler):
                           if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
             if status in (404, 422) and operation == 'start' and generated_shield.SELECTOR in args:
                 return self.respond(status, {'error': 'この編成では比較できる盾の局面を確認できません'})
+            if status in (404, 422) and operation == 'start' and fixed_lessons.SELECTOR in args:
+                return self.respond(status, {'error': 'ゲージ温存の固定局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
