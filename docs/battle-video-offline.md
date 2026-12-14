@@ -244,3 +244,27 @@ Use `fast_unknown_windows` entries with `window_ms`, `side` and
 overlap, missing frames or unresolved timing). A known zero is still a
 valid separate count label. The score refuses a count label overlapping
 an explicitly unknown window of the same side.
+
+### Fixed-denominator review of HP and visual charge depth
+
+Strict HUD annotation supplies `manual_hud.measurement_ref` with the local
+source SHA-256, video stream index, `first_video_pts_us`, and
+`label_time_reference` (either `first_video_frame` or `container_pts`).
+Its `scored_ranges_us` are fixed, half-open intervals in that declared
+time reference. Use the original identified file when comparing runs:
+changing/re-encoding the source creates a new identity and requires
+a separately reviewed label set. Do not publish real file hashes or
+private labels in a PR. For repeated presentation times, include
+`frame_index` only when the independently observed index is known for
+that exact source; otherwise matching is ambiguous, not a guess.
+
+The rate denominator is the number of known labels inside the reviewer
+scope, not the number of detector outputs. Frame absent, duplicate PTS
+without a unique index, mismatched time/index, detector abstention,
+or a measurement run cropped more tightly than the reviewer window all
+remain denominator entries and are separately reported. Unknown truth
+and labels outside review scope are separate and do not contribute
+to the denominator. A bounded depth reading is not scored as a point
+estimate; the interval success rate is separate. Legacy labels without
+a source/scope are reported as unverified and not suitable for a fixed
+comparison across different extraction windows.

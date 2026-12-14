@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from hashlib import file_digest
 import json
 import math
 import re
@@ -395,7 +396,8 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
                             flags.append("source_pts_gap_candidate")
                     rows.append({
                         "frame_index": i, "pts": timestamp, "t_ms": round(exact_ms),
-                        "t_seconds": round(float(exact_ms / 1000), 9), "phase": phase,
+                        "t_seconds": round(float(exact_ms / 1000), 9),
+                        "t_us": round(exact_ms * 1000), "phase": phase,
                         "raw": raw, "quality_flags": flags, "field_quality": quality,
                         "text_observations": dict.fromkeys(HUD_TEXT_KEYS),
                     })
@@ -420,6 +422,8 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
                     sizes.add((int(dims[1]), int(dims[2])))
     if sizes != {(width, height)}:
         raise ValueError("decoder frame dimensions changed; calibration not applicable")
+    with source.open("rb") as stream_file:
+        digest = file_digest(stream_file, "sha256").hexdigest()
     if file_signature(source) != initial_stat:
         raise ValueError("source changed during decode; measurements not written")
     if bases != {time_base} or any(
@@ -430,6 +434,9 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
     smooth(rows, gap_ms, fps, pts, time_base, exclusions)
     return {
         "schema": SCHEMA,
+        "source_identity": {"sha256": digest, "stream_index": stream["index"],
+                            "first_video_pts_us": round(pts[0] * time_base * 1_000_000),
+                            "measurement_time_reference": "first_video_frame"},
         "video": {
             "width": width, "height": height, "duration_s": metadata.get("duration"),
             "container": metadata.get("format_name"), "time_base": str(time_base),

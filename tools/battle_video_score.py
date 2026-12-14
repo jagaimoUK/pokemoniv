@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import statistics
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -122,10 +123,46 @@ def visible_hp_drops(measurement, field, minimum_drop=.025):
     return times
 
 
+def hud_binding(measurement, annotation):
+    opts = measurement.get("options",{})
+    lo = opts.get("start_ms",0)*1000
+    hi = opts.get("end_ms")
+    if hi is None:
+        hi = max((row.get("t_us",round(row["t_seconds"]*1_000_000))
+                  for row in measurement["frames"]),default=lo)+1
+    else:
+        hi *= 1000
+    source = measurement.get("source_identity",{})
+    ref = annotation.get("measurement_ref")
+    if ref is None:
+        return "legacy_unverified", 0, [(lo,hi)], (lo,hi)
+    if not re.fullmatch(r"[0-9a-f]{64}",ref.get("sha256","")) or (
+            ref.get("sha256")!=source.get("sha256") or
+            ref.get("stream_index")!=source.get("stream_index") or
+            type(ref.get("first_video_pts_us")) is not int or
+            ref["first_video_pts_us"]!=source.get("first_video_pts_us") or
+            source.get("measurement_time_reference")!="first_video_frame"):
+        raise ValueError("HUD label source identity or first-frame PTS mismatch")
+    origin = ref.get("label_time_reference")
+    if origin not in ("first_video_frame","container_pts"):
+        raise ValueError("HUD annotation must declare its time reference")
+    shift = ref["first_video_pts_us"] if origin=="container_pts" else 0
+    windows = [(a-shift,b-shift) for a,b in map(span,annotation.get("scored_ranges_us",[]))]
+    windows.sort()
+    if not windows or any(not 0<=a<b for a,b in windows) or any(a[1]>b[0] for a,b in zip(windows,windows[1:])):
+        raise ValueError("strict HUD labels require explicit non-overlapping scored_ranges_us")
+    return "verified_source_and_origin",shift,windows,(lo,hi)
+
+
 def score_hud(measurement, annotation):
     if not annotation:
         return None
-    frames = {round(row["t_seconds"] * 1_000_000): row for row in measurement["frames"]}
+    binding,shift,scope,measurement_window = hud_binding(measurement,annotation)
+    frames={}
+    for row in measurement["frames"]:
+        t=row.get("t_us",round(row["t_seconds"]*1_000_000))
+        frames.setdefault(t,[]).append(row)
+    labelled=set()
     tolerances = annotation["tolerance_pp"]
     results = {key: Counter() for key in FIELDS}
     errors = {key: [] for key in FIELDS}
@@ -133,23 +170,44 @@ def score_hud(measurement, annotation):
     columns = {"player_hp_pct": "self_hp", "opponent_hp_pct": "opponent_hp",
                "fire_punch_fill_pct": "self_charge_1", "swift_fill_pct": "self_charge_2"}
     labels = annotation["columns"]
-    if len(labels) != len(set(labels)) or set(labels) != {"frame_us", *columns}:
+    if len(labels) != len(set(labels)) or set(labels)-{"frame_index"} != {"frame_us", *columns}:
         raise ValueError("unexpected HUD label columns")
     for values in annotation["samples"]:
         if len(values) != len(labels):
             raise ValueError("incomplete HUD label row")
         sample = dict(zip(labels, values))
-        observed = frames.get(integer(sample["frame_us"]))
-        if observed is None:
-            continue  # Other calibrated phases can be in independent runs.
+        t = integer(sample["frame_us"]) - shift
+        index=integer(sample["frame_index"]) if "frame_index" in sample else None
+        if (t,index) in labelled:
+            raise ValueError("duplicate HUD label for the same time/frame")
+        labelled.add((t,index))
+        in_scope=any(a<=t<b for a,b in scope)
+        if not in_scope:
+            issue="outside_scored_scope"
+        elif not measurement_window[0]<=t<measurement_window[1]:
+            issue="measurement_window_excludes"
+        elif not (choices:=frames.get(t)):
+            issue="expected_frame_absent"
+        else:
+            if index is not None:
+                choices=[row for row in choices if row.get("frame_index")==index]
+            issue=("frame_index_time_conflict" if not choices else
+                   "duplicate_timestamp_ambiguous" if len(choices)>1 else None)
+        observed=choices[0] if issue is None else None
         for column, field in columns.items():
             value = sample[column]
             gauge = field.startswith("self_charge_")
+            if not in_scope:
+                results[field]["outside_scored_scope"] += 1
+                continue
             if value is None:
                 results[field]["truth_unknown"] += 1
                 continue
             if not math.isfinite(value) or not 0 <= value <= 100:
                 raise ValueError("invalid HUD annotation percentage")
+            if issue is not None:
+                results[field][issue] += 1
+                continue
             quality = observed.get("field_quality", {}).get(field, {})
             raw = quality.get("display_depth_fraction") if gauge else observed["raw"][field]
             if gauge and raw is None and (bounds := quality.get("display_depth_bounds")):
@@ -159,14 +217,29 @@ def score_hud(measurement, annotation):
                                else "interval_excludes_truth"] += 1
                 continue
             if raw is None:
-                results[field]["missing_or_incompatible_measurement"] += 1
+                flags = observed.get("quality_flags",[])
+                reason = ("excluded_or_uncalibrated_frame" if observed.get("phase") is not None or
+                          f"{field}:outside_calibrated_phase" in flags else
+                          "incompatible_display_metric" if gauge and
+                          (observed["raw"].get(field) is not None or
+                           f"{field}:uncalibrated_display" in flags) else "detector_missing_value")
+                results[field][reason] += 1
                 continue
             error = round(raw * 100 - value, 4)
             errors[field].append(error)
             results[field]["within_tolerance" if abs(error) <= tolerances["gauge" if gauge else "hp"] else "outside_tolerance"] += 1
-    return {k: {"sample_outcomes": dict(results[k]), "signed_errors_pp": errors[k],
-                "median_absolute_error_pp": statistics.median(map(abs, errors[k])) if errors[k] else None}
-            for k in FIELDS}
+    report={}
+    for k in FIELDS:
+        r=results[k]
+        total=sum(v for name,v in r.items() if name not in ("outside_scored_scope","truth_unknown"))
+        report[k]={"source_binding":binding,"sample_outcomes":dict(r),
+                   "eligible_known_labels":total,
+                   "within_tolerance_rate":r["within_tolerance"]/total if total else None,
+                   "within_or_interval_rate":(r["within_tolerance"]+r["interval_contains_truth"])/total if total else None,
+                   "signed_errors_pp":errors[k],
+                   "median_absolute_error_pp":statistics.median(map(abs,errors[k])) if errors[k] else None}
+    return report
+
 
 
 def score_counts(inference, labeled_counts, unknown_windows=()):
