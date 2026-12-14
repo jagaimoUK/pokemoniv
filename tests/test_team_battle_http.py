@@ -24,6 +24,7 @@ from pvpoke_http_security import RateBudget
 from pvpoke_rl_step_client import NativeStepError
 import pvpoke_team_battle as battle
 import pvpoke_tactical_farm_down as farm
+import pvpoke_tactical_banked_charge as banked
 
 
 class TeamBattleHTTPTests(unittest.TestCase):
@@ -553,6 +554,62 @@ class TeamBattleHTTPTests(unittest.TestCase):
                     code, closed = self.request("close", self.reference(state))
                     self.assertEqual(code, 200, closed)
                     self.assertNotIn("farm_review", closed)
+
+    def test_banked_charge_returns_voluntarily_with_energy_and_uses_the_move(self):
+        payload = {"tactical_problem": "banked-charge-v1"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", banked.ENABLE: "1"}):
+            self.assertEqual(self.request("start", payload, headers={})[0], 401)
+            code, start = self.request("start", payload)
+            self.assertEqual(code, 200, start)
+            self.battles.append((start["battle_id"], None))
+            self.assertEqual(start["mode"], banked.MODE)
+            self.assertFalse({"seed", "prefix"} & start.keys())
+            view = start["observation"]
+            self.assertEqual((view["turn"], view["elapsed_ms"]), (9, 4000))
+            self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+            self.assertEqual(set(view["opponent"]), {"active_species", "revealed", "shields"})
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertTrue({"switch_1", "charge_0"}.issubset(view["legal_actions"]))
+            state = self.step(start, "switch_1")
+            self.assertGreater(state["observation"]["own"]["switch_timer_ms"], 0)
+            self.assertNotIn("switch_0", state["observation"]["legal_actions"])
+            for _ in range(100):
+                view = state["observation"]
+                self.assertEqual(view["own"]["active_slot"], 1)
+                self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+                self.assertNotEqual(view["phase"], "replace")
+                if "switch_0" in view["legal_actions"]:
+                    break
+                action = next(a for a in ("shield_yes", "shield_no", "fast", "wait")
+                              if a in view["legal_actions"])
+                state = self.step(state, action)
+            self.assertEqual((view["turn"], view["elapsed_ms"], view["own"]["switch_timer_ms"]),
+                             (43, 49500, 0))
+            state = self.step(state, "switch_0")
+            view = state["observation"]
+            self.assertEqual(view["own"]["active_slot"], 0)
+            self.assertEqual(view["own"]["team"][0]["energy_points"], 36)
+            self.assertIn("charge_0", view["legal_actions"])
+            after = self.step(state, "charge_0")["observation"]
+            self.assertEqual(after["own"]["team"][0]["energy_points"], 1)
+            self.assertTrue(any(e["kind"] == "charged" and e["actor"] == "self" and
+                                e["move_id"] == "AQUA_TAIL" for e in after["recent_events"]))
+
+    def test_banked_charge_rejects_selectors_and_unverified_positions(self):
+        payload = {banked.SELECTOR: banked.PROBLEM_ID}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", banked.ENABLE: "0"}):
+            self.assertEqual(self.request("start", payload)[0], 404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", banked.ENABLE: "1"}):
+            for invalid in ({**payload, "seed": 31}, {banked.SELECTOR: []},
+                            {**payload, "own_members": self.rows[:3]}):
+                self.assertEqual(self.request("start", invalid)[0], 400)
+            with patch.object(banked, "_bank_and_cast", side_effect=ValueError("Unverified")):
+                status, result = self.request("start", payload)
+                self.assertEqual(status, 422)
+                self.assertEqual(set(result), {"error"})
+                self.assertFalse(self.sessions._sessions)
 
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],

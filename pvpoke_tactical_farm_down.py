@@ -1,12 +1,10 @@
 """Two opt-in farm-down decisions using a checksum-pinned normal-GL snapshot."""
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 from types import MappingProxyType
 
 import pvpoke_batch_v2 as engine
@@ -70,13 +68,8 @@ class FixedReplay:
     gamemaster: bytes = field(repr=False)
     frontier: PublicFrontier
 
-    @contextmanager
-    def staged(self):
-        with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
-            path = Path(directory) / "gamemaster.json"
-            path.write_bytes(self.gamemaster)
-            path.chmod(0o400)
-            yield path
+    mode = "fixed_farm"
+    source = "synthetic_meta_snapshot"
 
     def restore(self, env):
         try:
@@ -127,7 +120,7 @@ def compare_fixed_request(payload):
     leader, frontier = _select_problem(payload, "problem_id")
     replay, own, cpu = _prepare_matchup(leader, frontier)
     try:
-        with replay.staged() as gamemaster:
+        with battle.stage_fixed_gamemaster(replay.gamemaster) as gamemaster:
             with QuickPracticeEnvironment(gamemaster, own, cpu, ruleset_id=battle.RULESET) as env:
                 result = prove_frontier(env, _FIXED_SEED, frontier)
     except (FarmTrialUnavailable, NativeStepError) as error:
