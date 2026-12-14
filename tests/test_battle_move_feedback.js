@@ -67,13 +67,13 @@ for(const [i,id] of ["WATER_GUN","PECK","BUBBLE","VOLT_SWITCH","INCINERATE"].ent
 assert.equal(profileKeys.size,5);assert.equal(new Set(tones).size,5);
 document.hidden=true;playAttack("self",1,false,"WATER_GUN",false);assert.equal(tones.length,5);
 document.hidden=false;
-lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a"};
+lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a",collector:{acceptsCue:()=>true}};
 const sequence5=[event(5,"fast","self","WATER_GUN",1)];
 send(0,2,sequence5);send(1,3,[]);send(2,4,sequence5);
 assert.equal(impacts.length,3,"an empty receipt cannot lower the watermark");
 assert.equal(fastCountExercise.feedbackUnreliable,true);
 assert.equal($("cue-possible-gap").hidden,false);
-lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a"};
+lastVisual=null;cueUnreliable=false;fastCountExercise={battleId:"a",collector:{acceptsCue:()=>true}};
 const first=[event(1,"fast","self","WATER_GUN",0)];
 send(0,1,first);
 send(1,2,[...first,event(2,"fast","self","WATER_GUN",1),event(3,"fast","self","WATER_GUN",2),
@@ -81,6 +81,9 @@ send(1,2,[...first,event(2,"fast","self","WATER_GUN",1),event(3,"fast","self","W
 assert.equal(impacts.length,4,"two events for one actor cannot turn into a plausible single hit");
 assert.deepEqual(impacts.at(-1),["fast","opponent","PECK",1]);
 assert.equal(fastCountExercise.feedbackUnreliable,true);
+fastCountExercise={battleId:"a",collector:{acceptsCue:()=>false}};
+markCueUnreliable();
+assert.equal(fastCountExercise.feedbackUnreliable,undefined,"after the question seals, unrelated cue loss cannot invalidate it");
 console.log("receiver and cues: two actors, five durations, frame delay, suspension, duplicate and shield PASS");
 `;
 vm.runInNewContext(mock+
