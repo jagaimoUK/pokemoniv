@@ -564,6 +564,26 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertIn("fearow: DRILL_PECK", rejected["error"])
         self.assertNotIn("battle_id", rejected)
 
+    def test_active_restart_restores_same_three_and_rejects_old_actions(self):
+        quick_payload = {"quick_three": True, "own_members": self.rows[:3]}
+        status, quick = self.request("start", quick_payload)
+        self.assertEqual(status, 200, quick)
+        self.battles.append((quick["battle_id"], None))
+        six = self.step(self.start(), "0,1,4|0")
+        for initial in (quick, six):
+            advanced = self.step(initial, "wait")
+            self.assertGreater(advanced["observation"]["elapsed_ms"], initial["observation"]["elapsed_ms"])
+            stale_status, _ = self.request("restart", {**self.reference(initial), "revision": initial["revision"]})
+            self.assertEqual(stale_status, 409)
+            restarted_status, restarted = self.request("restart", {**self.reference(advanced), "revision": advanced["revision"]})
+            self.assertEqual(restarted_status, 200, restarted)
+            self.assertEqual(restarted["battle_id"], initial["battle_id"])
+            self.assertEqual(restarted["revision"], advanced["revision"] + 1)
+            self.assertEqual(restarted["observation"], initial["observation"])
+            rejected_status, _ = self.request("step", self.step_payload(advanced, "wait"))
+            self.assertEqual(rejected_status, 409)
+            self.assertEqual(self.step(restarted, "wait")["observation"], advanced["observation"])
+
     def test_idle_expiry_releases_the_session_without_another_request(self):
         sessions = battle.BattleSessions(capacity=1, idle_seconds=0.2)
         removed = Event()
