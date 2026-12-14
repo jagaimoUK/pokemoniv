@@ -133,6 +133,34 @@ test("T-16: 3v3 shield preserves Disguise, unshielded charge busts once, and re-
   assert.deepEqual(reentry.observe().own.team[0].buffs, [0, -1]);
 });
 
+test("At one HP, a charge absorbed by Disguise still KOs Mimikyu", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mimikyu-1hp-"));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const gm = makeMimikyuGamemaster(dir);
+  const match = handoff([MIMIKYU_ROW, rows[0], rows[1]], [rows[0], rows[2], rows[3]]);
+  for (const hp of [1, 2]) {
+    const session = teamSession(gm, match, {
+      shields: [1, 0], initial: [[{hp_points: hp}], [{energy_points: 100}]],
+    });
+    assert.equal(session.step(["wait", "charge_0"]).observation.phase, "shield");
+    const result = session.step(["shield_no", "wait"]);
+    const view = result.observation;
+    assert.equal(view.own.team[0].hp, hp - 1);
+    assert.equal(view.own.team[0].disguise, "busted");
+    assert.equal(view.own.shields, 1);
+    assert.equal(session.privateReplay().disguise_events.length, 1);
+    assert.equal(view.recent_events.filter(e => e.kind === "faint").length, hp === 1 ? 1 : 0);
+    assert.equal(view.phase, hp === 1 ? "replace" : "turn");
+    assert.equal(result.terminated, false);
+    if (hp === 1) {
+      assert(!view.legal_actions.includes("fast"));
+      const next = session.step(["switch_1", "wait"]).observation;
+      assert.equal(next.own.active_slot, 1);
+      assert.equal(next.own.team[0].hp, 0);
+    }
+  }
+});
+
 test("T-16: Hidden bench opponent Mimikyu stays secret until revealed, then shows only public Disguise state", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mimikyu-rl-obs-"));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
