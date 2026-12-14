@@ -207,7 +207,14 @@ async function checkWidth(browser, origin, party, opponent, width) {
     ]);
     assert(ownBox.y>enemyBox.y && ownBox.x<enemyBox.x && ownBox.width>enemyBox.width);
     assert(hudBox.y+hudBox.height<=enemyBox.y+4);
-    assert(actionsBox.y>ownBox.y);
+    const field=await page.locator('.field-plane').boundingBox();
+    assert(actionsBox.y>ownBox.y && actionsBox.y+actionsBox.height<=field.y+field.height+1,'Charge actions remain inside the lower battle field');
+    const ring=page.locator('#actions .move-gauge:visible').first();
+    const ringBox=await ring.boundingBox();
+    assert(Math.abs(ringBox.width-ringBox.height)<=2 && ringBox.width>=54,'Charge gauge keeps the reference circular silhouette');
+    assert.equal(await ring.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'50%');
+    const meters=await Promise.all(['#own-hp','#enemy-hp'].map(id=>page.locator(id).boundingBox()));
+    assert(meters[0].y>meters[1].y && meters[0].x<meters[1].x,'HP in front of the two fighters, not in the top team cards');
     assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
     assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
     assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
@@ -235,10 +242,17 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     // The clock advances without a click, from the timer rather than a next-turn button.
     const firstRevision=state.revision;
-    assert.match(await page.locator('#prompt').textContent(),/開始まで 2/);
+    const center=page.locator('#battle-center');
+    assert.equal(await center.textContent(),'2');
+    assert.equal(await center.getAttribute('data-cue'),'countdown');
+    const middle=await center.boundingBox(),stage=await page.locator('.arena-stage').boundingBox();
+    assert(Math.abs((middle.x+middle.width/2)-(stage.x+stage.width/2))<2);
+    assert(Math.abs((middle.y+middle.height/2)-(stage.y+stage.height/2))<2);
     await page.clock.fastForward(1850);
     assert.equal(stepActions.length,0,'opening must not send a tactical action');
+    assert.equal(await center.textContent(),'1');
     state=await advanceClock(151);
+    assert.equal(await center.textContent(),'GO');
     assert.equal(state.revision,firstRevision+1);
     assert.equal(stepActions.at(-1),'wait');
     assert.equal(await page.locator('#autotap').isChecked(),false);
@@ -253,7 +267,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
     assert.equal(state.revision,midRevision+1);
     assert.deepEqual(state.observation.own.team.map(row=>row.species),
       [4,1,0].map(i=>initial.observation.own_six[i].species));
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     const beforeRestartTick=stepActions.length;
     await page.clock.fastForward(1850);
     assert.equal(stepActions.length,beforeRestartTick);
@@ -420,7 +434,8 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const observations=await motion();
     if(width===390){
       assert(observations.some(row=>row[1]==='fast'),'new attack from public events animates');
-      assert(observations.some(row=>row[1]==='charge'||row[1]==='hit'),'charge or damage animates');
+      assert(observations.some(row=>row[1]==='hit'),'fast damage animates');
+      assert(!observations.some(row=>row[1]==='charge'),'charged moves do not animate');
       const keys=observations.map(row=>row.join(':'));
       assert.equal(new Set(keys).size,keys.length,'do not repeat effects for a rendered revision');
     }else assert.deepEqual(observations,[],'reduced motion keeps static cues');
@@ -474,7 +489,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert(next);
       const target=page.locator('#field-switch button[data-action="'+next+'"]');
       await target.click();
-      await page.getByText(/開始まで 2/).waitFor();
+      await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
       const switched=await advanceClock(2001);
       assert.equal(switched.observation.own.active_slot,Number(next.at(-1)));
       const previous=page.locator('#field-switch button[data-action="switch_0"]');
@@ -617,12 +632,12 @@ async function checkFastCount(browser, origin, width) {
     assert(await page.locator('#fast-count-result').isHidden(),'never show an answer during play');
     assert(await page.locator('#enemy-count').isHidden(),'existing numeric counters do not reveal the quiz');
     assert(await page.locator('.move-remaining').first().isHidden());
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     const restarted=await click('#restart-battle','restart');
     assert.equal(restarted.battle_id,state.battle_id);
     assert.equal(restarted.revision,state.revision+1);
     state=restarted;
-    await page.getByText(/開始まで 2/).waitFor();
+    await page.locator('#battle-center[data-cue=countdown]').filter({hasText:/^2$/}).waitFor();
     await page.clock.fastForward(1500);
     await page.locator('#autotap').check();
     let cursor=0,hits=0,sealed=false;
