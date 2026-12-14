@@ -223,6 +223,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="timer-seconds">選出タイマー（秒）</label>
 <input id="timer-seconds" type="number" min="1" max="300" value="90" required aria-describedby="timer-info">
 <p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
+<p><a id="pick-only-link" href="/app/party#select-only-practice" target="_blank" rel="noopener">対戦なしで6→3選出を練習（別タブ）</a></p>
+<p>パーティ作成で双方の6体を指定します。ここで選んだパーティは引き継ぎません。</p>
 <button id="start">見せ合いを始める</button></div>
 <div id="three-setup" hidden>
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
