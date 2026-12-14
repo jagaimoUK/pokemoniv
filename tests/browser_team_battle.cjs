@@ -79,6 +79,19 @@ async function checkWidth(browser, origin, party, opponent, width) {
     }
     await page.locator('#setup').waitFor({state: 'visible'});
     await viewportFits();
+    if(width===320){
+      const link=origin+'/app/team-battle#party='+encodeURIComponent(party);
+      await page.goto(link+'&revision=99');
+      await page.reload();
+      await page.locator('#status').filter({hasText:'保存パーティが更新されました'}).waitFor();
+      assert.equal(await page.locator('#own').inputValue(),'');
+      assert(await page.locator('#battle').isHidden());
+      await page.goto(link+'&revision=1');
+      await page.reload();
+      await page.waitForFunction(id=>document.querySelector('#own').value===id,party);
+      assert.equal(await page.locator('#own-source').inputValue(),'saved');
+      assert(await page.locator('#battle').isHidden());
+    }
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -103,7 +116,16 @@ async function checkWidth(browser, origin, party, opponent, width) {
       const fixed = page.locator('#cpu-fixed-slots .builder-slot').first();
       const moveFields = ['.slot-fast', '.slot-c1', '.slot-c2'];
       const fixedMoves = await Promise.all(moveFields.map(selector=>fixed.locator(selector).inputValue()));
-      const preview = await clickAndRead('#start', 'start');
+      const [preview, startRequest, saved] = await Promise.all([
+        clickAndRead('#start', 'start'),
+        page.waitForRequest(origin + prefix + 'start'),
+        context.request.post(origin + '/app-api/party/get', {data:{id:party}}),
+      ]);
+      assert.equal(saved.status(), 200);
+      const {members} = await saved.json();
+      const keys=['species','fast','charged1','charged2','atk','def','hp','level_override'];
+      const project = rows => rows.map(row=>Object.fromEntries(keys.filter(k=>row[k]!=null).map(k=>[k,row[k]])));
+      assert.deepEqual(project(startRequest.postDataJSON().own_members), project(members));
       const opponentSix = preview.observation.opponent_public_six;
       assert.equal(opponentSix.length, 6);
       assert.deepEqual(preview.observation.own_six.map(row=>row.species), unsavedSix);

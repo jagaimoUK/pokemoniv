@@ -268,7 +268,7 @@ def dangerous_pairs(triples, opponents, matrix, weights, clauses, *, top=20, lim
 
 
 def recommend_single_swaps(roster, candidates, opponents, matrix, weights, clause,
-                           locked_slots=(), limit=5):
+                           locked_slots=(), limit=5, *, mega_ids=(), max_megas=None):
     """Compare legal one-slot changes against the same complete 2-2 matrix.
 
     Priority is lexicographic D0, severity, D1, coverage, not win probability.
@@ -289,6 +289,8 @@ def recommend_single_swaps(roster, candidates, opponents, matrix, weights, claus
                 continue
             proposed = list(roster)
             proposed[slot] = new
+            if max_megas is not None and sum(x in mega_ids for x in proposed) > max_megas:
+                continue
             after = team_summary(proposed, opponents, matrix, weights)
             if not after["complete"]:
                 continue
@@ -310,7 +312,7 @@ def recommend_single_swaps(roster, candidates, opponents, matrix, weights, claus
 
 def iterative_party_optimization(roster, candidates, opponents, matrix, weights,
                                  clauses, locked_slots=(), max_steps=10,
-                                 beam_width=8, max_finalists=3):
+                                 beam_width=8, max_finalists=3, *, mega_ids=(), max_megas=None):
     """Bounded monotone local search of real six-member rosters.
 
     Every transition strictly improves rank_partial on the SAME 2-2 matrix.
@@ -370,6 +372,8 @@ def iterative_party_optimization(roster, candidates, opponents, matrix, weights,
                         continue
                     trial = list(current)
                     trial[slot] = candidate
+                    if max_megas is not None and sum(x in mega_ids for x in trial) > max_megas:
+                        continue
                     key = tuple(sorted(trial))
                     assessed = score(tuple(trial))
                     if assessed is None or assessed[0] >= current_rank:

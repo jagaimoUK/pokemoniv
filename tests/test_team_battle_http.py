@@ -445,6 +445,47 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertNotIn("opponent_public_six", view)
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
+    def test_saved_party_handoff_preserves_stats_and_blocks_stale_or_unsupported_data(self):
+        own = deepcopy(self.rows)
+        own[0].update(atk=0, hp=15, level_override=10.5, **{"def": 14})
+        data = {"catalog": self.catalog, "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        party = self.store.save_party({"name": "Handoff", "members": own})
+        config = {"party_id": party["id"], "party_revision": party["revision"], "cpu_mode": "mirror"}
+        prepared, _, _, _ = battle.setup_rosters(config, self.store.get_party, **data)
+        self.assertEqual([prepared[0][k] for k in ("species", "fast", "charged1", "charged2")],
+                         [own[0][k] for k in ("species", "fast", "charged1", "charged2")])
+        self.assertEqual([prepared[0][k] for k in ("atk", "def", "hp", "level")], [0, 14, 15, 10.5])
+        current = self.store.save_party({**party, "name": "Updated", "members": own})
+        with self.assertRaises(battle.BattleRequestError) as caught:
+            battle.setup_rosters(config, self.store.get_party, **data)
+        self.assertEqual(caught.exception.status, 409)
+        with self.assertRaises(battle.BattleRequestError) as caught:
+            battle.setup_rosters({**config, "party_revision": current["revision"], "cpu_mode": "manual",
+                                  "opponent_party_id": party["id"], "opponent_party_revision": party["revision"]},
+                                 self.store.get_party, **data)
+        self.assertEqual(caught.exception.status, 409)
+        for extra in ({"ruleset": "ultra"}, {"mega_rules": {"cup_id": "custom", "max_megas_in_three": 0}}):
+            with self.subTest(extra=extra), self.assertRaises(battle.BattleRequestError) as caught:
+                battle.saved_party(lambda ident: {**current, **extra}, party["id"], current["revision"])
+            self.assertEqual(caught.exception.status, 422)
+        for extra in ({"mega_level": 4}, {"charged3": "WATER_GUN"}):
+            with self.subTest(extra=extra), self.assertRaises(battle.BattleRequestError) as caught:
+                battle.prepare_roster([dict(own[0], **extra), *own[1:]], **data)
+            self.assertEqual(caught.exception.status, 422)
+
+    def test_party_single_charged_move_is_not_replaced_for_battle(self):
+        cards = deepcopy(self.rows)
+        sid, first = cards[0]["species"], cards[0]["charged1"]
+        data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
+                "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        cards[0]["charged2"] = ""
+        for prepare in (battle.prepare_roster, battle.prepare_free_roster):
+            with self.subTest(prepare=prepare.__name__), self.assertRaises(battle.BattleRequestError) as caught:
+                prepare(cards, **data)
+            self.assertEqual(caught.exception.status, 422)
+            self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
+        self.assertEqual(cards[0]["charged2"], "")
+
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
         own[0].update(atk=None, hp=None, **{"def": None})

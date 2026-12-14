@@ -584,6 +584,44 @@ function fillMoveSelect(sel, pool, chosen){
   if(chosen && pool.includes(chosen)) sel.value=chosen;
   else if(pool.length) sel.value=pool[0];
 }
+const savedPartyRevisions = new Map();
+const copiedStats = ['atk','def','hp','level_override'];
+function clearCopiedStats(slot){
+  for(const key of copiedStats) delete slot[key];
+}
+function supportedSavedRows(party, rows){
+  if((party.ruleset!=null && party.ruleset!=='cp1500-lv50') || party.mega_rules && Object.keys(party.mega_rules).length){
+    throw Error('保存パーティの大会・メガ条件はこの対戦では使えません');
+  }
+  if(!Array.isArray(rows) || rows.length!==6) throw Error('保存済みの6体が必要です');
+  for(const row of rows){
+    const raw=String(row?.species||'').trim().toLowerCase();
+    const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
+    const entry=catalog[sid];
+    if(!entry || !isLegalSpecies(sid,entry) ||
+       row.mega_level!=null && row.mega_level!=='' || row.charged3!=null && row.charged3!==''){
+      throw Error('この対戦に未対応の保存メンバーです: '+raw);
+    }
+    if(new Set(entry.chargedMoves||[]).size===1 && !row.charged2){
+      throw Error('練習対戦ではゲージ技が1つのポケモンは未対応です: '+sid);
+    }
+    if(!entry.fastMoves?.includes(row.fast) || !entry.chargedMoves?.includes(row.charged1) ||
+       !entry.chargedMoves?.includes(row.charged2) || row.charged1===row.charged2){
+      throw Error('現在の対戦データと保存技が一致しません: '+raw);
+    }
+  }
+}
+async function readSelectedParty(id){
+  const party=await api('party/get',{id});
+  const revision=savedPartyRevisions.get(id);
+  if(revision!==undefined && livePartyRevision(party)!==revision){
+    throw Error('保存パーティが更新されました。接続し直してから再選択してください');
+  }
+  return party;
+}
+function livePartyRevision(party){
+  return Number.isSafeInteger(party.revision)&&party.revision>0?party.revision:undefined;
+}
 function syncSlotCard(card, slotObj, allowEmpty){
   const input=card.querySelector('.slot-species');
   const info=card.querySelector('.slot-resolved');
@@ -593,6 +631,7 @@ function syncSlotCard(card, slotObj, allowEmpty){
   const raw=input.value.trim();
   const sid=resolveSpecies(raw);
   if(!raw){
+    clearCopiedStats(slotObj);
     slotObj.species='';slotObj.fast='';slotObj.charged1='';slotObj.charged2='';
     info.textContent=allowEmpty?'未指定（自動補完）':'ポケモンを指定してください';
     info.className='slot-resolved'+(allowEmpty?'':' warn');
@@ -600,6 +639,7 @@ function syncSlotCard(card, slotObj, allowEmpty){
     return;
   }
   if(!sid){
+    clearCopiedStats(slotObj);
     slotObj.species='';
     info.textContent='一致するポケモンが見つかりません';
     info.className='slot-resolved warn';
@@ -611,11 +651,14 @@ function syncSlotCard(card, slotObj, allowEmpty){
   const entry=catalog[sid];
   const defs=defaultMovesFor(sid);
   if(changed){
+    clearCopiedStats(slotObj);
     slotObj.fast=defs.fast;
     slotObj.charged1=defs.charged1;
     slotObj.charged2=defs.charged2;
   }
-  info.textContent=name(sid)+' ('+sid+')';
+  const iv=[slotObj.atk,slotObj.def,slotObj.hp];
+  info.textContent=name(sid)+' ('+sid+')'+(iv.every(v=>v!=null)?' / IV '+iv.join('/'):'')+
+    (slotObj.level_override!=null?' / PL '+slotObj.level_override:'');
   info.className='slot-resolved';
   fSel.disabled=busy;c1Sel.disabled=busy;c2Sel.disabled=busy;
   fillMoveSelect(fSel, entry.fastMoves||[], slotObj.fast);
@@ -698,7 +741,10 @@ function applyRowsToEditor(containerId, slots, rows, allowEmpty){
   const cards=[...$(containerId).querySelectorAll('.builder-slot')];
   for(let i=0;i<6;i++){
     const src=rows[i]||{};
-    const sid=String(src.species||'').trim().toLowerCase();
+    const raw=String(src.species||'').trim().toLowerCase();
+    const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
+    clearCopiedStats(slots[i]);
+    for(const key of copiedStats) if(src[key]!=null) slots[i][key]=src[key];
     slots[i].species=sid;
     slots[i].fast=src.fast||'';
     slots[i].charged1=src.charged1||'';
@@ -725,7 +771,9 @@ function validateCustomRoster(slots, {requireAll}){
     if(!s.fast || !s.charged1 || !s.charged2 || s.charged1===s.charged2){
       return {ok:false, reason:(i+1)+'体目の技構成を確認してください'};
     }
-    filled.push({species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2});
+    const row={species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2};
+    for(const key of copiedStats) if(s[key]!=null) row[key]=s[key];
+    filled.push(row);
   }
   if(requireAll && filled.length!==slots.length) return {ok:false, reason:slots.length+'体すべて指定してください'};
   return {ok:true, members:filled};
@@ -1544,8 +1592,38 @@ async function perform(task,{quiet=false}={}){
   catch(error){message(error.message);}
   finally{busy=false;render();}
 }
+async function openPartyHandoff(){
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(!fragment.has('party') && !fragment.has('revision')) return;
+  const id=fragment.get('party')||'', version=fragment.get('revision')||'';
+  const revision=Number(version);
+  if(!id.trim() || id.length>64 || !/^[1-9][0-9]*$/.test(version) ||
+     !Number.isSafeInteger(revision) || fragment.getAll('party').length!==1 ||
+     fragment.getAll('revision').length!==1){
+    throw Error('パーティの対戦リンクが無効です。パーティ機能から開き直してください');
+  }
+  if(!savedPartyRevisions.has(id)){
+    throw Error('このパーティは現在のアカウントで開けません');
+  }
+  if(savedPartyRevisions.get(id)!==revision){
+    throw Error('保存パーティが更新されました。パーティ機能から開き直してください');
+  }
+  const party=await readSelectedParty(id);
+  if(party.id!==id || livePartyRevision(party)!==revision){
+    throw Error('保存パーティが更新されました。パーティ機能から開き直してください');
+  }
+  supportedSavedRows(party,party.members);
+  $('practice-format').value='preview';
+  $('own-source').value='saved';
+  $('own').value=id;
+}
 async function loadParties(){
   const {items}=await api('party/list');
+  savedPartyRevisions.clear();
+  for(const party of items){
+    const revision=livePartyRevision(party);
+    if(revision!==undefined) savedPartyRevisions.set(party.id, revision);
+  }
   const options=()=>items.map(party=>new Option(party.name,party.id));
   $('own').replaceChildren(new Option('選択してください',''),...options());
   $('opponent').replaceChildren(new Option('自分のパーティに保存した相手',''),...options());
@@ -1563,6 +1641,7 @@ async function loadParties(){
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
+  await openPartyHandoff();
 }
 async function syncState(battle_id){
   stale=true;
@@ -1616,13 +1695,19 @@ $('cpu-mode').addEventListener('change',updateSetupControls);
 $('copy-own-saved').addEventListener('click',()=>perform(async()=>{
   const id=$('own').value;
   if(!id) return;
-  const p=await api('party/get',{id});
-  applyRowsToEditor('own-custom-slots', ownSlots, p.members||[], false);
+  const p=await readSelectedParty(id);
+  if($('own').value!==id) throw Error('パーティの選択が変わりました。コピーし直してください');
+  supportedSavedRows(p,p.members);
+  applyRowsToEditor('own-custom-slots', ownSlots, p.members, false);
 }));
 $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
   const oppId=$('opponent').value, ownId=$('own').value;
-  const p=await api('party/get',{id:oppId||ownId});
-  const rows=oppId ? (p.members||[]) : (p.opponents||[]);
+  const p=await readSelectedParty(oppId||ownId);
+  if($('opponent').value!==oppId || !oppId && $('own').value!==ownId){
+    throw Error('パーティの選択が変わりました。コピーし直してください');
+  }
+  const rows=oppId ? p.members : p.opponents;
+  supportedSavedRows(p,rows);
   applyRowsToEditor('cpu-custom-slots', cpuSlots, rows, false);
 }));
 updateSetupControls();
@@ -1659,6 +1744,7 @@ $('start').addEventListener('click',()=>{
     const payload={cpu_mode:mode};
     if($('own-source').value==='saved'){
       payload.party_id=$('own').value;
+      if(savedPartyRevisions.has(payload.party_id)) payload.party_revision=savedPartyRevisions.get(payload.party_id);
     }else{
       const check=validateCustomRoster(ownSlots,{requireAll:true});
       if(!check.ok) throw Error(check.reason);
@@ -1666,7 +1752,10 @@ $('start').addEventListener('click',()=>{
     }
     if(mode==='manual'){
       if($('opponent-source').value==='saved'){
-        if($('opponent').value) payload.opponent_party_id=$('opponent').value;
+        if($('opponent').value){
+          payload.opponent_party_id=$('opponent').value;
+          if(savedPartyRevisions.has(payload.opponent_party_id)) payload.opponent_party_revision=savedPartyRevisions.get(payload.opponent_party_id);
+        }
       }else{
         const check=validateCustomRoster(cpuSlots,{requireAll:true});
         if(!check.ok) throw Error(check.reason);
