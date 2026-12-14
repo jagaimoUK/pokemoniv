@@ -51,7 +51,9 @@ EVAL_SHIELDS = ((2, 2), (1, 1), (0, 0))
 SHIELD_WEIGHTS = {(2, 2): 0.50, (1, 1): 0.30, (0, 0): 0.20}
 PREVIEW_SCHEMA = "rl-6v3-preview-v1"
 SESSION_SCHEMA = "team-battle-v1"
-DISGUISE_MODEL = "provisional-v1"
+# User-approved Web practice rules only; this is not a Pokémon GO parity claim.
+# Engine/RL and IV analysis have independent version and eligibility metadata.
+DISGUISE_MODEL = "practice-disguise-v1"
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{32}")
 SCOPE = re.compile(r"[0-9a-f]{64}")
 
@@ -1149,8 +1151,16 @@ class BattleSession:
     closed: bool = False
 
     def snapshot(self, battle_id):
+        disguise_model = self.disguise_model
+        if self.quick and self.observation:
+            # Quick practice doesn't publish the opponent bench. The metadata
+            # must not reveal a rule before a matching opponent is visible.
+            public_enemy = self.observation.get("opponent", {})
+            if (public_enemy.get("active_species") == "mimikyu" or
+                    any(row.get("species") == "mimikyu" for row in public_enemy.get("revealed", []))):
+                disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
-                **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
+                **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": "quick_three"} if self.quick else {}),
                 "status": self.status, "observation": deepcopy(self.observation),
@@ -1189,9 +1199,10 @@ class BattleSessions:
                 environment.close()
                 raise
             battle_id = secrets.token_urlsafe(24)
-            # Both rosters of six are public. The model marker must not disclose
-            # whether an unrevealed opponent was actually selected.
-            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
+            # Both rosters of six are public; in quick practice only the user's
+            # roster is known at start. Opponent disclosure comes from its view.
+            known_roster = own if quick else own + opponent
+            disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in known_roster) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
                                     make_environment=make_environment,
