@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from pathlib import Path
 import selectors
 import shutil
@@ -123,12 +124,16 @@ def validate_minior_strategies(payload: dict, candidate_count: int, opponent_cou
 class DirectMatrixClient:
     def __init__(self, *, gamemaster: Path, log_dir: Path, source: Path | None = None,
                  timeout_seconds: int | float = 120,
-                 max_response_bytes: int = MAX_RESPONSE_BYTES):
+                 max_response_bytes: int = MAX_RESPONSE_BYTES, gamemaster_sha256: str | None = None):
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not (0 < float(timeout_seconds) <= MAX_TIMEOUT_SECONDS):
             raise ValueError("Invalid timeout_seconds")
         if isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int) or not (1024 <= max_response_bytes <= 64 * 1024 * 1024):
             raise ValueError("Invalid max_response_bytes")
 
+        if gamemaster_sha256 is not None and (not isinstance(gamemaster_sha256, str)
+                                              or not re.fullmatch(r'[a-f0-9]{64}', gamemaster_sha256)):
+            raise ValueError("Invalid pinned GameMaster SHA-256")
+        self.gamemaster_sha256 = gamemaster_sha256
         self.gamemaster = Path(gamemaster).resolve()
         self.source = Path(source or os.environ.get("PVP_PVPOKE_SOURCE") or
                            (Path(__file__).resolve().parent / "vendor/pvpoke")).resolve()
@@ -275,6 +280,8 @@ class DirectMatrixClient:
         }
         if cp_cap is not None:
             payload["cp_cap"] = int(cp_cap)
+        if self.gamemaster_sha256 is not None:
+            payload["gamemaster_sha256"] = self.gamemaster_sha256
         try:
             before = linux_process_rss_mb(self.proc.pid)
             response = self._exchange_frame(payload, timeout_message="PvPoke Node response timed out")

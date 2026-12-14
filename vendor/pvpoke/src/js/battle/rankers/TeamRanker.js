@@ -38,7 +38,7 @@ var RankerMaster = (function () {
 
 			// Run an individual rank set
 
-			this.rank = function(team, cp, cup, exclusionList, context){
+			this.rank = function(team, cp, cup, exclusionList, context, includeCsv = true){
 				if(context){
 					self.context = context;
 				}
@@ -70,7 +70,7 @@ var RankerMaster = (function () {
 
 				rankings = [];
 
-				if(team.length == 1){
+				if(includeCsv && team.length == 1){
 					csv = 'Pokemon,Battle Rating,Energy Remaining,HP Remaining'
 				}
 
@@ -118,16 +118,14 @@ var RankerMaster = (function () {
 						index: i
 					};
 
-					// Add to CSV
-
-					var name = pokemon.speciesName;
+					// The direct matrix adapter consumes rankings, not this legacy export.
+					if(includeCsv){
+						csv += '\n' + pokemon.speciesName + ' ' + pokemon.generateMovesetStr();
+					}
 					var moveset = {
 						fastMove: pokemon.fastMove,
 						chargedMoves: []
 					};
-
-					name += ' ' + pokemon.generateMovesetStr();
-					csv += '\n' + name;
 
 					for(var n = 0; n < pokemon.chargedMoves.length; n++){
 						moveset.chargedMoves.push(pokemon.chargedMoves[n]);
@@ -233,7 +231,9 @@ var RankerMaster = (function () {
 
 						avgOpRating = Math.floor(avgOpRating / shieldTestArr.length);
 
-						csv += ',' + avgOpRating + ',' + opponent.energy + ',' + opponent.hp;
+						if(includeCsv){
+							csv += ',' + avgOpRating + ',' + opponent.energy + ',' + opponent.hp;
+						}
 
 						avg += avgPokeRating;
 						opponentRating = avgOpRating;
@@ -362,7 +362,7 @@ var RankerMaster = (function () {
 
 				battle.clearPokemon(); // Prevents associated Pokemon objects from being altered by future battles
 
-				return {rankings: rankings, teamRatings: teamRatings, csv: csv};
+				return {rankings: rankings, teamRatings: teamRatings, csv: includeCsv ? csv : ""};
 			}
 
 			// Set the targets to rank against
