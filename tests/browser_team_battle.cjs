@@ -98,6 +98,9 @@ async function checkWidth(browser, origin, party, opponent, width) {
       assert.equal(await page.locator('#own-source').inputValue(),'saved');
       assert(await page.locator('#battle').isHidden());
     }
+    await page.locator('#settings-open').click();
+    await page.locator('#scene-sound').uncheck(); // Isolate fast-hit counts from countdown and other sounds.
+    await page.locator('#settings-close').click();
     await page.locator('#own').selectOption(party);
     assert.equal(await page.locator('#timer-seconds').inputValue(), '90');
     assert.deepEqual(await page.locator('#cpu-mode option').evaluateAll(options => options.map(o => o.value)),
@@ -769,6 +772,15 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
         movingSwipeHit(c,old,at(78,55),at(102,145),8),
         movingSwipeHit(c,null,at(80,55),at(102,145),8)];
     }),[true,false,true,false]);
+    await page.evaluate(()=>{
+      window.swipeAudioAccepted=0;
+      const original=battleSfx.play.bind(battleSfx);
+      battleSfx.play=(context,kind,options)=>{
+        const accepted=original(context,kind,options);
+        if(accepted&&kind==='swipe')window.swipeAudioAccepted++;
+        return accepted;
+      };
+    });
     await page.clock.runFor(profile==='normal'?910:875);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
@@ -783,6 +795,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await page.clock.runFor(35);
     const hitCount=Number(await board.getAttribute('data-hit-count'));
     assert(profile==='dragon'?hitCount>=1&&hitCount<=3:hitCount===1);
+    if(profile==='normal')assert.equal(await page.evaluate(()=>window.swipeAudioAccepted),1,'one audible cue for the accepted touch, no replay on touchend');
     const result=page.waitForResponse(prefix+'step');
     await page.clock.fastForward(5000);
     assert.equal((await result).status(),200);
