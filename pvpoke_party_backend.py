@@ -349,6 +349,7 @@ class PartyBuilder:
             return self._strategy(jid, args, catalog, species, cpms, engine, work)
         own_raw = args.get("members")
         locked_raw = []
+        build_from_meta = False
         auto_complete = args["mode"] in ("analyze", "select") and args.get("auto_complete") is True
         refine = args.get("strategy_refinement", args["mode"] == "build" or auto_complete)
         if type(refine) is not bool:
@@ -376,19 +377,30 @@ class PartyBuilder:
                 any(type(i) is not int or i < 0 or i >= len(own_raw) for i in indices)):
                 raise ValueError("固定枠の指定が正しくありません")
             locked_raw = [own_raw[i] for i in dict.fromkeys(indices)]
-            pool_raw = locked_raw + (args.get("candidate_pool") or [])
+            raw_candidates = args.get("candidate_pool", [])
+            if raw_candidates is None:
+                raw_candidates = []
+            if not isinstance(raw_candidates, list):
+                raise ValueError("自動構築の候補形式が正しくありません")
+            pool_raw = locked_raw + raw_candidates
+            # Only a wholly empty roster may fall back to the selected meta.
+            build_from_meta = not pool_raw and all(
+                isinstance(row, dict) and not (row.get("species") or row.get("raw_name"))
+                for row in own_raw
+            )
         else:
             pool_raw = own_raw
-        if not isinstance(pool_raw, list) or not 1 <= len(pool_raw) <= MAX_POOL:
+        if not build_from_meta and not 1 <= len(pool_raw) <= MAX_POOL:
             raise ValueError("固定枠を含む候補は1〜48体までです")
         if args["mode"] != "build" and len(own_raw) != 6:
             raise ValueError("分析するパーティは6体必要です")
-        if args["mode"] == "build" and len(pool_raw) < 6:
+        if args["mode"] == "build" and not build_from_meta and len(pool_raw) < 6:
             raise ValueError("自動構築は6体以上の候補が必要です")
-        pool = self._unique(self._normalize(pool_raw, catalog, species, cpms, engine, "自分の候補"))
+        pool = [] if build_from_meta else self._unique(self._normalize(
+            pool_raw, catalog, species, cpms, engine, "自分の候補"))
         if any(p["species"].startswith("minior") for p in pool):
             raise ValueError("メテノの対面ごとの最良戦略は単一の実行可能戦略ではないため、パーティ計算では未対応です")
-        if len(pool) < 6 and args["mode"] == "build":
+        if len(pool) < 6 and args["mode"] == "build" and not build_from_meta:
             raise ValueError("異なる候補が6体必要です")
         if args["mode"] != "build" and len(pool) != 6:
             raise ValueError("同じポケモン・技・個体値の重複があります")
@@ -410,6 +422,19 @@ class PartyBuilder:
         weights = core.weight_rows(meta, args.get("group_weights"))
         # Excluded groups need neither simulation nor search evaluation.
         meta = [row for row in meta if weights[row["id"]] > 0]
+        if build_from_meta:
+            used = set()
+            for row in meta:
+                clause_id = row["roster_clause_id"]
+                if (clause_id in used or row["species"].startswith("minior") or
+                        (mega_policy["max_megas_in_three"] == 0 and is_mega_form(row["species"]))):
+                    continue
+                used.add(clause_id)
+                pool.append(row)
+                if len(pool) == 24:
+                    break
+            if len(pool) < 6:
+                raise ValueError("選択中のメタに利用可能な候補が6種ありません。別のメタを選ぶか、候補を追加してください")
         base_roster = [p["id"] for p in pool] if seek_swaps else []
         replacement_pool = []
         swap_source = "none"
@@ -470,6 +495,8 @@ class PartyBuilder:
             result = self._build_legal(
                 ids, opponents, matrix, weights, locked, clause, args,
                 mega_ids=build_mega_ids, mega_policy=mega_policy)
+            if build_from_meta:
+                result["source"] = "meta_provisional"
             ids = result["roster"]
         else:
             result = {"roster": ids}

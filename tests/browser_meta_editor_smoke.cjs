@@ -217,6 +217,22 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
  const overflow=await page.evaluate(()=>({scrollW:document.documentElement.scrollWidth,innerW:window.innerWidth}));
  assert(overflow.scrollW<=overflow.innerW+1,`${entryKind} ${width}px horizontal overflow: ${overflow.scrollW} > ${overflow.innerW}`);
 
+ // Copy the edited non-default row, not the catalog's default moves.
+ const cards=page.locator('#'+prefix+'Rows .meta-edit-row');
+ const originalUid=await cards.first().getAttribute('data-meta-uid');
+ await cards.first().locator('.meta-edit-clone').click();
+ assert.notEqual(await cards.first().getAttribute('data-meta-uid'),originalUid);
+ assert.equal(await cards.nth(1).getAttribute('data-meta-uid'),originalUid);
+ assert.equal(await cards.first().locator('[data-move-slot="charged2"]').getAttribute('data-move-id'),'METEOR_MASH');
+ assert(await cards.first().locator('.meta-edit-toggle').evaluate(e=>e===document.activeElement));
+ const writesBeforeCopy=calls.filter(c=>c.path==='/app-api/meta-preset-save').length;
+ await page.locator('#'+prefix+'Save').click();
+ await page.waitForFunction(p=>document.getElementById(p+'Status').textContent.includes('複製した構成が既存の構成と同じ'),prefix);
+ assert.equal(calls.filter(c=>c.path==='/app-api/meta-preset-save').length,writesBeforeCopy);
+ assert(await page.locator('#'+prefix).isVisible());
+ await cards.first().locator('[data-move-slot="fast"]').click();
+ await cards.first().locator('.meta-move-picker [data-move-id="CHARM"]').click();
+
  // 6) Conflict retention + Overwrite save + Save As
  conflict=true;
  await page.locator('#'+prefix+'Save').click();
@@ -229,7 +245,7 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
  await page.waitForFunction(p=>document.getElementById(p).hidden,prefix);
  const lastSave=calls.filter(c=>c.path==='/app-api/meta-preset-save').at(-1).data;
  assert.equal(lastSave.action,'update');
- assert(lastSave.csv.startsWith('clefable,FAIRY_WIND,MYSTICAL_FIRE,METEOR_MASH\n'));
+ assert(lastSave.csv.startsWith('clefable,CHARM,MYSTICAL_FIRE,METEOR_MASH\nclefable,FAIRY_WIND,MYSTICAL_FIRE,METEOR_MASH\n'));
 
  // 7) Reload and verify persistence of BOTH saved moves & independent language setting (species=en, move=ja)
  await page.reload();
@@ -243,6 +259,11 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
  assert.equal(await page.locator('#'+prefix+'Rows .meta-edit-row').first().locator('.meta-edit-name').innerText(),'Clefable','saved top Clefable + persisted species=EN survives reload');
  await page.locator('#'+prefix+'Rows .meta-edit-row').first().locator('.meta-edit-toggle').click();
  assert.equal(await page.locator('#'+prefix+'Rows .meta-edit-row').first().locator('[data-move-slot="charged2"] .meta-move-trigger-text').innerText(),'コメットパンチ','saved replaced move + persisted move=JA survives reload');
+
+ assert.equal(await cards.first().locator('[data-move-slot="fast"]').getAttribute('data-move-id'),'CHARM');
+ await cards.nth(1).locator('.meta-edit-toggle').click();
+ assert.equal(await cards.nth(1).locator('[data-move-slot="fast"]').getAttribute('data-move-id'),'FAIRY_WIND');
+ assert.equal(await cards.nth(1).locator('[data-move-slot="charged2"]').getAttribute('data-move-id'),'METEOR_MASH');
 
  // Test Save As (create) as well
  await page.locator('#'+prefix+'Name').fill('別名保存テスト');
