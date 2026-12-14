@@ -129,9 +129,20 @@ function buildGM(data) {
   };
 }
 
-function loadMaster(filename) {
+function loadMaster(filename, expectedHash) {
+  if (expectedHash !== undefined) {
+    if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+      throw Error("Invalid pinned GameMaster SHA-256");
+    }
+    // A matrix job pins content, not an mtime. Once verified, use that exact
+    // in-memory snapshot for the whole job, even if the path is replaced.
+    if (gmDataFile === filename && gmDataHash === expectedHash) return gmDataHash;
+  }
   const raw = fs.readFileSync(filename, "utf8");
   const hash = crypto.createHash("sha256").update(raw).digest("hex");
+  if (expectedHash !== undefined && hash !== expectedHash) {
+    throw Error("Pinned GameMaster SHA-256 mismatch");
+  }
   if (gmDataFile !== filename || gmDataHash !== hash) {
     const data = JSON.parse(raw);
     if (!Array.isArray(data.pokemon) || !Array.isArray(data.moves) ||
@@ -225,7 +236,7 @@ function matrix(req) {
       !shields.every(s => Number.isInteger(s) && s >= 0 && s <= 2)) {
     throw Error("shields must be [self,opponent] with 0,1,2");
   }
-  loadMaster(req.gamemaster_path);
+  loadMaster(req.gamemaster_path, req.gamemaster_sha256);
   const cpCap = Number.isInteger(req.cp_cap) && req.cp_cap >= 10 && req.cp_cap <= 10000 ? req.cp_cap : 1500;
   const init = new Battle();
   init.setCP(cpCap);
@@ -248,7 +259,7 @@ function matrix(req) {
     for (const policy of modes) {
       // Restore upstream behavior for every non-Minior candidate.
       if (isMiniorBatch) Battle = minior.installBattleHook(originalBattle, policy, DamageCalculator);
-      const result = ranker.rank(opponents, cpCap, {name:"all",include:[],exclude:[]}, [], "matrix");
+      const result = ranker.rank(opponents, cpCap, {name:"all",include:[],exclude:[]}, [], "matrix", false);
       if (!result || !Array.isArray(result.rankings) ||
           result.rankings.length !== candidates.length) {
         throw Error("PvPoke TeamRanker did not return a complete Matrix");
@@ -262,8 +273,7 @@ function matrix(req) {
   } finally {
     Battle = originalBattle;
   }
-  const choices = isMiniorBatch ? minior.bestOfPolicies(allRankings) :
-    allRankings[0].map(row => row.map(rating => ({rating,policy:"instant"})));
+  const choices = isMiniorBatch ? minior.bestOfPolicies(allRankings) : null;
   const initialNames = req.candidates.map(r => {
     const entry = gm.getPokemonById(r.species);
     return entry.speciesName;

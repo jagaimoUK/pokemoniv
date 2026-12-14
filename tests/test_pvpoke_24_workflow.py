@@ -1,10 +1,12 @@
 """Network-free smoke tests for the 24-condition PvPoke batch workflow."""
 import csv
 import json
+import math
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pvpoke_24_workflow as batch
 
@@ -38,6 +40,58 @@ class Batch24Tests(unittest.TestCase):
         grumpig=next(r for r in rows if r['species']=='grumpig')
         self.assertEqual(grumpig['charged2'],'RETURN')
         self.assertTrue(any(r['species']=='quagsire_shadow' for r in rows))
+
+    def test_ranked_modes_match_independent_half_level_scan(self):
+        ranked = ('rank1', 'attack', 'defense')
+        # Monotone CPMs with exact CP/floor ties, multiple level caps, and
+        # the fixed-HP exception. The reference uses a linear level search.
+        cpms = [0.15 + i * 0.008 for i in range(110)]
+        regular = dict(speciesId='sample', baseStats={'atk':120,'def':142,'hp':199})
+        for pokemon, floor, cap, level_cap in (
+            (regular, 0, 1500, 50),
+            ({**regular, 'dex': 292}, 2, 500, 40),
+            ({**regular, 'levelFloor': 20, 'levelCap': 40}, 10, 1500, 48),
+            (regular, 10, 10_000, 20),
+        ):
+            expected, scores = {}, dict.fromkeys(ranked, -1)
+            base = pokemon['baseStats']
+            levels = batch.iv_modes._levels(pokemon, cpms, level_cap)
+            for hp in range(15, floor-1, -1):
+                for defense in range(15, floor-1, -1):
+                    for attack in range(15, floor-1, -1):
+                        eligible = [(lv, cpm) for lv, cpm in levels
+                                    if batch.iv_modes._cp(base, cpm, attack, defense, hp) <= cap]
+                        if not eligible:
+                            continue
+                        lv, cpm = eligible[-1]
+                        a, d = (base['atk']+attack)*cpm, (base['def']+defense)*cpm
+                        h = 10 if pokemon.get('dex') == 292 else max(10, math.floor((base['hp']+hp)*cpm))
+                        for mode, score in zip(ranked, (a*d*h, a, d)):
+                            if score > scores[mode]:
+                                scores[mode], expected[mode] = score, (attack, defense, hp, lv)
+            with self.subTest(pokemon=pokemon, floor=floor, cp_cap=cap):
+                self.assertEqual(batch.iv_modes.select_ranked_opponent_ivs(
+                    pokemon, cpms, ranked, floor=floor, cp_cap=cap, level_cap=level_cap), expected)
+
+    def test_movesets_share_ranked_scan_only_with_equal_iv_floor(self):
+        p = dict(speciesId='sample', baseStats={'atk':120,'def':142,'hp':199},
+                 fastMoves=['F'], chargedMoves=['C1','C2','C3','RETURN'],
+                 defaultIVs={'cp1500':[20, 10, 10, 10]})
+        meta = [dict(species='sample', fast='F', charged1='C1', charged2=last)
+                for last in ('C2','C3','RETURN')]
+        cpms = [0.15 + i * 0.008 for i in range(110)]
+        work = batch.iv_modes.select_ranked_opponent_ivs
+        with patch.object(batch.iv_modes, 'select_ranked_opponent_ivs', wraps=work) as scan:
+            rows, report, errors, counts = batch.generate_rows(meta, {'sample': p}, cpms)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(counts, dict.fromkeys(batch.MODES, 3))
+        self.assertEqual([call.kwargs['floor'] for call in scan.call_args_list], [0, 2])
+        self.assertEqual([(row['mode'],row['meta_index']) for row in report],
+                         [(mode, ix) for mode in batch.MODES for ix in (1, 2, 3)])
+        with patch.object(batch.iv_modes, 'select_ranked_opponent_ivs', wraps=work) as scan:
+            batch.generate_rows(meta, {'sample': p}, cpms, full_modes=('default',))
+        scan.assert_not_called()
 
     def test_meta_reader_normalizes_shadow_suffix(self):
         species = {'feraligatr_shadow': {
