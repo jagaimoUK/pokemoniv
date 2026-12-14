@@ -1081,6 +1081,7 @@ function activeKey(view){
 }
 // Animation is driven only by a new public observation, never by tap or rerender.
 let lastVisual=null;
+let fastSyncBoundary=null;
 const fighterEffects=new Map();
 const fighterShapes=['round','wing','horn','tail'];
 function shownShape(species){
@@ -1194,23 +1195,42 @@ function clearImpact(id){
   if(effect){clearTimeout(effect.timer);effect.animation?.cancel();impacts.delete(id);}
   $(id).dataset.visible='false';
 }
-function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
-function drawAttackImpact(event,revision){
+const bundledImpacts=new Set();
+function clearVisualImpacts(){
+  clearImpact('hit-spark');clearImpact('hit-own');
+  for(const remove of bundledImpacts)remove();
+}
+function clearFastImpact(){clearVisualImpacts();pendingSounds.clear();}
+function drawAttackImpact(event,revision,bundleIndex=0){
   if(event.kind!=='fast')return;
-  const id=event.actor==='self'?'hit-spark':'hit-own',spark=$(id);
-  clearImpact(id);
+  const id=event.actor==='self'?'hit-spark':'hit-own',base=$(id);
+  const spark=bundleIndex?base.cloneNode(false):base;
+  if(bundleIndex){
+    spark.removeAttribute('id');
+    spark.style.pointerEvents='none';
+    spark.style.marginLeft=(bundleIndex%2?1:-1)*Math.ceil(bundleIndex/2)*22+'px';
+    spark.style.marginBottom='12px';
+    base.after(spark);
+  }else clearImpact(id);
   const ms=moves[event.move_id]?.cooldown;
   const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:null;
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
   spark.dataset.outcome='hit';spark.dataset.turns=turns??'';
-  // One mark per confirmed hit. The silhouette varies, never the number of marks.
+  // A confirmed bundled hit gets its own sprite; the newest takes the normal
+  // location immediately. The extra sprites do not queue or replay any sound.
   spark.textContent=({1:'✴',2:'◆',3:'▲',4:'✦',5:'✺'})[turns]||'•';
   const duration=turns===1?180:240;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
     ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
       {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
-  impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
-  if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
+  if(bundleIndex){
+    const remove=()=>{clearTimeout(timer);animation?.cancel();spark.remove();bundledImpacts.delete(remove);};
+    const timer=setTimeout(remove,duration);
+    bundledImpacts.add(remove);
+  }else{
+    impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
+    if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
+  }
 }
 function drawCenter(){
   clearTimeout(centerTimer);centerTimer=null;
@@ -1274,7 +1294,7 @@ function resetVisual(){
     const actor=$('fighter-'+side);
     delete actor.dataset.motionKind;delete actor.dataset.motionRevision;
   }
-  lastVisual=null;
+  lastVisual=null;fastSyncBoundary=null;
 }
 const isResolvedAttack=event=>['fast','charged','charge'].includes(event.kind);
 function latestAttack(view,actor){
@@ -1293,6 +1313,26 @@ function unsupportedBattleMessage(){
   return t('この対戦で使われたフォルム変化や特殊技には未対応です。勝敗は付きません。対応している別のポケモン・技で対戦を作り直してください。',
     'This battle used an unsupported form change or special move. No result was recorded. Start a new battle with supported Pokémon and moves.');
 }
+function packetFastImpacts(fresh,turn,identityChanged){
+  const unique=new Map(),conflicts=new Set();
+  let boundary=-1;
+  for(const event of fresh){
+    if(!['self','opponent'].includes(event.actor))continue;
+    if(['switch','forced_switch','faint'].includes(event.kind))boundary=Math.max(boundary,event.seq);
+    if(event.kind!=='fast'||typeof event.move_id!=='string'||!event.move_id.trim()||
+       typeof event.species!=='string'||!event.species.trim()||
+       !Number.isSafeInteger(event.seq)||event.seq<1||!Number.isSafeInteger(event.turn)||
+       event.turn>turn||turn-event.turn>2)continue;
+    const known=unique.get(event.seq);
+    if(known&&(known.turn!==event.turn||known.actor!==event.actor||known.move_id!==event.move_id||
+       known.species!==event.species))conflicts.add(event.seq);
+    unique.set(event.seq,event);
+  }
+  // Without a public switch/faint boundary, the old target/actor cannot be
+  // reconstructed from a changed roster. Never put a hit on the new sprite.
+  if(identityChanged&&boundary<0)return [];
+  return [...unique.values()].filter(e=>e.seq>boundary&&!conflicts.has(e.seq)).sort((a,b)=>b.seq-a.seq);
+}
 function updateFighters(view,active,seen){
   const snapshot={
     battle:current.battle_id,revision:current.revision,turn:view.turn,
@@ -1303,14 +1343,15 @@ function updateFighters(view,active,seen){
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
+  if(previous?.battle===snapshot.battle&&
+     (snapshot.revision<=previous.revision||snapshot.turn<previous.turn)) return;
   fighterIdentity('own',active.species);
   fighterIdentity('enemy',view.opponent.active_species);
-  if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
-  if(previous?.battle===snapshot.battle&&snapshot.turn>=previous.turn)
+  if(previous?.battle===snapshot.battle)
     snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
   lastVisual=snapshot;
   if(document.hidden||pausedAt!==null) return;
-  if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
+  if(!previous||previous.battle!==snapshot.battle){
     showFighterEffect('own','enter',snapshot.revision);
     showFighterEffect('enemy','enter',snapshot.revision);
     return;
@@ -1328,13 +1369,17 @@ function updateFighters(view,active,seen){
   }
   for(const [prop,who] of [['ownFainted','self'],['enemyFainted','opponent']])
     if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
+  const identityChanged=snapshot.ownKey!==previous.ownKey||snapshot.enemyKey!==previous.enemyKey;
+  if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
+  const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
+  const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
   for(const who of ['self','opponent']){
-    const impact=fresh.findLast(e=>e.actor===who&&e.kind==='fast');
-    if(impact) drawAttackImpact(impact,snapshot.revision);
+    const hits=fast.filter(e=>e.actor===who).slice(0,3);
+    hits.forEach((hit,index)=>drawAttackImpact(hit,snapshot.revision,index));
   }
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
-    const attacks=fresh.filter(e=>e.actor===who);
-    const hitByFast=fresh.some(e=>e.actor!==who&&e.kind==='fast');
+    const attacks=fast.filter(e=>e.actor===who);
+    const hitByFast=fast.some(e=>e.actor!==who);
     const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>e.kind==='fast')?'fast'
       :hitByFast&&Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
     if(kind) showFighterEffect(side,kind,snapshot.revision);
@@ -1553,7 +1598,7 @@ function stopBattleClock({reset=false}={}){
 function beginOpening(){
   stopBattleClock({reset:true});
   resetVisual();
-  openingPending=true;openingAudioCycle++;
+  openingPending=true;openingAudioCycle++;fastSyncBoundary=null;
 }
 function drawPrompt(){
   const area=$('prompt');
@@ -2212,6 +2257,7 @@ async function syncState(battle_id){
   stale=true;
   try{
     current=await api(route+'state',{battle_id});
+    fastSyncBoundary={battle:current.battle_id,revision:current.revision};
     stale=false;
   }catch(error){
     if(error.status===404){
