@@ -6,14 +6,29 @@ const {chromium} = require('playwright');
 
 const key = 'browser-test-' + 'x'.repeat(32);
 const fixture = `
+import json
+import os
+from pathlib import Path
 import sys
+from contextlib import ExitStack
 from unittest.mock import patch
-from test_team_battle_http import TeamBattleHTTPTests, gateway
+from test_team_battle_http import TeamBattleHTTPTests, gateway, web
 test=TeamBattleHTTPTests()
 try:
     test.setUp()
     origin=f"http://127.0.0.1:{test.gateway.server_port}"
-    with patch.object(gateway, "APP_ORIGIN", origin):
+    with ExitStack() as overrides:
+        overrides.enter_context(patch.object(gateway, "APP_ORIGIN", origin))
+        if os.environ.get("TASK86_GENERATED_BROWSER_DATA"):
+            directory = Path(os.environ["TASK86_GENERATED_BROWSER_DATA"])
+            gm = json.loads((directory / "gamemaster.json").read_bytes())
+            species = {row["speciesId"]:row for row in gm["pokemon"]}
+            catalog = {sid: {"fastMoves": row["fastMoves"], "chargedMoves": web.engine.charged_move_pool(row)}
+                       for sid, row in species.items()}
+            overrides.enter_context(patch.object(web.engine, "DATA", directory))
+            overrides.enter_context(patch.object(web.engine, "game_data", return_value=(gm, test.cpms, species)))
+            overrides.enter_context(patch.object(web, "CATALOG", {"ready": True, "species": catalog, "presets": []}))
+            overrides.enter_context(patch.object(web.team_battle.secrets, "randbits", return_value=153))
         print(origin, flush=True)
         sys.stdin.read()
 finally:
@@ -258,19 +273,87 @@ async function checkFixedLessons(page, origin, width) {
   }
 }
 
+async function checkGeneratedShield(page, origin, width) {
+  const fillSlots=async (parent, members)=>{
+    for(const [i,[species,fast,first,second]] of members.entries()){
+      const row=page.locator(parent+' .builder-slot').nth(i);
+      const input=row.locator('.slot-species');
+      await input.fill(species);
+      await input.dispatchEvent('change');
+      await row.locator('.slot-fast').selectOption(fast);
+      await row.locator('.slot-c1').selectOption(first);
+      await row.locator('.slot-c2').selectOption(second);
+    }
+  };
+  await fillSlots('#quick-own-slots',[
+    ['quagsire','MUD_SHOT','AQUA_TAIL','STONE_EDGE'],
+    ['clodsire','POISON_STING','STONE_EDGE','EARTHQUAKE'],
+    ['azumarill','BUBBLE','ICE_BEAM','PLAY_ROUGH'],
+  ]);
+  await page.locator('#quick-opponent').selectOption('custom');
+  const fearow=['fearow','PECK','DRILL_PECK','DRILL_RUN'];
+  const skarmory=['skarmory','STEEL_WING','SKY_ATTACK','BRAVE_BIRD'];
+  await fillSlots('#quick-cpu-slots',[
+    ...(width===320?[fearow,skarmory]:[skarmory,fearow]),
+    ['wigglytuff','CHARM','ICY_WIND','SWIFT'],
+  ]);
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now()+1000));
+  const open=page.waitForResponse(origin+'/app-api/team-battle/start');
+  await page.getByRole('button',{name:'指定した編成で盾の局面を作る'}).tap();
+  const initial=await open;
+  assert.equal(initial.status(),200,await initial.text());
+  const start=await initial.json();
+  assert.equal(start.mode,'generated_shield');
+  assert.equal(start.observation.phase,'shield');
+  assert.equal(start.observation.opponent.active_species,width===320?'fearow':'skarmory');
+  assert.equal(start.tactical_data.source_commit,'551be0ea72262a7902443c76a31bfe6677c71525');
+  assert.deepEqual(Object.keys(start.observation.opponent).sort(),['active_species','revealed','shields']);
+  assert(!('seed' in start) && !('exercise_result' in start));
+  const decision=page.waitForResponse(origin+'/app-api/team-battle/step');
+  await page.locator('[data-action="'+(width===320?'shield_yes':'shield_no')+'"]').tap();
+  const after=await (await decision).json();
+  assert.equal(after.exercise_result.status,'shield_compared');
+  assert.equal(after.exercise_result.actual,width===320?'used':'saved');
+  assert(after.exercise_result.used.hp_lost<after.exercise_result.saved.hp_lost);
+  await page.locator('#fixed-lesson-result').getByText(/同じ攻撃/).waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.evaluate(async state=>{
+    stopBattleClock();
+    for(let i=0;i<400&&state.status==='battle';i++){
+      const legal=state.observation.legal_actions;
+      const action=['shield_yes','fast','wait'].find(choice=>legal.includes(choice))??legal[0];
+      state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+    }
+    if(state.status!=='terminated') throw Error('Generated match did not reach a KO result');
+    await perform(()=>syncState(state.battle_id));
+  },after);
+  const rematch=page.waitForResponse(origin+'/app-api/team-battle/rematch');
+  await page.locator('#rematch').tap();
+  const rematchResponse=await rematch;
+  assert.equal(rematchResponse.status(),200,await rematchResponse.text());
+  const again=await rematchResponse.json();
+  assert.deepEqual(again.observation,start.observation);
+  assert(!again.exercise_result);
+  await page.locator('#close').tap();
+  await page.locator('#setup').waitFor();
+}
+
 async function check(browser, width, variant) {
   const enabled=variant==='farm';
   const banked=variant==='banked';
   const catchEnabled=variant==='catch';
   const windowEnabled=variant==='window';
   const lessonsEnabled=variant==='lessons';
+  const generatedEnabled=variant==='generated';
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
     env:{...process.env, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
       PVP_TACTICAL_TRIAL_ENABLED:variant==='off'?'0':'1', PVP_TACTICAL_FARM_DOWN_ENABLED:enabled?'1':'0',
       PVP_TACTICAL_FARM_REPLAY_ENABLED:enabled?'1':'0', PVP_TACTICAL_BANKED_CHARGE_ENABLED:banked?'1':'0',
       PVP_TACTICAL_SWITCH_CATCH_ENABLED:catchEnabled?'1':'0',
       PVP_TACTICAL_SWITCH_WINDOW_ENABLED:windowEnabled?'1':'0',
-      PVP_TACTICAL_FIXED_LESSONS_ENABLED:lessonsEnabled?'1':'0'},
+      PVP_TACTICAL_FIXED_LESSONS_ENABLED:lessonsEnabled||generatedEnabled?'1':'0',
+      TASK86_GENERATED_BROWSER_DATA:generatedEnabled?process.env.TASK86_APPROVED_DATA_DIR:''},
     stdio:['pipe','pipe','pipe'],
   });
   let log='';
@@ -296,6 +379,11 @@ async function check(browser, width, variant) {
     await page.locator('#setup').waitFor();
     await page.locator('#practice-format').selectOption('quick');
     await page.locator('#quick-start').waitFor();
+    if(generatedEnabled){
+      await checkGeneratedShield(page,origin,width);
+      assert.deepEqual(errors,[]);
+      return;
+    }
     if(lessonsEnabled){
       await checkFixedLessons(page,origin,width);
       assert.deepEqual(errors,[]);
@@ -417,7 +505,10 @@ async function check(browser, width, variant) {
 async function main() {
   const options=['banked','catch','window','lessons'];
   const only=options.find(name=>process.argv.includes('--'+name+'-only'));
-  const variants=only?[only]:process.argv.includes('--without-pinned')?['off',...options]:['off','farm',...options];
+  const generatedOnly=process.argv.includes('--generated-only');
+  const variants=generatedOnly?['generated']:only?[only]:
+    process.argv.includes('--without-pinned')?['off',...options]:['off','farm',...options];
+  if(generatedOnly) assert(process.env.TASK86_APPROVED_DATA_DIR,'Supply the approved local GameMaster');
   if(variants.includes('farm'))
     assert(process.env.PVP_TACTICAL_CANDIDATE_DIR, 'Supply the pinned snapshot directory for both comparisons');
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});

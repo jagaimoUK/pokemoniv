@@ -241,6 +241,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p><a id="fast-count-solo" href="/practice/fast-count/" target="_blank" rel="noopener">光と音だけの基礎練習を開く（別タブ）</a></p>
 </details>
 <button id="quick-start">3対3を始める</button>
+<!--GENERATED_SHIELD_START-->
 <!--FARM_DOWN_CARD-->
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
@@ -748,6 +749,8 @@ function updateSetupControls(){
   $('quick-cpu-slots').hidden=mirror;
   $('quick-start').disabled=busy||!validateCustomRoster(quickOwnSlots,{requireAll:true}).ok||
     (!mirror&&!validateCustomRoster(quickCpuSlots,{requireAll:true}).ok);
+  const generatedShield=$('generated-shield-start');
+  if(generatedShield) generatedShield.disabled=$('quick-start').disabled;
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -1293,6 +1296,8 @@ function applyLanguage(){
   if(switchCatch) switchCatch.textContent=t('交代受け（固定局面）','Catch a charged move (fixed position)');
   const switchWindow=$('switch-window-start');
   if(switchWindow) switchWindow.textContent=t('交代時計と通常技（固定局面）','Switch clock and fast moves (fixed position)');
+  const generatedShield=$('generated-shield-start');
+  if(generatedShield) generatedShield.textContent=t('指定した編成で盾の局面を作る','Generate a shield choice from these teams');
   const lessons=$('fixed-lesson-select');
   if(lessons){
     $('fixed-lesson-label').textContent=t('固定局面を選ぶ','Choose a fixed position');
@@ -1541,7 +1546,7 @@ function renderSwitchWindow(){
 }
 function renderFixedLesson(){
   const panel=$('fixed-lesson-result');
-  panel.hidden=current?.mode!=='fixed_tactical_lesson';
+  panel.hidden=!['fixed_tactical_lesson','generated_shield'].includes(current?.mode);
   if(panel.hidden) return;
   const result=current.exercise_result;
   const hint={
@@ -1561,6 +1566,10 @@ function renderFixedLesson(){
       '、温存するとHP −'+saved.hp_lost+'・盾 −'+saved.shields_used+'。',
       'Same attack ('+move(used.move_id)+'): use shield: HP −'+used.hp_lost+', shields −'+used.shields_used+
       '; save shield: HP −'+saved.hp_lost+', shields −'+saved.shields_used+'.');
+  }
+  if(current.tactical_data){
+    const date=current.tactical_data.source_updated_at.slice(0,10);
+    message=t('合成局面 · 承認済み対戦データ '+date+'。','Generated position · approved battle data '+date+'. ')+message;
   }
   if(panel.textContent!==message) panel.textContent=message||'';
 }
@@ -1601,7 +1610,7 @@ function render(){
   scheduleBattle();
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
-  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window','fixed_tactical_lesson'].includes(current?.mode);
+  const fixed=['fixed_farm','fixed_banked_charge','fixed_switch_catch','fixed_switch_window','fixed_tactical_lesson','generated_shield'].includes(current?.mode);
   renderFixedLesson();
   renderSwitchCatch();
   renderSwitchWindow();
@@ -1728,7 +1737,7 @@ $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
 updateSetupControls();
 $('practice-format').addEventListener('change',updateSetupControls);
 $('quick-opponent').addEventListener('change',updateSetupControls);
-$('quick-start').addEventListener('click',()=>perform(async()=>{
+function quickRosterPayload(){
   const own=validateCustomRoster(quickOwnSlots,{requireAll:true});
   if(!own.ok) throw Error(own.reason);
   const payload={quick_three:true,own_members:own.members};
@@ -1737,6 +1746,14 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     if(!opponent.ok) throw Error(opponent.reason);
     payload.opponent_members=opponent.members;
   }
+  return payload;
+}
+$('generated-shield-start')?.addEventListener('click',()=>perform(async()=>{
+  const {own_members,opponent_members}=quickRosterPayload();
+  current=await api(route+'start',{tactical_generated:'shield',own_members,opponent_members});
+}));
+$('quick-start').addEventListener('click',()=>perform(async()=>{
+  const payload=quickRosterPayload();
   const side=$('fast-count-side').value;
   const lead=side==='opponent'?(payload.opponent_members||payload.own_members)[0]:payload.own_members[0];
   if(side&&moves[lead.fast]?.cooldown!==TURN_MS) throw Error(t(

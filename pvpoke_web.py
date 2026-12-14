@@ -47,6 +47,7 @@ import pvpoke_tactical_banked_charge as banked_charge
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_window as switch_window
 import pvpoke_tactical_fixed_lessons as fixed_lessons
+import pvpoke_tactical_generated_shield as generated_shield
 from pvpoke_tactical_fixed_replay import SELECTOR as FIXED_EXERCISE_SELECTOR
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
@@ -867,7 +868,11 @@ class Handler(BaseHTTPRequestHandler):
                     release_compute(token)
             elif operation == 'start':
                 exercise = None
-                if FIXED_EXERCISE_SELECTOR in payload:
+                if generated_shield.SELECTOR in payload:
+                    exercise = generated_shield
+                    if not exercise.enabled():
+                        return self.respond(404, {'error': 'Generated practice is unavailable'})
+                elif FIXED_EXERCISE_SELECTOR in payload:
                     problem = payload[FIXED_EXERCISE_SELECTOR]
                     exercise = FIXED_EXERCISES.get(problem) if isinstance(problem, str) else None
                     if exercise is None:
