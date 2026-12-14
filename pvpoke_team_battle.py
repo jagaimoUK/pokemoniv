@@ -23,7 +23,7 @@ from pvpoke_rl_team_preview import FIELDS, six, prepared
 PAGE_PATH = "/app/team-battle"
 APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
-OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "close")
+OPERATIONS = ("start", "state", "step", "review", "scenario-review", "rematch", "restart", "close")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -1075,6 +1075,7 @@ class BattleSession:
     observation: dict | None
     expires_at: float
     disguise_model: str | None
+    make_environment: object = None
     roster_notice: str | None = None
     seed: int = 0
     quick: bool = False
@@ -1113,10 +1114,13 @@ class BattleSessions:
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            environment = (QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
-                           if quick else SixToThreeEnvironment(
-                               gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
-                               ordered_selection=ordered_selection, web_ui=True))
+            def make_environment():
+                if quick:
+                    return QuickPracticeEnvironment(gamemaster, own, opponent, ruleset_id=RULESET)
+                return SixToThreeEnvironment(
+                    gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
+                    ordered_selection=ordered_selection, web_ui=True)
+            environment = make_environment()
             seed = secrets.randbits(32)
             try:
                 view, _ = environment.reset(seed=seed)
@@ -1132,6 +1136,7 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in own + opponent) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
+                                    make_environment=make_environment,
                                     roster_notice=roster_notice, seed=seed, quick=quick,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None)
@@ -1169,7 +1174,7 @@ class BattleSessions:
 
     def operate(self, scope, operation, payload):
         fields = {"battle_id", "revision", "action"} if operation == "step" else {"battle_id"}
-        if operation in ("rematch", "review", "scenario-review"):
+        if operation in ("rematch", "restart", "review", "scenario-review"):
             fields = {"battle_id", "revision"}
         if operation == "scenario-review":
             fields |= {"include_hypothetical"}
@@ -1221,6 +1226,8 @@ class BattleSessions:
                             else {"status": "unverified"}
                         )
                     return deepcopy(session.scenario_result)
+                elif operation == "restart":
+                    self._restart(session, payload["revision"])
                 elif operation == "rematch":
                     if type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Invalid battle revision")
@@ -1240,6 +1247,37 @@ class BattleSessions:
             return session.snapshot(battle_id)
         finally:
             session.lock.release()
+
+    @staticmethod
+    def _restart(session, revision):
+        if type(revision) is not int or revision < 0:
+            raise BattleRequestError(400, "Invalid battle revision")
+        if revision != session.revision or session.status != "battle" or not session.selection:
+            raise BattleRequestError(409, "Restart requires the current active match")
+        # Stage a new worker before retiring the active one. Only server-recorded
+        # lineups/selection and the original seed enter a fresh simulation.
+        fresh = session.make_environment()
+        try:
+            view, _ = fresh.reset(seed=session.seed)
+            if not session.quick:
+                view, _, terminated, truncated, _ = fresh.step(session.selection)
+                if terminated or truncated:
+                    raise ValueError("Could not restart the selected battle")
+            if view is None or view.get("phase") != "turn":
+                raise ValueError("Restart did not produce an opening turn")
+            observation = public_observation(view, fresh.ui_fast_timing())
+        except Exception as error:
+            fresh.close()
+            raise BattleRequestError(503, "Could not restart the selected battle") from error
+        old = session.environment
+        session.environment = fresh
+        session.observation = observation
+        session.revision += 1
+        session.result = None
+        session.review_actions.clear()
+        session.review_result = None
+        session.scenario_result = None
+        old.close()
 
     @staticmethod
     def _step(session, revision, action):
