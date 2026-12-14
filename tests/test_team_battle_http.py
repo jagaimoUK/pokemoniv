@@ -459,6 +459,41 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("start", {"quick_three": True,
             "own_members": [invalid, *self.rows[1:3]], "opponent_members": self.enemy[:3]})[0], 422)
 
+    def test_quick_saved_roster_requires_revisions_for_all_candidates(self):
+        a = self.store.save_party({"name": "private-one", "members": self.enemy[:3]})
+        b = self.store.save_party({"name": "private-two", "members": self.rows[:3]})
+        own = {"quick_three": True, "own_members": self.rows[:3]}
+
+        def start(**extra):
+            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                return self.request("start", {**own, **extra})
+
+        refs = [{k: party[k] for k in ("id", "revision")} for party in (a, b)]
+        before = self.store.path.read_bytes()
+        selected = []
+        for order in (refs, list(reversed(refs))):
+            code, state = start(opponent_saved_draw={"candidates": order, "seed": 123})
+            self.assertEqual(code, 200, state)
+            self.battles.append((state["battle_id"], None))
+            view = state["observation"]
+            selected.append(view["opponent"]["active_species"])
+            self.assertEqual(len(view["opponent"]["revealed"]), 1)
+            self.assertNotIn("opponent_public_six", view)
+            packed = json.dumps(state)
+            for secret in (a["id"], b["id"], "private-one", "private-two"):
+                self.assertNotIn(secret, packed)
+            self.request("close", self.reference(state))
+            self.battles.pop()
+        self.assertEqual(*selected)
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(start(opponent_saved={"id": a["id"]})[0], 400)
+        self.assertEqual(start(opponent_saved=refs[0], opponent_saved_draw={"candidates": refs, "seed": 0})[0], 400)
+        stale = {**refs[1], "revision": refs[1]["revision"] + 1}
+        self.assertEqual(start(opponent_saved=stale)[0], 409)
+        self.assertEqual(start(opponent_saved_draw={"candidates": [refs[0], stale], "seed": 123})[0], 409)
+        self.assertEqual(start(opponent_saved_draw={"candidates": [refs[0], {**refs[1], "id": "removed"}],
+                                                   "seed": 123})[0], 409)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}
