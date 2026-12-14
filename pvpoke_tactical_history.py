@@ -1,5 +1,5 @@
 """Owner-scoped saved practice scenes. Legacy match records are read-only."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
@@ -24,6 +24,7 @@ OPERATION = "history"
 OWNER_HEADER = "X-PvPoke-Record-Owner"
 OWNER = re.compile(r"instance|oauth:[a-f0-9]{64}")
 MODE = "saved_tactical_replay"
+_OUTCOMES = {"self_ko_win": "wins", "opponent_ko_win": "losses", "simultaneous_ko": "draws"}
 _LIST_LIMIT = 40
 _MAX_DB_BYTES = 16 * 1024 * 1024
 _DISK_RESERVE = 12 * 1024 * 1024
@@ -90,9 +91,7 @@ class HistoryStore:
             self._check_native_permissions()
             with closing(self._read(self.path)) as db:
                 if self._native_ready(db):
-                    items = [{"kind": "native", "battle_id": ident, "saved_at": saved} for ident, saved in db.execute(
-                        """SELECT battle_id, saved_at FROM native_checkpoints WHERE owner=?
-                           ORDER BY saved_at DESC, battle_id LIMIT ?""", (owner, _LIST_LIMIT))]
+                    items = self._list_native(db, owner)
         if self.legacy.is_file():
             with closing(self._read(self.legacy)) as db:
                 if self._table(db, "match_records_v1"):
@@ -101,6 +100,51 @@ class HistoryStore:
                         (owner, _LIST_LIMIT)) if isinstance(ident, str) and RECORD_ID.fullmatch(ident))
         return items
 
+    def _list_native(self, db, owner):
+        favorites = self._table(db, "native_favorites")
+        results = self._table(db, "native_results")
+        if favorites:
+            query = """SELECT c.battle_id, c.saved_at, f.battle_id IS NOT NULL
+                       FROM native_checkpoints c LEFT JOIN native_favorites f
+                       USING (owner, battle_id) WHERE c.owner=?
+                       ORDER BY 3 DESC, c.saved_at DESC, c.battle_id LIMIT ?"""
+        else:
+            query = """SELECT battle_id, saved_at, 0 FROM native_checkpoints WHERE owner=?
+                       ORDER BY saved_at DESC, battle_id LIMIT ?"""
+        items = []
+        for ident, saved, favorite in db.execute(query, (owner, _LIST_LIMIT)):
+            counts = dict.fromkeys(_OUTCOMES.values(), 0)
+            if results:
+                for outcome, count in db.execute(
+                        """SELECT outcome, count(*) FROM native_results WHERE owner=? AND battle_id=?
+                           GROUP BY outcome""", (owner, ident)):
+                    counts[_OUTCOMES[outcome]] = count
+            items.append({"kind": "native", "battle_id": ident, "saved_at": saved,
+                          "favorite": bool(favorite), "results": counts})
+        return items
+
+    @contextmanager
+    def _writer(self, *, create=False):
+        if shutil.disk_usage(self.path.parent.parent).free < _DISK_RESERVE:
+            raise OSError("Insufficient archive space")
+        if create:
+            self.path.parent.mkdir(exist_ok=True)
+            try:
+                descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(descriptor)
+        self._check_native_permissions()
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            pages = _MAX_DB_BYTES // db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={pages}")
+            if db.execute("PRAGMA page_count").fetchone()[0] > pages:
+                raise OSError("Replay archive quota exceeded")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
     def save_native(self, owner, archive):
         if type(archive) is not bytes or len(archive) > MAX_CHECKPOINT_BYTES:
             raise ValueError("Invalid checkpoint archive size")
@@ -108,24 +152,8 @@ class HistoryStore:
         ident = checkpoint["battle_id"]
         if not RECORD_ID.fullmatch(ident):
             raise ValueError("Invalid native record ID")
-        if shutil.disk_usage(self.path.parent.parent).free < _DISK_RESERVE:
-            raise OSError("Insufficient archive space")
-        self.path.parent.mkdir(exist_ok=True)
-        try:
-            descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(descriptor)
-        self._check_native_permissions()
-        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
-            pages = _MAX_DB_BYTES // db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute(f"PRAGMA max_page_count={pages}")
-            if db.execute("PRAGMA page_count").fetchone()[0] > pages:
-                raise OSError("Replay archive quota exceeded")
-            db.execute("BEGIN IMMEDIATE")
-            identity = self._identity(db)
-            if identity == (0, 0) and not db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        with self._writer(create=True) as db:
+            if not self._native_ready(db):
                 db.execute("""CREATE TABLE native_checkpoints (
                     owner TEXT NOT NULL, battle_id TEXT NOT NULL, saved_at INTEGER NOT NULL,
                     checkpoint BLOB NOT NULL, checksum TEXT NOT NULL,
@@ -134,8 +162,6 @@ class HistoryStore:
                 db.execute("CREATE INDEX native_recent ON native_checkpoints(owner, saved_at DESC, battle_id)")
                 db.execute(f"PRAGMA application_id={_APP_ID}")
                 db.execute("PRAGMA user_version=1")
-            elif identity != (_APP_ID, 1):
-                raise ValueError("Unrecognized replay archive")
             checksum = hashlib.sha256(archive).hexdigest()
             db.execute("""INSERT INTO native_checkpoints VALUES (?, ?, ?, ?, ?)
                           ON CONFLICT(owner, battle_id) DO NOTHING""",
@@ -144,6 +170,40 @@ class HistoryStore:
             if row[0] != checksum:
                 raise battle.BattleRequestError(409, "This saved position already exists")
         return {"kind": "native", "battle_id": ident}
+
+    def set_favorite(self, owner, ident, favorite):
+        if not self.path.is_file():
+            raise battle.BattleRequestError(404, "Saved record not found")
+        with self._writer() as db:
+            if not self._native_ready(db) or not db.execute(
+                    "SELECT 1 FROM native_checkpoints WHERE owner=? AND battle_id=?", (owner, ident)).fetchone():
+                raise battle.BattleRequestError(404, "Saved record not found")
+            if favorite:
+                db.execute("""CREATE TABLE IF NOT EXISTS native_favorites (
+                    owner TEXT NOT NULL, battle_id TEXT NOT NULL, PRIMARY KEY(owner, battle_id),
+                    FOREIGN KEY(owner, battle_id) REFERENCES native_checkpoints(owner, battle_id)
+                ) WITHOUT ROWID""")
+                db.execute("INSERT OR IGNORE INTO native_favorites VALUES (?, ?)", (owner, ident))
+            elif self._table(db, "native_favorites"):
+                db.execute("DELETE FROM native_favorites WHERE owner=? AND battle_id=?", (owner, ident))
+        return {"favorite": favorite}
+
+    def save_result(self, owner, record_id, session_id, revision, outcome):
+        if outcome not in _OUTCOMES:
+            raise ValueError("Invalid completed replay outcome")
+        with self._writer() as db:
+            if not self._native_ready(db):
+                raise ValueError("Replay archive is unavailable")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_results (
+                owner TEXT NOT NULL, battle_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                revision INTEGER NOT NULL, outcome TEXT NOT NULL,
+                PRIMARY KEY(owner, session_id, revision),
+                FOREIGN KEY(owner, battle_id) REFERENCES native_checkpoints(owner, battle_id)
+            ) WITHOUT ROWID""")
+            db.execute("CREATE INDEX IF NOT EXISTS native_record_outcomes ON native_results(owner, battle_id, outcome)")
+            db.execute("""INSERT INTO native_results VALUES (?, ?, ?, ?, ?)
+                          ON CONFLICT(owner, session_id, revision) DO NOTHING""",
+                       (owner, record_id, session_id, revision, outcome))
 
     def get(self, owner, kind, battle_id):
         if kind == "legacy":
@@ -183,8 +243,17 @@ class ReplayRejected(ValueError):
 class SavedReplay:
     gamemaster: bytes = field(repr=False)
     checkpoint: dict = field(repr=False)
+    store: HistoryStore = field(repr=False)
+    owner: str = field(repr=False)
     mode = MODE
     source = "verified_saved_simulation"
+
+    def save_completion(self, battle_id, revision, outcome):
+        try:
+            self.store.save_result(self.owner, self.checkpoint["battle_id"], battle_id, revision, outcome)
+        except (OSError, ValueError, sqlite3.Error):
+            return "unavailable"
+        return "saved"
 
     def restore(self, environment):
         seed = self.checkpoint["history"]["seed"]
@@ -229,7 +298,8 @@ def _replay(sessions, scope, store, owner, kind, ident, gamemaster):
         return ReplayEligibility("version_mismatch").summary()
 
     try:
-        state = sessions.start(scope, None, own, opponent, None, quick=True, fixed_replay=SavedReplay(content, checkpoint))
+        state = sessions.start(scope, None, own, opponent, None, quick=True,
+                               fixed_replay=SavedReplay(content, checkpoint, store, owner))
     except ReplayRejected as error:
         return error.status.summary()
     return {**ReplayEligibility("verified_native_exact").summary(), "session": state}
@@ -242,6 +312,10 @@ def request(sessions, scope, owner, payload, gamemaster):
     action = payload.get("action")
     if action == "list" and payload.keys() == {"action"}:
         return {"items": store.list(owner)}
+    if action == "favorite" and payload.keys() == {"action", "battle_id", "favorite"}:
+        ident, favorite = payload["battle_id"], payload["favorite"]
+        if isinstance(ident, str) and RECORD_ID.fullmatch(ident) and type(favorite) is bool:
+            return store.set_favorite(owner, ident, favorite)
     if action == "save" and payload.keys() == {"action", "battle_id", "revision"}:
         revision = payload["revision"]
         if type(revision) is not int or revision < 0:

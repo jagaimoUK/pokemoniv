@@ -1070,6 +1070,7 @@ class BattleSession:
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
+    practice_save: str | None = None
     lock: Lock = field(default_factory=Lock)
     timer: Timer | None = None
     closed: bool = False
@@ -1078,6 +1079,12 @@ class BattleSession:
         self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
         self.exercise_result = None
 
+    def save_practice_result(self, battle_id):
+        if (self.status == "terminated" and self.practice_save != "saved"
+                and hasattr(self.fixed_replay, "save_completion")):
+            self.practice_save = self.fixed_replay.save_completion(
+                battle_id, self.revision, self.result["outcome"])
+
     def snapshot(self, battle_id):
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": self.disguise_model} if self.disguise_model else {}),
@@ -1085,6 +1092,7 @@ class BattleSession:
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
                 **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
+                **({"practice_save": self.practice_save} if self.practice_save else {}),
                 **({"exercise_id": self.fixed_replay.problem_id}
                    if self.fixed_replay and self.fixed_replay.mode in ("fixed_tactical_lesson", "generated_shield") else {}),
                 **({"tactical_data": self.fixed_replay.public_provenance}
@@ -1206,6 +1214,7 @@ class BattleSessions:
                 self._remove(battle_id, session)
                 raise BattleRequestError(404, "Battle session expired")
             if operation == "close":
+                session.save_practice_result(battle_id)
                 self._remove(battle_id, session)
                 return {"battle_id": battle_id, "closed": True}
             try:
@@ -1244,6 +1253,7 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
+                    session.save_practice_result(battle_id)
                     if session.fixed_replay:
                         try:
                             view = session.fixed_replay.restore(session.environment)
@@ -1256,6 +1266,7 @@ class BattleSessions:
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
+                    session.practice_save = None
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
@@ -1263,6 +1274,7 @@ class BattleSessions:
                     session.reset_exercise()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
+            session.save_practice_result(battle_id)
             return session.snapshot(battle_id)
         finally:
             session.lock.release()

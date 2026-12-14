@@ -256,6 +256,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label id="history-select-label" for="history-select" hidden>保存済み記録を選ぶ</label>
 <select id="history-select" hidden></select>
 <button id="history-replay" type="button" hidden>局面を再現する</button>
+<button id="history-favorite" type="button" aria-pressed="false" hidden>お気に入り</button>
+<p id="history-results" aria-live="polite" hidden></p>
 <p id="history-status" role="status"></p>
 </details>
 </section>
@@ -341,6 +343,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </dialog>
 </section>
 <section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<p id="practice-save" role="status" hidden></p>
 <div id="fast-count-result" class="subbox" hidden>
   <h3 id="fast-count-title">1ターン技のカウント結果</h3>
   <p id="fast-count-target"></p>
@@ -1300,6 +1303,7 @@ function applyLanguage(){
     ['history-load','自分の記録を表示','Show my records'],
     ['history-select-label','保存済み記録を選ぶ','Choose saved record'],
     ['history-replay','局面を再現する','Replay this position'],
+    ['history-favorite','お気に入り','Favorite'],
     ['save-practice-position','この局面を保存','Save this position'],
   ]) $(id).textContent=t(ja,en);
   for(const [id,ja,en] of [
@@ -1607,8 +1611,11 @@ function render(){
   $('save-practice-position').hidden=current?.mode!=='generated_shield'||current.status!=='battle'||!key;
   $('save-practice-position').disabled=busy||stale;
   $('history-load').disabled=busy;
+  $('history-key').disabled=busy;
+  $('history-select').disabled=busy;
   $('history-replay').disabled=busy||!$('history-select').value;
-  $('refresh').hidden=!stale;
+  renderHistoryProgress();
+  $('refresh').hidden=!stale&&current?.practice_save!=='unavailable';
   $('refresh').disabled=busy;
   $('close').disabled=busy;
   $('close').textContent=view?t('対戦を終了','End battle'):t('パーティ選択に戻る','Back to team setup');
@@ -1656,6 +1663,11 @@ function render(){
     $('result').textContent=labels[current.result?.outcome || current.status]||'対戦終了';
     $('result-clock').textContent=current.result
       ? current.result.turns+'ターン · 経過 '+(current.result.elapsed_ms/1000)+'秒':'';
+    $('practice-save').hidden=!current.practice_save;
+    $('practice-save').textContent=current.practice_save==='saved'
+      ?t('練習実績に記録しました。','Recorded in your practice results.')
+      :t('練習実績を保存できませんでした。「状態を取得し直す」で再試行できます。',
+        'Practice results could not be saved. Refresh the battle state to try again.');
   }
 }
 function clearBattle(){
@@ -1914,12 +1926,14 @@ $('scenario-review').addEventListener('click',()=>perform(async()=>{
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{
   const {battle_id}=current;
+  const reloadHistory=current.mode==='saved_tactical_replay'&&$('practice-history').open;
   try{await api(route+'close',{battle_id});}
   catch(error){
     if(error.status===409){await syncState(battle_id);return;}
     if(error.status!==404) throw error;
   }
   clearBattle();
+  if(reloadHistory) await loadHistory();
 }));
 $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
@@ -1935,6 +1949,7 @@ $('fixed-lesson-start')?.addEventListener('click',()=>perform(async()=>{
 }));
 const historyStatus=$('history-status');
 const historySelect=$('history-select');
+const historyRows=new Map();
 let historyCredential='';
 const historyReasons={
   not_native_source:['手入力の記録からは局面を再現できません。','Manual records do not contain an exact battle position.'],
@@ -1951,28 +1966,46 @@ const historyFields={
   clock:['時計','clock'], engine_provenance:['エンジンと技データの版','engine and data version'],
   events:['連続したイベント','continuous events'],
 };
-$('history-key').addEventListener('input',()=>{
+function clearHistory(){
+  historyRows.clear();
   historySelect.replaceChildren();
   historySelect.hidden=true;
   $('history-select-label').hidden=true;
   $('history-replay').hidden=true;
   historyStatus.textContent='';
-});
-$('history-load').addEventListener('click',()=>perform(async()=>{
-  historyCredential=$('history-key').value.trim()||key;
-  historyStatus.textContent='';
-  historySelect.replaceChildren();
-  historySelect.hidden=true;
-  $('history-select-label').hidden=true;
-  $('history-replay').hidden=true;
+  renderHistoryProgress();
+}
+function renderHistoryProgress(){
+  const row=historyRows.get(historySelect.value);
+  const favorite=$('history-favorite');
+  const results=$('history-results');
+  favorite.hidden=results.hidden=row?.kind!=='native';
+  favorite.disabled=busy;
+  favorite.setAttribute('aria-pressed',String(row?.favorite===true));
+  if(!results.hidden){
+    const {wins=0,losses=0,draws=0}=row.results||{};
+    results.textContent=t('練習実績 '+wins+'勝 '+losses+'敗 '+draws+'分',
+      'Practice results: '+wins+' wins, '+losses+' losses, '+draws+' draws');
+  }
+}
+function historyLabel({kind,battle_id,saved_at,favorite}){
+  const label=kind==='native'?t('保存した局面','Saved position'):t('手入力の対戦','Manual record');
+  const date=Number.isInteger(saved_at)?new Date(saved_at*1000).toLocaleString():'';
+  return [favorite?'★ '+label:label,date,battle_id].filter(Boolean).join(' · ');
+}
+async function loadHistory(){
+  const selected=historySelect.value;
+  historyCredential=$('history-key').value.trim()||historyCredential||key;
+  clearHistory();
   try{
     const {items}=await api(route+'history',{action:'list'},historyCredential);
     $('history-key').value='';
-    for(const {kind,battle_id,saved_at} of items){
-      const label=kind==='native'?t('保存した局面','Saved position'):t('手入力の対戦','Manual record');
-      const date=Number.isInteger(saved_at)?new Date(saved_at*1000).toLocaleString():'';
-      historySelect.add(new Option([label,date,battle_id].filter(Boolean).join(' · '),kind+':'+battle_id));
+    for(const row of items){
+      const value=row.kind+':'+row.battle_id;
+      historyRows.set(value,row);
+      historySelect.add(new Option(historyLabel(row),value));
     }
+    if(historyRows.has(selected)) historySelect.value=selected;
     historySelect.hidden=!items.length;
     $('history-select-label').hidden=historySelect.hidden;
     $('history-replay').hidden=historySelect.hidden;
@@ -1980,8 +2013,30 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
   }catch(error){
     historyStatus.textContent=error.message;
   }
+}
+$('history-key').addEventListener('input',()=>{
+  historyCredential='';
+  clearHistory();
+});
+$('history-load').addEventListener('click',()=>perform(loadHistory));
+historySelect.addEventListener('change',()=>{
+  historyStatus.textContent='';
+  renderHistoryProgress();
+});
+$('history-favorite').addEventListener('click',()=>perform(async()=>{
+  const option=historySelect.selectedOptions[0];
+  const row=historyRows.get(option?.value);
+  if(row?.kind!=='native') return;
+  historyStatus.textContent='';
+  try{
+    const {favorite}=await api(route+'history',
+      {action:'favorite',battle_id:row.battle_id,favorite:!row.favorite},historyCredential);
+    row.favorite=favorite;
+    option.textContent=historyLabel(row);
+  }catch(error){
+    historyStatus.textContent=error.message;
+  }
 }));
-historySelect.addEventListener('change',()=>{historyStatus.textContent='';});
 $('history-replay').addEventListener('click',()=>perform(async()=>{
   historyStatus.textContent='';
   const value=historySelect.value;

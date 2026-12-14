@@ -371,7 +371,10 @@ async function checkSavedHistory(page, origin, start) {
   assert.deepEqual(rows.items.map(row=>row.battle_id).sort(),[saved.saved.battle_id,'manual-mine','sim:missing-events'].sort());
   const list=page.locator('#history-select');
   const play=page.getByRole('button',{name:'局面を再現する'});
+  const favorite=page.getByRole('button',{name:'お気に入り'});
+  const progress=page.locator('#history-results');
   await list.selectOption('legacy:manual-mine');
+  assert(await favorite.isHidden());
   const refused=await request('history',()=>play.tap());
   assert.equal(refused.status,'not_native_source');
   assert(!refused.session);
@@ -384,6 +387,10 @@ async function checkSavedHistory(page, origin, start) {
   await page.locator('#history-status').getByText(/連続したイベント/).waitFor();
   assert(await page.locator('#battle').isHidden());
   await list.selectOption('native:'+saved.saved.battle_id);
+  await progress.getByText('練習実績 0勝 0敗 0分',{exact:true}).waitFor();
+  assert.deepEqual(await request('history',()=>favorite.tap()),{favorite:true});
+  await page.getByRole('button',{name:'お気に入り',pressed:true}).waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const accepted=await request('history',()=>play.tap());
   assert.equal(accepted.status,'verified_native_exact');
   assert.equal(accepted.session.mode,'saved_tactical_replay');
@@ -391,7 +398,7 @@ async function checkSavedHistory(page, origin, start) {
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const acted=await request('step',()=>page.locator('[data-action="shield_no"]').tap());
   assert.equal(acted.revision,1);
-  await page.evaluate(async state=>{
+  const outcome=await page.evaluate(async state=>{
     stopBattleClock();
     for(let i=0;i<400&&state.status==='battle';i++){
       const choices=state.observation.legal_actions;
@@ -400,11 +407,18 @@ async function checkSavedHistory(page, origin, start) {
     }
     if(state.status!=='terminated') throw Error('Saved replay did not reach a KO result');
     await perform(()=>syncState(state.battle_id));
+    return state.result.outcome;
   },acted);
+  await page.locator('#practice-save').getByText('練習実績に記録しました。',{exact:true}).waitFor();
   const rematch=await request('rematch',()=>page.locator('#rematch').tap());
   assert.deepEqual(rematch.observation,start.observation);
   await request('close',()=>page.locator('#close').tap());
   await page.locator('#setup').waitFor();
+  await progress.getByText('練習実績 '+Number(outcome==='self_ko_win')+'勝 '
+    +Number(outcome==='opponent_ko_win')+'敗 '+Number(outcome==='simultaneous_ko')+'分',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'お気に入り',pressed:true}).waitFor();
+  assert.deepEqual(await request('history',()=>favorite.tap()),{favorite:false});
+  await page.getByRole('button',{name:'お気に入り',pressed:false}).waitFor();
 }
 
 async function check(browser, width, variant) {
