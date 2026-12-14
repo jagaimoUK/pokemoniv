@@ -56,7 +56,31 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  const previousOpponent=await page.inputValue('#enemy');
  let liveStarts=0;
  page.on('request',r=>{if(/battle.*(?:start|create)/.test(new URL(r.url()).pathname))liveStarts++;});
+ // The browser fixture itself has a small synthetic ranking population.
+ // Stub only the completed draw; the selected trio's review uses the real worker.
+ const drawn=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json')).map(
+  ({species,fast,charged1,charged2})=>({species,fast,charged1,charged2}));
+ assert.equal(await page.inputValue('#practiceOpponentMode'),'random');
+ await page.route('**/app-api/party/start',async route=>{
+  if(route.request().postDataJSON().mode!=='practice_draw')return route.continue();
+  await route.fulfill({json:{job_id:'isolated-draw',status:'queued'}});
+ });
+ await page.route('**/app-api/party/status',async route=>{
+  if(route.request().postDataJSON().job_id!=='isolated-draw')return route.continue();
+  await route.fulfill({json:{status:'done',result:{kind:'practice_opponent',opponents:drawn,band:null}}});
+ });
+ await launch('#practiceOpen');await done('相手6体が決まりました');
+ assert.equal(lastStart.opponent_mode,'random');
+ assert.equal(await page.inputValue('#enemy'),previousOpponent,'The draw must not edit the saved opponent fields');
+ await page.locator('#practicePick .tools button').nth(0).click();
+ await page.locator('#practicePick .tools button').nth(1).click();
+ await page.locator('#practicePick .tools button').nth(2).click();
+ await launch('#practicePick > button');await done();
+ assert.deepEqual(lastStart.opponents,drawn);
+ assert.equal(liveStarts,0);
+ await page.unroute('**/app-api/party/start');await page.unroute('**/app-api/party/status');
  await page.fill('#enemy',csv);await page.locator('#enemy').blur();
+ await page.selectOption('#practiceOpponentMode','manual');
  await page.click('#practiceOpen');
  assert.equal(await page.locator('#practiceReview').textContent(),'');
  const pick=page.locator('#practicePick .tools button');

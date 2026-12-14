@@ -693,7 +693,7 @@ def evaluate_cpu_team(roster_ids, *, meta_ids, weights, matrix, id_to_row, speci
 
 
 def _build_complementary_teams(mode, pool, fixed_rows, meta_rows, weights, matrix, *,
-                               species, rng, focus_rows=()):
+                               species, rng, focus_rows=(), practice_pick=None):
     """Use core.beam_search and multi-factor team evaluation to produce completed rosters."""
     id_to_row = {row["combatant_id"]: row for row in [*fixed_rows, *pool]}
     candidate_ids = list(id_to_row.keys())
@@ -907,7 +907,19 @@ def _build_complementary_teams(mode, pool, fixed_rows, meta_rows, weights, matri
         and item[3]["d0"] <= best_d0 + 0.08
         and item[3]["max_shared_weak"] <= max(2, best_weak)
     ]
-    if len(qualified) < 3:
+    if practice_pick is not None:
+        # The ordinary battle path may loosen relative quality when variety is
+        # scarce. Practice must not call such candidates verified.
+        priority = sorted(meta_ids, key=lambda mid: (-weights[mid], mid))[:3]
+        qualified = [item for item in qualified
+                     if item[3]["d0"] <= .25 and item[3]["max_shared_weak"] <= 3
+                     and all(core.lookup(matrix, a, b, sh) is not None
+                             for a in item[2] for b in meta_ids for sh in EVAL_SHIELDS)
+                     and all(sum(any(core.lookup(matrix, a, b, sh) > 500 for a in item[2])
+                                 for sh in EVAL_SHIELDS) >= 2 for b in priority)]
+        if not qualified:
+            raise ValueError("環境メタへの相性補完を確認できた相手候補がありません")
+    elif len(qualified) < 3:
         qualified = scored[:min(6, len(scored))]
 
     diverse = [qualified[0]]
@@ -924,12 +936,12 @@ def _build_complementary_teams(mode, pool, fixed_rows, meta_rows, weights, matri
             if len(diverse) >= min(6, len(qualified)):
                 break
 
-    chosen = rng.choice(diverse)
+    chosen = (practice_pick(diverse, id_to_row, qualified) if practice_pick else rng.choice(diverse))
     return [chosen[2]], chosen[3], notice
 
 
 def generate_cpu_roster(mode, player_public_six, manual_six, *, rng, rate_matchups=None,
-                        simulate_matrix=None, game_data, fixed_cpu_inputs=()):
+                        simulate_matrix=None, game_data, fixed_cpu_inputs=(), practice_pick=None):
     """Build the CPU roster and optional evaluation artifacts solely from public cards and game data."""
     if mode == "manual":
         return manual_six, None, None
@@ -959,7 +971,7 @@ def generate_cpu_roster(mode, player_public_six, manual_six, *, rng, rate_matchu
 
     rosters, _metrics, notice = _build_complementary_teams(
         mode, pool, fixed_rows, meta_rows, weights, matrix,
-        species=game_data["species"], rng=rng, focus_rows=public_opponents,
+        species=game_data["species"], rng=rng, focus_rows=public_opponents, practice_pick=practice_pick,
     )
     selected_ids = list(rosters[0])
     rng.shuffle(selected_ids)
