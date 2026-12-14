@@ -478,19 +478,38 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.step(state, "fast")["revision"], 1)
 
     def test_swift_practice_score_validates_and_changes_real_native_damage(self):
-        self.assert_swipe_native_damage("SWIFT")
+        self.assert_swipe_native_damage("SWIFT", "normal")
 
     def test_steel_practice_score_changes_real_native_damage(self):
         # Use a synthetic learnset with real move data, not a generated production roster.
-        self.allow_steel_swipe_fixture()
-        self.assert_swipe_native_damage("DOUBLE_IRON_BASH")
+        self.allow_swipe_move_fixture()
+        self.assert_swipe_native_damage("DOUBLE_IRON_BASH", "steel")
 
-    def allow_steel_swipe_fixture(self):
-        self.species["wigglytuff"]["chargedMoves"].append("DOUBLE_IRON_BASH")
+    def test_different_normal_moves_offer_same_swipe_profile(self):
+        self.allow_swipe_move_fixture("BODY_SLAM")
+        lead = {**self.rows[5], "charged1": "BODY_SLAM"}
+        code, state = self.request("start", {"quick_three": True,
+            "own_members": [lead, self.rows[1], self.rows[3]],
+            "opponent_members": [self.rows[i] for i in (2, 0, 4)]})
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        moves = state["observation"]["own"]["team"][0]["charged_moves"]
+        self.assertEqual([(m["move_id"], m["swipe_profile"]) for m in moves],
+                         [("BODY_SLAM", "normal"), ("SWIFT", "normal")])
+
+    def test_dragon_profile_and_score_use_type_not_move_name(self):
+        self.allow_swipe_move_fixture("DRAGON_PULSE")
+        # Equalize the synthetic energy cost so the same fixed battle reaches the score comparison.
+        next(m for m in self.gm["moves"] if m["moveId"] == "DRAGON_PULSE")["energy"] = 35
+        self.master.write_text(json.dumps(self.gm))
+        self.assert_swipe_native_damage("DRAGON_PULSE", "dragon")
+
+    def allow_swipe_move_fixture(self, move="DOUBLE_IRON_BASH"):
+        self.species["wigglytuff"]["chargedMoves"].append(move)
         self.catalog["wigglytuff"]["chargedMoves"] = web.engine.charged_move_pool(self.species["wigglytuff"])
         self.master.write_text(json.dumps(self.gm))
 
-    def assert_swipe_native_damage(self, move):
+    def assert_swipe_native_damage(self, move, kind):
         def ready():
             payload = {"quick_three": True, "own_members": [{**self.rows[5], "charged2": move}, self.rows[1], self.rows[3]],
                        "opponent_members": [self.rows[i] for i in (2, 0, 4)]}
@@ -513,8 +532,11 @@ class TeamBattleHTTPTests(unittest.TestCase):
             state = ready()
             try:
                 before = deepcopy(state)
+                learned = state["observation"]["own"]["team"][0]["charged_moves"]
+                self.assertEqual(learned[1]["swipe_profile"], kind)
+                self.assertEqual(learned[0]["swipe_profile"], "ice")
                 if swipe == 0:
-                    for bad in ("charge_1:25", "charge_1:-1", "charge_1:01", "charge_0:24", "fast:12"):
+                    for bad in ("charge_1:25", "charge_1:-1", "charge_1:01", "charge_2:24", "fast:12"):
                         self.assertEqual(self.request("step", self.step_payload(state, bad))[0], 422)
                     self.assertEqual(self.request("state", self.reference(state)), (200, before))
                 scored = "charge_1" if swipe is None else f"charge_1:{swipe}"

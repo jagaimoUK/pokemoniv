@@ -11,6 +11,14 @@ const BATTLE_MS = 240000;
 const MAX_TURNS = 500;
 const RECENT_EVENTS = 24;
 const VERSION = "rl-native-3v3-v1";
+// Only Web practice exposes this capability for the user's own charged moves.
+const SWIPE_TYPES = new Set(["normal", "fire", "water", "grass", "electric", "ice",
+  "fighting", "poison", "ground", "flying", "psychic", "bug", "rock", "ghost",
+  "dragon", "dark", "steel", "fairy"]);
+function swipeProfile(move) {
+  return move?.energy > 0 && !move.formChange && SWIPE_TYPES.has(move.type) &&
+    !move.hasTag("instant") && !move.hasTag("ignoresFaint") ? move.type : undefined;
+}
 
 class UnsupportedMechanic extends Error {}
 const GULP_MOVES = Object.freeze({
@@ -348,7 +356,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       entry.fast_move = poke.fastMove.moveId;
       if (practiceCramorant && gulpForm(poke)) entry.gulp_form = gulpForm(poke);
       entry.charged_moves = poke.chargedMoves.map(
-        move => ({move_id: move.moveId, energy_cost: move.energy}));
+        move => ({
+          move_id: move.moveId, energy_cost: move.energy,
+          ...(practiceSwipe && index === 0 && swipeProfile(move) ? {swipe_profile: swipeProfile(move)} : {}),
+        }));
     });
     const enemy = sides[1 - index];
     const observed = Array.from(enemy.revealed).map(slot => {
@@ -422,7 +433,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     }
     if (swipe !== null && (!practiceSwipe || currentPhase !== "turn" ||
         !integer(swipe, 0, 24) || !actions[0].startsWith("charge_") ||
-        !["SWIFT", "DOUBLE_IRON_BASH"].includes(pokemon[0].chargedMoves[Number(actions[0].at(-1))]?.moveId))) {
+        !swipeProfile(pokemon[0].chargedMoves[Number(actions[0].at(-1))]))) {
       throw Error("Invalid swipe result");
     }
     decisions.push({turn: battle.getTurns(), phase: currentPhase, actions: actions.slice(),

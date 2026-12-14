@@ -13,8 +13,12 @@ from test_team_battle_http import TeamBattleHTTPTests, gateway, battle
 test = TeamBattleHTTPTests()
 try:
     test.setUp()
-    if os.environ.get("TEST_STEEL_SWIPE") == "1":
-        test.allow_steel_swipe_fixture()
+    if charged := os.environ.get("TEST_SWIPE_MOVE"):
+        test.allow_swipe_move_fixture(charged)
+        if charged == "DRAGON_PULSE":
+            next(m for m in test.gm["moves"] if m["moveId"] == charged)["energy"] = 35
+            import json
+            test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     origin = f"http://127.0.0.1:{test.gateway.server_port}"
     ranks = {row["species"]: 95 - i for i, row in enumerate(test.rows)}
@@ -690,7 +694,8 @@ async function checkFastCount(browser, origin, width) {
   }finally{await context.close();}
 }
 
-async function checkChargeSwipe(browser,origin,steel=false){
+async function checkChargeSwipe(browser,origin,profile='normal'){
+  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE'}[profile];
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -712,7 +717,7 @@ async function checkChargeSwipe(browser,origin,steel=false){
       const slot=page.locator('#quick-cpu-slots .slot-species').nth(i);
       await slot.fill(species);await slot.dispatchEvent('change');
     }
-    await page.locator('#quick-own-slots .slot-c2').first().selectOption(steel?'DOUBLE_IRON_BASH':'SWIFT');
+    await page.locator('#quick-own-slots .slot-c2').first().selectOption(charged);
     await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+10000));
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
@@ -735,31 +740,53 @@ async function checkChargeSwipe(browser,origin,steel=false){
     await board.waitFor();
     assert.equal(sent.length,before,'no turn or damage is sent before the timed gesture');
     await board.scrollIntoViewIfNeeded();
-    assert.equal(await board.getAttribute('data-profile'),steel?'steel':'neutral');
-    await page.clock.runFor(steel?875:910);
+    assert.equal(await board.getAttribute('data-profile'),profile);
+    if(profile==='normal'){
+      const got=await page.evaluate(()=>{
+        const result={};
+        for(const k of Object.keys(swipeTraits)){
+          const samples=[];
+          for(let i=0;i<24;i++){
+            const arc=[];
+            for(let t=0;t<4750;t+=10){
+              const v=swipeTarget(i,t,320,440,k);
+              if(v)arc.push([v.x,v.y,v.radius]);
+            }
+            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<10||r*360/320>55))return null;
+            samples.push([arc[0],arc.at(-1)]);
+          }
+          result[k]=samples;
+        }
+        return result;
+      });
+      assert.equal(Object.keys(got).length,18);
+      assert.equal(new Set(Object.values(got).map(v=>JSON.stringify(v))).size,18);
+    }
+    await page.clock.runFor(profile==='normal'?910:875);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
-    assert(position.width>=(steel?30:40)&&position.width<=100);
+    assert(position.width>=(profile==='steel'?30:40)&&position.width<=100);
     const cdp=await context.newCDPSession(page);
     const x=position.x+position.width/2,y=position.y+position.height/2;
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-8,y}]});
-    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+8,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x-4,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+4,y}]});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await page.clock.runFor(35);
-    assert.match(await page.locator('#swipe-status').textContent(),/命中 1 \/ 24/);
+    const hitCount=Number(await board.getAttribute('data-hit-count'));
+    assert(profile==='dragon'?hitCount>=1&&hitCount<=3:hitCount===1);
     const result=page.waitForResponse(prefix+'step');
     await page.clock.fastForward(5000);
     assert.equal((await result).status(),200);
     await board.waitFor({state:'hidden'});
-    assert.equal(sent[before],'charge_1:1','same target counts once and its score reaches the real engine');
+    assert.equal(sent[before],'charge_1:'+hitCount,'the gesture score reaches the real engine only after the timer');
     assert.deepEqual(errors,[]);
-    console.log('390px '+(steel?'Double Iron Bash':'Swift')+' swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
+    console.log('390px '+profile+'-type swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
   }finally{await context.close();}
 }
 
-async function withNativeGateway(check,steel=false) {
+async function withNativeGateway(check,charged='') {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_STEEL_SWIPE: steel?'1':'0'},
+    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -786,7 +813,8 @@ async function main() {
     // needs a fresh isolated gateway budget, not a looser production limit.
     if(!process.argv.includes('--fast-count-only')){
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin));
-      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,true),true);
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'steel'),'DOUBLE_IRON_BASH');
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'dragon'),'DRAGON_PULSE');
     }
     if(process.argv.includes('--swipe-only'))return;
     for(const width of [390,320]){

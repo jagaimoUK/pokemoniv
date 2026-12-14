@@ -182,11 +182,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hit-spark[data-turns="3"],.hit-spark[data-turns="4"],.hit-spark[data-turns="5"]{font-size:clamp(31px,11cqw,49px)}
 #swipe-board{position:absolute;inset:0;z-index:7;touch-action:none;user-select:none;overflow:hidden;
   background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
-#swipe-status{position:absolute;top:22%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
+#swipe-status{position:absolute;top:50%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
   color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
 #swipe-targets{position:absolute;inset:0;pointer-events:none}
 .swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
-  background:#cfdae377;display:grid;place-items:center}
+  background:var(--swipe-color,#cfdae377);display:grid;place-items:center}
 #swipe-board[data-profile=steel] .swipe-target{background:#5998a680;border-color:#c4e7ee}
 .swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
 #swipe-board[data-inactive=true]{cursor:default}
@@ -1258,6 +1258,19 @@ let swipeSession=null;
 const steelSwipeWaves=[
   [.68,.44,-1],[.38,.44,1],[.74,.43,-1],[.31,.44,1],[.64,.44,-1],[.39,.43,1],
 ];
+// Observed center paths and size bands, redrawn as plain circles. No video pixels
+// or assets. Coordinates are normalized to the field (not the full phone).
+const swipeTraits={
+ normal:'#cfdae377', steel:'#5998a680',
+ fire:['#f08a35c7','rise',16,46], grass:['#62b960cc','lob',31,49],
+ electric:['#edc13ccc','fall',29,47], dark:['#656279cf','shortWave',11,50],
+ poison:['#ac55c3d6','pods',23,51], bug:['#8cb825db','ripple',36,54],
+ rock:['#aea17edb','diagonal',26,36], ice:['#63c1c0d9','rows',23,35],
+ water:['#4b9fccdc','stream',33,48], fairy:['#db78b8d9','orbitLow',14,42],
+ psychic:['#ec7a78df','orbitWide',21,55], ground:['#cb7b40da','hop',22,44],
+ fighting:['#d14f65d9','pairs',23,43], ghost:['#7364bcd9','lanes',25,41],
+ flying:['#91acd9db','wind',27,44], dragon:['#3c91c9e3','cluster',29,45],
+};
 function swipeTarget(index,elapsed,width,height,profile){
  if(profile==='steel'){
   const wave=Math.floor(index/4), order=index%4;
@@ -1268,11 +1281,52 @@ function swipeTarget(index,elapsed,width,height,profile){
   return {x:(x+side*travel*.63)*width,y:(y+travel)*height,
     radius:(16+33*f)*width/360,phase:f};
  }
- const age=elapsed-index*158;
- if(age<0||age>1000)return null;
- const f=age/1000, a=swipeNodes[index%swipeNodes.length], b=swipeNodes[(index+1)%swipeNodes.length];
- return {x:(a[0]+(b[0]-a[0])*f*.65)*width,y:(a[1]+(b[1]-a[1])*f*.65)*height,
-   radius:(22+23*f)*width/360,phase:f};
+ if(profile==='normal'){
+  const age=elapsed-index*158;
+  if(age<0||age>1000)return null;
+  const f=age/1000,a=swipeNodes[index%swipeNodes.length],b=swipeNodes[(index+1)%swipeNodes.length];
+  return {x:(a[0]+(b[0]-a[0])*f*.65)*width,y:(a[1]+(b[1]-a[1])*f*.65)*height,
+    radius:(22+23*f)*width/360,phase:f};
+ }
+ const trait=swipeTraits[profile];
+ if(!Array.isArray(trait)||index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
+ const [,pattern,r0,r1]=trait;
+ const grouped=['fall','pods','shortWave','rows','pairs','lanes','cluster'].includes(pattern);
+ const groupSize=pattern==='cluster'?6:pattern==='lanes'?3:4;
+ const wave=Math.floor(index/groupSize),j=index%groupSize;
+ const start=grouped?wave*(groupSize===6?1170:groupSize===3?535:710)+j*(pattern==='cluster'?12:44):index*158;
+ const life=pattern==='cluster'?1070:grouped?790:1040;
+ const age=elapsed-start;
+ if(age<0||age>life)return null;
+ const f=age/life;
+ const theta=(index*.30+f*.7)*Math.PI*2;
+ let x,y;
+ switch(pattern){
+  case 'rise': x=.49+.17*Math.sin(index*.89+f); y=.82-.29*f; break;
+  case 'lob': x=(index%2?.28:.72)+(index%2?-.30:.30)*(f-.5); y=.72-.30*Math.sin(Math.PI*f)+.08*Math.sin(index*1.7); break;
+  case 'fall': x=[.24,.51,.76,.46][j]+.075*Math.sin(wave*1.5+j); y=.40+.32*f+.025*j; break;
+  case 'shortWave': x=[.28,.72,.56,.40,.70,.27][wave]+(wave%2?-.16:.16)*f+.025*j; y=.50+.22*f+.025*j; break;
+  case 'pods': x=.18+.23*j+.08*Math.sin(wave*1.8+j+f*2); y=.72-.23*f+.07*Math.sin(wave+j); break;
+  case 'ripple': x=f; y=.46+.10*Math.sin((index/5+f)*Math.PI*2); break;
+  case 'diagonal': x=1-f; y=.30+.54*f+.04*Math.sin(index*.6); break;
+  case 'rows': x=.20+.20*j+.08*Math.sin(wave*1.5); y=.31+.49*f; break;
+  case 'stream': x=1-f; y=.30+.50*f+.08*Math.sin(f*Math.PI*2+Math.floor(index/6)); break;
+  case 'orbitLow': x=.50+.35*Math.cos(theta); y=.65+.20*Math.sin(theta); break;
+  case 'orbitWide': x=.50+.43*Math.cos(theta); y=.53+.30*Math.sin(theta); break;
+  case 'hop': x=f; y=.63-.13*Math.abs(Math.sin((f*2+index*.25)*Math.PI)); break;
+  case 'pairs': x=.50+.20*Math.sin(j*2.4+wave*1.7)+.05*f; y=.60+.16*Math.cos(j*2.4+wave*1.7)-.045*f; break;
+  case 'lanes': x=(wave%2?1-f:f)*.72+.14+.15*(j-1); y=(wave%2?.46:.73)+.018*Math.cos(f*Math.PI); break;
+  case 'wind': x=1-f; y=.52+.18*Math.sin(f*Math.PI*1.45+index*1.05); break;
+  case 'cluster': {
+   const a=j*Math.PI/3+wave*.48;
+   x=.20+.61*f+.135*Math.cos(a); y=.36+.38*f+.083*Math.sin(a);
+   break;
+  }
+  default: return null;
+ }
+ const rad=(r0+(r1-r0)*f)*width/360;
+ // Avoid clipping interactive circles at mobile sizes; rendered geometry is hit geometry.
+ return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase:f};
 }
 function swipeSegmentHits(x,y,from,to,radius){
  const dx=to.x-from.x,dy=to.y-from.y,d=dx*dx+dy*dy;
@@ -1292,21 +1346,23 @@ function matchSwipeGuard(svp){
 function beginChargeSwipe(action,view){
  if(!$('swipe-opt').checked||fastCountExercise||!/^charge_[0-2]$/.test(action))return false;
  const learned=view.own.team[view.own.active_slot].charged_moves[Number(action.at(-1))];
- const profile=learned?.move_id==='SWIFT'?'neutral':learned?.move_id==='DOUBLE_IRON_BASH'?'steel':null;
- if(!profile)return false;
+ const profile=learned?.swipe_profile;
+ if(!Object.hasOwn(swipeTraits,profile))return false;
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
- const svp={battle:current.battle_id,revision:current.revision,action,profile,starts:performance.now()+SWIPE_LEAD_MS,
+ const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
   pointer:null,last:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
- swipeSession=svp;board.dataset.profile=profile;board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
+ swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
+ const trait=swipeTraits[profile];board.style.setProperty('--swipe-color',Array.isArray(trait)?trait[0]:trait);
+ board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
  layer.replaceChildren(...svp.circles);
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
   const time=now-svp.starts,rect=board.getBoundingClientRect();
   board.dataset.inactive=String(time<0);
-  label.textContent=time<0?t('準備','Get ready'):svp.hits.size?t('命中 ','Hits ')+svp.hits.size+' / '+SWIPE_TARGET_COUNT:t('丸をなぞる','Swipe the circles');
+  label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
   svp.circles.forEach((el,index)=>{
    const target=swipeTarget(index,time,rect.width,rect.height,svp.profile);
    el.hidden=!target||svp.hits.has(index);
