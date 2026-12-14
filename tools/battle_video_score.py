@@ -9,6 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 from battle_video_measure import FIELDS
+from battle_video_review_context import audio_context, fast_labels
 
 
 def integer(x):
@@ -297,7 +298,7 @@ def score_event_classes(event_data, event_labels, window, tolerance_us):
     return output
 
 
-def evaluate(features, labels, tolerance_us, thresholds, measurement=None, inference=None):
+def evaluate(features, labels, tolerance_us, thresholds, measurement=None, inference=None, review_radius_us=None):
     if labels.get("schema") != "battle_video_labels_v1":
         raise ValueError("unsupported independent label schema")
     if features.get("schema") != "battle_video_features_v1":
@@ -339,8 +340,14 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
     if measurement is not None:
         result["hud"] = coverage(measurement)
         result["hud_accuracy"] = score_hud(measurement, labels.get("manual_hud"))
+    new_fast = fast_labels(labels["fast_episode_windows"]) if "fast_episode_windows" in labels else None
+    if new_fast is not None:
+        result["fast_episode_review"] = {**new_fast,"prediction_available":inference is not None}
+        if labels.get("fast_counts"):
+            raise ValueError("use explicit episode reviews or legacy count labels, not both")
+    countable = labels.get("fast_counts", []) if new_fast is None else new_fast["countable"]
     if inference is not None or labels.get("fast_unknown_windows"):
-        result["fast_counts"] = score_counts(inference or {"windows":[]}, labels.get("fast_counts", []),
+        result["fast_counts"] = score_counts(inference or {"windows":[]}, countable,
                                              labels.get("fast_unknown_windows", []))
     if "event_labels" in labels:
         event_data = dict(features.get("event_candidates", {}))
@@ -349,6 +356,8 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
                 event_data[f"{side}_hp_drop"] = {"candidates_us":visible_hp_drops(measurement, f"{side}_hp"),
                                                 "method":"displayed_hp_decline"}
         result["event_classes"] = score_event_classes(event_data,labels["event_labels"],coverage_window,tolerance_us)
+    if review_radius_us is not None:
+        result["audio_review"] = audio_context(features, labels.get("event_labels",{}), review_radius_us)
     return result
 
 
@@ -358,6 +367,7 @@ def main():
     p.add_argument("--labels", type=Path, required=True)
     p.add_argument("--measurement", type=Path)
     p.add_argument("--inference", type=Path)
+    p.add_argument("--audio-review-radius-us", type=int)
     p.add_argument("--threshold", type=float, action="append", default=[])
     p.add_argument("--tolerance-us", type=int, default=50000)
     args = p.parse_args()
@@ -365,7 +375,7 @@ def main():
         parsed = lambda pth: json.loads(pth.read_text())
         data = evaluate(parsed(args.features), parsed(args.labels), args.tolerance_us,
                         args.threshold, parsed(args.measurement) if args.measurement else None,
-                        parsed(args.inference) if args.inference else None)
+                        parsed(args.inference) if args.inference else None, args.audio_review_radius_us)
         print(json.dumps(data, indent=2))
     except (ValueError, TypeError, KeyError, OSError) as exc:
         print(f"Cannot score battle video: {exc}", file=sys.stderr)

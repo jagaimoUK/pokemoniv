@@ -268,3 +268,21 @@ to the denominator. A bounded depth reading is not scored as a point
 estimate; the interval success rate is separate. Legacy labels without
 a source/scope are reported as unverified and not suitable for a fixed
 comparison across different extraction windows.
+
+For independently reviewed normal moves, optionally supply
+`fast_episode_windows` instead of pre-counted `fast_counts`. Each entry
+has a `side`, a millisecond-aligned `window_us`, a `fully_reviewed`
+boolean and an explicit `events` list. Every known effect needs an
+attacker, a start interval, an outcome interval, and a `hit_visible` or
+`cancel_visible` class. The tool never fills missing starts or hits from
+species or move duration. Incomplete, ambiguous and overlapping
+intervals remain unscored. A verified empty reviewed window can still
+be scored as zero. A prediction comparison requires `--inference` with
+matching windows and sides.
+
+`--audio-review-radius-us 250000` emits a local-only amplitude envelope
+(RMS, frame-relative offsets and audio gaps) around candidate audio
+onsets and independently annotated visual events. Observed nearby
+visual classes are separate references. A correlated jackknife or
+transient is not automatically named as a combat sound, and a visual
+event without a detected audio onset does not imply silence.
