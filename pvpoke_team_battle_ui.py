@@ -18,8 +18,17 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 :focus-visible{outline:2px solid #baf4c9;outline-offset:2px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .pick{min-height:44px;display:flex;gap:7px;align-items:center;padding:4px 0}
-.preview-grid{gap:6px}.preview-grid>*{min-width:0}
+.preview-grid{column-gap:8px;row-gap:0}.preview-grid>*{min-width:0}
 .preview-grid ul{list-style:none;padding:0;margin:0}
+.preview-grid h3{margin:0 0 8px}
+.preview-grid .pick{align-items:flex-start;min-width:0}
+.preview-grid .pick-order:empty{display:none}
+.preview-grid .pick>span{min-width:0}
+@supports(grid-template-rows:subgrid){
+ .preview-grid{grid-template-rows:auto repeat(6,auto)}
+ .preview-column{display:grid;grid-row:span 7;grid-template-rows:subgrid}
+ .preview-column ul{display:grid;grid-row:span 6;grid-template-rows:subgrid}
+}
 .roster-card{border-top:1px solid #47645d;margin:0;padding:8px 0;overflow-wrap:anywhere}
 .roster-card small{display:block;color:#cde9d9;font-size:.82rem}
 .roster-card .roster-fixed{color:#baf4c9;font-weight:bold}
@@ -112,6 +121,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
   border:1px solid #91bba8;border-radius:16px;padding:14px}
 #practice-settings::backdrop{background:#081713c9}
+#battle-menu .danger{background:#713b42}
+#settings-in-battle button{min-width:44px;padding:2px 6px;font-size:1.15rem}
+#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>nav,
+#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>.practice-head,
+#practice-shell[data-immersive=true] #battle:not([hidden])>details{display:none}
+#practice-shell[data-immersive=true] #battle{width:min(100%,720px);margin:0 auto;padding:4px}
+#practice-shell[data-immersive=true] .field-plane{height:max(320px,calc(100dvh - 171px - env(safe-area-inset-top) - env(safe-area-inset-bottom)))}
+#practice-shell[data-immersive=true] #status:empty{display:none}
 #practice-settings label{padding:5px 0}
 #practice-settings input{margin-right:6px}
 .hud-tempo{display:flex;gap:4px;align-items:center;margin:4px 0;height:10px}
@@ -139,6 +158,72 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #actions .move-state{font-size:.68rem;color:#ffe3a5;min-height:.75rem}
 #fast-mode{font-size:.75rem;color:#c5e8df}
 #actions .action-lane[data-lane=shield] button{background:#365a6f}
+/* Reference: 360×800 GBL game frame; anchor to playable width and available height,
+   not Android status bars or browser chrome. Never cover the right-side switch targets. */
+.field-plane{height:clamp(430px,179cqw,650px);height:min(clamp(430px,179cqw,650px),max(345px,calc(100svh - 110px)));min-height:0}
+.arena-stage .battle-hud{grid-template-columns:39% 39%;justify-content:space-between}
+.battle-hud .enemy .arena-heading h3{text-align:right}
+.battle-hud .enemy .side-indicators{flex-direction:row-reverse}
+/* 720px-wide reference: visible border ~208×22px, colored core ~11px.
+   Use a CSS paint rather than the browser's narrower native meter fill. */
+.field-hp{position:absolute;display:block;z-index:3;width:29%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
+  appearance:none;-webkit-appearance:none;border:1px solid #bed0d1;border-radius:7px;overflow:hidden;
+  --hp-color:#64db8b;
+  background:linear-gradient(to right,var(--hp-color) var(--hp-fill,0%),#47545a 0) center/100% 62% no-repeat,#243940}
+.field-hp[data-health=low]{--hp-color:#ef786a}
+.field-hp[data-health=medium]{--hp-color:#edd16b}
+.field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
+.field-hp::-webkit-meter-suboptimum-value,.field-hp::-webkit-meter-even-less-good-value{
+  background:transparent;border:0;box-shadow:none}
+.field-hp::-moz-meter-bar{background:transparent;border:0}
+#own-hp{left:5%;top:48%}
+#enemy-hp{right:14%;top:19%}
+.fighter--enemy{left:70%;bottom:51%;width:clamp(82px,29%,140px)}
+.fighter--own{left:27%;bottom:24%;width:clamp(120px,49%,230px)}
+#field-switch{right:3px;bottom:25%;max-width:25%}
+#battle-tap span{bottom:21%}
+#actions{position:absolute;z-index:4;inset:auto 0 0;margin:0;padding:0 8px 6px;pointer-events:none}
+#actions button{pointer-events:auto}
+#actions [data-lane=charge]{gap:clamp(12px,12cqw,52px);align-items:start}
+#actions [data-lane=charge]:has(>button:nth-child(3):not([hidden])){gap:4px}
+#actions button[data-action^=charge_]{display:flex;flex-direction:column;align-items:center;gap:3px;
+  flex:0 1 27%;padding:0 1px 2px;border:0;background:transparent;box-shadow:none;text-align:center}
+#actions button[data-action^=charge_] .move-gauge{order:-1;display:grid;place-items:center;
+  width:min(100%,clamp(54px,24cqw,94px));height:auto;aspect-ratio:1;border-radius:50%;position:relative;
+  border:3px solid #b8cad7;background:#172f41df;isolation:isolate}
+#actions .move-gauge i{position:absolute;inset:0;width:auto;height:auto;border-radius:50%;
+  background:linear-gradient(to top,#185067 var(--later,0%),transparent 0),
+    linear-gradient(to top,#367f87 var(--second,0%),transparent 0),
+    linear-gradient(to top,#a9e6df var(--readiness,0%),transparent 0);transition:none}
+#actions .move-gauge::after{content:'';position:absolute;inset:16%;border:1px solid #d5e4ea88;border-radius:50%}
+#actions [data-full=true]:not(:disabled) .move-gauge{border-color:#f5cd78;box-shadow:0 0 0 2px #20190b88}
+#actions .move-stacks{position:relative;z-index:2;color:#fff;text-shadow:0 1px 2px #132932;
+  font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
+#actions .move-title{font-size:clamp(10px,3cqw,14px);line-height:1.12;overflow-wrap:anywhere;
+  color:#fff;text-shadow:0 1px 3px #000,0 0 3px #000}
+#actions .move-state{min-height:0;color:#ffe9a5}
+#actions .move-state:empty,#actions .move-readiness:not(:has([data-info]:not([hidden]))){display:none}
+.hit-spark{left:70%;bottom:66%}
+.hit-spark[data-target=own]{left:27%;bottom:42%}
+#battle-center{position:absolute;z-index:5;inset:50% auto auto 50%;translate:-50% -50%;
+  max-width:85%;font-size:clamp(17px,5cqw,24px);line-height:1.17;text-align:center;font-weight:800;
+  color:white;text-shadow:0 2px 5px #000,0 0 4px #000;overflow-wrap:anywhere;pointer-events:none;
+  padding:5px 10px;border-radius:8px;background:#102020dd}
+#battle-center[data-cue=countdown],#battle-center[data-cue=go]{font-size:clamp(60px,23cqw,104px);background:transparent}
+.hit-spark[data-turns="1"]{font-size:clamp(25px,9cqw,40px)}
+.hit-spark[data-turns="2"]{font-size:clamp(28px,10cqw,44px)}
+.hit-spark[data-turns="3"],.hit-spark[data-turns="4"],.hit-spark[data-turns="5"]{font-size:clamp(31px,11cqw,49px)}
+#swipe-board{position:absolute;inset:0;z-index:7;touch-action:none;user-select:none;overflow:hidden;
+  background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
+#swipe-status{position:absolute;top:50%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
+  color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
+#swipe-targets{position:absolute;inset:0;pointer-events:none}
+.swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
+  background:var(--swipe-color,#cfdae377);display:grid;place-items:center}
+#swipe-board[data-profile=steel] .swipe-target{background:#5998a680;border-color:#c4e7ee}
+.swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
+#swipe-board[data-inactive=true]{cursor:default}
+#battle[data-swiping=true] #actions,#battle[data-swiping=true] #field-switch,#battle[data-swiping=true] #battle-tap{visibility:hidden}
 .battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
 #autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
@@ -160,15 +245,21 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
-</style></head><body><main>
+</style></head><body><main id="practice-shell">
 <nav><a href="/app/party">← パーティ作成</a></nav>
-<header class="practice-head"><h1 id="practice-title">練習対戦</h1><button type="button" id="settings-open" aria-haspopup="dialog">⚙ 設定</button></header>
+<header class="practice-head"><h1 id="practice-title">練習対戦</h1><span id="settings-home"><button type="button" id="settings-open" aria-haspopup="dialog" aria-controls="practice-settings">⚙ 設定</button></span></header>
 <dialog id="practice-settings" aria-labelledby="settings-title">
 <h2 id="settings-title">対戦設定</h2>
+<div id="battle-menu" class="helper-row" hidden>
+<button id="fullscreen-toggle" type="button">全画面にする</button>
+<button id="menu-end-battle" class="danger" type="button">対戦を終了</button>
+</div><p id="fullscreen-note" role="status" hidden></p>
 <label for="practice-language">表示言語 / Language</label>
 <select id="practice-language"><option value="ja">日本語</option><option value="en">English</option></select>
 <label><input type="checkbox" id="battle-sound" checked>自分の技の音</label>
 <label><input type="checkbox" id="enemy-sound">相手の技の音</label>
+<label><input type="checkbox" id="scene-sound" checked><span id="scene-sound-label">開始・スワイプ・結果の音</span></label>
+<label><span id="sfx-volume-label">対戦の音量</span> <input type="range" id="sfx-volume" min="0" max="100" step="5" value="70"></label>
 <fieldset class="battle-info"><legend>表示する情報</legend>
 <label><input type="checkbox" data-show="hp" autocomplete="off">HPの数値</label>
 <label><input type="checkbox" data-show="energy" autocomplete="off">スペシャル技のゲージ数値</label>
@@ -198,7 +289,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <label for="cpu-mode">CPUの編成モード</label>
 <select id="cpu-mode" aria-describedby="cpu-description">
-<option value="manual">手動</option><option value="random">ランダム</option>
+<option value="manual">手動</option><option value="random" selected>ランダム</option>
 <option value="counter">苦手な相手</option><option value="meta">環境重視</option>
 <option value="mirror">ミラーマッチ</option></select>
 <p id="cpu-description"></p>
@@ -223,6 +314,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label for="timer-seconds">選出タイマー（秒）</label>
 <input id="timer-seconds" type="number" min="1" max="300" value="90" required aria-describedby="timer-info">
 <p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
+<p><a id="pick-only-link" href="/app/party#select-only-practice" target="_blank" rel="noopener">対戦なしで6→3選出を練習（別タブ）</a></p>
+<p>パーティ作成で双方の6体を指定します。ここで選んだパーティは引き継ぎません。</p>
 <button id="start">見せ合いを始める</button></div>
 <div id="three-setup" hidden>
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
@@ -248,17 +341,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="selection-time" role="timer" aria-label="選出の残り時間"></p>
 <p id="selection-expired" role="status" aria-live="polite"></p>
 <div class="grid preview-grid">
-<fieldset><legend id="selection-count">自分 0 / 3</legend><ul id="picks"></ul></fieldset>
-<div><h3>CPUの6体</h3><ul id="preview-enemy"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="selection-count"><h3 id="selection-count">自分 0 / 3</h3><ul id="picks"></ul></div>
+<div class="preview-column" role="group" aria-labelledby="preview-enemy-heading"><h3 id="preview-enemy-heading">CPUの6体</h3><ul id="preview-enemy"></ul></div>
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden>
-<div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
+<div class="battle-top"><span id="settings-in-battle"></span><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
 <div class="arena-stage">
 <div class="battle-hud">
 <div class="arena own">
 <div class="arena-heading"><h3 id="active-own"></h3></div>
-<meter id="own-hp" min="0" max="100" aria-label="自分のHP"></meter>
 <div class="side-indicators"><span id="own-remaining" class="pips" role="img"></span>
 <span id="own-shields" class="pips shields" role="img"></span></div>
 <div id="tempo-own" class="hud-tempo" role="img" hidden></div>
@@ -267,7 +359,6 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="own-count" class="arena-extra" data-info="counts" hidden></p></div>
 <div class="arena enemy">
 <div class="arena-heading"><h3 id="active-enemy"></h3></div>
-<meter id="enemy-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
 <div class="side-indicators"><span id="enemy-remaining" class="pips" role="img"></span>
 <span id="enemy-shields" class="pips shields" role="img"></span></div>
 <div id="tempo-enemy" class="hud-tempo" role="img" hidden></div>
@@ -276,6 +367,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="enemy-count" class="arena-extra" data-info="counts" hidden></p></div>
 </div>
 <div class="field-plane">
+<meter id="own-hp" class="field-hp" min="0" max="100" aria-label="自分のHP"></meter>
+<meter id="enemy-hp" class="field-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
 <button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">タップで技1</span></button><span id="hit-spark" class="hit-spark" aria-hidden="true">✴</span><span id="hit-own" class="hit-spark" data-target="own" aria-hidden="true">✴</span>
 <div class="fighter fighter--enemy" id="fighter-enemy" data-form="round" aria-hidden="true">
 <div class="fighter-body">
@@ -298,13 +391,19 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <path class="glint" d="M47 58Q65 63 85 58Q77 70 59 67Z"/><ellipse class="eye" cx="75" cy="40" rx="3.5" ry="4.5"/><circle class="glint" cx="76" cy="38" r="1.25"/>
 </svg></div><span class="fighter-cue"></span><span class="fighter-caption" id="fighter-own-name"></span></div>
 <div id="field-switch" class="action-lane" data-lane="switch" role="group" aria-label="交代" hidden></div>
-</div></div>
-<p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div id="actions" aria-label="対戦操作" role="group">
 <div class="action-lane" data-lane="charge" role="group" aria-label="ゲージ技" hidden></div>
 <div class="action-lane" data-lane="shield" role="group" aria-label="シールド" hidden></div>
 </div>
+</div>
+<div id="battle-center" hidden></div>
+<div id="swipe-board" role="group" aria-label="ゲージ技のスワイプ練習" hidden>
+<p id="swipe-status"></p><div id="swipe-targets" aria-hidden="true"></div></div>
+</div>
+<p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
 <div class="battle-options">
+<label title="全18タイプ。丸をなぞった数で練習用の威力が変わります。">
+<input type="checkbox" id="swipe-opt" autocomplete="off"><span id="swipe-option-label">ゲージ技のスワイプ練習</span></label>
 <label id="autotap-wrap"><input type="checkbox" id="autotap" autocomplete="off">技1を自動で打つ</label>
 <span id="fast-mode">技1：手動</span>
 <button id="wait-once" type="button" class="ghost">1ターン待つ</button>
@@ -477,7 +576,8 @@ const TURN_MS=500, OPENING_MS=2000, SHIELD_PROMPT_MS=5000, REPLACE_PROMPT_MS=800
 // The native and disguise 3v3 engines both use 45000 ms and accept a swap from <= one turn.
 const SWITCH_MS=45000;
 $('autotap').checked=false;
-let openingPending=false;
+let openingPending=false, openingAudioCycle=0;
+let centerGoUntil=0,centerMove=null,centerTimer=null,centerChargeSeq=null;
 let battleTimer=null, promptUntil=0, promptTimer=null, promptKind='', nextTickAt=0, queuedInput=null, pausedAt=null;
 const actionButtons=new Map();
 const visibleActions=['charge_0','charge_1','charge_2','shield_yes','shield_no','switch_0','switch_1','switch_2'];
@@ -489,14 +589,15 @@ for(const action of visibleActions){
   if(action.startsWith('charge_')){
     const title=document.createElement('strong'),readiness=document.createElement('span');
     const energy=document.createElement('b'),remaining=document.createElement('span');
-    const gauge=document.createElement('span'),state=document.createElement('span');
+    const gauge=document.createElement('span'),state=document.createElement('span'),stacks=document.createElement('b');
     state.className='move-state';
     title.className='move-title';readiness.className='move-readiness';
     energy.dataset.info='energy';energy.hidden=true;
     remaining.dataset.info='counts';remaining.hidden=true;
     energy.className='move-energy';remaining.className='move-remaining';
     gauge.className='move-gauge';gauge.setAttribute('aria-hidden','true');
-    gauge.append(document.createElement('i'));readiness.append(energy,remaining);
+    stacks.className='move-stacks';stacks.hidden=true;
+    gauge.append(document.createElement('i'),stacks);readiness.append(energy,remaining);
     button.append(title,gauge,state,readiness);
   }else if(action.startsWith('switch_')){
     const face=document.createElement('span'), status=document.createElement('span');
@@ -530,7 +631,7 @@ function move(id){return (language==='ja'&&moves[id]?.name_ja) || moves[id]?.nam
 function isLegalSpecies(sid, entry){
   if(!entry) return false;
   if((entry.tags||[]).includes('mega')) return false;
-  if(sid.startsWith('minior')) return false;
+  if(sid.startsWith('minior')||sid.startsWith('cramorant_')) return false;
   return true;
 }
 function clauseOf(sid){
@@ -979,10 +1080,16 @@ function showFighterEffect(side,kind,rev){
   const timer=setTimeout(()=>{node.dataset.cueVisible='false';fighterEffects.delete(side);},duration);
   fighterEffects.set(side,{animation,timer});
 }
+/*BATTLE_SOUND_ADAPTER*/
 let battleAudio=null, pendingResume=null;
+const battleSfx=createBattleSound(), shapeVolume=()=>(Number($('sfx-volume').value)||0)/100;
 const impacts=new Map(), pendingSounds=new Map();
-const audioEnabled=()=>$('battle-sound').checked||$('enemy-sound').checked;
-const soundEnabled=who=>$(who==='self'?'battle-sound':'enemy-sound').checked;
+const audioEnabled=()=>shapeVolume()>0&&['battle-sound','enemy-sound','scene-sound'].some(id=>$(id).checked);
+const soundEnabled=who=>$(who==='self'?'battle-sound':who==='opponent'?'enemy-sound':'scene-sound').checked;
+function playBattleCue(kind,actor,key,options={}){
+ if(document.hidden||pausedAt!==null||stale||!soundEnabled(actor))return;
+ battleSfx.play(battleAudio,kind,{...options,actor,key,volume:shapeVolume()});
+}
 function showAudioState(){
   const button=$('audio-resume');
   button.hidden=!audioEnabled()||!(window.AudioContext||window.webkitAudioContext)||
@@ -995,7 +1102,7 @@ function playRecentSounds(){
     pendingSounds.delete(who);
     if(document.hidden||pausedAt!==null||current?.status!=='battle'||
        current.battle_id!==hit.battle||performance.now()-hit.at>240||!soundEnabled(who)) continue;
-    emitAttackSound(who,hit.turns,hit.charged);
+    playBattleCue('fast',who,hit.key,{turns:hit.turns,move:hit.move});
   }
 }
 function audioStateChanged(){
@@ -1022,31 +1129,12 @@ function unlockBattleAudio({create=true,retry=false}={}){
     });
   }catch{pendingResume=null;showAudioState();} // Audio never blocks battle.
 }
-function playAttack(who, turns, charged){
-  if(!soundEnabled(who)||document.hidden||pausedAt!==null) return;
-  if(battleAudio?.state==='running'){emitAttackSound(who,turns,charged);return;}
-  // Preserve only a very recent hit during an in-flight resume, never replay a silent backlog.
-  if(pendingResume?.context===battleAudio&&battleAudio)
-    pendingSounds.set(who,{turns,charged,at:performance.now(),battle:current?.battle_id});
-  showAudioState();
-}
-function emitAttackSound(who, turns, charged){
-  const own=who==='self';
-  try{
-    const now=battleAudio.currentTime;
-    const tone=battleAudio.createOscillator(), volume=battleAudio.createGain();
-    tone.type=charged?'sine':'triangle';
-    const length=charged?.20:.07+Math.max(1,turns)*.014;
-    const pitch=(own?470:250)-(turns-1)*19;
-    tone.frequency.setValueAtTime(charged?pitch*1.28:pitch,now);
-    tone.frequency.exponentialRampToValueAtTime(pitch*.43,now+length*.8);
-    volume.gain.setValueAtTime(.001,now);
-    volume.gain.linearRampToValueAtTime(own?.1:.065,now+.008);
-    volume.gain.exponentialRampToValueAtTime(.001,now+length);
-    tone.connect(volume);volume.connect(battleAudio.destination);
-    tone.onended=()=>{tone.disconnect();volume.disconnect();};
-    tone.start(now);tone.stop(now+length+.012);
-  }catch{}
+function playAttack(who,turns,move,key){
+ if(!soundEnabled(who)||!audioEnabled()||document.hidden||pausedAt!==null)return;
+ if(battleAudio?.state==='running'){playBattleCue('fast',who,key,{turns,move});return;}
+ if(pendingResume?.context===battleAudio&&battleAudio)
+   pendingSounds.set(who,{turns,move,key,at:performance.now(),battle:current?.battle_id});
+ showAudioState();
 }
 function clearImpact(id){
   const effect=impacts.get(id);
@@ -1055,28 +1143,60 @@ function clearImpact(id){
 }
 function clearFastImpact(){clearImpact('hit-spark');clearImpact('hit-own');pendingSounds.clear();}
 function drawAttackImpact(event,revision){
-  const id=event.actor==='self'?'hit-spark':'hit-own', spark=$(id);
+  if(event.kind!=='fast')return;
+  const id=event.actor==='self'?'hit-spark':'hit-own',spark=$(id);
   clearImpact(id);
-  const charged=event.kind!=='fast';
+  const ms=moves[event.move_id]?.cooldown;
+  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:null;
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
-  spark.dataset.outcome=event.shielded?'shield':'hit';
-  spark.textContent=event.shielded?'⬟':charged?'✷':'✴';
-  const duration=charged?330:200;
+  spark.dataset.outcome='hit';spark.dataset.turns=turns??'';
+  // One mark per confirmed hit. The silhouette varies, never the number of marks.
+  spark.textContent=({1:'✴',2:'◆',3:'▲',4:'✦',5:'✺'})[turns]||'•';
+  const duration=turns===1?180:240;
   const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
     ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
       {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
   impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
-  const ms=moves[event.move_id]?.cooldown;
-  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:1;
-  playAttack(event.actor,turns,charged);
+  if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
+}
+function drawCenter(){
+  clearTimeout(centerTimer);centerTimer=null;
+  const el=$('battle-center'),now=performance.now();
+  let cue='',value='',until=0;
+  if(current?.status==='battle'&&!stale&&!document.hidden){
+    const left=nextTickAt-(pausedAt??now);
+    if(openingPending&&nextTickAt>0&&left>0){cue='countdown';value=String(Math.ceil(left/1000));}
+    else if(pausedAt===null){
+      if(centerGoUntil>now){cue='go';value='GO';until=centerGoUntil;}
+      else if(centerMove?.until>now&&document.querySelector('[data-show="lastmove"]').checked){
+        cue='move';until=centerMove.until;
+        value=centerMove.entries.map(e=>t(e.actor==='self'?'自分：':'相手：',e.actor==='self'?'You: ':'Opponent: ')+move(e.move_id)).join(' / ');
+      }
+    }
+  }
+  if(cue==='countdown')playBattleCue('countdown',null,current.battle_id+':'+openingAudioCycle+':countdown:'+value);
+  if(cue==='go')playBattleCue('go',null,current.battle_id+':'+openingAudioCycle+':go');
+  if(el.textContent!==value)el.textContent=value;
+  el.dataset.cue=cue;el.hidden=!value;
+  if(until>now)centerTimer=setTimeout(drawCenter,Math.ceil(until-now));
+}
+function showCenterMoves(fresh){
+  const had=centerChargeSeq;
+  const charged=fresh.filter(e=>e.move_id&&['charge_announced','charged','charge'].includes(e.kind)&&e.seq!==had);
+  if(charged.length){
+    centerChargeSeq=charged.at(-1).seq;centerMove={entries:charged.slice(-1),until:performance.now()+800};
+  }else if(!(centerMove?.until>performance.now()&&centerMove.entries.some(e=>e.kind!=='fast'))){
+    const fast=['self','opponent'].map(who=>fresh.findLast(e=>e.actor===who&&e.kind==='fast'&&e.move_id)).filter(Boolean);
+    if(fast.length)centerMove={entries:fast,until:performance.now()+410};
+  }
+  drawCenter();
 }
 function drawTempo(view){
   for(const [side,who] of [['own','self'],['enemy','opponent']]){
     const node=$('tempo-'+side), pending=(view.fast_timing||[]).find(e=>e.actor===who);
     const latest=[...view.recent_events].reverse().find(e=>e.actor===who&&
       ['fast','charged','charge','charge_announced','switch','forced_switch'].includes(e.kind));
-    const charged=latest&&['charged','charge','charge_announced'].includes(latest.kind)&&
-      view.turn-latest.turn<=1;
+    const charged=false; // Charged moves have a name cue, not a separate visual meter animation.
     const ms=moves[latest?.move_id]?.cooldown;
     const count=pending?.turns??(charged?5:latest?.kind==='fast'&&Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:0);
     const lit=pending?Math.max(1,count-pending.left)
@@ -1094,6 +1214,7 @@ function drawTempo(view){
 }
 function resetVisual(){
   clearFastImpact();
+  centerGoUntil=0;centerMove=null;centerChargeSeq=null;drawCenter();
   if(lastVisual===null) return;
   for(const side of ['own','enemy']){
     cancelFighterEffect(side);
@@ -1104,13 +1225,15 @@ function resetVisual(){
 }
 const isResolvedAttack=event=>['fast','charged','charge'].includes(event.kind);
 function latestAttack(view,actor){
-  return [...view.recent_events].reverse().find(event=>event.actor===actor&&event.move_id&&isResolvedAttack(event));
+  return [...view.recent_events].reverse().find(event=>event.actor===actor&&event.move_id&&(isResolvedAttack(event)||event.kind==='passive'));
 }
 function renderLatestAttacks(view){
   for(const [id,actor] of [['last-own-move','self'],['last-move','opponent']]){
     const event=latestAttack(view,actor);
-    $(id).textContent=event?(event.kind==='fast'?t('技1：','Fast: '):t('スペシャル技：','Charged: '))+
-      move(event.move_id):'';
+    const passive=event?.kind==='passive';
+    const title=passive?t('うのミサイル：','Gulp Missile: '):event?.kind==='fast'?t('技1：','Fast: '):t('スペシャル技：','Charged: ');
+    const detail=passive?(event.move_id==='GULP_MISSILE_ARROKUDA'?t('サシカマス','Arrokuda'):t('ピカチュウ','Pikachu')):event?move(event.move_id):'';
+    $(id).textContent=event?title+detail:'';
   }
 }
 function unsupportedBattleMessage(){
@@ -1123,12 +1246,15 @@ function updateFighters(view,active,seen){
     ownKey:active.combatant_id||active.species,
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
     maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1),
+    ownFainted:view.own?.team?.filter(e=>e.hp===0).length, enemyFainted:view.opponent?.revealed?.filter(e=>e.fainted).length,
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
   fighterIdentity('own',active.species);
   fighterIdentity('enemy',view.opponent.active_species);
   if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
+  if(previous?.battle===snapshot.battle&&snapshot.turn>=previous.turn)
+    snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
   lastVisual=snapshot;
   if(document.hidden||pausedAt!==null) return;
   if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
@@ -1138,14 +1264,26 @@ function updateFighters(view,active,seen){
   }
   const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
     (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
+  showCenterMoves(fresh);
+  for(const event of fresh){
+   const key=snapshot.battle+':'+openingAudioCycle+':'+event.seq;
+   if(!['self','opponent'].includes(event.actor))continue;
+   if(['charged','charge'].includes(event.kind)){
+    playBattleCue('charged',event.actor,key+':charged');
+    if(event.shielded)playBattleCue('shield',event.actor==='self'?'opponent':'self',key+':shield');
+   }else if(['switch','forced_switch'].includes(event.kind))playBattleCue('switch',event.actor,key+':switch');
+  }
+  for(const [prop,who] of [['ownFainted','self'],['enemyFainted','opponent']])
+    if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
   for(const who of ['self','opponent']){
-    const impact=[...fresh].reverse().find(e=>e.actor===who&&['fast','charged','charge'].includes(e.kind));
+    const impact=fresh.findLast(e=>e.actor===who&&e.kind==='fast');
     if(impact) drawAttackImpact(impact,snapshot.revision);
   }
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
     const attacks=fresh.filter(e=>e.actor===who);
-    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>['charged','charge','charge_announced'].includes(e.kind))?'charge'
-      :attacks.some(e=>e.kind==='fast')?'fast':Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
+    const hitByFast=fresh.some(e=>e.actor!==who&&e.kind==='fast');
+    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>e.kind==='fast')?'fast'
+      :hitByFast&&Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
     if(kind) showFighterEffect(side,kind,snapshot.revision);
   }
 }
@@ -1154,9 +1292,194 @@ function localPrompt(view){
   if(view?.phase==='replace'&&view.legal_actions.some(action=>action.startsWith('switch_'))) return 'replace';
   return '';
 }
+// Calibrated visual starting point from the 360×800 neutral-type recording,
+ // not the game's private hit thresholds. Sizes are in reference-width pixels.
+const SWIPE_TARGET_COUNT=24, SWIPE_LEAD_MS=850, SWIPE_ACTIVE_MS=4750;
+const swipeNodes=[ [.82,.54],[.83,.72],[.66,.58],[.41,.67],[.28,.75],
+  [.35,.63],[.60,.66],[.72,.72],[.85,.64],[.53,.56],[.28,.67],[.17,.78] ];
+let swipeSession=null;
+// Double Iron Bash shows repeated groups descending diagonally on alternating sides.
+const steelSwipeWaves=[
+  [.68,.44,-1],[.38,.44,1],[.74,.43,-1],[.31,.44,1],[.64,.44,-1],[.39,.43,1],
+];
+// Observed center paths and size bands, redrawn as plain circles. No video pixels
+// or assets. Coordinates are normalized to the field (not the full phone).
+const swipeTraits={
+ normal:'#cfdae377', steel:'#5998a680',
+ fire:['#f08a35c7','rise',16,46], grass:['#62b960cc','lob',31,49],
+ electric:['#edc13ccc','fall',29,47], dark:['#656279cf','shortWave',11,50],
+ poison:['#ac55c3d6','pods',23,51], bug:['#8cb825db','ripple',36,54],
+ rock:['#aea17edb','diagonal',26,36], ice:['#63c1c0d9','rows',23,35],
+ water:['#4b9fccdc','stream',33,48], fairy:['#db78b8d9','orbitLow',14,42],
+ psychic:['#ec7a78df','orbitWide',21,55], ground:['#cb7b40da','hop',22,44],
+ fighting:['#d14f65d9','pairs',23,43], ghost:['#7364bcd9','lanes',25,41],
+ flying:['#91acd9db','wind',27,44], dragon:['#3c91c9e3','cluster',29,45],
+};
+function swipeCircle(x,y,radius,phase,width,height){
+ const rad=Math.min(Math.max(radius,24)*width/360,width/2,height/2);
+ return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase};
+}
+function swipeTarget(index,elapsed,width,height,profile){
+ if(index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
+ if(profile==='steel'){
+  const wave=Math.floor(index/4), order=index%4;
+  const age=elapsed-wave*715-order*73;
+  if(age<0||age>925)return null;
+  const f=age/925,[x,y,side]=steelSwipeWaves[wave];
+  const travel=order*.067+f*.245;
+  return swipeCircle(x+side*travel*.63,y+travel,24+25*f,f,width,height);
+ }
+ if(profile==='normal'){
+  const age=elapsed-index*162;
+  if(age<0||age>1150)return null;
+  const f=age/1150,a=swipeNodes[index%swipeNodes.length],b=swipeNodes[(index+1)%swipeNodes.length];
+  return swipeCircle(a[0]+(b[0]-a[0])*f*.65,a[1]+(b[1]-a[1])*f*.65,24+21*f,f,width,height);
+ }
+ const trait=swipeTraits[profile];
+ if(!Array.isArray(trait)||index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
+ const [,pattern,r0,r1]=trait;
+ const grouped=['fall','pods','shortWave','rows','pairs','lanes','cluster'].includes(pattern);
+ const groupSize=pattern==='cluster'?6:pattern==='lanes'?3:4;
+ const wave=Math.floor(index/groupSize),j=index%groupSize;
+ const start=grouped?wave*(groupSize===6?1170:groupSize===3?535:710)+j*(pattern==='cluster'?26:64):index*162;
+ const life=pattern==='cluster'?1170:grouped?940:1160;
+ const age=elapsed-start;
+ if(age<0||age>life)return null;
+ const f=age/life;
+ const theta=(index*.30+f*.7)*Math.PI*2;
+ let x,y;
+ switch(pattern){
+  case 'rise': x=.49+.17*Math.sin(index*.89+f); y=.82-.29*f; break;
+  case 'lob': x=(index%2?.28:.72)+(index%2?-.30:.30)*(f-.5); y=.72-.30*Math.sin(Math.PI*f)+.08*Math.sin(index*1.7); break;
+  case 'fall': x=[.24,.51,.76,.46][j]+.075*Math.sin(wave*1.5+j); y=.40+.32*f+.025*j; break;
+  case 'shortWave': x=[.28,.72,.56,.40,.70,.27][wave]+(wave%2?-.16:.16)*f+.025*j; y=.50+.22*f+.025*j; break;
+  case 'pods': x=.18+.23*j+.08*Math.sin(wave*1.8+j+f*2); y=.72-.23*f+.07*Math.sin(wave+j); break;
+  case 'ripple': x=f; y=.46+.10*Math.sin((index/5+f)*Math.PI*2); break;
+  case 'diagonal': x=1-f; y=.30+.54*f+.04*Math.sin(index*.6); break;
+  case 'rows': x=.20+.20*j+.08*Math.sin(wave*1.5); y=.31+.49*f; break;
+  case 'stream': x=1-f; y=.30+.50*f+.08*Math.sin(f*Math.PI*2+Math.floor(index/6)); break;
+  case 'orbitLow': x=.50+.35*Math.cos(theta); y=.65+.20*Math.sin(theta); break;
+  case 'orbitWide': x=.50+.43*Math.cos(theta); y=.53+.30*Math.sin(theta); break;
+  case 'hop': x=f; y=.63-.13*Math.abs(Math.sin((f*2+index*.25)*Math.PI)); break;
+  case 'pairs': x=.50+.20*Math.sin(j*2.4+wave*1.7)+.05*f; y=.60+.16*Math.cos(j*2.4+wave*1.7)-.045*f; break;
+  case 'lanes': x=(wave%2?1-f:f)*.72+.14+.15*(j-1); y=(wave%2?.46:.73)+.018*Math.cos(f*Math.PI); break;
+  case 'wind': x=1-f; y=.52+.18*Math.sin(f*Math.PI*1.45+index*1.05); break;
+  case 'cluster': {
+   const a=j*Math.PI/3+wave*.48;
+   x=.20+.61*f+.135*Math.cos(a); y=.36+.38*f+.083*Math.sin(a);
+   break;
+  }
+  default: return null;
+ }
+ const startRadius=Math.max(24,r0);
+ return swipeCircle(x,y,startRadius+(r1-startRadius)*f,f,width,height);
+}
+function swipeSegmentHits(x,y,from,to,radius){
+ const dx=to.x-from.x,dy=to.y-from.y,d=dx*dx+dy*dy;
+ const t=d?Math.min(1,Math.max(0,((x-from.x)*dx+(y-from.y)*dy)/d)):0;
+ return (x-from.x-t*dx)**2+(y-from.y-t*dy)**2<=radius*radius;
+}
+function movingSwipeHit(target,oldTarget,before,next,padding){
+ const end={x:next.x-target.x,y:next.y-target.y};
+ if(!oldTarget)return swipeSegmentHits(0,0,end,end,target.radius+padding);
+ const start={x:before.x-oldTarget.x,y:before.y-oldTarget.y};
+ return swipeSegmentHits(0,0,start,end,Math.min(oldTarget.radius,target.radius)+padding)||
+   swipeSegmentHits(0,0,end,end,target.radius+padding);
+}
+function dismissSwipe(){
+ const old=swipeSession;if(!old)return;
+ swipeSession=null;cancelAnimationFrame(old.raf);clearTimeout(old.timer);
+ $('swipe-targets').replaceChildren();$('swipe-board').hidden=true;
+ $('battle').dataset.swiping='false';
+}
+function matchSwipeGuard(svp){
+ return swipeSession===svp&&!document.hidden&&!stale&&current?.battle_id===svp.battle&&
+   current.revision===svp.revision&&current.observation?.legal_actions.includes(svp.action);
+}
+function beginChargeSwipe(action,view){
+ if(!$('swipe-opt').checked||fastCountExercise||!/^charge_[0-2]$/.test(action))return false;
+ const learned=view.own.team[view.own.active_slot].charged_moves[Number(action.at(-1))];
+ const profile=learned?.swipe_profile;
+ if(!Object.hasOwn(swipeTraits,profile))return false;
+ stopBattleClock();nextTickAt=0;clearFastImpact();
+ const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
+ const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
+  pointer:null,last:null,drawn:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+   const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
+  })};
+ swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
+ const trait=swipeTraits[profile];board.style.setProperty('--swipe-color',Array.isArray(trait)?trait[0]:trait);
+ board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
+ layer.replaceChildren(...svp.circles);
+ function frame(now){
+  if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
+  const time=now-svp.starts,rect=board.getBoundingClientRect();
+  svp.drawn={time,width:rect.width,height:rect.height};
+  board.dataset.inactive=String(time<0);
+  label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
+  svp.circles.forEach((el,index)=>{
+   const target=swipeTarget(index,time,rect.width,rect.height,svp.profile);
+   el.hidden=!target||svp.hits.has(index);
+   if(target&&!el.hidden){el.style.left=target.x+'px';el.style.top=target.y+'px';el.style.width=2*target.radius+'px';}
+  });
+  svp.raf=requestAnimationFrame(frame);
+ }
+ svp.raf=requestAnimationFrame(frame);
+ svp.timer=setTimeout(()=>{
+  if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
+  const payload=svp.action+':'+svp.hits.size;dismissSwipe();step(payload,true);
+ },SWIPE_LEAD_MS+SWIPE_ACTIVE_MS);
+ return true;
+}
+const swipeBoard=$('swipe-board');
+function sampleSwipe(e,directTap=false){
+ const svp=swipeSession;
+ if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
+ const now=performance.now(),bounds=swipeBoard.getBoundingClientRect();
+ const oldHits=svp.hits.size;
+ const samples=(e.getCoalescedEvents?.()||[]).concat(e);
+ const padding=e.pointerType==='touch'?8:e.pointerType==='pen'?4:2;
+ for(const sample of samples){
+  const lag=sample===e?0:Math.max(0,Math.min(125,e.timeStamp-sample.timeStamp));
+  const time=now-lag-svp.starts;
+  if(time<0||time>SWIPE_ACTIVE_MS||(svp.last&&time<svp.last.time))continue;
+  const next={x:sample.clientX-bounds.left,y:sample.clientY-bounds.top,time};
+  // A direct tap should hit the last circle position the user could see, not
+  // where the simulation clock predicts it will be on the next paint.
+  const paint=svp.drawn;
+  if(directTap&&(!paint||paint.time<0||time-paint.time>125||
+      Math.abs(bounds.width-paint.width)>.5||Math.abs(bounds.height-paint.height)>.5))continue;
+  const before=svp.last&&time-svp.last.time<=125?svp.last:next;
+  for(let i=0;i<SWIPE_TARGET_COUNT;i++){
+   if(svp.hits.has(i))continue;
+   const target=swipeTarget(i,directTap?paint.time:time,bounds.width,bounds.height,svp.profile);
+   const oldTarget=directTap||before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
+   if(target&&movingSwipeHit(target,oldTarget,before,next,padding))svp.hits.add(i);
+  }
+  svp.last=next;
+ }
+ swipeBoard.dataset.hitCount=String(svp.hits.size);
+ if(svp.hits.size>oldHits)playBattleCue('swipe',null,svp.battle+':swipe:'+svp.revision+':'+svp.hits.size);
+}
+swipeBoard.addEventListener('pointerdown',e=>{
+ const svp=swipeSession;
+ if(!svp||svp.pointer!==null||(e.pointerType!=='touch'&&e.button!==0))return;
+ svp.pointer=e.pointerId;svp.last=null;
+ sampleSwipe(e,true);
+ try{swipeBoard.setPointerCapture(e.pointerId);}catch{} // A capture failure must not discard the tap.
+});
+swipeBoard.addEventListener('pointermove',event=>sampleSwipe(event));
+for(const event of ['pointerup','pointercancel','lostpointercapture']){
+ swipeBoard.addEventListener(event,e=>{
+  if(swipeSession?.pointer===e.pointerId){
+   if(event==='pointerup')sampleSwipe(e);
+   swipeSession.pointer=null;swipeSession.last=null;
+  }
+ });
+}
 function chooseBattleAction(action){
   const view=current?.observation;
-  if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null) return;
+  if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null||swipeSession) return;
   if(localPrompt(view)){
     if(!busy&&view.legal_actions.includes(action)) step(action,true);
     return;
@@ -1177,15 +1500,16 @@ function stopBattleClock({reset=false}={}){
 function beginOpening(){
   stopBattleClock({reset:true});
   resetVisual();
-  openingPending=true;
+  openingPending=true;openingAudioCycle++;
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):
-    openingPending&&nextTickAt?t('開始まで ','Starts in ')+Math.max(1,Math.ceil((nextTickAt-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  drawCenter();
 }
 function scheduleBattle(){
   stopBattleClock();
+  if(swipeSession)return;
   if(current?.status!=='battle'||stale||document.hidden){
     stopBattleClock({reset:true});
     drawPrompt();return;
@@ -1215,6 +1539,7 @@ function scheduleBattle(){
   if(openingPending) promptTimer=setInterval(drawPrompt,250);
   battleTimer=setTimeout(()=>{
     if(busy||stale||document.hidden||pausedAt!==null||current?.observation!==view) return;
+    if(openingPending)centerGoUntil=performance.now()+370;
     openingPending=false;
     drawPrompt();
     const requested=queuedInput?.active===activeKey(view)?queuedInput.action:null;
@@ -1223,11 +1548,11 @@ function scheduleBattle(){
       : legal.includes('wait')?'wait':null;
     // A fast tap during its cooldown is retained for the next legal window.
     if(action===requested||requested!=='fast') queuedInput=null;
-    if(action) step(action,true);
+    if(action&&!beginChargeSwipe(action,view))step(action,true);
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){clearFastImpact();pendingResume=null;}
+  if(document.hidden){dismissSwipe();clearFastImpact();battleSfx.stop();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
   scheduleBattle();
@@ -1239,6 +1564,11 @@ function displayOptions(){
 for(const box of document.querySelectorAll('[data-show]')) box.addEventListener('change',()=>{
   if(current?.status==='battle') renderBattle(current.observation);
 });
+function chargeRounds(energy,cost){
+  if(!Number.isFinite(energy)||!Number.isFinite(cost)||cost<=0)return {rounds:0,nextPercent:0};
+  const units=Math.max(0,energy),rounds=Math.floor(units/cost);
+  return {rounds,nextPercent:rounds?100*(units%cost)/cost:0};
+}
 function chargeReadiness(active,charged){
   const gain=moves[active.fast_move]?.energyGain;
   const cost=charged.energy_cost, energy=active.energy_points;
@@ -1281,15 +1611,16 @@ document.addEventListener('click',event=>{
     unlockBattleAudio({retry:true});
 },true);
 $('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
-for(const id of ['battle-sound','enemy-sound']) $(id).addEventListener('change',()=>{
+for(const id of ['battle-sound','enemy-sound','scene-sound','sfx-volume']) $(id).addEventListener('change',()=>{
   if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
-  unlockBattleAudio();showAudioState();
+  battleSfx.stop();unlockBattleAudio();showAudioState();
 });
+$('sfx-volume').addEventListener('input',()=>{if(!audioEnabled())battleSfx.stop();});
 $('wait-once').addEventListener('click',()=>chooseBattleAction('wait'));
 $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattleAudio();if(current?.status==='battle') renderBattle(current.observation);});
 $('hint-open').addEventListener('click',()=>{
-  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden) return;
-  pausedAt=performance.now();
+  if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden||swipeSession) return;
+  pausedAt=performance.now();battleSfx.stop();
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
   drawPrompt();
@@ -1357,18 +1688,56 @@ function applyLanguage(){
   $('scenario-review').textContent=t('相手の方針別に比較する','Compare opponent styles');
   $('scenario-consent').textContent=t('対戦後の仮想比較です。実際の相手の編成も計算に使いますが、未公開の控えや技は表示しません。','Post-match simulation. Uses the actual opponent lineup without displaying unrevealed teammates or moves.');
   for(const [id,[attribute,ja,en]] of Object.entries(translatedAttributes)) $(id).setAttribute(attribute,t(ja,en));
+  $('scene-sound-label').textContent=t('開始・スワイプ・結果の音','Start, swipe and result sounds');
+  $('sfx-volume-label').textContent=t('対戦の音量','Battle volume');
+  $('swipe-option-label').textContent=t('ゲージ技のスワイプ練習','Charged move swipe practice');
   for(const [lane,ja,en] of [['charge','ゲージ技','Charged attacks'],['shield','シールド','Shields']]){
     document.querySelector('[data-lane="'+lane+'"]').setAttribute('aria-label',t(ja,en));
   }
 }
 applyLanguage();
-const settings=$('practice-settings');
+const settings=$('practice-settings'),shell=$('practice-shell');
+let immersiveFallback=false;
+function refreshFullscreen(){
+  const wide=document.fullscreenElement===shell||immersiveFallback;
+  shell.dataset.immersive=String(wide);
+  $('fullscreen-toggle').textContent=wide?t('全画面を解除','Exit full screen'):t('全画面にする','Full screen');
+  const notice=$('fullscreen-note');
+  notice.textContent=immersiveFallback?t('対戦画面を拡大しました。このブラウザではタブやアドレスバーは非表示にできません。',
+    'The battle area is expanded. This browser cannot hide its tabs or address bar.'): '';
+  notice.hidden=!immersiveFallback;
+}
+async function setBattleFullscreen(enable){
+  if(!enable){
+    immersiveFallback=false;
+    if(document.fullscreenElement===shell)try{await document.exitFullscreen();}catch{}
+    refreshFullscreen();return;
+  }
+  if(typeof shell.requestFullscreen==='function'&&document.fullscreenEnabled){
+    try{await shell.requestFullscreen();refreshFullscreen();return;}catch{}
+  }
+  immersiveFallback=true;refreshFullscreen();
+}
+document.addEventListener('fullscreenchange',refreshFullscreen);
+$('fullscreen-toggle').addEventListener('click',()=>setBattleFullscreen(
+  !(document.fullscreenElement===shell||immersiveFallback)));
+$('menu-end-battle').addEventListener('click',()=>{if(!current||busy)return;closeSettings();$('close').click();});
+function renderSettingsLocation(inBattle){
+  const opener=$('settings-open'),slot=$(inBattle?'settings-in-battle':'settings-home');
+  if(opener.parentNode!==slot)slot.append(opener);
+  opener.textContent=inBattle?'⚙':t('⚙ 設定','⚙ Settings');
+  opener.setAttribute('aria-label',t('対戦設定','Battle settings'));
+  $('battle-menu').hidden=!inBattle;
+  $('menu-end-battle').textContent=t('対戦を終了','End battle');
+  $('menu-end-battle').disabled=busy;
+  refreshFullscreen();
+}
 let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
-  if(settings.open||$('battle-hint').open) return;
+  if(settings.open||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
-    stopBattleClock(); clearFastImpact();drawPrompt();
+    stopBattleClock(); clearFastImpact();battleSfx.stop();drawPrompt();
   }
   settings.showModal();
 });
@@ -1397,11 +1766,17 @@ function renderBattle(view){
   $('own-heading').textContent=t('自分 · シールド ','You · Shields ')+own.shields;
   $('enemy-heading').textContent=t('CPU · シールド ','CPU · Shields ')+opponent.shields;
   const disguiseText=d=>d==='intact'?t(' · ばけのかわ未発動',' · Disguise intact'):d==='busted'?t(' · ばけのかわ発動済',' · Disguise busted'):'';
-  $('active-own').textContent=name(active.species)+disguiseText(active.disguise);
-  $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise);
+  const gulpText=f=>f==='cramorant_gulping'?t(' · サシカマスをくわえた',' · Gulping'):f==='cramorant_gorging'?t(' · ピカチュウをくわえた',' · Gorging'):'';
+  $('active-own').textContent=name(active.species)+disguiseText(active.disguise)+gulpText(active.gulp_form);
+  $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise)+gulpText(opponent.active_gulp_form);
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
   const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
   $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
+  for(const id of ['own-hp','enemy-hp']){
+    const bar=$(id);
+    bar.dataset.health=bar.value<=20?'low':bar.value<=50?'medium':'high';
+    bar.style.setProperty('--hp-fill',bar.value+'%');
+  }
   $('own-hp-number').textContent='HP '+active.hp+' / '+active.max_hp;
   $('enemy-hp-number').textContent=seen?t('HP 約','HP ≈')+seen.hp_bucket_5pct*5+'%':'';
   drawPips('own-remaining',own.team.filter(row=>row.hp>0).length,3,'自分の残りポケモン');
@@ -1437,19 +1812,26 @@ function renderBattle(view){
     if(!button) continue;
     const {energy,cost,hits,percent}=chargeReadiness(active,charged);
     const full=hits===0, ready=view.legal_actions.includes(action);
+    const {rounds,nextPercent}=chargeRounds(energy,cost);
     const chargeKey=current.battle_id+':'+activeKey(view)+':'+charged.move_id;
     button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
     button.dataset.gaugeKey=chargeKey;
     button.dataset.full=String(full);
     button.style.setProperty('--readiness',percent+'%');
+    button.style.setProperty('--second',(rounds>=2?100:rounds===1?nextPercent:0)+'%');
+    button.style.setProperty('--later',(rounds>=2?nextPercent:0)+'%');
+    const stacks=button.querySelector('.move-stacks');
+    stacks.hidden=rounds<2;
+    stacks.textContent=rounds>=2?'×'+rounds:'';
     const title=move(charged.move_id);
     const state=full?(ready?t('発動可','Ready'):t('充填済み','Charged')):'';
     const remaining=!full&&hits!==null?t('技1あと'+hits+'回',hits+' fast attacks to go'):'';
     button.querySelector('.move-title').textContent=title;
     button.querySelector('.move-state').textContent=state;
-    button.querySelector('.move-energy').textContent=Math.min(energy,cost)+' / '+cost;
+    button.querySelector('.move-energy').textContent=energy+' / '+cost;
     button.querySelector('.move-remaining').textContent=remaining;
-    labels[action]=[title,state,showEnergy?t('ゲージ ','Energy ')+Math.min(energy,cost)+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
+    const stored=rounds>=2?t(rounds+'発分',rounds+' charges'):'';
+    labels[action]=[title,state,stored,showEnergy?t('ゲージ ','Energy ')+energy+' / '+cost:'',showCounts?remaining:''].filter(Boolean).join('、');
     button.setAttribute('aria-label',labels[action]);
   }
   for(const [i,row] of own.team.entries()){
@@ -1524,11 +1906,19 @@ function render(){
   const view=current?.observation;
   recordRecall(current,moves,recall);
   $('recall-wrap').hidden=current?.status!=='terminated'||!recall.question;
-  $('disguise-model').hidden=current?.disguise_model!=='provisional-v1';
+  const disguiseNotice=$('disguise-model'),model=current?.disguise_model;
+  disguiseNotice.hidden=!['practice-disguise-v1','provisional-v1'].includes(model);
+  if(model==='practice-disguise-v1')disguiseNotice.textContent=t(
+    '練習ルール：盾でばけのかわを温存できます。発動時は1ダメージ（残りHP1ならひんし）。交代後も固有の防御低下は残ります。',
+    'Practice rules: a shield preserves Disguise. Triggering it deals 1 HP (faint at 1 HP). Its Defense penalty persists after switching.');
+  if(model==='provisional-v1')disguiseNotice.textContent=t(
+    'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
   $('battle').hidden=current?.status!=='battle';
+  renderSettingsLocation(current?.status==='battle');
+  if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
   $('controls').hidden=!current;
   $('refresh').hidden=!stale;
@@ -1547,6 +1937,10 @@ function render(){
   else stopSelectionTimer();
   if(current?.status==='battle') renderBattle(view);
   else{
+    if(current?.status==='terminated'&&lastVisual?.battle===current.battle_id){
+      const outcome={self_ko_win:'win',opponent_ko_win:'loss',simultaneous_ko:'draw'}[current.result?.outcome];
+      if(outcome)playBattleCue(outcome,null,current.battle_id+':'+openingAudioCycle+':result');
+    }
     resetVisual();
     if(pausedAt!==null){
       pausedAt=null;
@@ -1572,6 +1966,10 @@ function render(){
   }
 }
 function clearBattle(){
+  battleSfx.stop();
+  preparedPartyId=null;
+  dismissSwipe();
+  if(document.fullscreenElement===shell||immersiveFallback)void setBattleFullscreen(false);
   openingPending=false;
   resetFastCount();
   current=null;
@@ -1617,6 +2015,42 @@ async function openPartyHandoff(){
   $('own-source').value='saved';
   $('own').value=id;
 }
+const PARTY_RECENT_KEY='pokemoniv-practice-party-recent-v1';
+const PARTY_RECENT_AGE=30*24*60*60*1000, PARTY_RECENT_LIMIT=30;
+let preparedPartyId=null;
+function recentPartyRows(rows, known, now=Date.now()){
+  if(!Array.isArray(rows))return [];
+  return rows.filter(row=>row&&known.has(row.id)&&Number.isSafeInteger(row.at)&&
+    row.at>now-PARTY_RECENT_AGE&&row.at<=now)
+    .sort((a,b)=>b.at-a.at).slice(0,PARTY_RECENT_LIMIT);
+}
+function recentPartyId(rows, known, now=Date.now()){
+  const tally=new Map();
+  for(const {id} of recentPartyRows(rows,known,now))tally.set(id,(tally.get(id)||0)+1);
+  // Samples are newest first, so equal counts prefer the more recently used roster.
+  return [...tally].sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
+}
+function readPartyUsage(){
+  try{return JSON.parse(localStorage.getItem(PARTY_RECENT_KEY)||'[]');}catch{return [];}
+}
+function recordPartyUsage(){
+  if(!preparedPartyId||!savedPartyRevisions.has(preparedPartyId))return;
+  try{
+    const at=Date.now(),rows=recentPartyRows(readPartyUsage(),savedPartyRevisions,at);
+    localStorage.setItem(PARTY_RECENT_KEY,JSON.stringify([{id:preparedPartyId,at},...rows].slice(0,PARTY_RECENT_LIMIT)));
+  }catch{} // Disabled storage must not stop a battle.
+}
+async function chooseRecentParty(){
+  const id=recentPartyId(readPartyUsage(),savedPartyRevisions);
+  if(!id||$('own').value)return;
+  try{
+    const party=await readSelectedParty(id);
+    if(party.id!==id||livePartyRevision(party)!==savedPartyRevisions.get(id))return;
+    if(!Array.isArray(party.members)||party.members.length!==6)return;
+    supportedSavedRows(party,party.members);
+    if(!$('own').value&&$('own-source').value==='saved')$('own').value=id;
+  }catch{} // Deleted, edited or incompatible rosters never become the default.
+}
 async function loadParties(){
   const {items}=await api('party/list');
   savedPartyRevisions.clear();
@@ -1641,7 +2075,9 @@ async function loadParties(){
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
-  await openPartyHandoff();
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
+  else await chooseRecentParty();
 }
 async function syncState(battle_id){
   stale=true;
@@ -1677,7 +2113,7 @@ function step(action,paced=false){
       await syncState(battle_id);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
-    if(before==='select_three'&&current?.status==='battle') beginOpening();
+    if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
   },{quiet:paced});
 }
 $('login-form').addEventListener('submit',event=>{
@@ -1767,6 +2203,7 @@ $('start').addEventListener('click',()=>{
       if(check.members.length) payload.cpu_fixed=check.members;
     }
     current=await api(route+'start',payload);
+    preparedPartyId=payload.party_id||null;
     confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
     selectionSeconds=seconds;
     resetSelectionTimer();
@@ -1900,3 +2337,8 @@ _ADAPTER = (Path(__file__).resolve().parent / "practice" / "fast-count" / "battl
 HTML = HTML.replace("/*FAST_COUNT_ADAPTER*/",
                     _ADAPTER.read_text(encoding="utf-8").replace("export function createBattleCount(",
                                                                 "function createBattleCount("))
+
+_SOUND_ADAPTER = _ADAPTER.with_name("battle-sound.mjs")
+HTML = HTML.replace("/*BATTLE_SOUND_ADAPTER*/",
+                    _SOUND_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleSound(",
+                                                                      "function createBattleSound("))

@@ -427,6 +427,38 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def test_cramorant_can_prepare_saved_six_and_start_native_quick_battle(self):
+        fixture = json.loads((FIXTURES / "cramorant_snapshot.json").read_bytes())
+        for key in ("pokemon", "moves"):
+            id_key = "speciesId" if key == "pokemon" else "moveId"
+            ids = {row[id_key] for row in fixture[key]}
+            self.gm[key] = [row for row in self.gm[key] if row[id_key] not in ids] + fixture[key]
+        self.master.write_text(json.dumps(self.gm))
+        for form in fixture["pokemon"]:
+            self.species[form["speciesId"]] = form
+            self.catalog[form["speciesId"]] = {
+                "fastMoves": form["fastMoves"], "chargedMoves": form["chargedMoves"],
+            }
+        cram = {"species": "cramorant", "fast": "WATER_GUN", "charged1": "DIVE", "charged2": "SURF",
+                "atk": 5, "def": 15, "hp": 13, "level_override": 26}
+        party = self.store.save_party({"name": "Cramorant", "members": [cram, *self.rows[1:]],
+                                       "opponents": self.enemy})
+        status, preview = self.request("start", {"party_id": party["id"], "party_revision": party["revision"]})
+        self.assertEqual(status, 200, preview)
+        self.battles.append((preview["battle_id"], None))
+        self.assertEqual(preview["observation"]["own_six"][0]["species"], "cramorant")
+        active = self.step(preview, "0,1,2|0")
+        self.assertEqual(active["status"], "battle", active)
+        status, quick = self.request("start", {"quick_three": True,
+            "own_members": [cram, *self.rows[1:3]], "opponent_members": self.enemy[:3]})
+        self.assertEqual(status, 200, quick)
+        self.battles.append((quick["battle_id"], None))
+        self.assertEqual(quick["observation"]["own"]["team"][0]["species"], "cramorant")
+        self.assertFalse(battle._is_legal_cpu_species("cramorant", self.species["cramorant"]))
+        invalid = {**cram, "species": "cramorant_gulping"}
+        self.assertEqual(self.request("start", {"quick_three": True,
+            "own_members": [invalid, *self.rows[1:3]], "opponent_members": self.enemy[:3]})[0], 422)
+
     def test_quick_three_uses_lead_first_and_does_not_export_cpu_bench(self):
         payload = {"quick_three": True, "own_members": self.rows[:3],
                    "opponent_members": self.enemy[:3]}
@@ -444,6 +476,88 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(len(view["opponent"]["revealed"]), 1)
         self.assertNotIn("opponent_public_six", view)
         self.assertEqual(self.step(state, "fast")["revision"], 1)
+
+    def test_swift_practice_score_validates_and_changes_real_native_damage(self):
+        self.assert_swipe_native_damage("SWIFT", "normal")
+
+    def test_steel_practice_score_changes_real_native_damage(self):
+        # Use a synthetic learnset with real move data, not a generated production roster.
+        self.allow_swipe_move_fixture()
+        self.assert_swipe_native_damage("DOUBLE_IRON_BASH", "steel")
+
+    def test_different_normal_moves_offer_same_swipe_profile(self):
+        self.allow_swipe_move_fixture("BODY_SLAM")
+        lead = {**self.rows[5], "charged1": "BODY_SLAM"}
+        code, state = self.request("start", {"quick_three": True,
+            "own_members": [lead, self.rows[1], self.rows[3]],
+            "opponent_members": [self.rows[i] for i in (2, 0, 4)]})
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        moves = state["observation"]["own"]["team"][0]["charged_moves"]
+        self.assertEqual([(m["move_id"], m["swipe_profile"]) for m in moves],
+                         [("BODY_SLAM", "normal"), ("SWIFT", "normal")])
+
+    def test_dragon_profile_and_score_use_type_not_move_name(self):
+        self.allow_swipe_move_fixture("DRAGON_PULSE")
+        # Equalize the synthetic energy cost so the same fixed battle reaches the score comparison.
+        next(m for m in self.gm["moves"] if m["moveId"] == "DRAGON_PULSE")["energy"] = 35
+        self.master.write_text(json.dumps(self.gm))
+        self.assert_swipe_native_damage("DRAGON_PULSE", "dragon")
+
+    def allow_swipe_move_fixture(self, move="DOUBLE_IRON_BASH"):
+        self.species["wigglytuff"]["chargedMoves"].append(move)
+        self.catalog["wigglytuff"]["chargedMoves"] = web.engine.charged_move_pool(self.species["wigglytuff"])
+        self.master.write_text(json.dumps(self.gm))
+
+    def assert_swipe_native_damage(self, move, kind):
+        def ready():
+            payload = {"quick_three": True, "own_members": [{**self.rows[5], "charged2": move}, self.rows[1], self.rows[3]],
+                       "opponent_members": [self.rows[i] for i in (2, 0, 4)]}
+            code, state = self.request("start", payload)
+            self.assertEqual(code, 200, state)
+            for _ in range(90):
+                view = state["observation"]
+                legal = view["legal_actions"]
+                if "charge_1" in legal and view["own"]["active_slot"] == 0:
+                    if view["opponent"]["shields"] == 0:
+                        return state
+                    state = self.step(state, "charge_1")
+                    continue
+                self.assertEqual(view["own"]["active_slot"], 0)
+                state = self.step(state, "shield_yes" if "shield_yes" in legal else "fast" if "fast" in legal else "wait")
+            self.fail(f"Test lead never gained enough energy for {move}")
+
+        results = {}
+        for swipe in (0, 12, 24, None):
+            state = ready()
+            try:
+                before = deepcopy(state)
+                learned = state["observation"]["own"]["team"][0]["charged_moves"]
+                self.assertEqual(learned[1]["swipe_profile"], kind)
+                self.assertEqual(learned[0]["swipe_profile"], "ice")
+                if swipe == 0:
+                    for bad in ("charge_1:25", "charge_1:-1", "charge_1:01", "charge_2:24", "fast:12"):
+                        self.assertEqual(self.request("step", self.step_payload(state, bad))[0], 422)
+                    self.assertEqual(self.request("state", self.reference(state)), (200, before))
+                scored = "charge_1" if swipe is None else f"charge_1:{swipe}"
+                state = self.step(state, scored)
+                self.assertEqual(state["revision"], before["revision"] + 1)
+                self.assertEqual(self.request("step", self.step_payload(before, scored))[0], 409)
+                session = self.sessions._sessions[state["battle_id"]]
+                replay = session.environment.private_replay()
+                self.assertEqual(
+                    [(e["move_id"], e["shielded"]) for e in replay["events"] if e["kind"] == "charged" and e["actor"] == 0][-1],
+                    (move, False),
+                )
+                hp = replay["state"]["sides"][1]["team"][0]["hp"]
+                cost = replay["state"]["sides"][0]["team"][0]["energy_points"]
+                results[swipe] = (hp, cost, state["observation"]["elapsed_ms"])
+            finally:
+                self.request("close", self.reference(state))
+        self.assertGreater(results[0][0], results[12][0])
+        self.assertGreater(results[12][0], results[24][0])
+        self.assertEqual(results[24], results[None])
+        self.assertEqual(len({(energy, elapsed) for _, energy, elapsed in results.values()}), 1)
 
     def test_saved_party_handoff_preserves_stats_and_blocks_stale_or_unsupported_data(self):
         own = deepcopy(self.rows)

@@ -48,7 +48,7 @@ function compare(a, b) {
 }
 
 function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, expected, decisionIndex,
-  includeHadFullSetup = false, budgetMs = 2400}) {
+  includeHadFullSetup = false, budgetMs = 2400, practiceCramorant = false}) {
   const head = {schema: SCHEMA, mode: "retrospective", global_optimum: false,
     assumptions: "fixed_actual_simulation_setup_and_seed", information: "includes_hidden_setup_for_hypothetical_only"};
   if (includeHadFullSetup !== true) return {schema: SCHEMA, status: "disabled"};
@@ -62,7 +62,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   const deadline = performance.now() + budgetMs;
   let steps = 0;
   const check = () => { if (steps >= MAX_STEPS || performance.now() >= deadline) throw new Budget(); };
-  const start = () => { check(); return createTeamSession(handoff, {gamemasterPath, seed}); };
+  const start = () => { check(); return createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant: practiceCramorant === true}); };
   function advance(team, action, decide) {
     function step(input) {
       check();

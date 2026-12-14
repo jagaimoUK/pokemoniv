@@ -1,8 +1,14 @@
 "use strict";
 const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
 
+const swipeAction = /^(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])$/;
+function decisionAction(action) {
+  return swipeAction.exec(action)?.[1] ?? action;
+}
 function advance(team, action) {
-  let result = team.step([action, chooseTeamCpu(team.observe(1))]);
+  const swipe = swipeAction.exec(action);
+  let result = team.step([swipe?.[1] ?? action, chooseTeamCpu(team.observe(1))],
+    swipe ? Number(swipe[2]) : null);
   while (result.observation?.phase === "shield" && result.observation.legal_actions[0] === "wait") {
     result = team.step(["wait", chooseTeamCpu(team.observe(1))]);
   }
@@ -29,14 +35,15 @@ function compare(a, b) {
     || b.elapsed_ms - a.elapsed_ms;
 }
 
-function review({handoff, gamemasterPath, seed, actions, expected}) {
+function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
-  const start = () => createTeamSession(handoff, {gamemasterPath, seed});
+  const start = () => createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant, practiceSwipe});
   const original = start();
   const points = new Map(), counts = new Map();
   let view = original.observe(), result = original.response(), seen = 0;
   for (const [index, action] of actions.entries()) {
-    if (!view?.legal_actions.includes(action)) return {status: "unverified"};
+    const decision = decisionAction(action);
+    if (!view?.legal_actions.includes(decision)) return {status: "unverified"};
     for (const event of view.recent_events) {
       if (event.seq <= seen) continue;
       seen = event.seq;
@@ -56,10 +63,10 @@ function review({handoff, gamemasterPath, seed, actions, expected}) {
       if (view.legal_actions.includes(alternative)) point("shield", alternative);
     } else if (view.phase === "turn" && action.startsWith("charge_")) {
       if (view.legal_actions.includes("fast")) {
-        point("charge_later", "fast", {then: action, move_id: active.charged_moves[Number(action.at(-1))].move_id});
+        point("charge_later", "fast", {then: action, move_id: active.charged_moves[Number(decision.at(-1))].move_id});
       }
-      const other = view.legal_actions.find(key => key.startsWith("charge_") && key !== action);
-      if (other) point("other_charge", other, {move_id: active.charged_moves[Number(other.at(-1))].move_id});
+      const other = view.legal_actions.find(key => key.startsWith("charge_") && key !== decision);
+      if (other && !swipeAction.test(action)) point("other_charge", other, {move_id: active.charged_moves[Number(other.at(-1))].move_id});
     } else if (view.phase === "turn" && action === "fast") {
       const charge = view.legal_actions.find(key => key.startsWith("charge_"));
       if (charge) point("charge_now", charge, {move_id: active.charged_moves[Number(charge.at(-1))].move_id});
@@ -90,11 +97,11 @@ function review({handoff, gamemasterPath, seed, actions, expected}) {
       else if (i === point.index) next = intervene ? point.action : actions[i];
       else if (delay) {
         if (i - point.index > 6 || current.species !== point.species || obs.phase !== "turn") return null;
-        if (legal.includes(delay)) { next = delay; delay = null; checkedCharge = true; }
+        if (legal.includes(decisionAction(delay))) { next = delay; delay = null; checkedCharge = true; }
         else if (legal.length === 1 && legal[0] === "wait") next = "wait";
         else return null;
       } else next = chooseTeamCpu(obs);
-      if (!legal.includes(next)) return null;
+      if (!legal.includes(decisionAction(next))) return null;
       output = advance(team, next);
     }
     return checkedCharge ? metrics(team, output) : null;

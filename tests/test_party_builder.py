@@ -309,6 +309,37 @@ class PartyMetaShadowIdTests(unittest.TestCase):
 
 
 class PartyStoreTests(unittest.TestCase):
+    def test_save_on_deployed_six_column_schema_preserves_older_rows_and_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PartyBuilder(Path(tmp))
+            original = store.save_party({"name": "既存", "members": [{"species": "azumarill"}]})
+            with store._db() as db:
+                for table in ("parties", "runs"):
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
+                db.execute("INSERT INTO parties VALUES ('elsewhere',1,'other','{}',1,'other')")
+                db.execute("INSERT INTO runs VALUES ('other-run','done','{}',1,'other')")
+            new = store.save_party({"name": "新規", "members": [{"species": "cramorant", "atk": 0}]})
+            self.assertEqual(store.get_party(new["id"])["members"], [{"species": "cramorant", "atk": 0}])
+            self.assertEqual(store.get_party(original["id"])["revision"], 1)
+            updated = store.save_party({"id": new["id"], "revision": 1, "name": "更新", "members": []})
+            self.assertEqual(updated["revision"], 2)
+            self.assertEqual({row["id"] for row in store.list_parties()["items"]}, {new["id"],original["id"]})
+            with self.assertRaises(ValueError):
+                store.get_party("elsewhere")
+            with self.assertRaises(ValueError):
+                store.save_party({"id": "elsewhere", "revision": 0, "name": "must not write", "members": []})
+            with self.assertRaises(RuntimeError):
+                store.save_party({"id": new["id"], "revision": 1, "name": "stale", "members": []})
+            with self.assertRaises(ValueError):
+                store.run_status("other-run")
+            store._record("other-run", "running", {"overwritten": True})
+            store._record("own-run", "done", {"ok": True})
+            self.assertTrue(store.run_status("own-run")["ok"])
+            with store._db() as db:
+                self.assertEqual(db.execute("SELECT owner_scope FROM parties WHERE id=?", (new["id"],)).fetchone(), ("owner",))
+                self.assertEqual(db.execute("SELECT name FROM parties WHERE id='elsewhere'").fetchone(), ("other",))
+                self.assertEqual(db.execute("SELECT status FROM runs WHERE id='other-run'").fetchone(), ("done",))
+
     def test_saved_parties_keep_own_enemy_and_strategy_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PartyBuilder(Path(tmp))
