@@ -53,6 +53,7 @@ async function main() {
         webUi = input.web_ui === true;
         team = createTeamSession(input.handoff, {
           gamemasterPath: input.gamemaster_path, seed: input.seed, horizon: input.horizon,
+          practiceCramorant: webUi,
         });
         respond({ok: true, result: teamResult(team.response())});
       } else if (input.op === "team_step") {
@@ -61,10 +62,12 @@ async function main() {
         }
         respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_review") {
-        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected"]) ||
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected", "web_ui"]) ||
+            (input.web_ui !== undefined && typeof input.web_ui !== "boolean") ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
         respond({ok: true, review: review({handoff: input.handoff, gamemasterPath: input.gamemaster_path,
-          seed: input.seed, actions: input.actions, expected: input.expected})});
+          seed: input.seed, actions: input.actions, expected: input.expected,
+          practiceCramorant: input.web_ui === true})});
       } else if (input.op === "team_replay") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid team replay");
         respond({ok: true, replay: team.privateReplay()});

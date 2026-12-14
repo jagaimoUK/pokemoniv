@@ -29,9 +29,9 @@ function compare(a, b) {
     || b.elapsed_ms - a.elapsed_ms;
 }
 
-function review({handoff, gamemasterPath, seed, actions, expected}) {
+function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
-  const start = () => createTeamSession(handoff, {gamemasterPath, seed});
+  const start = () => createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant});
   const original = start();
   const points = new Map(), counts = new Map();
   let view = original.observe(), result = original.response(), seen = 0;

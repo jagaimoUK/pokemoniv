@@ -200,11 +200,12 @@ def load_role_scores():
     return scores
 
 
-def _is_legal_cpu_species(sid, raw):
+def _is_legal_cpu_species(sid, raw, *, allow_cramorant=False):
     return (bool(raw)
             and "mega" not in (raw.get("tags") or ())
             and not sid.startswith("minior")
-            and not (raw.get("formChange") and sid != "mimikyu"))
+            and not (raw.get("formChange") and sid != "mimikyu"
+                     and not (allow_cramorant and sid == "cramorant")))
 
 
 def _validate_level_overrides(rows):
@@ -236,7 +237,7 @@ def _require_battle_members(rows, species, engine, label):
     moves = _battle_move_catalog(engine)
     for row in rows:
         sid = row["species"]
-        if not _is_legal_cpu_species(sid, species.get(sid)):
+        if not _is_legal_cpu_species(sid, species.get(sid), allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この練習対戦では未対応のポケモンです ({sid})",
                                      diagnostic=f"form:{sid}")
         move = _unsupported_move(row, moves)
@@ -289,7 +290,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
             sid = sid.removesuffix("-shadow")
         _require_two_charged_moves(row, sid, catalog)
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
     try:
         _validate_level_overrides(rows)
@@ -324,7 +325,7 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
         raw = species.get(sid)
-        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw):
+        if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"CPU固定枠: このルールで使用できないポケモンです ({sid or '未選択'})")
         if all(row.get(k) for k in MOVE_FIELDS):
             entry = {"species": sid, **{k: str(row[k]).strip().upper() for k in MOVE_FIELDS}}
@@ -1098,8 +1099,9 @@ def public_observation(view, fast_timing=()):
     team = []
     for row in own["team"]:
         member = pick(row, "species hp max_hp energy_points buffs cooldown_ms combatant_id fast_move")
-        if "disguise" in row:
-            member["disguise"] = row["disguise"]
+        for field in ("disguise", "gulp_form"):
+            if field in row:
+                member[field] = row[field]
         member["charged_moves"] = [pick(move, "move_id energy_cost") for move in row["charged_moves"]]
         team.append(member)
     event_fields = ("seq", "turn", "kind", "actor", "species",
@@ -1108,8 +1110,9 @@ def public_observation(view, fast_timing=()):
                  "revealed": [{**pick(row, "species fainted hp_bucket_5pct seen_moves"),
                                **({"disguise": row["disguise"]} if "disguise" in row else {})}
                               for row in opponent["revealed"]]}
-    if "active_disguise" in opponent:
-        enemy_out["active_disguise"] = opponent["active_disguise"]
+    for field in ("active_disguise", "active_gulp_form"):
+        if field in opponent:
+            enemy_out[field] = opponent[field]
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
