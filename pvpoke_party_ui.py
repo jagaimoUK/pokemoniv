@@ -66,6 +66,17 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 .refinement-table [data-unknown],.party-readable-table [data-unknown]{color:#e7d2af}
 .party-readable-table th:first-child{width:35%}
 .party-readable-table details{margin:0;border:0;padding:0;background:none}
+.party-result-head,.party-choice-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.party-result-head h2,.party-result-head h3{margin:0}
+.party-choice-actions button,.party-result-head button,.party-candidate-dialog button{min-height:44px}
+.party-candidate-dialog{max-width:min(760px,calc(100% - 20px));width:100%;max-height:90dvh;overflow:auto;color:inherit;background:#19292b;border:1px solid #699e8b;border-radius:14px;box-sizing:border-box}
+.party-candidate-dialog::backdrop{background:#10191be0}
+.party-candidate-dialog .party-readable-table th:first-child{width:28%}
+.party-candidate-dialog .compare-controls{margin-top:12px}
+.party-candidate-dialog .compare-controls select{width:100%}
+.party-candidate-dialog td small{display:block}
+.party-choice-roster{font-size:.9rem;line-height:1.45;margin:5px 0 8px}
+#partyCurrentTable[hidden],.party-result-head button[hidden]{display:none}
 .diff-gain{box-shadow:inset 0 0 0 2px #96debf}
 .diff-loss{box-shadow:inset 0 0 0 2px #f29bc5}
 .diff-tag{display:inline-block;font-size:12px;font-weight:700;padding:1px 6px;border-radius:6px;margin-top:4px;background:rgba(0,0,0,.35)}
@@ -101,33 +112,30 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <h1>見せ合い6体・選出3体</h1><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
 <div id="workspace" hidden>
-<div class="guide-banner" role="note"><strong>👉 全体の流れ：</strong><span class="step-pill">Step 1</span>ルールと6体メンバーを入力 ➜ <span class="step-pill">Step 2</span>画面下の「6体を分析」をタップ</div>
 <section id="partyLibrary"><details open><summary>パーティを保存・切り替え</summary>
 <p>自分6体と相手6体、技・個体値、詳細戦略の相手と条件をパーティごとに保存できます。保存済みは最大32件です。</p>
 <label for="partyName">パーティ名</label><input id="partyName" value="新しいパーティ" maxlength="60">
 <p id="partyState" role="status">新規パーティ（未保存）</p>
-<p class="guide-hint">👇 パーティを保存・更新するときはここをタップ</p>
 <div class="tools"><button id="save">保存・上書き</button><button id="saveAs">別パーティとして保存</button></div>
 <p id="partyBattleHandoff" hidden><a id="partyBattleLink">保存済みのこの6体で対戦へ</a><span id="partyBattleSaveHint" hidden>対戦へ進むには、変更した編成を先に保存してください。</span></p>
 <label for="saved">保存済みのパーティ</label><select id="saved"><option value="">読み込むパーティを選ぶ</option></select>
 <button id="load">選んだパーティを読み込む</button>
 </details></section>
 <div class="tabs"><button data-tab="compose" aria-pressed="true">構築</button><button data-tab="weakness">弱点・補完</button><button data-tab="selection">相手と選出</button><button data-tab="strategy">詳細戦略</button><button data-tab="settings">保存・設定</button></div>
-<div id="compose"><section><h2>自分の6体</h2><p class="guide-hint">👇 Step 1: ここで大会ルール（メガ上限）と6体のポケモン・技を選択</p><p>各枠をタップして技と個体値を編集。IV省略時はPvPoke標準値を使用します。CP1500/Lv50・同一図鑑番号は1枠（6体登録時は複数メガ可、3体選出は下の大会ルールに従います）。</p>
+<div id="compose"><section><div class="party-result-head"><h2>自分の6体</h2><button id="partyCurrentTable" type="button" hidden>採用中の6体の相性表</button></div><p>枠をタップして編集し、下の「6体を分析」で相性を確認できます。</p><details><summary>編成ルール・IVの扱い</summary><p>IV省略時はPvPoke標準値を使用。CP1500/Lv50・同一図鑑番号は1枠。6体登録と3体選出のメガ上限は大会ルールに従います。</p></details>
 <div id="megaRuleSettings"><label for="partyRuleset">大会ルール（メガシンカ上限）<select id="partyRuleset"><option value="cp1500-lv50">通常スーパーリーグ（CP1500 / 3体選出メガ0体）</option><option value="great_mega">スーパーリーグ・メガエディション（CP1500 / 6体複数可・3体選出メガ1体）</option><option value="mega_edition">メガエディション標準（CP1500 / 6体複数可・3体選出メガ1体）</option><option value="custom">カスタム大会（3体選出メガ上限を明示指定）</option></select></label>
 <div id="customMegaRulesWrap" class="fields" hidden><label for="customCupId">カップID（任意）<input id="customCupId" placeholder="例：special_double_mega"></label><label for="maxMegasInThree">3体選出メガ許可数（0〜3体）<select id="maxMegasInThree"><option value="0">0体（メガ禁止）</option><option value="1" selected>1体</option><option value="2">2体</option><option value="3">3体</option></select></label><label for="maxMegasInSix">6体登録メガ上限（1〜6体）<select id="maxMegasInSix"><option value="1">1体</option><option value="2">2体</option><option value="3">3体</option><option value="4">4体</option><option value="5">5体</option><option value="6" selected>6体</option></select></label></div></div>
-<p class="guide-hint">👇 各カードの「例：サニーゴ」をタップしてポケモン名を入力（技・IVは自動設定されます）</p>
 <div class="grid" id="members"></div></section>
 <section><h2>自動構築</h2><p>名前から候補を追加します。固定枠を残して最大48候補から探索します。</p>
 <div class="tools"><button id="loadOwnedPool" type="button">手持ち一覧から候補を読み込む</button></div>
 <textarea id="pool" placeholder="azumarill,BUBBLE,ICE_BEAM,PLAY_ROUGH,0,15,15"></textarea>
-<label><input id="strategyRefinement" type="checkbox" checked> 詳細戦略を構築と補完に反映</label>
+<details><summary>探索・評価オプション</summary><label><input id="strategyRefinement" type="checkbox" checked> 詳細戦略を構築と補完に反映</label>
 <p>一次探索の上位最大3案を、共通の重要相手最大3条件で追加比較します。未評価がある場合は順位を維持します。外すと従来の高速な静的評価のみ。1体交換候補の順位は静的評価です。</p>
 <details><summary>相手の技・個体値が不明なときの比較</summary>
 <label><input id="opponentUncertainty" type="checkbox"> 上位案の技・IV感度を比較する（追加計算）</label>
 <p>重要度上位2グループ・各最大2技構成を、入力IV・積最大・攻撃最大・防御最大で比較。同じ担当が条件変更にも対応できるかを調べます。標本内の頑健性であり勝率ではありません。通常の高速探索では追加計算しません。</p>
 <label for="hypotheses">追加する相手の技構成（任意・最大8件）</label><textarea id="hypotheses" placeholder="名前から相手の別技構成を追加"></textarea>
-<p>メタに含まれる相手の別技構成を追加できます。対象外の種・上限を超える技構成は計算せず、結果に範囲を表示します。1体交換候補の順位は静的評価のままです。</p></details>
+<p>メタに含まれる相手の別技構成を追加できます。対象外の種・上限を超える技構成は計算せず、結果に範囲を表示します。1体交換候補の順位は静的評価のままです。</p></details></details>
 <div class="tools"><button id="autoComplete">自動補完を最後まで実行</button><button id="recommend">1体だけ入れ替え候補を探す</button><button id="build">候補から6体を提案</button></div>
 <p>自動補完は最大10回の1体交換を繰り返し探索し、最大3案と相性表を表示します。改善が止まっても全対面への完全対応は保証しません。候補欄が空ならメタから最大24種の仮候補を利用（所持・技・IVの確認が必要）。追加探索はシールド2-2の静的比較です。</p></section></div>
 <div id="weakness" hidden>
@@ -392,16 +400,18 @@ function showReplacements(r){
  if(info.source==='meta_provisional')addLine(root,'仮候補は所持個体ではありません。実際に使う前に所持・技・IV・CPを確認してください。');
  if(info.status==='unknown'){addLine(root,'計算できない対面があるため入れ替えを断定できません。');return}
  if(!info.items?.length){addLine(root,'この候補集合では改善する1体交換がありません。候補を追加するか、メタや固定枠を見直してください。');return}
+ root.append(partyComparisonHeading(r,'1体入れ替え候補'));
  for(const [i,item] of info.items.entries()){
   const el=node('div',null,'result');
   const old=r.labels[item.out],replacement=r.labels[item.in];if(!old||!replacement)continue;
   el.append(node('strong',(i+1)+'案: '+name(old.species)+' → '+name(replacement.species)+'（'+(item.slot+1)+'枠目）'));
-  partyBeforeAfter(el,info.baseline,item.after);
-  if(item.resolved.length)addLine(el,'新たに対応できる相手: '+item.resolved.map(x=>name(r.labels[x]?.species||x)).join('、'));
-  if(item.new_holes.length)addLine(el,'注意: 新たな未対応相手 '+item.new_holes.map(x=>name(r.labels[x]?.species||x)).join('、'));
-  partyReadableTable(el,'入れ替え先の仮構成',['技','IV','CP'],[[replacement.moves.filter(Boolean).map(partyMoveLabel).join(' / '),replacement.ivs.join('/'),replacement.cp]]);
+  const detail=node('details');detail.append(node('summary','入れ替えの効果と技構成'));
+  partyBeforeAfter(detail,info.baseline,item.after);
+  if(item.resolved.length)addLine(detail,'新たに対応できる相手: '+item.resolved.map(x=>name(r.labels[x]?.species||x)).join('、'));
+  if(item.new_holes.length)addLine(detail,'注意: 新たな未対応相手 '+item.new_holes.map(x=>name(r.labels[x]?.species||x)).join('、'));
+  partyReadableTable(detail,'入れ替え先の仮構成',['技','IV','CP'],[[replacement.moves.filter(Boolean).map(partyMoveLabel).join(' / '),replacement.ivs.join('/'),replacement.cp]]);
   const btn=node('button',i===0?'最優先案を6体に反映':'この案を6体に反映');
-  btn.onclick=()=>applyRecommendedSwap(r,item);el.append(btn);root.append(el);
+  btn.onclick=()=>applyRecommendedSwap(r,item);el.append(btn,detail);root.append(el);
  }
  addLine(root,'案は診断結果であり、自動保存しません。反映後は再分析し、必要ならパーティを保存してください。');
 }
@@ -413,7 +423,7 @@ function applyRecommendedSwap(result,item){
  }
  rows[item.slot]={species:next.species,fast:next.moves[0],charged1:next.moves[1],charged2:next.moves[2],
   atk:next.ivs[0],def:next.ivs[1],hp:next.ivs[2],level_override:next.level,...(next.mega_level!=null?{mega_level:next.mega_level}:{}),...(next.charged3?{charged3:next.charged3}:{})};
- renderMon(rows);inputRevision++;lastReportRevision=-1;latest=null;strategyTargets();
+ renderMon(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','入れ替えを反映しました。以下の数値は変更前のものです。再分析してください。'));
  $('partyState').textContent='未保存の変更あり（上部の保存・上書きで記録）';
  status(name(old.species)+'を'+name(next.species)+'に入れ替えました。まだ保存していません。');
@@ -422,8 +432,9 @@ function applyRecommendedSwap(result,item){
 
 function showCompletion(result){
  const opt=result.optimization,root=$('swapAdvice');root.replaceChildren();
- root.append(node('h3','自動補完の最終候補'));
- addLine(root,(opt.source==='registered'?'登録した候補':'メタからの仮候補')+' '+opt.candidate_count+'体を対象に最大'+opt.max_steps+'手・幅'+opt.beam_width+'で探索。比較した構成: '+opt.explored+'件。'+opt.scope);
+ root.append(partyComparisonHeading(result,'自動補完の最終候補'));
+ const settings=node('details');settings.append(node('summary','探索条件と対象'));root.append(settings);
+ addLine(settings,(opt.source==='registered'?'登録した候補':'メタからの仮候補')+' '+opt.candidate_count+'体を対象に最大'+opt.max_steps+'手・幅'+opt.beam_width+'で探索。比較した構成: '+opt.explored+'件。'+opt.scope);
  if(opt.source==='meta_provisional')addLine(root,'仮候補は所持個体とは限りません。IV・技・CPも確認してください。');
  if(opt.status==='unknown'){addLine(root,'未計算があるため候補は決定できません。');return}
  if(!opt.finalists?.length){addLine(root,'到達可能な候補がありません。');return}
@@ -502,9 +513,10 @@ function showCompletion(result){
  for(const [i,plan] of opt.finalists.entries()){
   const box=node('div',null,'completion-card');
   box.append(node('h3','最終候補 '+String.fromCharCode(65+i)+(i===0?'（評価上位）':'')));
-  addLine(box,plan.roster.map(display).join(' / '));
-  partyBeforeAfter(box,opt.baseline,plan.summary);
-  addLine(box,'入れ替え '+plan.steps.length+'回 / '+(plan.stop==='step_limit'?'最大10手で停止':'候補内で改善が停止'));
+  box.append(node('p',plan.roster.map(display).join(' / '),'party-choice-roster'));
+  const why=node('details');why.append(node('summary','入れ替えの効果と理由'));box.append(why);
+  partyBeforeAfter(why,opt.baseline,plan.summary);
+  addLine(why,'入れ替え '+plan.steps.length+'回 / '+(plan.stop==='step_limit'?'最大10手で停止':'候補内で改善が停止'));
   if(plan.steps.length){const d=node('details');d.append(node('summary','入れ替え履歴'));const ol=node('ol');
    plan.steps.forEach(step=>{
     const li=node('li');li.append(node('strong',display(step.out)+' → '+display(step.in)));
@@ -520,9 +532,11 @@ function showCompletion(result){
     }
     ol.append(li);
    });
-   d.append(ol);box.append(d);}
-  const tools=node('div',null,'tools'),view=node('button','弱点を視覚化'),apply=node('button','この6体を反映');
-  tools.append(view,apply);box.append(tools);
+   d.append(ol);why.append(d);}
+   const selected=plan.roster.every((id,slot)=>id===result.roster[slot]);
+  const tools=node('div',null,'party-choice-actions'),view=node('button','相性表'),apply=node('button',selected?'採用中の6体':'この6体を反映');
+   view.type=apply.type='button';apply.disabled=selected;
+  tools.append(apply,view);box.insertBefore(tools,why);
   view.onclick=()=>heat(comparison,i);
   apply.onclick=()=>applyCompletedParty(result,plan);
   root.append(box);
@@ -540,7 +554,7 @@ function applyCompletedParty(result,plan){
   return id===result.roster[i]?{...current[i]}:{species:p.species,fast:p.moves[0],charged1:p.moves[1],charged2:p.moves[2],atk:p.ivs[0],def:p.ivs[1],hp:p.ivs[2],level_override:p.level,...(p.mega_level!=null?{mega_level:p.mega_level}:{}),...(p.charged3?{charged3:p.charged3}:{})};
  });
  renderMon(next.map((m,i)=>({...m,locked:fixed.includes(i)})));
- inputRevision++;lastReportRevision=-1;latest=null;strategyTargets();
+ inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','完成候補を反映しました。古い分析結果は無効です。再計算してください。'));
  $('weakResult').replaceChildren();$('selectionResult').replaceChildren();$('strategyResult').replaceChildren();delete $('strategyResult').dataset.calculated;
  $('partyState').textContent='未保存の変更あり（上部の保存・上書きで記録）';
@@ -613,7 +627,7 @@ function showRefinementTable(detail,root,beforeSensitivity){
  table.append(tbody);root.append(table);
  root.append(node('p','役割指標：0〜1。勝率ではありません。評価できなかった条件は未評価と表示します。','note'));
 }
-function showRefinement(result,root,tableRoot=root){
+function showRefinement(result,root,tableRoot=root,actions=true){
  const detail=result.refinement;if(!detail)return;
  root.append(node('h3','構築に使った詳細戦略'));
  showRefinementTable(detail,tableRoot,Boolean(result.uncertainty));
@@ -640,17 +654,19 @@ function showRefinement(result,root,tableRoot=root){
   else addLine(facts,'後追い：未評価（'+(b.reason||'一部の分岐が未評価')+'）');
   if(b.chases?.length)partyReadableTable(facts,'後追いの対面',['相手','Rating'],b.chases.map(c=>[label(c.opponent),c.rating]));
   box.append(facts);
-  if(result.search)addBuildChoice(result,p,box);
+  if(actions&&result.search)addBuildChoice(result,p,box);
   root.append(box);
  }
  addLine(root,'詳細計算 '+detail.elapsed_seconds+'秒 / 再利用 '+detail.cache.hits+' / 同一ジョブ内再利用 '+detail.cache.memory_hits+' / 新規対戦 '+detail.cache.new_battles);
 }
 function addBuildChoice(result,plan,box){
  const selected=plan.roster.every(id=>result.roster.includes(id));
- const apply=node('button',selected?'採用中の6体':'この6体を反映');apply.disabled=selected;
+ const actions=node('div',null,'party-choice-actions');
+ const apply=node('button',selected?'採用中の6体':'この6体を反映');apply.type='button';apply.disabled=selected;
  apply.onclick=()=>{const fixed=locks(),remaining=plan.roster.filter(id=>!fixed.some(i=>result.roster[i]===id));
   const ordered=result.roster.map((id,i)=>fixed.includes(i)?id:remaining.shift());
-  applyCompletedParty(result,{roster:ordered});};box.append(apply);
+  applyCompletedParty(result,{roster:ordered});};
+ actions.append(apply,partyComparisonButton(result,'相性表',plan.roster));box.append(actions);
 }
 function showUncertainty(result,root){
  const r=result.uncertainty;if(!r)return;
@@ -713,6 +729,99 @@ function showBuiltPartySave(result){
  };
  panel.append(save,feedback);$('swapAdvice').prepend(panel);
 }
+function partyRosterKey(roster){return JSON.stringify([...(roster||[])].sort());}
+function partyComparisonButton(result,title,preferred,current=false){
+ const button=node('button',title);button.type='button';
+ button.onclick=()=>showPartyCandidateComparison(result,preferred,current);
+ return button;
+}
+function partyComparisonHeading(result,title,button='候補を表で比較',preferred,current=false){
+ const head=node('div',null,'party-result-head');
+ head.append(node('h3',title),partyComparisonButton(result,button,preferred,current));return head;
+}
+function showPartyCandidateComparison(result,preferred,current=false){
+ if(latest!==result||lastReportRevision!==inputRevision){status('入力が変わりました。相性表を見るには再分析してください。');return;}
+ const opt=result.optimization,search=result.search||result.lineup_heatmap;
+ const swaps=(result.recommendations?.items||[]).slice(0,3).map(item=>({
+  roster:result.roster.map((id,i)=>item.slot===i?item.in:id),summary:item.after
+ }));
+ const primary=opt?.finalists||(result.search?search?.finalists:null)||(swaps.length?swaps:search?.finalists)||[];
+ const ordered=result.uncertainty?.finalists||result.refinement?.finalists||primary;
+ const key=p=>partyRosterKey(p.roster),baseKey=partyRosterKey(result.roster);
+ const plans=new Map();
+ for(const p of [...(search?.finalists||[]),...primary,...(result.refinement?.finalists||[]),...(result.uncertainty?.finalists||[])]){
+  const k=key(p);plans.set(k,{...plans.get(k),...p,by_shield:p.by_shield||plans.get(k)?.by_shield,summary:p.summary||plans.get(k)?.summary});
+ }
+ if(!plans.has(baseKey))plans.set(baseKey,{roster:result.roster,summary:result.team,by_shield:opt?.baseline_by_shield,heatmap:opt?.baseline_heatmap});
+ else if(!plans.get(baseKey).summary)plans.get(baseKey).summary=result.team;
+ const get=p=>plans.get(key(p));
+ const shortlist=[...new Set([...ordered,...primary].map(get))].slice(0,3);
+ const focused=preferred&&plans.get(partyRosterKey(preferred));
+ const visible=current?[plans.get(baseKey)]:shortlist.length?shortlist:[plans.get(baseKey)];
+ const columns=visible.map((p,i)=>[p,key(p)===baseKey?'採用中':'候補 '+String.fromCharCode(65+i)]);
+ const dialog=node('dialog',null,'party-candidate-dialog');
+ dialog.setAttribute('aria-label',current?'採用中の6体の相性表':'候補をまとめて比較');
+ const head=node('div',null,'party-result-head'),close=node('button','閉じる');close.type='button';
+ head.append(node('h2',current?'採用中の6体の相性表':'候補をまとめて比較'),close);dialog.append(head);
+ close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ const headers=['比較項目',...columns.map(([,title])=>title)];
+ const row=(name,cell)=>[name,...columns.map(([p])=>cell(p))];
+ if(!current)partyReadableTable(dialog,'候補の概要（静的評価は2枚対2枚）',headers,[
+  row('編成',p=>p.roster.map(label).join('・')),
+  row('未対応',p=>partyCoverageRows(p.summary)[0]),
+  row('担当1体',p=>partyCoverageRows(p.summary)[1]),
+  row('詳細戦略',p=>Number.isFinite(p.detail?.score)?p.detail.score.toFixed(3):'未評価'),
+ ]);
+ const controls=node('div',null,'compare-controls'),body=node('div');
+ function choose(title,values){
+  const label=node('label',title),select=node('select');select.setAttribute('aria-label',title);
+  for(const [value,name] of values)select.append(new Option(name,String(value)));
+  label.append(select);controls.append(label);select.onchange=paint;return select;
+ }
+ const own=choose('自分のシールド',[[2,'2枚'],[1,'1枚'],[0,'0枚']]);
+ const enemy=choose('相手のシールド',[[2,'2枚'],[1,'1枚'],[0,'0枚']]);
+ const mode=choose('表示内容',[['all','候補を横に比較'],['slots','候補1つの6枠を見る']]);
+ const pick=choose('6枠を見る候補',columns.map(([,title],i)=>[i,title]));
+ if(current||focused&&visible.includes(focused)){mode.value='slots';pick.value=String(current?0:visible.indexOf(focused));}
+ if(current){mode.parentElement.hidden=true;pick.parentElement.hidden=true;}
+ const targets=choose('6枠で見る相手',[]);
+ const before=node('button','前の相手を表示'),after=node('button','次の相手を表示');
+ before.type=after.type='button';const nav=node('div',null,'party-choice-actions');nav.append(before,after);
+ dialog.append(controls,body,nav,node('p','同じ相手・同じシールド条件での1対1の計算値です。Ratingが500を超えた枠を有利と表示します。「未計算」は勝敗に含めません。実戦勝率ではありません。','note'));
+ let first=0,lastCondition='',opponents=[];
+ function paint(){
+  const condition=own.value+'-'+enemy.value;
+  const rows=p=>p.by_shield?.[condition]||(condition==='2-2'?p.heatmap:[])||[];
+  const lookups=visible.map(p=>new Map(rows(p).map(r=>[r.opponent,r.ratings])));
+  if(lastCondition!==condition){
+   lastCondition=condition;first=0;
+   const prev=targets.value;
+   opponents=[...new Set(lookups.flatMap(m=>[...m.keys()]))];
+   targets.replaceChildren(...opponents.map(id=>new Option(label(id),id)));
+   if(opponents.includes(prev))targets.value=prev;
+  }
+  const slots=mode.value==='slots',i=Number(pick.value),plan=visible[i];
+  pick.parentElement.hidden=current||!slots;targets.parentElement.hidden=!slots;nav.hidden=slots||opponents.length<=8;
+  body.replaceChildren();
+  if(!opponents.length){addLine(body,'このシールド条件の対面は未計算です。');return;}
+  if(slots){
+   const rates=lookups[i].get(targets.value);
+   partyReadableTable(body,'6枠の相性表',['ポケモン','対面Rating'],plan.roster.map((id,k)=>[label(id),rates?.[k]]));
+   return;
+  }
+  const lo=first,hi=Math.min(first+8,opponents.length);
+  partyReadableTable(body,'相手ごとの候補比較（'+(lo+1)+'〜'+hi+' / '+opponents.length+'）',['相手',...headers.slice(1)],opponents.slice(lo,hi).map(id=>row(label(id),p=>{
+   const rates=lookups[visible.indexOf(p)].get(id);
+   if(rates?.length!==6||!rates.every(Number.isFinite))return '未計算';
+   const best=Math.max(...rates),box=node('span',best+'');
+   box.append(node('small','有利 '+rates.filter(v=>v>500).length+'体'));
+   return box;
+  })));
+  before.disabled=lo===0;after.disabled=hi===opponents.length;
+ }
+ before.onclick=()=>{first=Math.max(0,first-8);paint();};after.onclick=()=>{first+=8;paint();};
+ document.body.append(dialog);paint();dialog.showModal();close.focus();
+}
 function showBuiltMatchups(result){
  const search=result.search||result.lineup_heatmap,all=search?.finalists||[],isBuild=!!result.search;
  if(!all.some(row=>row.by_shield))return;
@@ -759,7 +868,8 @@ function showBuiltMatchups(result){
  }
  for(const control of [candidate,own,enemy,opponent])control.addEventListener('change',render);
  panel.addEventListener('toggle',render);
- $('swapAdvice').append(panel);
+ const root=$('swapAdvice');
+ root.append(partyComparisonHeading(result,isBuild?'構築候補の相性':'採用中の6体',isBuild?'候補を表で比較':'相性表',undefined,!isBuild),panel);
 }
 function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.search){const fixed=new Set(result.search.locked||[]),filled=result.search.filled_slots;
@@ -783,7 +893,9 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  showBuiltMatchups(result);
 
  const t=result.team,overview=$('weakResult');
- overview.replaceChildren(node('h3','6体の対応の概要'));
+ overview.replaceChildren(partyComparisonHeading(result,'採用中の6体','相性表',result.roster,true));
+ const currentTable=$('partyCurrentTable');
+ currentTable.hidden=false;currentTable.onclick=()=>showPartyCandidateComparison(result,result.roster,true);
  const gaps=t.critical.slice(0,3).map(row=>label(row.opponent));
  if(gaps.length)addLine(overview,'特に確認したい相手：'+gaps.join('、'));
  else addLine(overview,t.unknown_weight>0?'計算済みの範囲に未対応の重要相手はありません。未計算の対面は別に表示します。':
@@ -793,9 +905,15 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  if(t.unknown_weight>0)addLine(overview,'未計算の対面があります。未計算は有利・不利に含めません。');
  if(result.search?.source==='meta_provisional')addLine(overview,'候補未入力のためメタから仮の6体を提案しました。手持ち・技・個体値は確認してください。');
  const root=node('details');root.append(node('summary','シールド・補完ペア・3体選出の詳細数値'));overview.append(root);
- showUncertainty(result,overview);
- if(result.uncertainty&&result.refinement){const d=node('details');d.append(node('summary','技・IV感度比較前の詳細戦略の順位'));showRefinement(result,d,overview);overview.append(d);}
- else showRefinement(result,overview);
+ const candidateData=result.uncertainty||result.refinement;
+ if(candidateData){
+  const ranking=node('details');ranking.append(node('summary','候補の順位・評価根拠'));
+  ranking.append(partyComparisonHeading(result,'候補の比較'));
+  showUncertainty(result,ranking);
+  if(result.uncertainty&&result.refinement){const d=node('details');d.append(node('summary','技・IV感度比較前の詳細戦略の順位'));showRefinement(result,d,d,false);ranking.append(d);}
+  else showRefinement(result,ranking);
+  overview.append(ranking);
+ }
  addLine(root,'未対応の深刻度（0〜1）：'+(t.unknown_weight>=1-1e-9?'未計算':t.severity0.toFixed(3)));
  partyReadableTable(root,'シールド条件別の未対応',['自分–相手','未対応 D0','担当1体 D1','未計算'],
   Object.entries(result.scenarios||{}).map(([k,v])=>[k,...partyCoverageRows(v)]));
@@ -1048,7 +1166,7 @@ $('load').onclick=async()=>{try{
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
   if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName'))return;
-  inputRevision++;
+  inputRevision++;$('partyCurrentTable').hidden=true;
   megaFormOverrides={};
   manualSwapEditedRow=null;
   const root=$('strategyResult');if(root.dataset.calculated&&!root.querySelector('[data-stale]')){const msg=node('p','入力が変更されています。以下は以前の条件の結果です。再計算してください。');msg.dataset.stale='true';root.prepend(msg)}
