@@ -81,18 +81,29 @@ class PartyBuilder:
                     ON CONFLICT(species) DO UPDATE SET weight=excluded.weight""", changes.items())
             return {"weights": dict(db.execute("SELECT species,weight FROM meta_weights"))}
 
+    @staticmethod
+    def _legacy_scope(db, table):
+        """Use the existing owner default on migrated databases; older DBs are single-owner."""
+        if table not in {"parties", "runs"}:
+            raise ValueError("Unknown party storage table")
+        if any(col[1] == "owner_scope" for col in db.execute(f"PRAGMA table_info({table})")):
+            return "owner_scope='owner'"
+        return "1=1"
+
     def list_parties(self):
         with self._db() as db:
+            scope = self._legacy_scope(db, "parties")
             return {"items": [{"id": x[0], "revision": x[1], "name": x[2]}
                               for x in db.execute(
-                                  "SELECT id,revision,name FROM parties ORDER BY updated DESC LIMIT ?",
+                                  f"SELECT id,revision,name FROM parties WHERE {scope} ORDER BY updated DESC LIMIT ?",
                                   (MAX_PARTIES,))]}
 
     def get_party(self, pid):
         if not isinstance(pid, str) or len(pid) > 64:
             raise ValueError("パーティIDが不正です")
         with self._db() as db:
-            row = db.execute("SELECT revision,name,content FROM parties WHERE id=?", (pid,)).fetchone()
+            scope = self._legacy_scope(db, "parties")
+            row = db.execute(f"SELECT revision,name,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
         return {"id": pid, "revision": row[0], "name": row[1], **json.loads(row[2])}
@@ -115,20 +126,24 @@ class PartyBuilder:
         if len(serialized.encode("utf-8")) > 100_000:
             raise ValueError("保存データが大きすぎます")
         with self._lock, self._db() as db:
-            current = db.execute("SELECT revision FROM parties WHERE id=?", (pid,)).fetchone()
+            scope = self._legacy_scope(db, "parties")
+            current = db.execute(f"SELECT revision FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
             if current is None:
                 if rev != 0:
                     raise ValueError("保存先が存在しません。新規作成してください")
-                if db.execute("SELECT count(*) FROM parties").fetchone()[0] >= MAX_PARTIES:
+                if db.execute(f"SELECT count(*) FROM parties WHERE {scope}").fetchone()[0] >= MAX_PARTIES:
                     raise ValueError("保存できるパーティは最大32件です")
-                db.execute("INSERT INTO parties VALUES(?,?,?,?,?)",
-                           (pid, 1, name.strip(), serialized, int(time.time())))
+                try:
+                    db.execute("INSERT INTO parties(id,revision,name,content,updated) VALUES(?,?,?,?,?)",
+                               (pid, 1, name.strip(), serialized, int(time.time())))
+                except sqlite3.IntegrityError as exc:
+                    raise ValueError("保存先を利用できません。新規作成してください") from exc
                 rev = 1
             else:
                 if current[0] != rev:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
                 result = db.execute(
-                    "UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=?",
+                    f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
                     (rev + 1, name.strip(), serialized, int(time.time()), pid, rev))
                 if result.rowcount != 1:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
@@ -139,7 +154,8 @@ class PartyBuilder:
         if not isinstance(job_id, str) or len(job_id) > 64:
             raise ValueError("ジョブIDが不正です")
         with self._db() as db:
-            row = db.execute("SELECT status,details FROM runs WHERE id=?", (job_id,)).fetchone()
+            scope = self._legacy_scope(db, "runs")
+            row = db.execute(f"SELECT status,details FROM runs WHERE id=? AND {scope}", (job_id,)).fetchone()
         if row is None:
             raise ValueError("ジョブIDが見つかりません")
         return {"job_id": job_id, "status": row[0], **json.loads(row[1])}
@@ -148,14 +164,15 @@ class PartyBuilder:
         if not jid:
             return
         with self._lock, self._db() as db:
-            db.execute("""INSERT INTO runs(id,status,details,updated) VALUES(?,?,?,?)
+            scope = self._legacy_scope(db, "runs")
+            db.execute(f"""INSERT INTO runs(id,status,details,updated) VALUES(?,?,?,?)
                        ON CONFLICT(id) DO UPDATE SET status=excluded.status,
-                       details=excluded.details,updated=excluded.updated""",
+                       details=excluded.details,updated=excluded.updated WHERE {scope}""",
                        (jid, status, _json(data), int(time.time())))
             # Keep stored results bounded, without touching IV jobs/ZIPs.
-            stale = db.execute("SELECT id FROM runs ORDER BY updated DESC LIMIT -1 OFFSET 32").fetchall()
+            stale = db.execute(f"SELECT id FROM runs WHERE {scope} ORDER BY updated DESC LIMIT -1 OFFSET 32").fetchall()
             if stale:
-                db.executemany("DELETE FROM runs WHERE id=?", stale)
+                db.executemany(f"DELETE FROM runs WHERE id=? AND {scope}", stale)
 
     @staticmethod
     def _normalize(rows, catalog, species, cpms, engine, label):
