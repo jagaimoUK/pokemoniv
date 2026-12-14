@@ -314,6 +314,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="field-switch" class="action-lane" data-lane="switch" role="group" aria-label="交代" hidden></div>
 </div></div>
 <p id="prompt" role="timer" aria-label="対戦中の選択猶予"></p>
+<p id="cue-possible-gap" role="status" hidden></p>
 <div id="actions" aria-label="対戦操作" role="group">
 <div class="action-lane" data-lane="charge" role="group" aria-label="ゲージ技" hidden></div>
 <div class="action-lane" data-lane="shield" role="group" aria-label="シールド" hidden></div>
@@ -892,7 +893,17 @@ function activeKey(view){
   return view?.own?.team?.[view.own.active_slot]?.combatant_id || view?.own?.team?.[view.own.active_slot]?.species;
 }
 // Animation is driven only by a new public observation, never by tap or rerender.
-let lastVisual=null, feedbackDelivery=null, feedbackEpoch=0, windupExpiry=null;
+let lastVisual=null, feedbackDelivery=null, feedbackEpoch=0, windupExpiry=null, cueUnreliable=false;
+function markCueUnreliable(){
+  if(fastCountExercise?.battleId===current?.battle_id) fastCountExercise.feedbackUnreliable=true;
+  cueUnreliable=true;
+}
+function drawCueReliability(){
+  const node=$('cue-possible-gap');
+  node.hidden=!cueUnreliable;
+  node.textContent=cueUnreliable?t('技の演出・音が揃わない区間がありました。カウントの練習には使えません。',
+    'Some attack cues could not be delivered. This round is not reliable for counting practice.'):'';
+}
 const FEEDBACK_MAX_LATENCY=850, FEEDBACK_MAX_DRAW_AGE=250;
 function captureFeedback(battle, revision, started, epoch, at){
   return epoch===feedbackEpoch&&!document.hidden&&pausedAt===null&&
@@ -1142,6 +1153,7 @@ function drawTempo(view){
 }
 function resetVisual(){
   clearFastImpact();suspendFeedback();
+  cueUnreliable=false;drawCueReliability();
   if(lastVisual===null) return;
   for(const side of ['own','enemy']){
     cancelFighterEffect(side);
@@ -1174,26 +1186,44 @@ function updateFighters(view,active,seen){
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
   const previous=lastVisual;
+  const sameBattle=previous?.battle===snapshot.battle;
+  if(sameBattle&&snapshot.revision<=previous.revision) return;
+  const observedMax=snapshot.maxSeq;
+  if(sameBattle) snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
   fighterIdentity('own',active.species);
   fighterIdentity('enemy',view.opponent.active_species);
-  if(previous?.battle===snapshot.battle&&previous.revision===snapshot.revision) return;
   lastVisual=snapshot;
-  if(document.hidden||pausedAt!==null) return;
-  if(!previous||previous.battle!==snapshot.battle||snapshot.turn<previous.turn){
+  if(!sameBattle){
+    if(document.hidden||pausedAt!==null) return;
     showFighterEffect('own','enter',snapshot.revision);
     showFighterEffect('enemy','enter',snapshot.revision);
     return;
   }
-  // A stale response can update the HUD but cannot manufacture past animation/audio.
-  const fresh=snapshot.revision===previous.revision+1&&freshFeedback(view,feedbackDelivery,performance.now())
-    ?view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
-       Number.isInteger(e.turn)&&e.turn<=snapshot.turn&&snapshot.turn-e.turn<=1&&
-       (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq))
-    :[];
+  // Committed event numbers are monotonic for a battle. Missing windows
+  // never move the watermark backward or make old packets new again.
+  const previousMax=Math.max(0,previous.maxSeq);
+  const unseen=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previousMax);
+  const committed=unseen.filter(e=>e.kind!=='charge_announced');
+  const contiguous=committed.every((event,index)=>event.seq===previousMax+index+1);
+  const receipt=snapshot.revision===previous.revision+1&&!document.hidden&&pausedAt===null&&
+    freshFeedback(view,feedbackDelivery,performance.now());
+  const consistent=contiguous&&(previous.maxSeq<0||observedMax>=previous.maxSeq)&&snapshot.turn>=previous.turn;
+  const currentEvent=e=>Number.isInteger(e.turn)&&e.turn<=snapshot.turn&&snapshot.turn-e.turn<=1;
+  const pending=unseen.filter(e=>e.kind==='charge_announced'&&e.seq!==previous.announcedSeq);
+  const allHits=committed.filter(isResolvedAttack);
+  if(!consistent||(allHits.length&&(!receipt||allHits.some(e=>!currentEvent(e))))) markCueUnreliable();
+  const usable=receipt&&consistent;
+  if(!consistent) feedbackDelivery=null;
+  const fresh=usable?committed.concat(pending).filter(currentEvent):[];
   for(const who of ['self','opponent']){
-    const impact=[...fresh].reverse().find(e=>e.actor===who&&['fast','charged','charge'].includes(e.kind));
-    if(impact) drawAttackImpact(impact,snapshot.revision);
+    const hits=fresh.filter(e=>e.actor===who&&isResolvedAttack(e));
+    if(hits.length===1) drawAttackImpact(hits[0],snapshot.revision);
+    // Multiple impacts for one recipient in a single response have no pacing
+    // evidence for separate sound cues. No guessed rhythm or silent collapse.
+    if(hits.length>1) markCueUnreliable();
   }
+  drawCueReliability();
+  if(!usable) return;
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
     const attacks=fresh.filter(e=>e.actor===who);
     const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>['charged','charge','charge_announced'].includes(e.kind))?'charge'
@@ -1541,7 +1571,7 @@ function renderFastCount(){
   const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
   $('fast-count-result').hidden=!finished;
   if(!finished) return;
-  const state=ex.collector?.current().state??'unverified';
+  const state=ex.feedbackUnreliable?'unverified':(ex.collector?.current().state??'unverified');
   $('fast-count-target').textContent=t(...fastCountLabels['fast-count-'+ex.side])+' · '+name(ex.species)+' / '+move(ex.moveId);
   $('fast-count-form').hidden=state!=='answer';
   let feedback='';
@@ -1564,7 +1594,7 @@ $('fast-count-form').addEventListener('submit',event=>{
   event.preventDefault();
   const input=$('fast-count-guess');
   if(!input.reportValidity()) return;
-  const grade=fastCountExercise?.collector?.answer(input.valueAsNumber);
+  const grade=fastCountExercise?.feedbackUnreliable?null:fastCountExercise?.collector?.answer(input.valueAsNumber);
   if(grade?.state==='graded'&&Number.isSafeInteger(grade.actual)) fastCountExercise.grade=grade;
   renderFastCount();
 });
