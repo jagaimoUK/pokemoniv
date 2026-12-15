@@ -5,6 +5,15 @@ HTML = r'''<!doctype html>
 :root{font:16px system-ui,sans-serif;background:#122126;color:#e2f1e9;color-scheme:dark}*{box-sizing:border-box}
 body{margin:0}main{max-width:1040px;margin:auto;padding:16px 14px 110px}h1{margin:9px 0}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 p{line-height:1.65;color:#b6cac4}a{color:#bbebd4}
+.party-page-heading,.party-library-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.party-page-heading h1,.party-library-heading h2{min-width:0;overflow-wrap:anywhere}
+#partyLibraryOpen{flex:none;min-height:44px;font-size:14px;padding:6px 10px}
+#partyLibrary{width:min(460px,calc(100% - 20px));max-height:calc(100dvh - 24px);padding:16px;overflow:auto;overscroll-behavior:contain;color:inherit;background:#203138;border:1px solid #699e8b;border-radius:16px}
+#partyLibrary::backdrop{background:#10191bd9}
+.party-library-heading h2{margin:0}
+.party-library-heading button{flex:none;min-height:44px}
+#partyLibraryMessage{margin:8px 0;overflow-wrap:anywhere}
+#partyLibraryMessage:empty{margin:0}
 section{margin-top:15px;padding:17px;border:1px solid #47645d;border-radius:20px;background:#203138}
 nav,.tools,.tabs{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 button,nav a{border:1px solid #76a797;border-radius:16px;min-height:48px;padding:11px 15px;background:#385c50;color:#edf8f1;font:inherit;cursor:pointer;text-decoration:none}
@@ -109,10 +118,11 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.secondary{background:#233d38;border-color:#67887d}.note{font-size:13px;color:#b6cac4}[hidden]{display:none!important}
 /*SHARED_META_EDITOR_CSS*/
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
-<h1>見せ合い6体・選出3体</h1><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
+<div class="party-page-heading"><h1>見せ合い6体・選出3体</h1><button id="partyLibraryOpen" type="button" aria-controls="partyLibrary" aria-haspopup="dialog" hidden>パーティ</button></div><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
 <div id="workspace" hidden>
-<section id="partyLibrary"><details open><summary>パーティを保存・切り替え</summary>
+<dialog id="partyLibrary" aria-labelledby="partyLibraryTitle">
+<div class="party-library-heading"><h2 id="partyLibraryTitle">パーティを保存・切り替え</h2><button id="partyLibraryClose" type="button" autofocus>閉じる</button></div>
 <p>自分6体と相手6体、技・個体値、詳細戦略の相手と条件をパーティごとに保存できます。保存済みは最大32件です。</p>
 <label for="partyName">パーティ名</label><input id="partyName" value="新しいパーティ" maxlength="60">
 <p id="partyState" role="status">新規パーティ（未保存）</p>
@@ -120,7 +130,8 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <p id="partyBattleHandoff" hidden><a id="partyBattleLink">保存済みのこの6体で対戦へ</a><span id="partyBattleSaveHint" hidden>対戦へ進むには、変更した編成を先に保存してください。</span></p>
 <label for="saved">保存済みのパーティ</label><select id="saved"><option value="">読み込むパーティを選ぶ</option></select>
 <button id="load">選んだパーティを読み込む</button>
-</details></section>
+<p id="partyLibraryMessage" role="status"></p>
+</dialog>
 <div class="tabs"><button data-tab="compose" aria-pressed="true">構築</button><button data-tab="weakness">弱点・補完</button><button data-tab="selection">相手と選出</button><button data-tab="strategy">詳細戦略</button><button data-tab="settings">保存・設定</button></div>
 <div id="compose"><section><div class="party-result-head"><h2>自分の6体</h2><button id="partyCurrentTable" type="button" hidden>採用中の6体の相性表</button></div><p>枠をタップして編集し、下の「6体を分析」で相性を確認できます。</p><details><summary>編成ルール・IVの扱い</summary><p>IV省略時はPvPoke標準値を使用。CP1500/Lv50・同一図鑑番号は1枠。6体登録と3体選出のメガ上限は大会ルールに従います。</p></details>
 <div id="megaRuleSettings"><label for="partyRuleset">大会ルール（メガシンカ上限）<select id="partyRuleset"><option value="cp1500-lv50">通常スーパーリーグ（CP1500 / 3体選出メガ0体）</option><option value="great_mega">スーパーリーグ・メガエディション（CP1500 / 6体複数可・3体選出メガ1体）</option><option value="mega_edition">メガエディション標準（CP1500 / 6体複数可・3体選出メガ1体）</option><option value="custom">カスタム大会（3体選出メガ上限を明示指定）</option></select></label>
@@ -170,7 +181,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <div class="tools" style="margin-top:8px"><button id="partyMetaEdit" type="button" class="secondary">選択中のメタの内容を編集</button></div>
 <p id="partyMetaNotice" class="note" role="status" aria-live="polite"></p>
 <div id="partyMetaEditor" class="meta-editor-shell" role="region" aria-label="メタのポケモンと技を編集" hidden></div>
-<p>パーティの保存・切り替えは画面上部から操作できます。</p>
+<p>パーティの保存・切り替えは右上の「パーティ」から操作できます。</p>
 <h3>メタポケモン別の重要度</h3>
 <p>選択したメタに登録されているポケモンを表示します。同じポケモンの技違いはまとめて扱い、値1が標準・0は評価対象外・大きいほど重視します。</p>
 <label for="metaFilter">ポケモンを絞り込む（日本語・英語）</label><input id="metaFilter" type="search" placeholder="例：ドオー、Clodsire">
@@ -451,7 +462,7 @@ function applyRecommendedSwap(result,item){
   atk:next.ivs[0],def:next.ivs[1],hp:next.ivs[2],level_override:next.level,...(next.mega_level!=null?{mega_level:next.mega_level}:{}),...(next.charged3?{charged3:next.charged3}:{})};
  renderMon(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','入れ替えを反映しました。以下の数値は変更前のものです。再分析してください。'));
- $('partyState').textContent='未保存の変更あり（上部の保存・上書きで記録）';
+ $('partyState').textContent='未保存の変更あり（右上の「パーティ」から保存）';
  status(name(old.species)+'を'+name(next.species)+'に入れ替えました。まだ保存していません。');
  tab('compose');$('members').scrollIntoView({block:'start',behavior:'smooth'});
 }
@@ -584,7 +595,7 @@ function applyCompletedParty(result,plan){
  inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','完成候補を反映しました。古い分析結果は無効です。再計算してください。'));
  $('weakResult').replaceChildren();$('selectionResult').replaceChildren();$('strategyResult').replaceChildren();delete $('strategyResult').dataset.calculated;
- $('partyState').textContent='未保存の変更あり（上部の保存・上書きで記録）';
+ $('partyState').textContent='未保存の変更あり（右上の「パーティ」から保存）';
  status('6体の反映が完了しました。再分析し、必要なら保存してください。');
  tab('compose');$('members').scrollIntoView({block:'start',behavior:'smooth'});
 }
@@ -1267,7 +1278,7 @@ async function setup(){
  metaWeightDefaults=defaults.weights||{};restoreMetaWeightValues();
  if(!cat.ready)throw Error('ゲームデータがまだ準備中です');catalog=cat.species;partyMoveNames=cat.moves||{};partyMetaState=presets;metaItems=presets.items;
  populatePartyMetaSelect(metaItems,presets.default_id);syncPartyMetaControls();
- populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('analyze').disabled=false;status('6体を入力して分析できます。すべて空なら候補から提案します');consumePartyHandoff();if(location.hash==='#select-only-practice')tab('selection');}
+ populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('partyLibraryOpen').hidden=false;$('analyze').disabled=false;status('6体を入力して分析できます。すべて空なら候補から提案します');consumePartyHandoff();if(location.hash==='#select-only-practice')tab('selection');}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
 let savingParty=false,savedBattleSnapshot=null;
 function partyBattleState(members=getMon(),rules=partyRulePayload()){
@@ -1309,14 +1320,29 @@ async function saveParty(asNew=false,feedback=null){
   $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
  }
  status('保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
- if(feedback)feedback.textContent='保存しました。上部の保存済み一覧から読み込めます。';
- try{populateSaved((await api('party/list')).items,partyId)}catch(e){status('保存は完了しましたが一覧の更新に失敗: '+e.message)}
+ if(feedback)feedback.textContent=feedback===$('partyLibraryMessage')
+  ?'保存しました。':'保存しました。右上の「パーティ」から読み込めます。';
+ try{populateSaved((await api('party/list')).items,partyId)}catch(e){
+  const message='保存は完了しましたが一覧の更新に失敗: '+e.message;
+  status(message);if(feedback)feedback.textContent=message;
+ }
  return true;
  }catch(e){status(e.message);if(feedback)feedback.textContent=e.message;return false;}
  finally{savingParty=false;}
 }
-$('save').onclick=()=>saveParty(false);
-$('saveAs').onclick=()=>saveParty(true);
+$('partyLibraryOpen').onclick=()=>{
+ const panel=$('partyLibrary');
+ if(panel.open)return;
+ $('partyLibraryMessage').textContent='';
+ panel.showModal();
+};
+$('partyLibraryClose').onclick=()=>$('partyLibrary').close();
+$('partyLibrary').onclose=()=>{
+ if(!$('partyLibrary').open&&!document.querySelector('dialog[open]')&&!$('partyLibraryOpen').hidden)
+  $('partyLibraryOpen').focus();
+};
+$('save').onclick=()=>saveParty(false,$('partyLibraryMessage'));
+$('saveAs').onclick=()=>saveParty(true,$('partyLibraryMessage'));
 $('load').onclick=async()=>{try{
  const id=$('saved').value;if(!id)throw Error('読み込むパーティを選んでください');
  const p=await api('party/get',{id});partyId=p.id;revision=p.revision;$('partyName').value=p.name;
@@ -1334,8 +1360,9 @@ $('load').onclick=async()=>{try{
  latest=null;lastReportRevision=-1;$('swapAdvice').replaceChildren();$('weakResult').replaceChildren();$('selectionResult').replaceChildren();
  $('strategyResult').replaceChildren();delete $('strategyResult').dataset.calculated;
  inputRevision++;savedBattleSnapshot={id:partyId,revision,state:partyBattleState()};updatePartyBattleLink();$('partyState').textContent='保存中のパーティ: '+p.name+'（revision '+revision+'）';
- status('読み込みました。自分・相手・詳細戦略を復元しました')
-}catch(e){status(e.message)}};
+ const message='読み込みました。自分・相手・詳細戦略を復元しました';
+ status(message);$('partyLibraryMessage').textContent=message;
+}catch(e){status(e.message);$('partyLibraryMessage').textContent=e.message}};
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
