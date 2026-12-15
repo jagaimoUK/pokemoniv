@@ -26,6 +26,7 @@ import pvpoke_iv_modes as iv_modes
 from pvpoke_calculation_version import calculation_version
 from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_batch_v2 import valid_charged_pair
+from pvpoke_party_owned_build import OWNED, IDEAL, load_candidates as owned_build_candidates
 
 MAX_POOL = 48
 MAX_META = meta_live.MAX_ROWS
@@ -374,6 +375,11 @@ class PartyBuilder:
         own_raw = args.get("members")
         locked_raw = []
         build_from_meta = False
+        owned_build = None
+        build_source = args.get("build_source")
+        if ("build_source" in args and (args["mode"] != "build" or build_source not in (OWNED,IDEAL)
+                or args.get("complete_partial") is not True)):
+            raise ValueError("構築候補の指定が不正です")
         complete_partial = args.get("complete_partial", False)
         if type(complete_partial) is not bool or (complete_partial and args["mode"] != "build"):
             raise ValueError("入力枠からの補完は自動構築で指定してください")
@@ -414,6 +420,30 @@ class PartyBuilder:
                 raw_candidates = []
             if not isinstance(raw_candidates, list):
                 raise ValueError("自動構築の候補形式が正しくありません")
+            if build_source == OWNED:
+                if raw_candidates:
+                    raise ValueError("保有モードは手持ち台帳のみを空き枠の候補にします")
+                if args.get("ruleset","cp1500-lv50") != "cp1500-lv50" or args.get("mega_rules"):
+                    return {"kind":"owned_build_unavailable","inventory":{"status":"unsupported_rules"}}
+                from pvpoke_mega import is_mega_form
+                fixed = self._normalize(locked_raw,catalog,species,cpms,engine,"入力済み枠") if locked_raw else []
+                if len(set(x["roster_clause_id"] for x in fixed)) != len(fixed):
+                    raise ValueError("入力済み枠に同じ種族が複数あります")
+                if any(is_mega_form(x["species"]) or x["species"].startswith("minior") for x in fixed):
+                    return {"kind":"owned_build_unavailable","inventory":{"status":"unsupported_rules"}}
+                needed = 6-len(fixed)
+                # The completely filled analysis does not require inventory
+                # access or discover previously entered rows as owned.
+                carried, owned_build = (
+                    owned_build_candidates(catalog=catalog,species=species,cpms=cpms,engine=engine,fixed=fixed,
+                        capacity=MAX_POOL-len(fixed),normalize=lambda rows:self._normalize(
+                            rows,catalog,species,cpms,engine,"手持ち個体"))
+                    if needed else ([], {"source":OWNED,"status":"ok","ledger_revision":None,
+                                      "eligible_records":0,"compared_configurations":0,"unique_additional_species":0}))
+                owned_build.update(fixed_count=len(fixed),required_additional_species=needed)
+                if owned_build["status"] != "ok" or owned_build["unique_additional_species"] < needed:
+                    return {"kind":"owned_build_unavailable","inventory":{
+                        **owned_build,"status":("insufficient" if owned_build["status"]=="ok" else owned_build["status"])}}
             if complete_partial and len(locked_raw) == 6:
                 raw_candidates = []
             pool_raw = locked_raw + raw_candidates
@@ -425,14 +455,19 @@ class PartyBuilder:
                                ))
         else:
             pool_raw = own_raw
+        if owned_build is not None:
+            # All new cards are already normalized at their observed current
+            # CP/PL. No access to the legacy theoretical meta fallback.
+            pool_raw = fixed + carried
+            build_from_meta = False
         if not build_from_meta and not 1 <= len(pool_raw) <= MAX_POOL:
             raise ValueError("固定枠を含む候補は1〜48体までです")
         if args["mode"] != "build" and len(own_raw) != 6:
             raise ValueError("分析するパーティは6体必要です")
         if args["mode"] == "build" and not build_from_meta and len(pool_raw) < 6:
             raise ValueError("自動構築は6体以上の候補が必要です")
-        pool = self._unique(self._normalize(
-            pool_raw, catalog, species, cpms, engine, "自分の候補")) if pool_raw else []
+        pool = (self._unique(pool_raw) if owned_build is not None else
+                self._unique(self._normalize(pool_raw,catalog,species,cpms,engine,"自分の候補")) if pool_raw else [])
         if any(p["species"].startswith("minior") for p in pool):
             raise ValueError("メテノの対面ごとの最良戦略は単一の実行可能戦略ではないため、パーティ計算では未対応です")
         if len(pool) < 6 and args["mode"] == "build" and not build_from_meta:
@@ -539,6 +574,10 @@ class PartyBuilder:
                 result["filled_slots"] = [i for i in range(6) if i not in indices]
             if build_from_meta and len(locked) < 6:
                 result["source"] = "meta_provisional"
+            if owned_build is not None:
+                result.update(source=OWNED,inventory=owned_build)
+            elif build_source == IDEAL:
+                result["reference_only"] = True
             ids = result["roster"]
         else:
             result = {"roster": ids}

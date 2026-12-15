@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 (async()=>{
  const server=spawn('python',['tests/party_strategy_fixture_server.py'],{
   stdio:['ignore','pipe','pipe'],
-  env:{...process.env,PARTY_TEST_SYNTHETIC_MEGA:'1'}
+  env:{...process.env,PARTY_TEST_SYNTHETIC_MEGA:'1',PARTY_TEST_OWNED_BUILD:'1'}
  });
  let browser;
  try{
@@ -75,7 +75,39 @@ const assert=require('node:assert/strict');
   }
   await page.setViewportSize({width:390,height:844});
 
-  // An entirely blank party builds and analyzes six from the selected meta.
+  // Default real candidates go to an isolated owned view. Simply calculating
+  // does not apply, overwrite a saved party, or fall back to hypothetical meta.
+  assert.equal(await page.inputValue('#partyBuildSource'),'confirmed_inventory');
+  const startedOwned=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
+  await page.click('#analyze');
+  assert.equal((await startedOwned).status(),200);
+  assert.equal(requests[0].build_source,'confirmed_inventory');
+  assert.deepEqual(requests[0].candidate_pool,[]);
+  const ownedPanel=page.locator('#ownedBuildResult');
+  await ownedPanel.getByText('保有個体から空き枠を補う案',{exact:true}).waitFor({timeout:90000});
+  assert.match(await ownedPanel.textContent(),/条件の合う台帳候補 6種/);
+  assert((await page.evaluate(()=>getMon())).every(x=>!x.species),'Computing a real owned proposal must not apply it');
+  const applyOwned=ownedPanel.getByRole('button',{name:'この案で空き枠を埋める（未保存）',exact:true}).first();
+  const apiOwned=/\/app-api\/party\/owned-candidates$/;
+  await page.route(apiOwned,async route=>{
+   const reply=await route.fetch(),value=await reply.json();
+   await route.fulfill({response:reply,json:{...value,ledger_revision:value.ledger_revision+1}});
+  });
+  await applyOwned.click();
+  await ownedPanel.getByText('手持ち台帳が更新されました。再分析してください。',{exact:true}).waitFor();
+  assert((await page.evaluate(()=>getMon())).every(x=>!x.species),'Stale ledger results must not apply');
+  await page.unroute(apiOwned);
+  await applyOwned.click();
+  await ownedPanel.getByText(/空き枠に反映しました。/).waitFor();
+  const ownedGot=await page.evaluate(()=>getMon());
+  assert.equal(ownedGot.filter(p=>p.species).length,6);
+  const listBefore=await page.evaluate(()=>api('party/list'));
+  assert.equal(listBefore.items.length,1,'Applying an owned build must not save');
+  // Reset only the isolated fixture editor to exercise the other zero-input entry.
+  await page.evaluate(()=>{renderMon();++inputRevision;});
+  requests=[];
+  // Explicit hypothetical mode exercises the familiar meta/9-shield path.
+  await page.selectOption('#partyBuildSource','theory');
   const blankStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
   const blankResponse=await blankStarted;
@@ -87,9 +119,7 @@ const assert=require('node:assert/strict');
   assert.equal(requests[0].complete_partial,true);
   assert.equal(requests[0].completion_heatmap,true);
   await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
-  const built=await page.evaluate(()=>getMon().map(p=>p.species));
-  assert.equal(new Set(built).size,6);
-  assert(built.every(Boolean));
+  assert((await page.evaluate(()=>getMon())).every(x=>!x.species),'A theoretical proposal must not change the editor');
   assert.match(await page.textContent('#weakResult'),/メタから仮の6体/);
   const brief=page.locator('#weakResult [data-matchup-brief]');
   assert.match(await brief.textContent(),/メタの想定技.*相手の実際の技が不明なら結果は変わります/);
@@ -112,6 +142,11 @@ const assert=require('node:assert/strict');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   }
 
+
+  await page.locator('#ownedBuildResult').getByRole('button',{name:'この案で空き枠を埋める（未保存）',exact:true}).first().click();
+  const built=await page.evaluate(()=>getMon().map(p=>p.species));
+  assert.equal(new Set(built).size,6);
+  assert(built.every(Boolean));
 
   // The analyzed six can be saved from the visible result, without overriding
   // the existing saved party. Read back the exact six through the real gateway.
@@ -175,6 +210,8 @@ const assert=require('node:assert/strict');
   assert.equal(submitted.complete_partial,true);
   assert(!submitted.members[3].species);
   await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
+  assert.equal((await page.evaluate(()=>getMon()))[3].species,undefined);
+  await page.locator('#ownedBuildResult').getByRole('button',{name:'この案で空き枠を埋める（未保存）',exact:true}).first().click();
   const completed=await page.evaluate(()=>getMon());
   assert(completed[3].species);
   for(const i of [0,1,2,4,5])assert.deepEqual(completed[i],original[i]);
