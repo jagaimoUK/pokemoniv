@@ -1050,6 +1050,138 @@ async function checkChargeSwipe(browser,origin,profile='normal',fullscreen=false
   }finally{await context.close();}
 }
 
+async function checkChargedCenter(browser,origin,width,swipe,full){
+ const route=origin+'/app-api/team-battle/';
+ const ctx=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'}),p=await ctx.newPage();
+ const errs=[],sent=[];
+ p.on('pageerror',e=>errs.push(e.message)); p.on('request',r=>{if(r.url()===route+'step')sent.push(r.postDataJSON().action);});
+ try {
+  if(!swipe)await p.addInitScript(()=>localStorage.setItem('battle-ui-swipe-default','off'));
+  const signed=await ctx.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});assert.equal(signed.status(),200);
+  await p.goto(origin+'/app/team-battle');await p.locator('#setup').waitFor();await p.locator('#practice-format').selectOption('quick');
+  for(const [selector,ids] of [['#quick-own-slots',['wigglytuff','clodsire','fearow']],['#quick-cpu-slots',['azumarill','quagsire','skarmory']]]){
+   if(selector==='#quick-cpu-slots')await p.locator('#quick-opponent').selectOption('custom');
+   for(const [i,species] of ids.entries()){const slot=p.locator(selector+' .slot-species').nth(i);await slot.fill(species);await slot.dispatchEvent('change');}
+  }
+  await p.locator('#quick-own-slots .slot-c2').first().selectOption('SWIFT');
+  await p.clock.install();await p.clock.pauseAt(new Date(Date.now()+10000));
+  await p.locator('#quick-start').click();await p.locator('#battle').waitFor();
+  const live=()=>p.evaluate(()=>structuredClone(current));
+  const box=()=>p.evaluate(()=>{
+   const center=$('battle-center'),board=$('swipe-board'),r=$('.not-an-id'),z=center.getBoundingClientRect(),
+     stage=document.querySelector('.arena-stage').getBoundingClientRect();
+   const topLayers=document.elementsFromPoint(stage.x+stage.width/2,stage.y+stage.height/2).slice(0,5).map(el=>el.id||el.className);
+   return {center:center.textContent,show:!center.hidden,cue:center.dataset.cue,board:!board.hidden,swipeName:$('swipe-status').textContent,
+     stacking:[getComputedStyle(center).zIndex,getComputedStyle(board).zIndex],topLayers,box:[z.x,z.y,z.width,z.height],stage:[stage.x,stage.y,stage.width,stage.height],pointer:getComputedStyle(center).pointerEvents,
+     enemy:Math.round($('enemy-hp').value),own:Math.round($('own-hp').value),fs:document.fullscreenElement?.id??null};
+  });
+  const advanced=async(act)=>{
+   const wait=p.waitForResponse(r=>r.url()===route+'step');
+   await act();const got=await wait;
+   assert.equal(got.status(),200,await got.text());
+   const value=await got.json();await p.waitForFunction(rev=>current.revision===rev&&!busy,value.revision);
+   return value;
+  };
+  await p.locator('#settings-open').click();
+  await p.locator('[data-show="lastmove"]').uncheck();
+  await p.locator('#diagnostics-capture').check();
+  if(full){await p.locator('#fullscreen-toggle').click();await p.waitForFunction(()=>document.fullscreenElement?.id==='battle'&&!settings.open);}
+  else await p.locator('#settings-close').click();
+  assert.equal(await p.locator('#swipe-opt').isChecked(),swipe);
+  await p.locator('#autotap').check();
+  let self=null,enemy=null,state=await live(),chargeLeads=null,oldRender=null;
+  for(let i=0;i<36&&(!self||!enemy);i++){
+   const view=state.observation;if(!view)break;
+   const maxSeq=view.recent_events.filter(x=>x.kind!=='charge_announced').at(-1)?.seq??0;
+   const legal=view.legal_actions;let after,rawBefore=await box();
+   if(legal.includes('shield_yes')){
+    assert.match(await p.locator('#prompt').textContent(),/相手がスペシャル技/);
+    if(rawBefore.cue==='charged'){
+      // An own settlement and an opponent shield prompt may share a revision.
+      assert.match(rawBefore.center,/自分：.*Swift/);
+      await p.clock.runFor(900);
+      assert.equal((await live()).revision,state.revision,'shield and ordinary turn remain distinct');
+      rawBefore=await box();
+    }
+    const announce=view.recent_events.filter(x=>x.kind==='charge_announced').at(-1);
+    assert(announce&&!('move_id'in announce));
+    oldRender=await p.evaluate(()=>structuredClone(lastVisual));
+    after=await advanced(()=>p.locator('[data-action='+((width===320)?'shield_no':'shield_yes')+']').tap());
+    const settled=after.observation?.recent_events.find(e=>e.seq>maxSeq&&e.kind==='charged'&&e.actor==='opponent');
+    if(settled&&!enemy)enemy={phase:rawBefore,seq:announce.seq,outcome:await box(),
+      observed: {seq:settled.seq,move:settled.move_id,shielded:settled.shielded,
+       ownBefore:view.own.team[view.own.active_slot].hp,ownAfter:after.observation.own.team[after.observation.own.active_slot].hp}};
+   }else if(!self&&legal.includes('charge_1')){
+    const pre=view.opponent.revealed.find(e=>e.species===view.opponent.active_species)?.hp_bucket_5pct;
+    await p.locator('[data-action=charge_1]').tap();
+    if(swipe){
+     const before=sent.length,rev=state.revision;
+     await p.clock.runFor(530);await p.locator('#swipe-board').waitFor();
+     await p.clock.runFor(50);chargeLeads={lead:await box(),actionsDuringLead:sent.length-before};
+     assert.equal((await live()).revision,rev);assert.equal(sent.length,before);
+     await p.clock.runFor(920);chargeLeads.active=await box();assert.equal((await live()).revision,rev);
+     after=await advanced(()=>p.clock.runFor(4780));
+     assert(/^charge_1:[0-9]+$/.test(sent.at(-1)),JSON.stringify(sent.slice(-5)));
+    }else{after=await advanced(()=>p.clock.runFor(510));assert.equal(sent.at(-1),'charge_1');}
+    const committed=after.observation?.recent_events.find(e=>e.seq>maxSeq&&e.kind==='charged'&&e.actor==='self');
+    if(committed){
+      const post=after.observation.opponent.revealed.find(e=>e.species===view.opponent.active_species)?.hp_bucket_5pct;
+      self={outcome:await box(),observed:{seq:committed.seq,move:committed.move_id,shielded:committed.shielded,enemyBefore:pre,enemyAfter:post}};
+    }else assert(after.observation?.phase==='shield'||after.status!=='battle','charge was not settled or interrupted by a public prompt');
+   }else if(view.phase==='replace'){
+    const action=legal.find(x=>x.startsWith('switch_'));assert(action);
+    after=await advanced(()=>p.locator('[data-action='+action+']').tap());
+   }else after=await advanced(()=>p.clock.runFor(i===0?2010:510));
+   state=after;
+  }
+  assert(self?.observed?.move==='SWIFT',JSON.stringify({self,actions:sent.slice(-20),status:state.status,turn:state.observation?.turn}));
+  assert(enemy?.observed?.move,JSON.stringify({enemy,actions:sent.slice(-20),status:state.status,turn:state.observation?.turn}));
+  assert.deepEqual(errs,[]);
+  const diagnostics=await p.evaluate(()=>{
+   const data=diag?.copyText()??'';
+   return {length:data.length,chargeButton:data.includes('charge_button'),settled:data.includes('charged'),hasGameId:data.includes(current.battle_id)};
+  });
+  assert(diagnostics.length>0&&!diagnostics.hasGameId);
+  assert.equal(enemy.phase.cue,'incoming');
+  assert.match(enemy.phase.center,/^相手がスペシャル技！$/,'do not reveal the opposing move before shielding');
+  assert.match(self.outcome.center,/自分：.*Swift/);
+  assert.match(enemy.outcome.center,/相手：.*Ice Beam/);
+  for(const result of [self,enemy]){
+   assert(result.outcome.show&&result.outcome.cue==='charged');
+   assert.equal(result.outcome.center.includes('シールド'),result.observed.shielded);
+   assert.equal(result.outcome.pointer,'none');
+   const [x,y,w,h]=result.outcome.box,[sx,sy,sw,sh]=result.outcome.stage;
+   assert(Math.abs(x+w/2-sx-sw/2)<2);
+   assert(Math.abs(y+h/2-sy-Math.max(.23*sh,116))<3);
+   if(full)assert(x>=0&&x+w<=width&&y>=0&&y+h<=844);
+  }
+  if(swipe){
+   assert.equal(chargeLeads.actionsDuringLead,0);
+   assert.equal(chargeLeads.lead.swipeName,'Swift');
+   assert.equal(chargeLeads.active.swipeName,'');
+   assert.equal(chargeLeads.active.show,false,'no caption overlapping active swipe targets');
+   assert.equal(chargeLeads.active.topLayers[0],'swipe-board');
+  }
+  assert.equal(enemy.observed.shielded,full);
+  assert(enemy.observed.ownBefore-enemy.observed.ownAfter>(full?0:1));
+  // Rendering a settled name is independent of tactical pacing.
+  await p.evaluate(()=>stopBattleClock());
+  await p.clock.runFor(1000);
+  assert.equal((await box()).center,enemy.outcome.center,'bounded caption not replaced by mid-frame passive render');
+  await p.clock.runFor(720);
+  assert.equal((await box()).show,false);
+  await p.evaluate(async before=>{
+   // Restore only the previous displayed cursor to model a lost response;
+   // state() itself comes from the original authenticated engine session.
+   lastVisual=before;centerChargeSeq=null;
+   await syncState(current.battle_id);render();stopBattleClock();
+  },oldRender);
+  assert.equal((await box()).show,false,'recovery must not replay a prior charged caption');
+  console.log(width+'px '+(full?'native fullscreen, swipe on':'normal, swipe off')+
+   ': both confirmed names, incoming secrecy, shield result, position, hold, expiry and recovery PASS');
+ }finally{await ctx.close();}
+}
+
 async function withNativeGateway(check,charged='') {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged},
@@ -1196,6 +1328,13 @@ async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const chargeCueOnly=process.argv.includes('--charge-cue-only');
+    if(chargeCueOnly||(!process.argv.includes('--swipe-only')&&!process.argv.includes('--fast-count-only')
+         &&!process.argv.includes('--packet-impact-only'))){
+      await withNativeGateway(origin=>checkChargedCenter(browser,origin,320,false,false),'SWIFT');
+      await withNativeGateway(origin=>checkChargedCenter(browser,origin,390,true,true),'SWIFT');
+    }
+    if(chargeCueOnly)return;
     if(!process.argv.includes('--swipe-only')){
       for(const width of [320,390])await checkPacketImpactDom(browser,width);
     }
