@@ -89,7 +89,33 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await launch('#practicePick > button');await done();
  assert.deepEqual(lastStart.practice_slots,[2,0,1]);
  assert((await page.locator('#practiceReview').textContent()).includes('選出の振り返り'));
- assert((await page.locator('#practiceReview summary').textContent()).includes('相手の合法パターン'));
+ const reviewPane=page.locator('#practiceReview');
+ const groups=reviewPane.locator(':scope > details').nth(0), ordered=reviewPane.locator(':scope > details').nth(1);
+ assert.match(await groups.locator(':scope > summary').textContent(),/20組/);
+ assert.match(await ordered.locator(':scope > summary').textContent(),/120順/);
+ assert.equal(await groups.locator('li').count(),0);
+ assert.equal(await ordered.locator('li').count(),0,'Do not create the 120-row DOM before expanding it');
+ await groups.locator(':scope > summary').click();
+ await groups.locator(':scope > ol > li').first().waitFor();
+ assert.equal(await groups.locator(':scope > ol > li').count(),20);
+ const firstTrio=groups.locator('li details').first();
+ await firstTrio.locator('summary').click();
+ await firstTrio.locator('li').first().waitFor();
+ assert.equal(await firstTrio.locator('li').count(),3);
+ assert.equal(new Set(await firstTrio.locator('li').allTextContents()).size,3);
+ await ordered.locator(':scope > summary').click();
+ await ordered.locator('li').first().waitFor();
+ assert.equal(await ordered.locator('li').count(),120);
+ assert.equal(new Set(await ordered.locator('li').allTextContents()).size,120);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ const missing=await page.evaluate(()=>selectPracticeGroups([
+  {selection:['a','b','c'],own_relative_floor:0.1},
+  {selection:['a','c','b'],own_relative_floor:-0.2},
+  {selection:['b','a','c'],own_relative_floor:0},
+  {selection:['c','a','b'],own_relative_floor:null}]));
+ assert.equal(missing.length,1);
+ assert.equal(missing[0].floor,null,'Unknown and contradictory results must not become a loss');
+ assert.equal(missing[0].leads.find(row=>row.selection[0]==='a').own_relative_floor,null);
  assert.equal(liveStarts,0);
  await page.fill('#enemy',previousOpponent);await page.locator('#enemy').blur();
  await page.click('[data-tab=strategy]');await page.locator('details').filter({has:page.locator('#strategyEnemy')}).locator('summary').click();await page.fill('#strategyEnemy',csv);await page.locator('#strategyEnemy').blur();
