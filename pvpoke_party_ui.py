@@ -1582,6 +1582,7 @@ function showSelectOnlyPractice(result,handoff=null){
  if(threat)addLine(pane,'静的比較で要警戒：'+names(threat.members)+'（相手の初手：'+partyDisplay(result.labels[threat.leads[0].selection[0]]||threat.leads[0].selection[0])+'）');
  const practiceGroup=threat||groups.find(group=>group.floor!==null);
  const practiceOpponent=practiceGroup?.leads[0].selection;
+ let selectedForContrast=null;
  if(practiceOpponent&&handoff){
   const launch=selectionPracticeLaunchButton(pane,'選んだ3体で最初から練習',handoff,result,review.selected.selection,practiceOpponent);
   if(launch){
@@ -1594,8 +1595,7 @@ function showSelectOnlyPractice(result,handoff=null){
    const selected=selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent);
    showContinuityComparison(pane,selected,handoff,
     (label,payload,still,source)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still,source));
-   showOpponentChargeContrast(pane,selected,handoff);
-
+   selectedForContrast=selected;
   }else if(handoff.request.ruleset!=='cp1500-lv50'||handoff.request.mega_rules!=null){
    addLine(pane,'大会・メガ条件を通常GLに置き換えて練習することはできません。');
   }
@@ -1619,6 +1619,7 @@ function showSelectOnlyPractice(result,handoff=null){
   for(const row of review.opponent_patterns)list.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.own_relative_floor)+' ／ 盾2対2の初手Rating '+(row.own_lead_rating_2_2??'未計算')));
   panel.append(list);
  }));
+ if(selectedForContrast)showOpponentChargeContrast(pane,selectedForContrast,handoff);
  const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
  pane.scrollIntoView({block:'nearest'});
