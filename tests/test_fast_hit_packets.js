@@ -2,7 +2,9 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm"),path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"..","pvpoke_team_battle_ui.py"),"utf8");
 const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
-const impl=section("function clearImpact(id)","function drawCenter()")+"\n"+section("function packetFastImpacts(","function localPrompt(");
+const profile=fs.readFileSync(path.join(__dirname,"..","practice","fast-count","fast-hit-visual.mjs"),"utf8")
+  .replace("export function selectFastHitVisual(","function selectFastHitVisual(");
+const impl=profile+"\n"+section("function clearImpact(id)","function drawCenter()")+"\n"+section("function packetFastImpacts(","function localPrompt(");
 const fixture=`
 const timed=new Map(),fx=[],sounds=[],activity=[],nodes={}, impacts=new Map();
 let nextTimer=0,reduced=false;

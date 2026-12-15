@@ -1338,8 +1338,10 @@ $('partyLibraryOpen').onclick=()=>{
 };
 $('partyLibraryClose').onclick=()=>$('partyLibrary').close();
 $('partyLibrary').onclose=()=>{
- if(!$('partyLibrary').open&&!document.querySelector('dialog[open]')&&!$('partyLibraryOpen').hidden)
-  $('partyLibraryOpen').focus();
+ const panel=$('partyLibrary'),opener=$('partyLibraryOpen'),focused=document.activeElement;
+ // The browser normally restores the opener. A deferred close must not steal a newer focus.
+ if(!panel.open&&!document.querySelector('dialog[open]')&&!opener.hidden&&
+    (!focused||focused===document.body||panel.contains(focused)))opener.focus();
 };
 $('save').onclick=()=>saveParty(false,$('partyLibraryMessage'));
 $('saveAs').onclick=()=>saveParty(true,$('partyLibraryMessage'));

@@ -139,20 +139,41 @@ const assert=require('node:assert/strict');
   await page.selectOption('#saved',{label:'Browser fixture'});
   await page.click('#load');
   await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+  const original=await page.evaluate(()=>getMon());
+  // A rapid move into the next field can precede the browser's deferred close notification.
+  // Transfer focus at that exact boundary, then use a real keyboard edit and the normal POST.
+  await page.evaluate(()=>{
+   const panel=document.getElementById('partyLibrary');
+   const slot=document.querySelectorAll('#members details.mon')[3];
+   panel.addEventListener('close',()=>{
+    slot.open=true;
+    const input=slot.querySelector('[data-field=species]');
+    input.focus();
+    input.select();
+    window.__partyNextFieldFocused=document.activeElement===input;
+   },{capture:true,once:true});
+  });
   await page.click('#partyLibraryClose');
+  await library.waitFor({state:'hidden'});
+  await page.waitForFunction(()=>window.__partyNextFieldFocused===true);
   const speciesInputs=page.locator('#members [data-field=species]');
   assert.equal(await speciesInputs.count(),6);
-  const original=await page.evaluate(()=>getMon());
+  const fourth=speciesInputs.nth(3);
+  assert.equal(await fourth.evaluate(input=>document.activeElement===input),true,'Dismissal must preserve a newer input focus');
 
   // Clearing slot four fills only that position. Original visible entries do not change.
-  await page.locator('#members details.mon').nth(3).evaluate(e=>e.open=true);
-  await speciesInputs.nth(3).fill('');
+  await page.keyboard.press('Delete');
+  assert.equal(await fourth.inputValue(),'');
   const partialStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
-  assert.equal((await partialStarted).status(),200);
-  assert.equal(requests[0].mode,'build');
-  assert.equal(requests[0].complete_partial,true);
-  assert(!requests[0].members[3].species);
+  const partial=await partialStarted;
+  assert.equal(partial.status(),200);
+  assert.equal(requests.length,1);
+  const submitted=partial.request().postDataJSON();
+  assert.deepEqual(submitted,requests[0]);
+  assert.equal(submitted.mode,'build');
+  assert.equal(submitted.complete_partial,true);
+  assert(!submitted.members[3].species);
   await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
   const completed=await page.evaluate(()=>getMon());
   assert(completed[3].species);
