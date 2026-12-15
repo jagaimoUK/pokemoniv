@@ -654,7 +654,7 @@ async function checkWidth(browser, origin, party, opponent, width) {
 }
 
 // Run the opt-in path through the same authenticated gateway and native engine.
-async function checkFastCount(browser, origin, width) {
+async function checkFastCount(browser, origin, width, fault = null) {
   const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage();
   const errors=[];
@@ -721,6 +721,42 @@ async function checkFastCount(browser, origin, width) {
     await page.clock.fastForward(1500);
     await page.locator('#autotap').check();
     let cursor=0,hits=0,sealed=false;
+    if(fault){
+      let accepted;
+      if(fault==='hidden'){
+        await page.evaluate(()=>{
+          Object.defineProperty(document,'hidden',{configurable:true,get:()=>Boolean(window.testBackgrounded)});
+        });
+      }
+      await page.route(origin+prefix+'step',async route=>{
+        const upstream=await route.fetch();
+        assert.equal(upstream.status(),200);
+        accepted=await upstream.json();
+        if(fault==='lost-reply') await route.abort('failed');
+        else {
+          await page.evaluate(()=>{window.testBackgrounded=true;});
+          await route.fulfill({response:upstream});
+        }
+      },{times:1});
+      const recovered=await respond(fault==='lost-reply'?'state':'step',()=>page.clock.fastForward(510));
+      assert.equal(recovered.revision,state.revision+1);
+      assert.deepEqual(recovered,accepted);
+      await page.locator('#close:enabled').waitFor();
+      const first=recovered.observation.recent_events;
+      assert(first.every(e=>e.kind==='fast'));
+      assert.equal(first.filter(e=>e.actor===side&&e.move_id==='WATER_GUN'&&e.species==='quagsire').length,1);
+      assert.equal(await page.locator('.hit-spark[data-visible="true"]').count(),0);
+      assert(await page.locator('#fast-count-result').isHidden());
+      cursor=Math.max(...first.map(e=>e.seq));
+      hits=1;
+      state=recovered;
+      if(fault==='hidden'){
+        await page.evaluate(()=>{
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+      }
+    }
     for(let i=0;i<220&&state.status==='battle';i++){
       await page.locator('#close:enabled').waitFor();
       const {phase,legal_actions:legal}=state.observation;
@@ -731,7 +767,7 @@ async function checkFastCount(browser, origin, width) {
       }else if(phase==='replace'&&replace){
         state=await click('#field-switch button[data-action="'+replace+'"]','step');
       }else{
-        if(!sealed&&hits>0&&replace) await page.locator('#field-switch button[data-action="'+replace+'"]').click();
+        if(!sealed&&hits>=(fault?2:1)&&replace) await page.locator('#field-switch button[data-action="'+replace+'"]').click();
         else if(charge) await page.locator('#actions button[data-action="'+charge+'"]').click();
         state=await respond('step',()=>page.clock.fastForward(510));
       }
@@ -748,6 +784,19 @@ async function checkFastCount(browser, origin, width) {
     assert(sealed&&hits>0,'the test must encounter both hits and a public boundary');
     const form=page.locator('#fast-count-form');
     await page.locator('#fast-count-result').waitFor();
+    if(fault){
+      assert.equal(hits,2);
+      await page.locator('#fast-count-feedback').filter({hasText:'採点しません'}).waitFor();
+      assert(await form.isHidden());
+      assert(!/実際の命中|誤差/.test(await page.locator('#fast-count-feedback').textContent()));
+      const again=await click('#rematch','rematch');
+      assert.equal(again.status,'battle');
+      assert(await page.locator('#fast-count-result').isHidden());
+      await click('#close','close');
+      assert.deepEqual(errors,[]);
+      console.log(width+'px '+side+' count '+fault+': match continues, hidden hit not graded');
+      return;
+    }
     await form.waitFor();
     assert(await page.getByRole('button',{name:'勝ち方・もっと楽に勝つ手を調べる'}).isVisible());
     assert.equal(await page.locator('#fast-count-feedback').textContent(),'');
@@ -979,6 +1028,8 @@ async function main() {
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));
       }
       await withNativeGateway(origin=>checkFastCount(browser,origin,width));
+      await withNativeGateway(origin=>checkFastCount(browser,origin,width,'lost-reply'));
+      if(width===320) await withNativeGateway(origin=>checkFastCount(browser,origin,width,'hidden'));
     }
   }finally{await browser.close();}
 }
