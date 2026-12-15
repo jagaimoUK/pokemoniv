@@ -723,6 +723,13 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
+            if not (link and tactical_history.history_enabled()):
+                start, end = '<!--SAVED_PRACTICE_NAV_START-->', '<!--SAVED_PRACTICE_NAV_END-->'
+                before, found, rest = page.partition(start)
+                if found:
+                    _, closed, after = rest.partition(end)
+                    if closed:
+                        page = before + after
         else:
             tools = ('<a href="/app/missing">不足分析</a>' if missing_enabled() else '')
             if sandbox_enabled():

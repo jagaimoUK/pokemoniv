@@ -134,6 +134,73 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 "cases": [{"id": "X", "members": [self.rows[i] for i in (1, 3, 2)]},
                           {"id": "Y", "members": [self.rows[i] for i in (3, 1, 2)]}]}
 
+    def test_same_authenticated_path_contrast_rejects_expansion_and_uncertified_data(self):
+        from pvpoke_party_opponent_contrast import MODE
+        op = battle.CONTINUITY_OPERATION
+        request = {"quick_three": True, "ruleset_id": battle.RULESET, "mode": MODE,"contrast":"built_in"}
+        self.assertEqual(self.request(op, request, headers={})[0], 401)
+        self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"})[0],403)
+        self.assertEqual(self.request(op, {**request,"seed":31})[0],400)
+        self.assertEqual(self.request(op, {**request,"own_members":self.rows[:3]})[0],400)
+        self.assertEqual(self.request(op, {**request,"contrast":"selected","own_members":self.rows,
+                                           "opponent_members":self.rows[:3]})[0],400)
+        self.assertEqual(self.request(op, {**request,"ruleset_id":"mega-cup"})[0],422)
+        with patch.object(web,"try_reserve_compute",return_value=None):
+            self.assertEqual(self.request(op,request)[0],409)
+        code,out = self.request(op,request)
+        self.assertEqual(code,200)
+        self.assertEqual(out,{"comparison":"same_prefix_one_opponent_move","contrast":"built_in",
+                              "mode":MODE,"ruleset_id":battle.RULESET,
+                              "status":"uncomputed","reason":"version_mismatch"})
+        self.assertIsNone(web.COMPUTE_OWNER)
+
+    @unittest.skipUnless(os.environ.get("TASK34_APPROVED_DATA_DIR"),"opt-in exact pinned GameMaster")
+    def test_opponent_move_contrast_from_selected_and_fixed_and_real_timeout(self):
+        from pvpoke_party_opponent_contrast import MODE
+        from pvpoke_mega import load_cpms
+        pin=Path(os.environ["TASK34_APPROVED_DATA_DIR"]).resolve()
+        gm=json.loads((pin/"gamemaster.json").read_bytes())
+        species={row["speciesId"]:row for row in gm["pokemon"]}
+        catalog={sid:{"fastMoves":row["fastMoves"],"chargedMoves":web.engine.charged_move_pool(row)}
+                 for sid,row in species.items()}
+        cpms=load_cpms(str(pin/"Pokemon.js"))
+        def card(s,f,m,n,lv):
+            return dict(species=s,fast=f,charged1=m,charged2=n,atk=0,hp=15,level_override=lv,**{"def":15})
+        own=[card("quagsire","MUD_SHOT","AQUA_TAIL","STONE_EDGE",28.5),
+             card("skarmory","STEEL_WING","SKY_ATTACK","BRAVE_BIRD",27),
+             card("wigglytuff","CHARM","ICY_WIND","SWIFT",29.5)]
+        foe=[card("fearow","PECK","DRILL_PECK","DRILL_RUN",28),
+             card("clodsire","POISON_STING","STONE_EDGE","EARTHQUAKE",30),
+             card("azumarill","BUBBLE","ICE_BEAM","PLAY_ROUGH",45.5)]
+        before=self.store.get_party(self.party["id"])
+        fixed={"quick_three":True,"ruleset_id":battle.RULESET,"mode":MODE,"contrast":"built_in"}
+        selected={**fixed,"contrast":"selected","own_members":own,"opponent_members":foe}
+        op=battle.CONTINUITY_OPERATION
+        with patch.object(web.engine,"DATA",pin), \
+             patch.object(web.engine,"game_data",return_value=(gm,cpms,species)), \
+             patch.object(web,"CATALOG",{"ready":True,"species":catalog}):
+            a,example=self.request(op,fixed,headers=self.root)
+            b,current=self.request(op,selected,headers=self.root)
+            cc,timed=self.request(op,{**selected,"own_members":[foe[1],*own[1:]]},headers=self.root)
+            invalid,unused=self.request(op,{**selected,"own_members":[own[0]]*3},headers=self.root)
+        self.assertEqual((a,b,cc,invalid),(200,200,200,422))
+        self.assertEqual(self.store.get_party(self.party["id"]),before)
+        self.assertNotEqual(example["condition_key"],current["condition_key"])
+        self.assertNotEqual(timed["condition_key"],current["condition_key"])
+        for reply in (example,current):
+            self.assertEqual(reply["status"],"verified_comparison")
+            self.assertEqual((reply["fork"]["turn"],reply["fork"]["decisions_before"],reply["fork"]["before"]["hp"]),(35,38,72))
+            self.assertEqual(reply["original"]["resolved_move"],"DRILL_PECK")
+            self.assertEqual(reply["variant"]["resolved_move"],"DRILL_RUN")
+            self.assertEqual((reply["original"]["own_after"]["hp"],reply["variant"]["own_after"]["hp"]),(9,20))
+            self.assertEqual((reply["original"]["outcome"],reply["variant"]["outcome"]),("opponent_ko_win",)*2)
+            for hidden in ("opponent_team","opponent_hp","opponent_energy","seed","privateReplay","win_probability","rank"):
+                self.assertNotIn(json.dumps(hidden)+":",json.dumps(reply))
+        self.assertEqual((timed["status"],timed["reason"]),("uncomputed","native_timeout"))
+        for key in ("result","outcome","original","variant","rank","fork"):
+            self.assertNotIn(key,timed)
+        self.assertIsNone(web.COMPUTE_OWNER)
+
     def test_paired_switch_catch_ordinary_ci_runs_native_observer(self):
         import subprocess
         from pvpoke_child_env import child_environment
@@ -605,9 +672,16 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertIn("script-src 'sha256-", csp)
         self.assertIn(b'id="select-three"', document)
         self.assertIn(b'href="/app/team-battle"', get("/app/party")[2])
-        with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
-            self.assertEqual(get(battle.PAGE_PATH)[0], 404)
-            self.assertNotIn(b'href="/app/team-battle"', get("/app/party")[2])
+        saved_link = b'href="/app/team-battle#saved-practice-positions"'
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "1", "PVP_TACTICAL_FIXED_LESSONS_ENABLED": "1"}):
+            self.assertIn(saved_link, get("/app/party")[2])
+            with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
+                self.assertEqual(get(battle.PAGE_PATH)[0], 404)
+                party_html = get("/app/party")[2]
+                self.assertNotIn(b'href="/app/team-battle"', party_html)
+                self.assertNotIn(saved_link, party_html)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertNotIn(saved_link, get("/app/party")[2])
 
     def test_cpu_modes_publish_six_movesets_and_keep_three_private(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}

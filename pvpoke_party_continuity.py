@@ -8,6 +8,7 @@ import subprocess
 from pvpoke_child_env import child_environment
 import pvpoke_team_battle as battle
 import pvpoke_tactical_history as history
+import pvpoke_party_opponent_contrast as opponent_contrast
 
 OPERATION = battle.CONTINUITY_OPERATION
 POLICIES = ("native-standard-both-v1", "native-self-hold-first-charge-once-v1")
@@ -22,6 +23,8 @@ MAX_WORKER_INPUT = 32 * 1024
 
 
 def validate(payload):
+    if opponent_contrast.is_contrast(payload):
+        return opponent_contrast.validate(payload)
     if (set(payload) != REQUEST_FIELDS or payload["quick_three"] is not True
             or payload["policy"] not in POLICIES):
         raise battle.BattleRequestError(400, "Invalid paired rehearsal")
@@ -45,6 +48,8 @@ def validate(payload):
 
 
 def request(payload, *, game_master, catalog, cpms, engine):
+    if opponent_contrast.is_contrast(payload):
+        return opponent_contrast.request(payload, game_master=game_master,catalog=catalog,cpms=cpms,engine=engine)
     candidates, cases = validate(payload)
     policy = payload["policy"]
     # The validator index comes from the very same parsed document as Native.

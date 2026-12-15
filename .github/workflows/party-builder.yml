@@ -14,6 +14,8 @@ on:
       - "pvpoke_app_ui.py"
       - "tests/test_party*"
       - "tests/browser_party_*continuity.cjs"
+      - "pvpoke_opponent_paired_analysis.cjs"
+      - "tests/browser_party_opponent_contrast.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
       - "tests/fixtures/strategy*"
@@ -71,3 +73,6 @@ jobs:
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs
+      - name: Current ordered trios versus one alternate opposing charge, no external network
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_party_opponent_contrast.cjs
