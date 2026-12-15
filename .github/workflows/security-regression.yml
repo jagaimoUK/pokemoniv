@@ -73,7 +73,7 @@ jobs:
           docker run --rm --entrypoint dpkg-query pokemoniv-security-ci -W > os-packages.txt
       - name: Practice battle using the packaged runtime and Node worker
         run: |
-          docker run --rm --network none --user 10001:10001 -v "$PWD/tests:/tests:ro" -w /app -e PYTHONPATH=/app --entrypoint python pokemoniv-security-ci -m unittest discover -s /tests -p test_team_battle_http.py
+          docker run --rm --network none --user 10001:10001 -v "$PWD/tests:/tests:ro" -w /app -e PYTHONPATH=/app -e TASK54_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint python pokemoniv-security-ci -m unittest discover -s /tests -p test_team_battle_http.py
       - name: Stage 7 isolated non-root container and loopback security probe
         run: |
           set -eu
