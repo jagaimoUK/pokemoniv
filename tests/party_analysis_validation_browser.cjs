@@ -38,6 +38,43 @@ const assert=require('node:assert/strict');
   await page.click('#login');
   await page.waitForSelector('#workspace:not([hidden])');
 
+  // Save/switch is out of the document flow and keyboard-operable.
+  const libraryButton=page.getByRole('button',{name:'パーティ',exact:true});
+  const library=page.getByRole('dialog',{name:'パーティを保存・切り替え'});
+  for(const width of [320,390,1200]){
+   await page.setViewportSize({width,height:844});
+   await page.evaluate(()=>window.scrollTo(0,0));
+   assert.equal(await library.isVisible(),false);
+   assert.equal(await page.locator('#members details.mon').count(),6);
+   const position=await page.evaluate(()=>{
+    const rect=id=>$(id).getBoundingClientRect();
+    const first=$('members').querySelector('details.mon').getBoundingClientRect();
+    const title=document.querySelector('.party-page-heading h1').getBoundingClientRect();
+    const trigger=rect('partyLibraryOpen');
+    return {firstY:Math.round(first.top),buttonRight:Math.round(trigger.right),buttonWidth:Math.round(trigger.width),
+     titleY:Math.round(title.top),buttonY:Math.round(trigger.top),headingRight:Math.round(document.querySelector('.party-page-heading').getBoundingClientRect().right),
+     fits:document.documentElement.scrollWidth<=innerWidth,touchHeight:trigger.height};
+   });
+   assert(position.fits&&position.touchHeight>=44&&position.buttonWidth<=100);
+   assert.equal(position.buttonRight,position.headingRight);
+   assert(Math.abs(position.titleY-position.buttonY)<=40);
+   assert(position.firstY>=0&&position.firstY<844);
+   console.log('Compact party entry',width,JSON.stringify(position));
+   await libraryButton.focus();
+   await page.keyboard.press('Enter');
+   await library.waitFor({state:'visible'});
+   assert.equal(await page.evaluate(()=>document.activeElement.id),'partyLibraryClose');
+   const modal=await library.boundingBox();
+   assert(modal.x>=0&&modal.x+modal.width<=width&&modal.y>=0&&modal.y+modal.height<=844);
+   await page.click('#load');
+   assert.match(await page.textContent('#partyLibraryMessage'),/読み込むパーティを選んでください/);
+   assert.equal(await library.isVisible(),true);
+   await page.keyboard.press('Escape');
+   await library.waitFor({state:'hidden'});
+   await page.waitForFunction(()=>document.activeElement.id==='partyLibraryOpen');
+  }
+  await page.setViewportSize({width:390,height:844});
+
   // An entirely blank party builds and analyzes six from the selected meta.
   const blankStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
@@ -98,22 +135,45 @@ const assert=require('node:assert/strict');
   await page.click("[data-tab=compose]");
 
   // Load a real fixture party so the next checks use the actual UI and engine.
+  await page.click('#partyLibraryOpen');
   await page.selectOption('#saved',{label:'Browser fixture'});
   await page.click('#load');
   await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+  const original=await page.evaluate(()=>getMon());
+  // A rapid move into the next field can precede the browser's deferred close notification.
+  // Transfer focus at that exact boundary, then use a real keyboard edit and the normal POST.
+  await page.evaluate(()=>{
+   const panel=document.getElementById('partyLibrary');
+   const slot=document.querySelectorAll('#members details.mon')[3];
+   panel.addEventListener('close',()=>{
+    slot.open=true;
+    const input=slot.querySelector('[data-field=species]');
+    input.focus();
+    input.select();
+    window.__partyNextFieldFocused=document.activeElement===input;
+   },{capture:true,once:true});
+  });
+  await page.click('#partyLibraryClose');
+  await library.waitFor({state:'hidden'});
+  await page.waitForFunction(()=>window.__partyNextFieldFocused===true);
   const speciesInputs=page.locator('#members [data-field=species]');
   assert.equal(await speciesInputs.count(),6);
-  const original=await page.evaluate(()=>getMon());
+  const fourth=speciesInputs.nth(3);
+  assert.equal(await fourth.evaluate(input=>document.activeElement===input),true,'Dismissal must preserve a newer input focus');
 
   // Clearing slot four fills only that position. Original visible entries do not change.
-  await page.locator('#members details.mon').nth(3).evaluate(e=>e.open=true);
-  await speciesInputs.nth(3).fill('');
+  await page.keyboard.press('Delete');
+  assert.equal(await fourth.inputValue(),'');
   const partialStarted=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start'));
   await page.click('#analyze');
-  assert.equal((await partialStarted).status(),200);
-  assert.equal(requests[0].mode,'build');
-  assert.equal(requests[0].complete_partial,true);
-  assert(!requests[0].members[3].species);
+  const partial=await partialStarted;
+  assert.equal(partial.status(),200);
+  assert.equal(requests.length,1);
+  const submitted=partial.request().postDataJSON();
+  assert.deepEqual(submitted,requests[0]);
+  assert.equal(submitted.mode,'build');
+  assert.equal(submitted.complete_partial,true);
+  assert(!submitted.members[3].species);
   await page.waitForFunction(()=>activeJob===null&&document.getElementById('status').textContent.includes('計算完了'),null,{timeout:90000});
   const completed=await page.evaluate(()=>getMon());
   assert(completed[3].species);
@@ -130,8 +190,10 @@ const assert=require('node:assert/strict');
   assert.equal(requests.length,0,'Invalid name in slot 2 must suppress POST');
 
   // Restore the original six via the existing saved-party UI.
+  await page.click('#partyLibraryOpen');
   await page.click('#load');
   await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+  await page.click('#partyLibraryClose');
   await page.waitForFunction(ids=>{try{return getMon().every((p,i)=>p.species===ids[i])}catch(_){return false}},original.map(p=>p.species));
   const restored=await page.evaluate(()=>getMon());
   assert.deepEqual(restored.map(p=>p.species),original.map(p=>p.species));
@@ -218,12 +280,14 @@ const assert=require('node:assert/strict');
   // Clear one occupied own slot, not its neighbors or any saved revision.
   await page.click('[data-tab=compose]');
   await page.setViewportSize({width:320,height:844});
+  await page.click('#partyLibraryOpen');
   await page.selectOption('#saved',{label:'Browser fixture'});
   const originalId=await page.locator('#saved').inputValue();
   const readSaved=id=>page.evaluate(pid=>api('party/get',{id:pid}),id);
   const originalSaved=await readSaved(originalId);
   await page.click('#load');
   await page.waitForFunction(()=>$('status').textContent.includes('読み込みました'));
+  await page.click('#partyLibraryClose');
   const slot=page.locator('#members details.mon').nth(1);
   await slot.locator('summary').click();
   await slot.locator('[data-field=locked]').check();
@@ -237,6 +301,7 @@ const assert=require('node:assert/strict');
   assert.deepEqual(await page.evaluate(()=>locks()),[]);
   assert.equal(await slot.locator('summary').textContent(),'ポケモンを選ぶ');
   assert.deepEqual(await readSaved(originalId),originalSaved);
+  await page.click('#partyLibraryOpen');
   await page.fill('#partyName','空の枠を残す別名保存・テスト');
   const saveClear=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
   await page.click('#saveAs');
@@ -248,6 +313,7 @@ const assert=require('node:assert/strict');
   await page.selectOption('#saved',copy.id);
   await page.click('#load');
   await page.waitForFunction(()=>$('status').textContent.includes('読み込みました'));
+  await page.click('#partyLibraryClose');
   assert.deepEqual(await page.evaluate(()=>getMon()),expected);
   assert.deepEqual(await page.evaluate(()=>locks()),[]);
   assert.deepEqual(await readSaved(originalId),originalSaved);

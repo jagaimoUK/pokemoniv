@@ -40,10 +40,12 @@ const assert = require('node:assert/strict');
     await page.click('#login');
     await page.waitForSelector('#workspace:not([hidden])');
 
-    // 1. Load saved fixture party
+    // 1. Load saved fixture party through the compact library
+    await page.click('#partyLibraryOpen');
     await page.selectOption('#saved', await page.locator('#saved option').nth(1).getAttribute('value'));
     await page.click('#load');
     await page.waitForFunction(() => document.getElementById('status').textContent.includes('読み込みました'));
+    await page.click('#partyLibraryClose');
 
     // Set tournament rules to great_mega so megas are legal in 3-pick
     await page.selectOption('#partyRuleset', 'great_mega');

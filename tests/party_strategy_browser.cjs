@@ -21,8 +21,8 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
   await page.waitForFunction(text=>activeJob===null&&document.getElementById('status').textContent.includes(text),message,{timeout:60000});
  }
  await page.goto(config.url+'/app/party');await page.fill('#key',config.key);await page.click('#login');await page.waitForSelector('#workspace:not([hidden])');
- await page.click('[data-tab=settings]');await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));await page.click('#load');
- await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+ await page.click('[data-tab=settings]');await page.click('#partyLibraryOpen');await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));await page.click('#load');
+ await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));await page.click('#partyLibraryClose');
  await page.waitForSelector('#metaWeights select[data-species=quagsire]');
  assert((await page.textContent('#metaWeights')).includes('ヌオー'));
  await page.fill('#metaFilter','ぬおー');
@@ -41,8 +41,8 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=settings]');
  await page.waitForSelector('#metaWeights select[data-species=quagsire]');
  assert.equal(await page.inputValue('#metaWeights select[data-species=quagsire]'),'4','Shared importance survives page reload');
- await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));await page.click('#load');
- await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+ await page.click('#partyLibraryOpen');await page.selectOption('#saved',await page.locator('#saved option').nth(1).getAttribute('value'));await page.click('#load');
+ await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));await page.click('#partyLibraryClose');
  const csv=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json')).map(x=>[x.species,x.fast,x.charged1,x.charged2,x.atk,x.def,x.hp].join(',')).join('\n');
  await page.click('[data-tab=compose]');await page.locator('#members details').first().locator('summary').click();
  const speciesInput=page.locator('#members [data-field=species]').first();await speciesInput.fill('ぬお');await page.locator('#members .suggestions button').filter({hasText:'ヌオー'}).first().click();
@@ -126,22 +126,23 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert((await page.textContent('#strategyResult')).includes('完全な3対3'));
  assert((await page.textContent('#strategyResult')).includes('後追い 5/5'));
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Mobile page must not overflow horizontally');
- await page.click('[data-tab=settings]');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));
+ await page.click('[data-tab=settings]');await page.click('#partyLibraryOpen');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));await page.click('#partyLibraryClose');
  await page.click('[data-tab=strategy]');await launch('#runStrategy');
- await page.fill('#partyName','計算条件を変えない名前の変更');
+ await page.click('#partyLibraryOpen');await page.fill('#partyName','計算条件を変えない名前の変更');await page.click('#partyLibraryClose');
  await done();
  assert((await page.textContent('#strategyResult')).includes('新規条件 0'));
  // Ensure a late response cannot replace results after an edit.
  await launch('#runStrategy');await page.selectOption('#workKind','fast_damage');
  await done('以前の入力の結果は表示しません');
  // Save two independent named snapshots and verify restored opponent, IV and strategy.
- await page.fill('#partyName','大会A');await page.click('#saveAs');
+ await page.click('#partyLibraryOpen');await page.fill('#partyName','大会A');await page.click('#saveAs');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
  const partyA=await page.inputValue('#saved');
  const savedLink=page.locator('#partyBattleLink');
  const link=new URL(await savedLink.getAttribute('href'),config.url);
  assert.equal(link.pathname,'/app/team-battle');
  assert.deepEqual(Object.fromEntries(new URLSearchParams(link.hash.slice(1))),{party:partyA,revision:'1'});
+ await page.click('#partyLibraryClose');
 
  const aOwn=await page.locator('#members [data-field=atk]').first().inputValue();
  const aStrategy=await page.inputValue('#strategyEnemy');
@@ -153,7 +154,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=selection]');
  await page.locator('#selection details.mon').first().evaluate(el=>el.open=true);
  await page.locator('#selection [data-field=atk]').first().fill('9');
- await page.fill('#partyName','大会B');await page.click('#saveAs');
+ await page.click('#partyLibraryOpen');await page.fill('#partyName','大会B');await page.click('#saveAs');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会B'));
  const partyB=await page.inputValue('#saved');assert.notEqual(partyA,partyB);
  await page.selectOption('#saved',partyA);await page.click('#load');
@@ -165,6 +166,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.equal(await page.locator('#selection [data-field=atk]').first().inputValue(),'0','Restore the attack IV provided by the Japanese CSV');
  await page.selectOption('#saved',partyB);await page.click('#load');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会B'));
+ await page.click('#partyLibraryClose');
  assert.equal(await page.locator('#selection [data-field=atk]').first().inputValue(),'9');
  assert.equal(await page.locator('#members [data-field=atk]').first().inputValue(),aOwn==='7'?'8':'7');
  await page.click('[data-tab=settings]');
@@ -345,7 +347,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
   await proposals.first().click();
   assert((await page.textContent('#status')).includes('まだ保存していません'));
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  assert.equal(await page.textContent('#partyState'),'未保存の変更あり（上部の保存・上書きで記録）');
+  assert.equal(await page.textContent('#partyState'),'未保存の変更あり（右上の「パーティ」から保存）');
  }
  // Candidate build uses the same refinement and can explicitly opt out.
  await page.click('[data-tab=compose]');
@@ -364,9 +366,9 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=compose]');
  await page.getByText('探索・評価オプション',{exact:true}).click();
  await page.uncheck('#strategyRefinement');
- await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));
- await page.check('#strategyRefinement');await page.click('#load');
- await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+ await page.click('#partyLibraryOpen');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));await page.click('#partyLibraryClose');
+ await page.check('#strategyRefinement');await page.click('#partyLibraryOpen');await page.click('#load');
+ await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));await page.click('#partyLibraryClose');
  assert.equal(await page.isChecked('#strategyRefinement'),false);
  await launch('#build');await done();
  assert(!(await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
@@ -380,9 +382,9 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.locator('details').filter({has:page.locator('#hypotheses')}).last().locator('summary').click();
  await page.fill('#hypotheses','ヌオー,マッドショット,アクアテール,ヘドロばくだん,0,15,15');
  await page.locator('#hypotheses').blur();
- await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));
+ await page.click('#partyLibraryOpen');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));await page.click('#partyLibraryClose');
  await page.uncheck('#opponentUncertainty');
- await page.click('#load');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));
+ await page.click('#partyLibraryOpen');await page.click('#load');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('読み込みました'));await page.click('#partyLibraryClose');
  assert.equal(await page.isChecked('#opponentUncertainty'),true);
  assert((await page.inputValue('#hypotheses')).includes('SLUDGE_BOMB'));
  await launch('#build');await done();
