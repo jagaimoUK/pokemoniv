@@ -35,12 +35,60 @@ function compare(a, b) {
     || b.elapsed_ms - a.elapsed_ms;
 }
 
+// Compare two legal costs in the original replay only. The unchosen move's
+// damage, timing, CPU response and outcome are deliberately not predicted.
+function disguiseReplayAdvice(before, action, after) {
+  const decision = decisionAction(action);
+  if (!/^charge_[01]$/.test(decision) || before?.phase !== "turn" || after?.phase !== "turn" ||
+      before.ruleset_id !== "cp1500-lv50-v1" || after.ruleset_id !== before.ruleset_id ||
+      after.turn !== before.turn + 1 || !["charge_0", "charge_1"].every(key => before.legal_actions.includes(key))) return null;
+  const knownDisguise = (view, state) => {
+    const foe = view.opponent;
+    const rows = foe.revealed.filter(row => row.species === "mimikyu");
+    return foe.active_species === "mimikyu" && foe.active_disguise === state && foe.shields === 0 &&
+      rows.length === 1 && rows[0].fainted === false && rows[0].disguise === state;
+  };
+  if (!knownDisguise(before, "intact") || !knownDisguise(after, "busted") ||
+      before.own.active_slot !== after.own.active_slot) return null;
+  const own = before.own.team[before.own.active_slot];
+  const next = after.own.team[after.own.active_slot];
+  if (next.combatant_id !== own.combatant_id || next.hp <= 0 || own.charged_moves.length !== 2) return null;
+  const usedSlot = Number(decision.at(-1));
+  const used = own.charged_moves[usedSlot], cheaper = own.charged_moves[1 - usedSlot];
+  // The recorded swipe count is already replayed by advance(); never estimate
+  // an alternative swipe result from it.
+  if (swipeAction.test(action) && !used.swipe_profile) return null;
+  const ordinary = move => {
+    const data = GameMaster.getInstance().getMoveDataById(move.move_id);
+    return data?.moveId === move.move_id && Number.isSafeInteger(move.energy_cost) &&
+      move.energy_cost > 0 && move.energy_cost <= own.energy_points && data.energy === move.energy_cost &&
+      data.energyGain === 0 && Number.isSafeInteger(data.power) && data.power > 0 &&
+      (!data.damageMethod || data.damageMethod === "default") &&
+      !["buffs", "buffsSelf", "buffsOpponent", "buffTarget", "buffApplyChance", "formChange", "isMegaMove", "tags"]
+        .some(key => Object.hasOwn(data, key));
+  };
+  if (!ordinary(used) || !ordinary(cheaper) || used.move_id === cheaper.move_id ||
+      cheaper.energy_cost >= used.energy_cost || own.energy_points - next.energy_points !== used.energy_cost) return null;
+
+  const last = before.recent_events.at(-1)?.seq ?? 0;
+  const [notice, hit, change] = after.recent_events.slice(-3);
+  if ((after.recent_events.at(-4)?.seq ?? 0) !== last ||
+      ![notice, hit, change].every((event, i) => event?.seq === last + i + 1 && event.turn === before.turn) ||
+      notice.kind !== "charge_announced" || notice.actor !== "self" || notice.species !== own.species ||
+      hit.kind !== "charged" || hit.actor !== "self" || hit.species !== own.species ||
+      hit.move_id !== used.move_id || hit.shielded !== false ||
+      change.kind !== "disguise_busted" || change.actor !== "opponent" ||
+      change.by_move !== used.move_id || change.disguise !== "busted") return null;
+  return {turn: before.turn, used_move_id: used.move_id, used_energy: used.energy_cost,
+    alternative_move_id: cheaper.move_id, alternative_energy: cheaper.energy_cost};
+}
+
 function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
   const start = () => createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant, practiceSwipe});
   const original = start();
   const points = new Map(), counts = new Map();
-  let view = original.observe(), result = original.response(), seen = 0;
+  let view = original.observe(), result = original.response(), seen = 0, disguiseAdvice = null;
   for (const [index, action] of actions.entries()) {
     const decision = decisionAction(action);
     if (!view?.legal_actions.includes(decision)) return {status: "unverified"};
@@ -74,6 +122,9 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
       if (swap) point("switch", swap, {target: view.own.team[Number(swap.at(-1))].species});
     }
     result = advance(original, action);
+    if (!disguiseAdvice && result.info.disguise_model === "provisional-v1") {
+      disguiseAdvice = disguiseReplayAdvice(view, action, result.observation);
+    }
     view = result.observation;
   }
   const actual = metrics(original, result);
@@ -120,7 +171,8 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
       best = {...publicPoint, result: test, ...(point.type === "shield" ? {use_shield: action === "shield_yes"} : {})};
     }
   }
-  return {status: "complete", actual, tested: completed, proposed: candidates.length, recommendation: best};
+  return {status: "complete", actual, tested: completed, proposed: candidates.length, recommendation: best,
+    ...(disguiseAdvice ? {disguise_advice: disguiseAdvice} : {})};
 }
 
 module.exports = {advance, review};

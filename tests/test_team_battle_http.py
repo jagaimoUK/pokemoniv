@@ -753,6 +753,122 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("scenario-review", consent)[0], 409)
         self.assertEqual(self.store.path.read_bytes(), before)
 
+    def _open_mimikyu_cost_match(self):
+        from test_mimikyu_disguise_phase3 import _mimikyu_gamemaster
+
+        self.gm.update(json.loads(_mimikyu_gamemaster(self.work).read_bytes()))
+        mimi = next(row for row in self.gm["pokemon"] if row["speciesId"] == "mimikyu")
+        self.species["mimikyu"] = mimi
+        self.catalog["mimikyu"] = {key: mimi[key] for key in ("fastMoves", "chargedMoves")}
+        player = self.rows[:3]
+        cpu = [{"species": "mimikyu", "fast": "SHADOW_CLAW", "charged1": "SHADOW_SNEAK",
+                "charged2": "PLAY_ROUGH", "atk": 4, "def": 14, "hp": 15, "level_override": 25},
+               *self.rows[3:5]]
+        with patch.object(battle.secrets, "randbits", return_value=0):
+            code, initial = self.request("start", {"quick_three": True, "own_members": player,
+                                                   "opponent_members": cpu})
+        self.assertEqual(code, 200, initial)
+        self.battles.append((initial["battle_id"], None))
+        self.assertEqual(initial["observation"]["opponent"]["active_disguise"], "intact")
+        self.assertEqual(initial["observation"]["opponent"]["shields"], 2)
+        self.assertEqual(initial["observation"]["own"]["team"][0]["energy_points"], 0)
+        self.assertNotIn("disguise_advice", initial)
+        self.assertEqual(self.request("review", self._snapshot_revision(initial))[0], 409)
+        return initial
+
+    def _finish_mimikyu_cost_match(self, state, final_charge):
+        hit = None
+        for _ in range(200):
+            if state["status"] != "battle":
+                break
+            view = state["observation"]
+            legal, enemy = view["legal_actions"], view["opponent"]
+            before_seq = view["recent_events"][-1]["seq"] if view["recent_events"] else 0
+            exact_decision = (hit is None and enemy.get("active_disguise") == "intact"
+                and enemy["shields"] == 0 and {"charge_0", "charge_1"} <= set(legal))
+            if exact_decision:
+                action = final_charge
+            elif enemy["shields"] > 0 and "charge_0" in legal:
+                action = "charge_0"
+            else:
+                action = next((key for key in ("shield_yes", "shield_no", "fast", "wait")
+                               if key in legal), legal[0])
+            state = self.step(state, action)
+            self.assertNotIn("disguise_advice", state)
+            if exact_decision and state["observation"]:
+                events = [event for event in state["observation"]["recent_events"] if event["seq"] > before_seq]
+                if [event["kind"] for event in events] == ["charge_announced", "charged", "disguise_busted"]:
+                    hit = (view["turn"], events[1]["move_id"])
+                    self.assertIs(events[1]["shielded"], False)
+                    self.assertEqual(events[2]["actor"], "opponent")
+        self.assertEqual(state["status"], "terminated", state)
+        self.assertIsNotNone(hit)
+        return state, hit
+
+    def test_completed_mimikyu_review_cost_note_and_rematch_scope(self):
+        initial = self._open_mimikyu_cost_match()
+        terminal, (turn, used) = self._finish_mimikyu_cost_match(initial, "charge_1")
+        self.assertEqual(used, "STONE_EDGE")
+        ref = self._snapshot_revision(terminal)
+        session = self.sessions._sessions[terminal["battle_id"]]
+        published_after_match = deepcopy(self.gm)
+        stone_edge = next(move for move in published_after_match["moves"] if move["moveId"] == "STONE_EDGE")
+        stone_edge["energy"] = 60
+        self.master.write_text(json.dumps(published_after_match))
+        self.assertNotEqual(session.environment._gamemaster.read_bytes(), self.master.read_bytes())
+        self.assertEqual(self.request("review", ref, headers={})[0], 401)
+        code, report = self.request("review", ref)
+        self.assertEqual(code, 200, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["disguise_advice"], {
+            "turn": turn, "used_move_id": "STONE_EDGE", "used_energy": 55,
+            "alternative_move_id": "AQUA_TAIL", "alternative_energy": 35,
+        })
+        self.assertEqual(self.request("review", ref), (200, report))
+        self.assertNotIn("seed", report)
+        self.assertNotIn("opponent_team", report)
+        ordinary = {key: value for key, value in report.items() if key != "disguise_advice"}
+        # The same cached worker response must not leak the new note to a 6-to-3
+        # review or to a quick-scope review without a retained match snapshot.
+        with patch.object(session, "quick", False):
+            self.assertEqual(self.request("review", ref), (200, ordinary))
+        with patch.object(session, "master_files", None):
+            self.assertEqual(self.request("review", ref), (200, ordinary))
+        with patch.object(session, "review_result", ordinary):
+            self.assertEqual(self.request("review", ref), (200, ordinary))
+        self.assertEqual(self.request("review", ref), (200, report))
+
+        code, rematch = self.request("rematch", ref)
+        self.assertEqual(code, 200, rematch)
+        self.assertEqual(rematch["battle_id"], terminal["battle_id"])
+        self.assertGreater(rematch["revision"], terminal["revision"])
+        self.assertEqual(self.request("review", ref)[0], 409)
+        self.assertEqual(self.request("review", self._snapshot_revision(rematch))[0], 409)
+        terminal, (_, cheaper) = self._finish_mimikyu_cost_match(rematch, "charge_0")
+        self.assertEqual(cheaper, "AQUA_TAIL")
+        code, other = self.request("review", self._snapshot_revision(terminal))
+        self.assertEqual(code, 200, other)
+        self.assertEqual(other["status"], "complete")
+        self.assertNotIn("disguise_advice", other)
+
+    def test_completed_mimikyu_review_accepts_recorded_swipe_extremes(self):
+        next_run = self._open_mimikyu_cost_match()
+        for hits in (0, 24):
+            # Reproduce both extremes of recorded swipe execution, not hypothetical
+            # swipe outcomes. Both accepted actual attacks break Disguise here.
+            if hits == 24:
+                code, next_run = self.request("rematch", self._snapshot_revision(terminal))
+                self.assertEqual(code, 200, next_run)
+            terminal, (turn, used) = self._finish_mimikyu_cost_match(next_run, f"charge_1:{hits}")
+            self.assertEqual(used, "STONE_EDGE")
+            code, swipe_review = self.request("review", self._snapshot_revision(terminal))
+            self.assertEqual(code, 200, swipe_review)
+            self.assertEqual(swipe_review["status"], "complete")
+            self.assertEqual(swipe_review["disguise_advice"], {
+                "turn": turn, "used_move_id": "STONE_EDGE", "used_energy": 55,
+                "alternative_move_id": "AQUA_TAIL", "alternative_energy": 35,
+            })
+
     def test_cramorant_can_prepare_saved_six_and_start_native_quick_battle(self):
         fixture = json.loads((FIXTURES / "cramorant_snapshot.json").read_bytes())
         for key in ("pokemon", "moves"):
