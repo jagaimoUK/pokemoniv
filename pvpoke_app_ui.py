@@ -3803,106 +3803,6 @@ el('resume').onclick=async()=>{
 };
 el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};resetPurifyPreview();metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
 // Opt-in reader automation uses the existing authenticated browser and selected meta.
-let readerAutomation=null;
-try{readerAutomation=JSON.parse(sessionStorage.getItem('pokemoniv-reader-automation')||'null');}catch{}
-function configureReaderAutomation(params){
- const nonce=params.get('automation'),digest=params.get('digest');
- if(!nonce&&!digest){readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');return;}
- if(!/^[a-f0-9]{64}$/.test(nonce||'')||!/^[a-f0-9]{64}$/.test(digest||''))throw Error('Invalid automation request');
- if(batchState&&(!readerAutomation||readerAutomation.digest!==digest||readerAutomation.nonce!==nonce))throw Error('別の計算が残っています。既存の計算を完了または中止してください');
- readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
-}
-function discardSearchKey(query){return query.split('&').filter(t=>!['favorite','!favorite'].includes(t.trim().toLowerCase())).join('&');}
-function isProvisionalOrUnexploredResult(r){
- const s=r?.selection;
- if(!s||s.complete!==true)return true;
- if(r.disguise_model||s.disguise_model)return true;
- // Saved app results predating the opponent flag cannot establish cleanup eligibility.
- if(s.provisional_disguise_opponent===true||
-    (s.format==='app-recommendations-v1'&&s.provisional_disguise_opponent!==false))return true;
- const species=String(r.candidate?.species||s.candidate?.species||'').toLowerCase();
- if(species==='mimikyu'||species==='mimikyu_busted'||species.startsWith('minior'))return true;
- if(s.minior_experimental)return true;
- const superMaxMode=r.rules?.super_max_mode||s.rules?.super_max_mode;
- if(superMaxMode==='hypothesis_1_pl52'||superMaxMode==='hypothesis_2_pl53')return true;
- if(r.mega_condition?.super_max_cp_applied===true||r.comparison_mode==='unconfirmed_reference_only')return true;
- if(r.provisional===true||s.provisional===true||Boolean(r.provisional_model||s.provisional_model))return true;
- if(r.unexplored===true||s.unexplored===true||s.coverage_incomplete===true)return true;
- if(r.cleanup_eligible===false||s.cleanup_eligible===false)return true;
- if(r.saved_selection?.needs_reevaluation===true||r.freshness?.needs_reevaluation===true||
-    s.needs_reevaluation===true||r.pool_diff?.needs_reevaluation===true||r.pool_diff?.cleanup_eligible===false)return true;
- if(r.iv_search&&r.iv_search.state!=='complete')return true;
- if(r.observed_search&&(r.observed_search.status!=='complete'||
-    !['policy_found','no_policy_in_declared_class'].includes(r.observed_search.stop_reason)||
-    r.observed_search.policy_scope_truncated===true))return true;
- if(r.tactic_search&&r.tactic_search.state!=='complete')return true;
- if(Array.isArray(s.excluded)?s.excluded.length>0:(typeof s.excluded==='number'&&s.excluded>0))return true;
- return false;
-}
-function readerDiscardQueries(results,keep=[]){
- // A search sent as a keep candidate must never also be sent for cleanup.
- const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
- if(typeof cpReviewRequired==='function'&&results.some(cpReviewRequired))return [];
- for(const r of results)for(const source of r.source_records||[]){
-  if(source.cp_review)protectedSearches.add(discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status))));
- }
- // Fail closed: every applicable evolution/moveset must explicitly dominate the IV.
- const sources=new Map();
- for(const r of results)for(const source of r.source_records||[]){
-  const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status)));
-  if(protectedSearches.has(q))continue;
-  if(q.split('&').some(t=>t.trim().toLowerCase()==='!xxl'))continue; // Ambiguous size-dependent forms require review; never widen their identity.
-  if(!q||/[;,|\n\r]/.test(q)||!/(?:^|&)cp[0-9]+(?:&|$)/i.test(q))continue;
-  if(!sources.has(q))sources.set(q,[]);sources.get(q).push({r,iv:source.ivs});
- }
- return [...sources].filter(([q,entries])=>entries.length&&entries.every(({r,iv})=>{
-  if(isProvisionalOrUnexploredResult(r))return false;
-  const s=r.selection;
-  if(!s.dominated_by?.[iv]?.length)return false;
-  const keep=(s.recommendations||[]).flatMap(x=>[x,...(x.equivalent_candidates||[])]);
-  return ![...keep,...(s.review_candidates||[]),...(s.additional_candidates||[])].some(x=>x.ivs===iv);
- })).map(([q])=>q);
-}
-function returnReaderAutomation(results,discardSafe=true){
- if(!readerAutomation)return;
- const keep=displayedResults.some(r=>r.selection?.recommendations?.length)?JSON.parse(overlayExport(displayedResults)):{format:'pokemoniv-overlay-v2',items:[]};
- const result={format:'pokemoniv-automation-v1',...readerAutomation,keep,discard:discardSafe?readerDiscardQueries(results,keep.items):[]};
- const bytes=new TextEncoder().encode(JSON.stringify(result));
- if(bytes.length>18000){message('計算完了。結果が大きいため自動で返せません。Androidへ送るボタンから分割して適用してください。',true);return;}
- let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
- const encoded=btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
- const url='intent://automation?payload='+encoded+'#Intent;scheme=pokemonivreader;package=com.example.pokemonivreader;end';
- const button=node('button','整理結果を読み取りアプリへ返す',el('results'),'primary');
- button.onclick=()=>window.location.assign(url);
- readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');
- message('計算完了。自動で戻らない場合は「整理結果を読み取りアプリへ返す」を押してください。');
- try{window.location.assign(url);}catch{}
-}
-
-// Reader-to-browser handoff is kept in a URL fragment, never sent in an HTTP request.
-function receiveReaderInput(){
- const params=new URLSearchParams(location.hash.slice(1));
- const encoded=params.get('ivdata');
- if(!encoded)return false;
- // Remove imported data from the address bar before parsing or showing it.
- history.replaceState(null,'',location.pathname+location.search);
- try{
-  if(encoded.length>512000||!/^[A-Za-z0-9_-]+$/.test(encoded))throw Error('Invalid payload');
-  const pad='='.repeat((4-encoded.length%4)%4);
-  const bytes=Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')+pad),c=>c.charCodeAt(0));
-  const value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  if(bytes.length>384000||!/(?:^|\r?\n)#[ \t]+\S/.test(value))throw Error('Invalid IV input');
-  if(value===readerInputText&&(readerImportPending||active))return false;
-  if(active&&readerAutomation&&params.get('digest')!==readerAutomation.digest){
-   message('自動厳選が進行中です。完了後に読み取りアプリからもう一度送ってください。',true);
-   return false;
-  }
-  configureReaderAutomation(params);readerInputText=value;readerImportPending=true;
-  if(!active)el('importText').value=value;
-  message('読み取りアプリから個体値を受け取りました。接続後に取り込み、計算します。');
-  return true;
- }catch(e){message('読み取りデータを自動入力できませんでした。コピーした内容を手動で貼り付けてください。',true);return false;}
-}
 // One-shot read-only preview. No ordinary work queue, write, automation,
 // sessionStorage, global results binding, or search handoff via app links.
 let purifyInput=null, purifyGeneration=0, purifyPageMode=false;
@@ -4023,6 +3923,106 @@ if(el('purifyPreviewRun'))el('purifyPreviewRun').onclick=async()=>{
  }catch{if(gen===purifyGeneration){el('purifyPreviewResult').replaceChildren();purifyMessage('試算を確認できませんでした。通常の厳選や元の記録は変更していません。必要なら読み取りアプリから送り直してください。');}}
 };
 
+let readerAutomation=null;
+try{readerAutomation=JSON.parse(sessionStorage.getItem('pokemoniv-reader-automation')||'null');}catch{}
+function configureReaderAutomation(params){
+ const nonce=params.get('automation'),digest=params.get('digest');
+ if(!nonce&&!digest){readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');return;}
+ if(!/^[a-f0-9]{64}$/.test(nonce||'')||!/^[a-f0-9]{64}$/.test(digest||''))throw Error('Invalid automation request');
+ if(batchState&&(!readerAutomation||readerAutomation.digest!==digest||readerAutomation.nonce!==nonce))throw Error('別の計算が残っています。既存の計算を完了または中止してください');
+ readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
+}
+function discardSearchKey(query){return query.split('&').filter(t=>!['favorite','!favorite'].includes(t.trim().toLowerCase())).join('&');}
+function isProvisionalOrUnexploredResult(r){
+ const s=r?.selection;
+ if(!s||s.complete!==true)return true;
+ if(r.disguise_model||s.disguise_model)return true;
+ // Saved app results predating the opponent flag cannot establish cleanup eligibility.
+ if(s.provisional_disguise_opponent===true||
+    (s.format==='app-recommendations-v1'&&s.provisional_disguise_opponent!==false))return true;
+ const species=String(r.candidate?.species||s.candidate?.species||'').toLowerCase();
+ if(species==='mimikyu'||species==='mimikyu_busted'||species.startsWith('minior'))return true;
+ if(s.minior_experimental)return true;
+ const superMaxMode=r.rules?.super_max_mode||s.rules?.super_max_mode;
+ if(superMaxMode==='hypothesis_1_pl52'||superMaxMode==='hypothesis_2_pl53')return true;
+ if(r.mega_condition?.super_max_cp_applied===true||r.comparison_mode==='unconfirmed_reference_only')return true;
+ if(r.provisional===true||s.provisional===true||Boolean(r.provisional_model||s.provisional_model))return true;
+ if(r.unexplored===true||s.unexplored===true||s.coverage_incomplete===true)return true;
+ if(r.cleanup_eligible===false||s.cleanup_eligible===false)return true;
+ if(r.saved_selection?.needs_reevaluation===true||r.freshness?.needs_reevaluation===true||
+    s.needs_reevaluation===true||r.pool_diff?.needs_reevaluation===true||r.pool_diff?.cleanup_eligible===false)return true;
+ if(r.iv_search&&r.iv_search.state!=='complete')return true;
+ if(r.observed_search&&(r.observed_search.status!=='complete'||
+    !['policy_found','no_policy_in_declared_class'].includes(r.observed_search.stop_reason)||
+    r.observed_search.policy_scope_truncated===true))return true;
+ if(r.tactic_search&&r.tactic_search.state!=='complete')return true;
+ if(Array.isArray(s.excluded)?s.excluded.length>0:(typeof s.excluded==='number'&&s.excluded>0))return true;
+ return false;
+}
+function readerDiscardQueries(results,keep=[]){
+ // A search sent as a keep candidate must never also be sent for cleanup.
+ const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
+ if(typeof cpReviewRequired==='function'&&results.some(cpReviewRequired))return [];
+ for(const r of results)for(const source of r.source_records||[]){
+  if(source.cp_review)protectedSearches.add(discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status))));
+ }
+ // Fail closed: every applicable evolution/moveset must explicitly dominate the IV.
+ const sources=new Map();
+ for(const r of results)for(const source of r.source_records||[]){
+  const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status)));
+  if(protectedSearches.has(q))continue;
+  if(q.split('&').some(t=>t.trim().toLowerCase()==='!xxl'))continue; // Ambiguous size-dependent forms require review; never widen their identity.
+  if(!q||/[;,|\n\r]/.test(q)||!/(?:^|&)cp[0-9]+(?:&|$)/i.test(q))continue;
+  if(!sources.has(q))sources.set(q,[]);sources.get(q).push({r,iv:source.ivs});
+ }
+ return [...sources].filter(([q,entries])=>entries.length&&entries.every(({r,iv})=>{
+  if(isProvisionalOrUnexploredResult(r))return false;
+  const s=r.selection;
+  if(!s.dominated_by?.[iv]?.length)return false;
+  const keep=(s.recommendations||[]).flatMap(x=>[x,...(x.equivalent_candidates||[])]);
+  return ![...keep,...(s.review_candidates||[]),...(s.additional_candidates||[])].some(x=>x.ivs===iv);
+ })).map(([q])=>q);
+}
+function returnReaderAutomation(results,discardSafe=true){
+ if(!readerAutomation)return;
+ const keep=displayedResults.some(r=>r.selection?.recommendations?.length)?JSON.parse(overlayExport(displayedResults)):{format:'pokemoniv-overlay-v2',items:[]};
+ const result={format:'pokemoniv-automation-v1',...readerAutomation,keep,discard:discardSafe?readerDiscardQueries(results,keep.items):[]};
+ const bytes=new TextEncoder().encode(JSON.stringify(result));
+ if(bytes.length>18000){message('計算完了。結果が大きいため自動で返せません。Androidへ送るボタンから分割して適用してください。',true);return;}
+ let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
+ const encoded=btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+ const url='intent://automation?payload='+encoded+'#Intent;scheme=pokemonivreader;package=com.example.pokemonivreader;end';
+ const button=node('button','整理結果を読み取りアプリへ返す',el('results'),'primary');
+ button.onclick=()=>window.location.assign(url);
+ readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');
+ message('計算完了。自動で戻らない場合は「整理結果を読み取りアプリへ返す」を押してください。');
+ try{window.location.assign(url);}catch{}
+}
+
+// Reader-to-browser handoff is kept in a URL fragment, never sent in an HTTP request.
+function receiveReaderInput(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ const encoded=params.get('ivdata');
+ if(!encoded)return false;
+ // Remove imported data from the address bar before parsing or showing it.
+ history.replaceState(null,'',location.pathname+location.search);
+ try{
+  if(encoded.length>512000||!/^[A-Za-z0-9_-]+$/.test(encoded))throw Error('Invalid payload');
+  const pad='='.repeat((4-encoded.length%4)%4);
+  const bytes=Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')+pad),c=>c.charCodeAt(0));
+  const value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  if(bytes.length>384000||!/(?:^|\r?\n)#[ \t]+\S/.test(value))throw Error('Invalid IV input');
+  if(value===readerInputText&&(readerImportPending||active))return false;
+  if(active&&readerAutomation&&params.get('digest')!==readerAutomation.digest){
+   message('自動厳選が進行中です。完了後に読み取りアプリからもう一度送ってください。',true);
+   return false;
+  }
+  configureReaderAutomation(params);readerInputText=value;readerImportPending=true;
+  if(!active)el('importText').value=value;
+  message('読み取りアプリから個体値を受け取りました。接続後に取り込み、計算します。');
+  return true;
+ }catch(e){message('読み取りデータを自動入力できませんでした。コピーした内容を手動で貼り付けてください。',true);return false;}
+}
 const access=new URLSearchParams(location.hash.slice(1)).get('access');
 if(receivePurifyInput()){connect(true);}else if(access){history.replaceState(null,'',location.pathname+location.search);el('remember').checked=false;el('credential').value=access;connect(false);}else{receiveReaderInput();connect(true);}
 if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{if(receivePurifyInput())return;if(receiveReaderInput()){resetPurifyPreview();autoImportReader();}});
