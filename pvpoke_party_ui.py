@@ -1117,6 +1117,33 @@ function openSelectionPractice(opponents,band=null,drawn=false){
   pane.append(summary,controls,submit);refresh();
  }catch(e){status(e.message);}
 }
+function selectPracticeGroups(patterns){
+ const grouped=new Map(), value=row=>Number.isFinite(row.own_relative_floor)?row.own_relative_floor:null;
+ const byDanger=(a,b)=>(a===null)-(b===null)||(a??0)-(b??0);
+ for(const row of patterns){
+  const members=row.selection.slice().sort(), key=JSON.stringify(members), lead=row.selection[0];
+  if(!grouped.has(key))grouped.set(key,{members,byLead:new Map()});
+  const leads=grouped.get(key).byLead, previous=leads.get(lead);
+  if(!previous)leads.set(lead,{...row,own_relative_floor:value(row)});
+  else if(previous.own_relative_floor!==value(row))previous.own_relative_floor=null;
+ }
+ const groups=Array.from(grouped.values(),group=>{
+  const leads=Array.from(group.byLead.values()).sort((a,b)=>byDanger(value(a),value(b))||
+    a.selection[0].localeCompare(b.selection[0]));
+  const floor=leads.length===3&&leads.every(row=>value(row)!==null)?value(leads[0]):null;
+  return {members:group.members, leads, floor};
+ });
+ return groups.sort((a,b)=>byDanger(a.floor,b.floor));
+}
+function selectPracticeDetails(title,fill){
+ const panel=node('details');
+ panel.append(node('summary',title));
+ panel.addEventListener('toggle',function openOnce(){
+  if(!panel.open)return;
+  panel.removeEventListener('toggle',openOnce);fill(panel);
+ });
+ return panel;
+}
 function showSelectOnlyPractice(result){
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
@@ -1124,10 +1151,29 @@ function showSelectOnlyPractice(result){
  pane.replaceChildren(node('h3','選出の振り返り'));
  addLine(pane,'選んだ順：'+team(review.selected.selection)+' ／ 保守的な静的比較値 '+score(review.selected.relative_floor));
  addLine(pane,'相手が選ぶ確率や勝率ではありません。控えの逆順は同じ比較値です。');
- const patterns=node('details');patterns.append(node('summary','相手の合法パターン（'+review.opponent_patterns.length+'順）'));
- const list=node('ol');
- for(const row of review.opponent_patterns)list.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.own_relative_floor)+' ／ 盾2対2の初手Rating '+(row.own_lead_rating_2_2??'未計算')));
- patterns.append(list);pane.append(patterns);
+ const groups=selectPracticeGroups(review.opponent_patterns);
+ const threat=groups.find(group=>group.floor!==null&&group.floor<0);
+ const names=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join('・');
+ if(threat)addLine(pane,'静的比較で要警戒：'+names(threat.members)+'（相手の初手：'+partyDisplay(result.labels[threat.leads[0].selection[0]]||threat.leads[0].selection[0])+'）');
+ pane.append(selectPracticeDetails('相手の3体の組み合わせ（'+groups.length+'組）',panel=>{
+  const list=node('ol');
+  for(const group of groups){
+   const item=node('li');
+   item.append(selectPracticeDetails(names(group.members)+' ／ 最も厳しい初手での比較値 '+score(group.floor),section=>{
+    const leads=node('ul');
+    for(const row of group.leads)leads.append(node('li','相手の初手：'+partyDisplay(result.labels[row.selection[0]]||row.selection[0])+
+      ' ／ 静的比較値 '+score(row.own_relative_floor)+' ／ 盾2対2の初手Rating '+(row.own_lead_rating_2_2??'未計算')));
+    section.append(leads);
+   }));
+   list.append(item);
+  }
+  panel.append(list);
+ }));
+ pane.append(selectPracticeDetails('相手の合法パターン（'+review.opponent_patterns.length+'順）',panel=>{
+  const list=node('ol');
+  for(const row of review.opponent_patterns)list.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.own_relative_floor)+' ／ 盾2対2の初手Rating '+(row.own_lead_rating_2_2??'未計算')));
+  panel.append(list);
+ }));
  const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
  pane.scrollIntoView({block:'nearest'});
