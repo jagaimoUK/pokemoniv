@@ -1019,7 +1019,7 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
 }
 function applyRowsToEditor(containerId, slots, rows, allowEmpty){
   const cards=[...$(containerId).querySelectorAll('.builder-slot')];
-  for(let i=0;i<6;i++){
+  for(let i=0;i<slots.length;i++){
     const src=rows[i]||{};
     const raw=String(src.species||'').trim().toLowerCase();
     const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
@@ -2587,7 +2587,59 @@ async function chooseRecentParty(){
     if(!$('own').value&&$('own-source').value==='saved')$('own').value=id;
   }catch{} // Deleted, edited or incompatible rosters never become the default.
 }
-async function loadParties(){
+const SELECT_PRACTICE_TRANSFER='pvpoke-select-practice-transfer-v1';
+const SELECT_PRACTICE_MAX_AGE=120000;
+function selectionPracticeFresh(at,now=Date.now()){
+  return Number.isSafeInteger(at)&&at<=now&&now-at<=SELECT_PRACTICE_MAX_AGE;
+}
+function takeSelectionPracticeTransfer(){
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(!fragment.has('selection-practice'))return null;
+  try{
+    const raw=sessionStorage.getItem(SELECT_PRACTICE_TRANSFER);
+    sessionStorage.removeItem(SELECT_PRACTICE_TRANSFER);
+    history.replaceState(history.state,'',location.pathname+location.search);
+    const nonce=fragment.get('selection-practice');
+    if([...fragment].length!==1||!(/^[0-9a-f-]{36}$/).test(nonce)||!raw||raw.length>4096)return {};
+    const packet=JSON.parse(raw);
+    return packet?.nonce===nonce&&selectionPracticeFresh(packet.at)?packet:{};
+  }catch(_){return {};}
+}
+async function acceptSelectionPracticeTransfer(packet){
+  const reject=()=>{throw Error('選出の編成を確認できません。パーティの振り返りから開き直してください。');};
+  const payload=packet?.payload;
+  if(!selectionPracticeFresh(packet?.at)||!payload||payload.quick_three!==true||
+     Object.keys(payload).sort().join(',')!=='opponent_members,own_members,quick_three')reject();
+  const allowed=new Set(['species','fast','charged1','charged2',...copiedStats]);
+  function valid(rows){
+    if(!Array.isArray(rows)||rows.length!==3)return false;
+    for(const row of rows){
+      if(!row||typeof row!=='object'||Object.keys(row).some(k=>!allowed.has(k))||
+         typeof row.species!=='string'||!Object.hasOwn(catalog,row.species)||!isLegalSpecies(row.species,catalog[row.species]))return false;
+      const entry=catalog[row.species];
+      if(!entry.fastMoves?.includes(row.fast)||!entry.chargedMoves?.includes(row.charged1)||
+         !entry.chargedMoves?.includes(row.charged2)||row.charged1===row.charged2)return false;
+      const iv=[row.atk,row.def,row.hp],level=row.level_override;
+      if(iv.some(v=>v!==undefined)&&iv.some(v=>!Number.isInteger(v)||v<0||v>15))return false;
+      if(level!==undefined&&(!Number.isInteger(level*2)||typeof level!=='number'||level<1||level>50))return false;
+    }
+    return validateCustomRoster(rows,{requireAll:true}).ok;
+  }
+  if(!valid(payload.own_members)||!valid(payload.opponent_members))reject();
+  if(packet.source!==null){
+    const ref=packet.source;
+    if(!ref||typeof ref.id!=='string'||!Number.isSafeInteger(ref.revision)||ref.revision<1||savedPartyRevisions.get(ref.id)!==ref.revision)reject();
+    const saved=await readSelectedParty(ref.id);
+    if(saved.id!==ref.id||livePartyRevision(saved)!==ref.revision)reject();
+  }
+  if(!selectionPracticeFresh(packet.at))reject();
+  $('practice-format').value='quick';$('quick-opponent').value='custom';
+  applyRowsToEditor('quick-own-slots',quickOwnSlots,payload.own_members,false);
+  applyRowsToEditor('quick-cpu-slots',quickCpuSlots,payload.opponent_members,false);
+  updateSetupControls();
+  message(t('選出の仮の相手を設定しました。通常GLを最初から練習します。','Hypothetical lineups loaded. Practice begins from the start in Great League.'));
+}
+async function loadParties(selectionPractice=null){
   const {items}=await api('party/list');
   savedPartyRevisions.clear();
   for(const party of items){
@@ -2620,7 +2672,8 @@ async function loadParties(){
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
   const fragment=new URLSearchParams(location.hash.slice(1));
-  if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
+  if(selectionPractice)await acceptSelectionPracticeTransfer(selectionPractice);
+  else if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
   else await chooseRecentParty();
 }
 async function syncState(battle_id,reason='manual'){
@@ -3124,7 +3177,8 @@ $('save-practice-position').addEventListener('click',()=>perform(async()=>{
   await api(route+'history',{action:'save',battle_id:current.battle_id,revision:current.revision});
   message(t('この局面を自分の履歴に保存しました。','Saved this position to your history.'));
 }));
-perform(loadParties);
+const selectionPracticeOnEntry=takeSelectionPracticeTransfer();
+perform(()=>loadParties(selectionPracticeOnEntry));
 </script></body></html>'''
 
 

@@ -53,6 +53,7 @@ from pvpoke_reader_cleanup import reader_cleanup_payload
 import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
+import pvpoke_party_continuity as party_continuity
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -1236,7 +1237,9 @@ class Handler(BaseHTTPRequestHandler):
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
-                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart', team_battle.APP_PATH + tactical_history.OPERATION)
+                                           team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart',
+                                           team_battle.APP_PATH + tactical_history.OPERATION,
+                                           team_battle.APP_PATH + party_continuity.OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

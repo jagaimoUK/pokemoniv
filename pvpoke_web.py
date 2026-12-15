@@ -42,6 +42,7 @@ import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
+import pvpoke_party_continuity as party_continuity
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -852,6 +853,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
+            if operation == party_continuity.OPERATION:
+                party_continuity.validate(payload)
+                with LOCK:
+                    ready, catalog = CATALOG['ready'], CATALOG['species']
+                if not ready:
+                    return self.respond(503, {'error': 'Game data unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    game_master, cpms, _ = engine.game_data()
+                    result = party_continuity.request(
+                        payload, game_master=game_master, catalog=catalog, cpms=cpms, engine=engine)
+                finally:
+                    release_compute(token)
+                return self.respond(200, result)
             if operation == tactical_history.OPERATION:
                 owners = self.headers.get_all(tactical_history.OWNER_HEADER, [])
                 if len(owners) != 1 or not tactical_history.OWNER.fullmatch(owners[0]):

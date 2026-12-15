@@ -10,6 +10,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
+NATIVE = os.environ.get("PARTY_TEST_NATIVE_BATTLE") == "1"
 sys.path.insert(0, str(ROOT))
 os.environ['PVP_ENGINE'] = 'direct'
 os.environ['PVP_API_KEY'] = 'fixture-' + 'x'*32
@@ -28,6 +29,11 @@ work = Path(workspace.name)
 # Keep test login cookies in a writable, disposable fixture database.
 gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
 gm = json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
+from copy import deepcopy
+if NATIVE:
+    shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
+    shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
+    gm['pokemon'].append(shadow)
 # Opt-in synthetic form used only by the isolated 6-member browser contract test.
 # Never modify the on-disk bundled GameMaster or production catalog.
 if os.environ.get('PARTY_TEST_SYNTHETIC_MEGA') == '1':
@@ -67,7 +73,12 @@ if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
         register_if_missing=True,
     )
 fixture_rows = json.loads((ROOT/'tests/fixtures/strategy_rows.json').read_text())
-party.save_party({'name':'Browser fixture','members':fixture_rows})
+own_fixture = fixture_rows
+if NATIVE:
+    own_fixture = deepcopy(fixture_rows)
+    own_fixture[0]['species']='quagsire_shadow'
+    own_fixture[2]['level_override']=44.5
+party.save_party({'name':'Browser fixture','members':own_fixture})
 meta_rows = fixture_rows + [{'species':'primeape','fast':'COUNTER',
     'charged1':'ICE_PUNCH','charged2':'CLOSE_COMBAT'}]
 meta_csv = ''.join(','.join(row[k] for k in
@@ -79,7 +90,20 @@ meta_presets.save(work, {'action':'create', 'revision':meta_presets.listing(work
     'expected_sha256':hashlib.sha256(alternate_csv.encode()).hexdigest()}, species)
 lock = threading.RLock()
 state = {'state':'idle'}
+genuine = None
+if NATIVE:
+    import pvpoke_web as real_worker
+    real_worker.CATALOG={'ready':True,'species':catalog,'presets':[]}
+    real_worker.PARTY=party
+    real_worker.engine.game_data=lambda: (gm, cpms, species)
+    genuine=ThreadingHTTPServer(('127.0.0.1',0),real_worker.Handler)
+    threading.Thread(target=genuine.serve_forever,daemon=True).start()
+    gateway.backend.BASE = f'http://127.0.0.1:{genuine.server_port}'
+    network_request=gateway.backend._request
+
 def request(path, payload=None, **kwargs):
+    if NATIVE and path.startswith('/api/team-battle/'):
+        return network_request(path,payload,**kwargs)
     args = payload or {}
     if path == '/api/catalog':return {'ready':True,'species':catalog,'moves':{
         m['moveId']:{'name':m['name'],'name_ja':public_catalog()['moves'].get(m['moveId'],{}).get('ja')}
@@ -98,7 +122,7 @@ def request(path, payload=None, **kwargs):
     if action == 'mega-importance':return party.mega_importance(args,catalog=catalog,species=species,cpms=cpms,engine=engine,work=work)
     raise ValueError(path)
 gateway.backend._request = request
-gateway.backend._token = lambda:'fixture-token'
+gateway.backend._token = lambda:real_worker.TOKEN if NATIVE else 'fixture-token'
 gateway.backend.meta_presets = lambda: meta_presets.listing(work)
 gateway.backend.export_meta_preset = lambda id, sha: meta_presets.export_preset(work, id, sha)
 server=ThreadingHTTPServer(('127.0.0.1',0),gateway.Handler)
@@ -106,4 +130,9 @@ gateway.PORT=server.server_port
 gateway.APP_ORIGIN=f'http://127.0.0.1:{server.server_port}'
 print(json.dumps({'url':gateway.APP_ORIGIN,'key':gateway.API_KEY}),flush=True)
 try:server.serve_forever()
-finally:server.server_close();workspace.cleanup()
+finally:
+    server.server_close()
+    if genuine is not None:
+        genuine.shutdown()
+        genuine.server_close()
+    workspace.cleanup()
