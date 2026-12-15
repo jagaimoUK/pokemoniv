@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - "pvpoke_party_*"
+      - "pvpoke_tournament_*"
+      - "requirements-tournament-ai.txt"
+      - "tests/*tournament*"
       - "pvpoke_battle_policy.js"
       - "pvpoke_node_matrix.js"
       - "pvpoke_direct_backend.py"
@@ -45,7 +48,9 @@ jobs:
           node --check pvpoke_node_matrix.js
           node --check pvpoke_battle_policy.js
           node tests/test_party_input.cjs
+          node --test tests/test_tournament_export.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
+          python -m unittest discover -s tests -p 'test_tournament*.py' -v
       - name: Verify embedded Party UI JavaScript syntax
         run: |
           python -c 'import pvpoke_party_ui as p; from pathlib import Path; Path("/tmp/party-ui.js").write_text(p.HTML.split("<script>",1)[1].split("</script>",1)[0])'
@@ -80,3 +85,6 @@ jobs:
       - name: Static first and Native comparison of exactly one selected slot
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_selected_swap_continuity.cjs
+      - name: Local-only anonymous tournament export on mobile widths
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
