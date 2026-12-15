@@ -88,6 +88,22 @@ _, alternate_csv, _ = meta_live._validated_upload(work, meta_csv, species)
 meta_presets.save(work, {'action':'create', 'revision':meta_presets.listing(work)['revision'],
     'name':'Alternate fixture', 'csv':alternate_csv,
     'expected_sha256':hashlib.sha256(alternate_csv.encode()).hexdigest()}, species)
+saved_info = {}
+if NATIVE and os.environ.get('PARTY_TEST_SAVED_PAIR') == '1':
+    listing = meta_presets.listing(work)
+    default = next(row for row in listing['items'] if row['id']==listing['default_id'])
+    match = dict(ruleset='cp1500-lv50',meta_preset_id=default['id'],meta_sha256=default['sha256'])
+    alt = deepcopy(fixture_rows)
+    alt[0]['level_override']=27.5
+    alt[0]['atk']=1
+    alt[2]['level_override']=43.5
+    saved_info['B']=party.save_party(dict(name='Stored B',members=alt,**match))['id']
+    saved_info['stale']=party.save_party(dict(name='Wrong meta',members=alt,**(match|{'meta_sha256':'a'*64})))['id']
+    saved_info['cup']=party.save_party(dict(name='Different cup',members=alt,**(match|{'ruleset':'mega_edition'})))['id']
+    saved_info['foreign']=party.save_party(dict(name='Foreign owner',members=alt,**match))['id']
+    with party._db() as db:
+        db.execute("ALTER TABLE parties ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
+        db.execute("UPDATE parties SET owner_scope='fixture_other_owner' WHERE id=?", (saved_info['foreign'],))
 lock = threading.RLock()
 state = {'state':'idle'}
 genuine = None
@@ -128,7 +144,7 @@ gateway.backend.export_meta_preset = lambda id, sha: meta_presets.export_preset(
 server=ThreadingHTTPServer(('127.0.0.1',0),gateway.Handler)
 gateway.PORT=server.server_port
 gateway.APP_ORIGIN=f'http://127.0.0.1:{server.server_port}'
-print(json.dumps({'url':gateway.APP_ORIGIN,'key':gateway.API_KEY}),flush=True)
+print(json.dumps({'url':gateway.APP_ORIGIN,'key':gateway.API_KEY,'saved':saved_info}),flush=True)
 try:server.serve_forever()
 finally:
     server.server_close()

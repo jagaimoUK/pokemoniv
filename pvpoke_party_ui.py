@@ -1211,24 +1211,30 @@ function selectionPracticeLaunchButton(pane,label,handoff,result,own,enemy){
  const payload=selectionPracticeQuickRequest(handoff.request,result,own,enemy);
  return payload?selectionPracticeLaunchPayload(pane,label,handoff,payload):null;
 }
-function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>true){
+function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>true,savedSource=null){
  const battle=[...document.querySelectorAll('nav a')].find(a=>a.getAttribute('href')==='/app/team-battle');
  if(!battle)return null;
  const button=node('button',label);button.type='button';
- button.onclick=()=>{
+ button.onclick=async()=>{
   if(!pane.contains(button)||!handoff.inputsStillMatch()||!still()){
    status('対戦条件が変更されました。選出の振り返りをやり直してください。');return;
   }
   try{
+   if(savedSource){
+    button.disabled=true;
+    await savedSource.confirm();
+    if(!pane.contains(button)||!handoff.inputsStillMatch()||!still())throw Error('対戦条件が変更されました。比較し直してください。');
+   }
    const target=new URL(battle.href,location.href);
    if(target.origin!==location.origin||target.pathname!=='/app/team-battle')return;
    const nonce=crypto.randomUUID(),saved=savedBattleSnapshot;
-   const source=saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
+   const source=savedSource?savedSource.ref:saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
      ?{id:saved.id,revision:saved.revision}:null;
    sessionStorage.setItem(SELECT_PRACTICE_TRANSFER,JSON.stringify({nonce,at:Date.now(),source,payload}));
    target.search='';target.hash=new URLSearchParams({'selection-practice':nonce}).toString();
    location.assign(target.href);
-  }catch(_){status('練習の編成を渡せませんでした。現在の選出は変更していません。');}
+  }catch(error){status(savedSource?error.message:'練習の編成を渡せませんでした。現在の選出は変更していません。');}
+  finally{if(savedSource)button.disabled=false;}
  };
  return button;
 }
@@ -1260,6 +1266,46 @@ function verifyContinuityReply(reply,request){
     reply.counts.uncomputed!==expected.length-completed)return null;
  return verified;
 }
+function storedContinuityStamp(p,request){
+ if(!p||typeof p.id!=='string'||!p.id||!Number.isSafeInteger(p.revision)||p.revision<1||
+    p.ruleset!=='cp1500-lv50'||p.mega_rules!=null||request.ruleset!=='cp1500-lv50'||request.mega_rules!=null||
+    typeof p.meta_preset_id!=='string'||!(typeof p.meta_sha256==='string'&&/^[a-f0-9]{64}$/.test(p.meta_sha256))||
+    p.meta_preset_id!==request.meta_preset_id||p.meta_sha256!==request.meta_sha256||
+    !Array.isArray(p.members)||p.members.length!==6)return null;
+ const rows=continuityCards(p.members.slice(0,3))?.concat(continuityCards(p.members.slice(3))||[]);
+ if(!rows||rows.length!==6||new Set(rows.map(r=>r.species)).size!==6)return null;
+ for(const row of rows){
+  const entry=catalog[row.species],iv=[row.atk,row.def,row.hp],level=row.level_override;
+  if(!entry||isPartyMegaSpecies(row.species,entry)||!entry.fastMoves?.includes(row.fast)||
+     !entry.chargedMoves?.includes(row.charged1)||!entry.chargedMoves?.includes(row.charged2)||row.charged1===row.charged2||
+     (iv.some(v=>v!==undefined)&&iv.some(v=>!Number.isInteger(v)||v<0||v>15))||
+     (level!==undefined&&(!Number.isInteger(level*2)||typeof level!=='number'||level<1||level>50)))return null;
+ }
+ return {ref:{id:p.id,revision:p.revision}, rows, signature:JSON.stringify([p.id,p.revision,p.ruleset,p.meta_preset_id,p.meta_sha256,rows])};
+}
+function currentSavedContinuityA(){
+ const saved=savedBattleSnapshot;
+ try{
+  if(!saved||saved.id!==partyId||saved.revision!==revision||partyBattleState()!==saved.state)return null;
+  return {id:saved.id,revision:saved.revision,state:saved.state};
+ }catch(_){return null;}
+}
+async function readSavedContinuityPair(a,b,handoff){
+ const changed=()=>Error('保存版・技・IV/PL・通常GLまたはメタが変わりました。保存編成を選び直してください。');
+ const now=currentSavedContinuityA();
+ if(!now||now.id!==a.id||now.revision!==a.revision||now.id===b.ref.id||!handoff.inputsStillMatch())throw changed();
+ let p,q,meta;
+ // Owner-scoped reads only. Unlike the saved CSV digest, the game-data version
+ // is shared and pinned by the one Native comparison, not reconstructed here.
+ try{[p,q,meta]=await Promise.all([api('party/get',{id:a.id}),api('party/get',{id:b.ref.id}),api('meta-presets')]);}
+ catch(_){throw changed();}
+ const entry=meta.items?.find(item=>item.id===handoff.request.meta_preset_id&&item.available!==false);
+ const own=storedContinuityStamp(p,handoff.request),other=storedContinuityStamp(q,handoff.request);
+ if(entry?.sha256!==handoff.request.meta_sha256||!own||!other||own.ref.id!==a.id||own.ref.revision!==a.revision||
+    partyBattleState(p.members,{ruleset:p.ruleset})!==a.state||other.signature!==b.signature||
+    !handoff.inputsStillMatch())throw changed();
+ return own.ref;
+}
 function showContinuityComparison(panel,initial,handoff,launchBase){
  const {request}=handoff;
  const section=node('section'),cap=node('details'),result=node('div'),note=node('p');
@@ -1278,14 +1324,28 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
    parent.append(select);team.append(parent);return select;
   });
   container.append(team);
-  return {controls,read:()=>{
+  return {controls,team,read:()=>{
    const values=controls.map(s=>s.value);
    return values.every(Boolean)?continuityCards(values.map(i=>rows[Number(i)])):null;
   }};
  }
- addLine(cap,'Bは今の自分6体から選びます。別の保存パーティとの比較ではありません。');
+ addLine(cap,'Bは既定で今の自分6体から選びます。別の保存編成を使う場合は下で選択します。');
  const chosen=initial.own_members.map(row=>request.members.findIndex(r=>r.species===row.species));
  const b=chooser(cap,'B 別の選出・順番',request.members,[chosen[1],chosen[0],chosen[2]]);
+ const aRef=currentSavedContinuityA();
+ const chooseSaved=node('label'), useSaved=node('input');useSaved.type='checkbox';
+ chooseSaved.append(useSaved,document.createTextNode(' Bを別の保存パーティから選ぶ'));
+ const savedPanel=node('div');savedPanel.hidden=true;
+ const savedLabel=node('label','Bの保存パーティ '),savedSelect=node('select');
+ const savedState=node('p'), savedChoose=node('div');
+ savedState.setAttribute('role','status');
+ savedLabel.append(savedSelect);
+ addLine(savedPanel,'A/Bは同じ通常GLと現在のメタから読み込みます。保存当時の対戦データは再現しません。Bの編成を読み込んでも、今のAは上書きしません。');
+ savedPanel.append(savedLabel,savedState,savedChoose);
+ const savedFoe=chooser(savedPanel,'比較する相手Xを3体選ぶ（仮）',request.opponents,null);
+ let savedList=new Map(),savedB=null,savedBChooser=null,listRevision=0;
+ if(aRef)cap.append(chooseSaved,savedPanel);
+ else addLine(cap,'別の保存編成と比べるには、現在のAを保存・再読込してから選出してください。');
  const second=node('label'), enabled=node('input');enabled.type='checkbox';
  second.append(enabled,document.createTextNode(' 相手Yも比較する'));cap.append(second);
  const foreign=node('div');foreign.hidden=true;cap.append(foreign);
@@ -1298,10 +1358,53 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
  cap.addEventListener('input',event=>event.stopPropagation()); // only the comparison options, not roster input
  cap.append(run,note,result);section.append(cap);panel.append(section);
  let revision=0,running=false;
- const inputs=()=>[enabled.checked,policy.value,...b.controls.concat(y.controls).map(node=>node.value)].join('|');
+ const inputs=()=>[enabled.checked,policy.value,useSaved.checked,savedSelect.value,
+  ...b.controls.concat(y.controls,savedFoe.controls,savedBChooser?.controls||[]).map(node=>node.value)].join('|');
  const still=(version,sent)=>cap.isConnected&&panel.contains(cap)&&handoff.inputsStillMatch()&&revision===version&&sent===inputs();
- for(const control of [enabled,policy,...b.controls,...y.controls])control.addEventListener('change',()=>{
-  ++revision;foreign.hidden=!enabled.checked;result.replaceChildren();note.textContent='条件を変えました。比較し直してください。';
+ function changed(){
+  ++revision;foreign.hidden=useSaved.checked||!enabled.checked;
+  result.replaceChildren();note.textContent='条件を変えました。比較し直してください。';
+ }
+ for(const control of [enabled,policy,...b.controls,...y.controls,...savedFoe.controls])
+  control.addEventListener('change',changed);
+ useSaved.addEventListener('change',async()=>{
+  changed();
+  savedPanel.hidden=!useSaved.checked; b.team.hidden=useSaved.checked; second.hidden=useSaved.checked;
+  const version=++listRevision;
+  savedB=savedBChooser=null;savedChoose.replaceChildren();
+  savedSelect.replaceChildren(new Option('選択してください',''));savedList.clear();
+  for(const control of savedFoe.controls)control.value='';
+  if(!useSaved.checked)return;
+  if(!handoff.inputsStillMatch()){savedState.textContent='Aが変更されました。選出し直してください。';return;}
+  savedSelect.disabled=true;savedState.textContent='保存一覧を確認しています。';
+  try{
+   const response=await api('party/list');
+   if(version!==listRevision||!cap.isConnected||!handoff.inputsStillMatch())return;
+   for(const row of response.items||[]){
+    if(row.id===aRef.id||row.member_count!==6||typeof row.id!=='string'||
+       !Number.isSafeInteger(row.revision)||row.revision<1)continue;
+    savedList.set(row.id,row.revision);savedSelect.append(new Option(row.name,row.id));
+   }
+   savedState.textContent=savedList.size?'比較に使うBを選んでください。':'ほかに保存された6体編成がありません。';
+  }catch(_){if(version===listRevision)savedState.textContent='保存一覧を確認できませんでした。';}
+  finally{if(version===listRevision)savedSelect.disabled=false;}
+ });
+ savedSelect.addEventListener('change',async()=>{
+  changed();
+  const version=++listRevision,id=savedSelect.value,rev=savedList.get(id);
+  savedB=savedBChooser=null;savedChoose.replaceChildren();
+  if(!rev||id===aRef.id)return;
+  savedState.textContent='Bの保存版を確認しています。';
+  try{
+   const p=await api('party/get',{id});
+   if(version!==listRevision||!cap.isConnected||!handoff.inputsStillMatch())return;
+   const stamp=storedContinuityStamp(p,request);
+   if(!stamp||stamp.ref.id!==id||stamp.ref.revision!==rev)throw Error();
+   savedB=stamp;
+   savedBChooser=chooser(savedChoose,'保存したBから3体を選ぶ',stamp.rows,null);
+   for(const control of savedBChooser.controls)control.addEventListener('change',changed);
+   savedState.textContent='保存したBは比較専用です。自分の編成や保存内容は変更されません。';
+  }catch(_){if(version===listRevision)savedState.textContent='Bは保存版・メタ・リーグまたは編成の条件が一致しません。一覧を開き直してください。';}
  });
  const display=(row,own,foe)=>{
   const bits=[];
@@ -1329,6 +1432,11 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
    bits.push((shield.side==='self'?'相手':'自分')+'の盾が消費されたゲージ技を確認（'+shield.turn+'ターン目）');
   else if(validTurn(farm)&&farm.side==='self'&&named(farm,own)&&named({species:farm.target},foe)&&isCount(farm.retained_energy,100))
    bits.push('通常技で'+partyDisplay(farm.target)+'を倒し、ゲージ '+farm.retained_energy+' を保持');
+  const caught=row.evidence?.switch_catch, thrower=foe.find(member=>member.species===caught?.species);
+  const receiver=caught&&named({species:caught.into},own);
+  if(validTurn(caught)&&Number.isSafeInteger(caught.seq)&&caught.seq>0&&caught.side==='opponent'&&
+     receiver&&thrower&&[thrower.charged1,thrower.charged2].includes(caught.move))
+    bits.push('交代受けを観測：自分の'+receiver+'が交代後に相手のゲージ技を受けた（'+caught.turn+'ターン目）');
   const replacement=row.first_replacement?.event;
   if(validTurn(replacement)&&eventLabel(replacement))
     bits.push('KO後に'+eventLabel(replacement)+'（'+replacement.turn+'ターン目）');
@@ -1346,19 +1454,28 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
   if(running)return;
   result.replaceChildren();
   if(!handoff.inputsStillMatch()){note.textContent='パーティが変更されました。選出を振り返り直してください。';return;}
-  const bMembers=b.read(),secondary=enabled.checked?y.read():null;
+  const fromSaved=useSaved.checked&&!!aRef,storedB=savedB;
+  const bMembers=fromSaved?savedBChooser?.read():b.read(), primary=fromSaved?savedFoe.read():initial.opponent_members;
+  const useY=!fromSaved&&enabled.checked,secondary=useY?y.read():null;
+  if(fromSaved&&(!storedB||!bMembers||!primary)){
+   note.textContent='別の保存パーティBと、B・相手Xそれぞれの3体・順番を指定してください。';return;
+  }
   if(!bMembers||JSON.stringify(initial.own_members)===JSON.stringify(bMembers)||
-     (enabled.checked&&(!secondary||JSON.stringify(initial.opponent_members)===JSON.stringify(secondary)))){
+     (useY&&(!secondary||JSON.stringify(primary)===JSON.stringify(secondary)))){
    note.textContent='BはAと異なる3体または順番を、相手Yを使う場合はXと異なる3体または順番を選んでください。';return;
   }
   const candidates=[{id:'A',members:initial.own_members},{id:'B',members:bMembers}];
-  const cases=[{id:'X',members:initial.opponent_members}];
+  const cases=[{id:'X',members:primary}];
   if(secondary)cases.push({id:'Y',members:secondary});
   const sent={quick_three:true,ruleset_id:'cp1500-lv50-v1',policy:policy.value,candidates,cases};
   const version=revision, captured=inputs();
   running=true;run.disabled=true;note.textContent='同じ条件で比較しています。';
   try{
+   const check=fromSaved?()=>readSavedContinuityPair(aRef,storedB,handoff):null;
+   const ownRef=check?await check():null;
+   if(check&&!still(version,captured))return;
    const reply=await api('team-battle/party-continuity',sent);
+   if(check&&still(version,captured))await check();
    if(!still(version,captured)){if(panel.contains(cap))note.textContent='条件が変わったため、前の結果は表示しません。';return;}
    const checked=verifyContinuityReply(reply,sent);
    if(!checked)throw Error('比較条件を確認できなかったため結果を表示しません。');
@@ -1380,7 +1497,8 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
       cell.append(trace);
      }
      const button=launchBase('練習：'+own.id+'/'+foe.id,
-       {quick_three:true,own_members:own.members,opponent_members:foe.members},()=>still(version,captured));
+       {quick_three:true,own_members:own.members,opponent_members:foe.members},()=>still(version,captured),
+       check?{ref:own.id==='A'?ownRef:storedB.ref,confirm:check}:null);
      if(button)cell.append(button);
      tr.append(cell);
     }
@@ -1422,7 +1540,7 @@ function showSelectOnlyPractice(result,handoff=null){
    if(alternate)pane.append(alternate);
    showContinuityComparison(pane,
     selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent),handoff,
-    (label,payload,still)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still));
+    (label,payload,still,source)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still,source));
 
   }else if(handoff.request.ruleset!=='cp1500-lv50'||handoff.request.mega_rules!=null){
    addLine(pane,'大会・メガ条件を通常GLに置き換えて練習することはできません。');
