@@ -154,6 +154,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
 
   const random = makeSeededRandom(seed);
   const events = [], decisions = [], randomness = [], disguiseEvents = [];
+  const uiHitEffects = [];
   let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
   let shieldPrompt = null, selected = null, result = null, userCharge = 1;
   function draw(kind) {
@@ -224,7 +225,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   };
   battle.shieldPolicy = index =>
     shieldPrompt?.defender === index && shieldPrompt.useShield === true;
-  battle.onMoveResolved = (actor, defender, move, _damage, shielded) => {
+  battle.onMoveResolved = (actor, defender, move, damage, shielded) => {
     if (practiceCramorant && isGulpMissile(actor, move)) {
       emit("passive", actor.index, {species: actor.speciesId, move_id: move.moveId});
       return;
@@ -238,6 +239,17 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     side.seenMoves[side.activeSlot].add(move.moveId);
     emit(move.category, actor.index, {species: actor.speciesId,
       move_id: move.moveId, shielded: Boolean(shielded)});
+    // Web presentation only. Use the same target's multiplier at resolution,
+    // not the later target after a switch or an unpinned browser catalogue.
+    if (practiceSwipe && !shielded && damage > 0 && !(move.category === "charged" &&
+        defender.getDisguiseState?.() === "intact")) {
+      const scale = defender.typeEffectiveness?.[move.type];
+      if (Number.isFinite(scale) && scale > 0 && Math.abs(scale - 1) > 1e-6) {
+        uiHitEffects.push({seq: events.length, target_species: defender.speciesId,
+          effect: scale > 1 ? "super" : "resisted"});
+        if (uiHitEffects.length > RECENT_EVENTS) uiHitEffects.shift();
+      }
+    }
   };
 
   const nativeProcess = battle.processAction.bind(battle);
@@ -393,6 +405,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
           started_turn: action.turn}];
       }) : [];
   }
+  function hitEffects() {
+    const first = Math.max(1, events.length - RECENT_EVENTS + 1);
+    return uiHitEffects.filter(x => x.seq >= first).map(x => ({...x}));
+  }
   function response() {
     return {observation: observe(), reward: result?.reward ?? null,
       terminated: Boolean(result?.terminated), truncated: Boolean(result?.truncated),
@@ -479,7 +495,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       ...(hasMimikyu ? {disguise_model: "provisional-v1", disguise_events: disguiseEvents} : {}),
       ...(entryStudy === null ? {} : {studied_entry: studiedEntry})});
   }
-  return Object.freeze({observe, step, response, privateReplay, fastTiming});
+  return Object.freeze({observe, step, response, privateReplay, fastTiming, hitEffects});
 }
 
 function chooseTeamCpu(view) {

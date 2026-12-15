@@ -1174,7 +1174,7 @@ def setup_rosters(payload, get_party, *, rate_matchups=None, simulate_matrix=Non
     return own_six, opponent_six, choose_cpu_three(scores, rng), notice
 
 
-def public_observation(view, fast_timing=()):
+def public_observation(view, fast_timing=(), hit_effects=()):
     """Keep the HTTP response on the engine's public observation contract."""
     def pick(row, keys):
         return {key: row[key] for key in keys.split()}
@@ -1210,13 +1210,30 @@ def public_observation(view, fast_timing=()):
     for field in ("active_disguise", "active_gulp_form"):
         if field in opponent:
             enemy_out[field] = opponent[field]
+    public_events = [{key: row[key] for key in event_fields if key in row}
+                     for row in view["recent_events"]]
+    targets = {"self": {row["species"] for row in own["team"]},
+               "opponent": {row["species"] for row in opponent["revealed"]}}
+    hits = {event["seq"]: event for event in public_events
+            if event["kind"] in ("fast", "charged") and event.get("shielded") is False}
+    if isinstance(hit_effects, (list, tuple)):
+        for label in hit_effects[:24]:
+            if type(label) is not dict or type(label.get("seq")) is not int:
+                continue
+            event = hits.get(label["seq"])
+            target = label.get("target_species")
+            effect = label.get("effect")
+            if not event or event["actor"] not in ("self", "opponent") or type(target) is not str or effect not in ("super", "resisted"):
+                continue
+            defender = "opponent" if event["actor"] == "self" else "self"
+            if target in targets[defender]:
+                event["ui_hit_effect"] = {"target_species": target, "kind": effect}
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
             "fast_timing": [pick(row, "actor turns left started_turn")
                             for row in fast_timing],
-            "recent_events": [{key: row[key] for key in event_fields if key in row}
-                              for row in view["recent_events"]]}
+            "recent_events": public_events}
 
 
 @dataclass
@@ -1338,7 +1355,7 @@ class BattleSessions:
                     view, _ = environment.reset(seed=seed)
                 if view is None:
                     raise BattleRequestError(422, "Quick battle roster is unsupported")
-                observation = public_observation(view, environment.ui_fast_timing())
+                observation = public_observation(view, environment.ui_fast_timing(), environment.ui_hit_effects())
             except Exception:
                 environment.close()
                 raise
@@ -1464,7 +1481,7 @@ class BattleSessions:
                         view = session.fixed_replay.restore(session.environment)
                     else:
                         view, _ = session.environment.reset(seed=session.seed)
-                    session.observation = public_observation(view, session.environment.ui_fast_timing())
+                    session.observation = public_observation(view, session.environment.ui_fast_timing(), session.environment.ui_hit_effects())
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
@@ -1499,7 +1516,7 @@ class BattleSessions:
                     raise ValueError("Could not restart the selected battle")
             if view is None or view.get("phase") != "turn":
                 raise ValueError("Restart did not produce an opening turn")
-            observation = public_observation(view, fresh.ui_fast_timing())
+            observation = public_observation(view, fresh.ui_fast_timing(), fresh.ui_hit_effects())
         except Exception as error:
             fresh.close()
             raise BattleRequestError(503, "Could not restart the selected battle") from error
@@ -1550,7 +1567,7 @@ class BattleSessions:
                 session.observation = None
                 session.environment.close()
             else:
-                session.observation = public_observation(view, session.environment.ui_fast_timing())
+                session.observation = public_observation(view, session.environment.ui_fast_timing(), session.environment.ui_hit_effects())
                 session.status = "battle"
             if session.exercise_opening is not None:
                 session.exercise_result = session.fixed_replay.observe(session.exercise_opening, previous, session.observation)

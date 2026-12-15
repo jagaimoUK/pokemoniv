@@ -981,6 +981,40 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.master.write_text(json.dumps(self.gm))
         self.assert_swipe_native_damage("DRAGON_PULSE", "dragon")
 
+    def test_public_type_feedback_uses_hit_target_and_suppresses_shields(self):
+        code, state = self.request("start", {
+            "quick_three": True,
+            "own_members": [self.rows[i] for i in (1, 0, 3)],
+            "opponent_members": [self.rows[i] for i in (2, 4, 5)],
+        })
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        for _ in range(40):
+            legal = state["observation"]["legal_actions"]
+            if "shield_yes" in legal:
+                state = self.step(state, "shield_yes")
+                break
+            state = self.step(state, "fast" if "fast" in legal else "wait")
+        else:
+            self.fail("Expected the charged move at the shield frontier")
+        events = state["observation"]["recent_events"]
+        self_hit = next(e for e in events if e["kind"] == "fast" and e["actor"] == "self")
+        foe_hit = next(e for e in events if e["kind"] == "fast" and e["actor"] == "opponent")
+        self.assertEqual(self_hit["ui_hit_effect"], {"kind": "super", "target_species": "azumarill"})
+        self.assertEqual(foe_hit["ui_hit_effect"], {"kind": "super", "target_species": "clodsire"})
+        charged = next(e for e in reversed(events) if e["kind"] == "charged")
+        self.assertEqual(charged["move_id"], "ICE_BEAM")
+        self.assertIs(charged["shielded"], True)
+        self.assertNotIn("ui_hit_effect", charged)
+        self.assertNotIn("ui_hit_effect", next(e for e in reversed(events) if e["kind"] == "charge_announced"))
+        native = self.sessions._sessions[state["battle_id"]].environment.observe()
+        self.assertNotIn("ui_hit_effect", next(e for e in native["recent_events"] if e["seq"] == self_hit["seq"]))
+        rejected = battle.public_observation(native, hit_effects=[
+            {"seq": self_hit["seq"], "target_species": "skarmory", "effect": "super"},
+            {"seq": charged["seq"], "target_species": "clodsire", "effect": "super"},
+        ])
+        self.assertTrue(all("ui_hit_effect" not in e for e in rejected["recent_events"]))
+
     def allow_swipe_move_fixture(self, move="DOUBLE_IRON_BASH"):
         self.species["wigglytuff"]["chargedMoves"].append(move)
         self.catalog["wigglytuff"]["chargedMoves"] = web.engine.charged_move_pool(self.species["wigglytuff"])

@@ -39,7 +39,87 @@ finally:
     test.doCleanups()
 `;
 
-async function checkWidth(browser, origin, party, opponent, width) {
+async function checkFullscreenBattle(page,context,prefix,mode){
+  const menu=page.locator('#settings-open'),toggle=page.locator('#fullscreen-toggle');
+  const sent=[];
+  page.on('request',r=>{if(r.url().endsWith(prefix+'step'))sent.push(r.postDataJSON().action);});
+  if(mode==='fallback')await page.evaluate(()=>Object.defineProperty(document,'fullscreenEnabled',{value:false}));
+  await menu.click();
+  assert(await page.evaluate(()=>settings.matches(':modal')&&pausedAt!==null));
+  await page.clock.fastForward(1200);
+  assert.equal(sent.length,0,'the settings dialog pauses the live match');
+  await toggle.click();
+  await page.waitForFunction(()=>shell.dataset.immersive==='true');
+  const native=mode==='native';
+  const state=await page.evaluate(()=>({
+    target:document.fullscreenElement?.id??null,open:settings.open,paused:pausedAt!==null,
+    recoveryInside:$('refresh').closest('#battle')!==null,settingsInside:settings.closest('#battle')!==null
+  }));
+  assert.deepEqual(state,{target:native?'battle':null,open:false,paused:false,recoveryInside:true,settingsInside:true});
+  assert(await page.locator('.practice-head').isHidden());
+  assert(await page.locator('#practice-shell>nav').isHidden());
+  assert(await page.locator('#battle>.battle-top').isHidden(),'hide the extra phase/turn header in both fullscreen paths');
+  assert(await page.locator('.arena.own #settings-open').isVisible());
+  const where=await page.evaluate(()=>{
+    const f=$('battle-tap').getBoundingClientRect();
+    const x=f.left+f.width*.5,y=f.top+Math.min(f.height*.35,innerHeight*.3);
+    return {x,y,hit:document.elementFromPoint(x,y)?.closest('button')?.id};
+  });
+  assert.equal(where.hit,'battle-tap');
+  const cdp=await context.newCDPSession(page),touch={x:where.x,y:where.y};
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  assert(await page.evaluate(()=>queuedInput?.action==='fast'));
+  async function advance(ms){
+    const response=page.waitForResponse(url=>url.url().endsWith(prefix+'step'));
+    await page.clock.fastForward(ms);
+    const r=await response;assert.equal(r.status(),200);
+    const {revision}=await r.json();
+    await page.waitForFunction(rev=>current.revision===rev&&!busy,revision);
+  }
+  await advance(2001);
+  assert.equal(sent.at(-1),'fast','the tapped legal move reached the authenticated engine in full screen');
+  await menu.click();
+  assert(await page.evaluate(()=>settings.matches(':modal')&&pausedAt!==null));
+  if(!native)assert(await page.locator('#fullscreen-note').isVisible());
+  const frozen=sent.length;
+  await page.clock.fastForward(800);
+  assert.equal(sent.length,frozen,'reopening settings still pauses');
+  await page.locator('#settings-close').click();
+  assert(await page.evaluate(()=>!settings.open&&pausedAt===null));
+  await advance(510);
+  assert(sent.length>frozen,'closing settings resumes actions');
+  if(native){
+    await page.locator('#autotap').check();
+    let shield=false;
+    for(let i=0;i<40;i++){
+      const legal=await page.evaluate(()=>current.observation.legal_actions);
+      if(legal.includes('shield_yes')){
+        assert(await page.locator('#prompt').isVisible(),'shield timer remains visible without the extra header');
+        const response=page.waitForResponse(url=>url.url().endsWith(prefix+'step'));
+        await page.locator('[data-action=shield_yes]').tap();
+        assert.equal((await response).status(),200);
+        await page.waitForFunction(()=>!busy);
+        assert.equal(sent.at(-1),'shield_yes');shield=true;break;
+      }
+      if(!legal.includes('wait'))break;
+      await advance(510);
+    }
+    assert(shield,'the existing shield action is operable in full screen');
+  }
+  await menu.click();
+  assert.match(await toggle.textContent(),/解除/);
+  await toggle.click();
+  await page.waitForFunction(()=>shell.dataset.immersive==='false');
+  assert(await page.evaluate(()=>!document.fullscreenElement&&!settings.open&&pausedAt===null&&
+    $('refresh').closest('#battle')===null));
+  assert(await page.locator('.practice-head').isVisible());
+  assert(await page.locator('#practice-shell>nav').isVisible());
+  assert(await page.locator('#battle>.battle-top').isVisible(),'restore the ordinary phase/turn header on exit');
+  console.log('Fullscreen '+mode+': actual fast input, settings pause/resume and exit PASS');
+}
+
+async function checkWidth(browser, origin, party, opponent, width, fullscreenMode='') {
   const context = await browser.newContext({viewport: {width, height: 844}, isMobile: true, hasTouch: true,
     reducedMotion: width===320?'reduce':'no-preference'});
   const page = await context.newPage();
@@ -255,17 +335,20 @@ async function checkWidth(browser, origin, party, opponent, width) {
     const meters=await Promise.all(['#own-hp','#enemy-hp'].map(id=>page.locator(id).boundingBox()));
     assert(meters[0].y>meters[1].y && meters[0].x<meters[1].x,'HP in front of the two fighters, not in the top team cards');
     assert(meters.every(x=>x.width>70&&x.height>=8),'visible mobile HP tracks are not hairlines');
-    assert.equal(await page.locator('#settings-in-battle #settings-open').count(),1);
+    if(fullscreenMode){await checkFullscreenBattle(page,context,prefix,fullscreenMode);return;}
+    assert.equal(await page.locator('.arena.own #settings-in-battle #settings-open').count(),1);
     await page.locator('#settings-open').click();
     const canFullscreen=await page.evaluate(()=>document.fullscreenEnabled);
     await page.locator('#fullscreen-toggle').click();
     await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='true');
-    if(canFullscreen)assert.equal(await page.evaluate(()=>document.fullscreenElement?.id),'practice-shell');
-    await page.locator('#menu-end-battle').waitFor();
+    if(canFullscreen)assert.equal(await page.evaluate(()=>document.fullscreenElement?.id),'battle');
+    assert(await page.evaluate(()=>!settings.open&&pausedAt===null));
     assert(await page.locator('.practice-head').isHidden());
+    await page.locator('#settings-open').click();
+    await page.locator('#menu-end-battle').waitFor();
     await page.locator('#fullscreen-toggle').click();
     await page.waitForFunction(()=>document.querySelector('#practice-shell').dataset.immersive==='false');
-    await page.locator('#settings-close').click();
+    assert(await page.evaluate(()=>!settings.open&&pausedAt===null));
     assert.equal(await ownFighter.getAttribute('data-species'),state.observation.own.team[0].species);
     assert.equal(await enemyFighter.getAttribute('data-species'),state.observation.opponent.active_species);
     assert.equal(await page.locator('#own-remaining i[data-live=true]').count(),3);
@@ -817,8 +900,8 @@ async function checkFastCount(browser, origin, width, fault = null) {
   }finally{await context.close();}
 }
 
-async function checkChargeSwipe(browser,origin,profile='normal'){
-  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE'}[profile];
+async function checkChargeSwipe(browser,origin,profile='normal',fullscreen=false){
+  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE',fairy:'MOONBLAST'}[profile];
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -857,6 +940,11 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await page.locator('#quick-start').click();
     await page.locator('#battle').waitFor();
     assert.equal(await page.locator('#swipe-opt').isChecked(),true);
+    if(fullscreen){
+      await page.locator('#settings-open').click();
+      await page.locator('#fullscreen-toggle').click();
+      await page.waitForFunction(()=>document.fullscreenElement?.id==='battle'&&!settings.open&&pausedAt===null);
+    }
     assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
       [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
        {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
@@ -889,7 +977,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
               const v=swipeTarget(i,t,320,440,k);
               if(v)arc.push([v.x,v.y,v.radius]);
             }
-            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<23.9||r*360/320>55))return null;
+            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<(k==='fairy'?7.9:23.9)||r*360/320>55))return null;
             samples.push([arc[0],arc.at(-1)]);
           }
           result[k]=samples;
@@ -900,12 +988,28 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
       assert.equal(new Set(Object.values(got).map(v=>JSON.stringify(v))).size,18);
     }
     assert.deepEqual(await page.evaluate(()=>{
-      const c={x:100,y:100,radius:24},old={x:80,y:100,radius:24}, at=(x,y)=>({x,y});
-      return [movingSwipeHit(c,null,at(100,131),at(100,131),8),
-        movingSwipeHit(c,null,at(100,133),at(100,133),8),
-        movingSwipeHit(c,old,at(78,55),at(102,145),8),
-        movingSwipeHit(c,null,at(80,55),at(102,145),8)];
-    }),[true,false,true,false]);
+      const c={x:100,y:100,radius:24}, at=(x,y,time)=>({x,y,time});
+      const held=[{stamp:10,targets:[c]}], appeared=[{stamp:10,targets:[null]},{stamp:70,targets:[c]}];
+      function hit(frames,before,next){
+        const svp={frames,hits:new Set()};hitDrawnSwipe(svp,before,next,8);return svp.hits.size;
+      }
+      return [
+        hit(held,at(100,131,270),at(100,131,271)), // actually visible during a held frame
+        hit(held,at(100,133,270),at(100,133,271)), // same 8px tolerance
+        hit(held,at(60,100,40),at(140,100,55)), // movement crossing, no tap inside
+        hit(appeared,at(50,100,40),at(170,100,75)), // do not hit before first rendered interval
+        hit([...held,{stamp:70,targets:[null]}],at(50,100,71),at(170,100,90)), // no hit once removed
+      ];
+    }),[1,0,1,0,0]);
+    if(profile==='fairy'){
+      const pulse=await page.evaluate(()=>{
+        const states=[0,310,620].map(t=>swipeTarget(0,t,360,520,'fairy'));
+        return {sameCentre:states.every(s=>s.x===states[0].x&&s.y===states[0].y),
+          diameters:states.map(s=>s.radius*2), retires:swipeTarget(0,621,360,520,'fairy')===null,
+          lastTime:fairySwipeStart(23)+FAIRY_SWIPE_LIFE_MS};
+      });
+      assert.deepEqual(pulse,{sameCentre:true,diameters:[16,79,21],retires:true,lastTime:4712});
+    }
     await page.evaluate(()=>{
       window.swipeAudioAccepted=0;
       const original=battleSfx.play.bind(battleSfx);
@@ -915,7 +1019,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
         return accepted;
       };
     });
-    await page.clock.runFor(profile==='normal'?910:875);
+    await page.clock.runFor(profile==='normal'?910:profile==='fairy'?1140:875);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
     assert(position.width>=(profile==='steel'?30:40)&&position.width<=100);
@@ -936,7 +1040,13 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
     await board.waitFor({state:'hidden'});
     assert.equal(sent[before],'charge_1:'+hitCount,'the gesture score reaches the real engine only after the timer');
     assert.deepEqual(errors,[]);
-    console.log('390px '+profile+'-type swipe: touch, dedupe, timer freeze and authenticated engine submission PASS');
+    if(fullscreen){
+      assert.equal(await page.evaluate(()=>document.fullscreenElement?.id),'battle');
+      await page.locator('#settings-open').click();
+      await page.locator('#fullscreen-toggle').click();
+      await page.waitForFunction(()=>!document.fullscreenElement&&!settings.open&&pausedAt===null);
+    }
+    console.log('390px '+profile+'-type swipe'+(fullscreen?' in full screen':'')+': touch, dedupe, timer freeze and authenticated engine submission PASS');
   }finally{await context.close();}
 }
 
@@ -1001,11 +1111,86 @@ try{
   try {
     await page.setContent('<!doctype html><style>.field{position:relative;width:100vw;height:600px}'+css+
       '</style><body><div class="field"><span id="hit-spark" class="hit-spark">✴</span>'+
-      '<span id="hit-own" class="hit-spark" data-target="own">✴</span></div><script>'+actual+'\n'+fixture+'</script></body>');
+      '<span id="hit-own" class="hit-spark" data-target="own">✴</span>'+
+      '<span id="own-hit-label" hidden></span><span id="enemy-hit-label" hidden></span></div>'+
+      '<script>'+actual+'\n'+fixture+'</script></body>');
     const evidence=await page.locator('body').getAttribute('data-result');
     assert.match(evidence,/^PASS /);
     console.log(width+'px batched fast impacts: '+evidence);
   } finally {await context.close();}
+}
+
+async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
+  const context=await browser.newContext({viewport:{width,height:800},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  const route='/app-api/team-battle/';
+  try {
+    const login=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{},
+    });
+    assert.equal(login.status(),200);
+    await page.goto(origin+'/app/team-battle');
+    await page.waitForFunction(()=>loaded&&!busy);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+5000));
+    const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...row})=>({...row,level_override:level}));
+    const created=await context.request.post(origin+route+'start',{headers:{Origin:origin},
+      data:{quick_three:true,own_members:[0,2,3].map(i=>rows[i]),opponent_members:[1,4,5].map(i=>rows[i])}});
+    assert.equal(created.status(),200);
+    const opening=await created.json();
+    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    assert.equal(await page.locator('#autotap').isChecked(),false);
+    const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();
+    const p=await field.boundingBox(), x=p.x+p.width*.5,y=p.y+p.height*.34;
+    assert.equal(await page.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest('button')?.id,[x,y]),'battle-tap');
+    const cdp=await context.newCDPSession(page);
+    const touch=async(type,point)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:point?[point]:[]});
+    let state;
+    for(let turn=1;turn<=8;turn++){
+      if(hold){
+        if(turn===1)await touch('touchStart',{x,y});
+        if(turn===3){
+          await touch('touchEnd');
+          // This legacy compatibility event has neither pointerType nor device
+          // metadata. It follows a completed press after that turn was sent.
+          await field.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1})));
+          assert(await page.evaluate(()=>queuedInput===null),'an untyped compatibility click cannot queue a second move');
+        }
+      }else if(turn%2){
+        await touch('touchStart',{x,y});
+        if(turn>=5)await touch('touchMove',{x:x+25,y:y+29});
+        await touch('touchEnd');
+      }
+      const next=page.waitForResponse(r=>r.url()===origin+route+'step');
+      await page.clock.runFor(turn===1?2010:500);
+      const response=await next;
+      assert.equal(response.status(),200);
+      state=await response.json();
+      await page.waitForFunction(r=>!busy&&current.revision===r,state.revision);
+      if(turn===2){
+        const hit=state.observation.recent_events.filter(e=>e.kind==='fast');
+        assert.deepEqual(hit.map(e=>[e.actor,e.ui_hit_effect]), [
+          ['self',{target_species:'clodsire',kind:'super'}],
+          ['opponent',{target_species:'quagsire',kind:'resisted'}],
+        ]);
+        const pos=await page.evaluate(()=>['own','enemy'].map(side=>{
+          const label=$(`${side}-hit-label`),a=label.getBoundingClientRect(),b=$(`${side}-hp`).getBoundingClientRect();
+          return {text:label.textContent,hidden:label.hidden,gap:b.y-a.bottom,offset:Math.abs(a.x+a.width/2-b.x-b.width/2)};
+        }));
+        assert.deepEqual(pos.map(d=>d.text),['いまひとつ…','効果ばつぐん！']);
+        assert(pos.every(d=>!d.hidden&&d.gap>=2&&d.gap<=4&&d.offset<.1),JSON.stringify(pos));
+      }
+    }
+    const hits=state.observation.recent_events.filter(e=>e.kind==='fast');
+    assert.equal(hits.filter(e=>e.actor==='self').length,hold?1:4);
+    assert.equal(hits.filter(e=>e.actor==='opponent').length,4);
+    await page.evaluate(()=>{pausedAt=performance.now();stopBattleClock();});
+    await page.clock.runFor(1300);
+    assert(await page.evaluate(()=>$('own-hit-label').hidden&&$('enemy-hit-label').hidden));
+    const closed=await context.request.post(origin+route+'close',{headers:{Origin:origin},data:{battle_id:opening.battle_id}});
+    assert.equal(closed.status(),200);
+    console.log(width+'px '+(hold?'long touch':'moving touch')+': exactly one/turn & target health feedback PASS');
+  }finally{await context.close();}
 }
 
 async function main() {
@@ -1021,8 +1206,18 @@ async function main() {
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin));
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'steel'),'DOUBLE_IRON_BASH');
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'dragon'),'DRAGON_PULSE');
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'fairy'),'MOONBLAST');
     }
     if(process.argv.includes('--swipe-only'))return;
+    if(!process.argv.includes('--fast-count-only')){
+      await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,390,false));
+      await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,320,true));
+    }
+    if(!process.argv.includes('--fast-count-only')){
+      await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,390,'native'));
+      await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,390,'fallback'));
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'normal',true));
+    }
     for(const width of [390,320]){
       if(!process.argv.includes('--fast-count-only')){
         await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,width));

@@ -94,7 +94,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   display:grid;place-items:center;background:#142931e8;color:#fff5c7;border:1px solid #fcdfa3;opacity:0;font-weight:800}
 .fighter[data-cue-visible=true] .fighter-cue{opacity:1}
 #battle-tap{min-height:44px;z-index:0;position:absolute;inset:0;width:100%;border:0;background:transparent;padding:0;
-  touch-action:manipulation;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
+  touch-action:none;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
 #battle-tap span{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);
   padding:3px 7px;border-radius:20px;background:#14282bea;white-space:nowrap;font-size:.7rem;pointer-events:none}
 #battle[data-prompt=true] #battle-tap{pointer-events:none}
@@ -122,15 +122,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   border:1px solid #91bba8;border-radius:16px;padding:14px}
 #practice-settings::backdrop{background:#081713c9}
 #battle-menu .danger{background:#713b42}
-#settings-in-battle button{min-width:44px;padding:2px 6px;font-size:1.15rem}
-#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>nav,
-#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>.practice-head,
-#practice-shell[data-immersive=true] #battle:not([hidden])>details{display:none}
+#settings-in-battle{display:block;margin-top:3px}
+#settings-in-battle button{min-width:44px;min-height:44px;padding:2px 6px;font-size:1.15rem}
+#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;padding:0}
+#practice-shell[data-immersive=true]>:not(#battle),
+#practice-shell[data-immersive=true] #battle>.battle-top,
+#practice-shell[data-immersive=true] #battle>details,
+#practice-shell[data-immersive=true] #status:empty,
+#battle-fullscreen-aux #close,
+#battle-fullscreen-aux #controls:not(:has(button:not(#close):not([hidden]))){display:none}
 #practice-shell[data-immersive=true] #battle{width:min(100%,720px);margin:0 auto;padding:4px}
+#practice-shell[data-immersive=true] #battle:fullscreen{
+  width:100%;overflow:auto;padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right))
+  max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))
+}
+#battle:fullscreen>.battle-top,#battle:fullscreen>.arena-stage,#battle:fullscreen>.battle-options,
+#battle:fullscreen>#prompt,#battle:fullscreen>#battle-fullscreen-aux{width:min(100%,720px);margin-inline:auto}
 #practice-shell[data-immersive=true] .field-plane{height:max(320px,calc(100dvh - 171px - env(safe-area-inset-top) - env(safe-area-inset-bottom)))}
-#practice-shell[data-immersive=true] #status:empty{display:none}
 #practice-settings label{padding:5px 0}
 #practice-settings input{margin-right:6px}
 .hud-tempo{display:flex;gap:4px;align-items:center;margin:4px 0;height:10px}
@@ -166,20 +174,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .battle-hud .enemy .side-indicators{flex-direction:row-reverse}
 /* 720px-wide reference: visible border ~208×22px, colored core ~11px.
    Use a CSS paint rather than the browser's narrower native meter fill. */
-.field-hp{position:absolute;display:block;z-index:3;width:29%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
+.field-hp-anchor{position:absolute;z-index:3;width:29%;pointer-events:none}
+.field-hit-label{position:absolute;left:50%;top:-3px;transform:translate(-50%,-100%);pointer-events:none;
+  color:#fff;text-shadow:0 1px 2px #141414,0 0 3px #141414;font-weight:800;white-space:nowrap;font-size:clamp(9px,3cqw,16px)}
+.field-hp{display:block;width:100%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
   appearance:none;-webkit-appearance:none;border:1px solid #bed0d1;border-radius:7px;overflow:hidden;
   --hp-color:#64db8b;
   background:linear-gradient(to right,var(--hp-color) var(--hp-fill,0%),#47545a 0) center/100% 62% no-repeat,#243940}
 /* Keep full-screen portrait HP bars close to phone-proportional width. */
-@media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp{width:min(29vw,34%)} }
+@media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp-anchor{width:min(29vw,34%)} }
 .field-hp[data-health=low]{--hp-color:#ef786a}
 .field-hp[data-health=medium]{--hp-color:#edd16b}
 .field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
 .field-hp::-webkit-meter-suboptimum-value,.field-hp::-webkit-meter-even-less-good-value{
   background:transparent;border:0;box-shadow:none}
 .field-hp::-moz-meter-bar{background:transparent;border:0}
-#own-hp{left:5%;top:48%}
-#enemy-hp{right:14%;top:19%}
+.field-hp-anchor[data-side=own]{left:5%;top:48%}
+.field-hp-anchor[data-side=enemy]{right:14%;top:19%}
 .fighter--enemy{left:70%;bottom:51%;width:clamp(82px,29%,140px)}
 .fighter--own{left:27%;bottom:24%;width:clamp(120px,49%,230px)}
 #field-switch{right:3px;bottom:25%;max-width:25%}
@@ -219,15 +230,15 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
 #swipe-status{position:absolute;top:50%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
   color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
-#swipe-targets{position:absolute;inset:0;pointer-events:none}
-.swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
+#swipe-targets{position:absolute;inset:0;pointer-events:none;contain:layout paint}
+.swipe-target{position:absolute;left:0;top:0;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
   background:var(--swipe-color,#cfdae377);display:grid;place-items:center}
 #swipe-board[data-profile=steel] .swipe-target{background:#5998a680;border-color:#c4e7ee}
 .swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
 #swipe-board[data-inactive=true]{cursor:default}
 #battle[data-swiping=true] #actions,#battle[data-swiping=true] #field-switch,#battle[data-swiping=true] #battle-tap{visibility:hidden}
 .battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
-#autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+#autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}#diagnostics-preview{width:100%;box-sizing:border-box} .battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
 #battle-hint{color:inherit;background:#20363a;border:1px solid #91bba8;border-radius:18px;
   width:min(400px,calc(100% - 24px));max-height:80dvh;padding:14px;overflow:auto}
@@ -274,6 +285,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label><input type="checkbox" data-show="counts" autocomplete="off">技1の回数・あと何回</label>
 <label><input type="checkbox" data-show="lastmove" autocomplete="off" checked>自分・相手が最後に使った技</label>
 </fieldset>
+<details id="battle-diagnostics" class="battle-info">
+<summary id="diagnostics-title">対戦診断ログ</summary>
+<label><input id="diagnostics-capture" type="checkbox" autocomplete="off" checked><span id="diagnostics-capture-label">このタブで記録する</span></label>
+<p id="diagnostics-privacy">このタブのメモリだけに保持します。自動送信・永続保存はしません。</p>
+<p id="diagnostics-range" role="status"></p>
+<label id="diagnostics-preview-label" for="diagnostics-preview">直近16件のプレビュー</label>
+<textarea id="diagnostics-preview" rows="5" readonly spellcheck="false" autocomplete="off" aria-describedby="diagnostics-privacy"></textarea>
+<button id="diagnostics-copy" type="button" disabled>診断ログをコピー</button>
+<p id="diagnostics-result" role="status"></p>
+</details>
 <button id="settings-close" type="button">閉じる</button></dialog>
 <p id="status" role="status" aria-live="polite"></p>
 <p id="disguise-model" hidden>ばけのかわの計算には仮仕様を使用します。</p>
@@ -373,7 +394,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden>
-<div class="battle-top"><span id="settings-in-battle"></span><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
+<div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
 <div class="arena-stage">
 <div class="battle-hud">
 <div class="arena own">
@@ -383,7 +404,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="tempo-own" class="hud-tempo" role="img" hidden></div>
 <p id="own-hp-number" class="arena-extra" data-info="hp" hidden></p>
 <p id="last-own-move" class="arena-extra" data-info="lastmove" hidden></p>
-<p id="own-count" class="arena-extra" data-info="counts" hidden></p></div>
+<p id="own-count" class="arena-extra" data-info="counts" hidden></p>
+<span id="settings-in-battle"></span></div>
 <div class="arena enemy">
 <div class="arena-heading"><h3 id="active-enemy"></h3></div>
 <div class="side-indicators"><span id="enemy-remaining" class="pips" role="img"></span>
@@ -394,8 +416,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="enemy-count" class="arena-extra" data-info="counts" hidden></p></div>
 </div>
 <div class="field-plane">
-<meter id="own-hp" class="field-hp" min="0" max="100" aria-label="自分のHP"></meter>
-<meter id="enemy-hp" class="field-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
+<div class="field-hp-anchor" data-side="own"><meter id="own-hp" class="field-hp" min="0" max="100" aria-label="自分のHP"></meter><span id="own-hit-label" class="field-hit-label" hidden></span></div>
+<div class="field-hp-anchor" data-side="enemy"><meter id="enemy-hp" class="field-hp" min="0" max="100" aria-label="相手の推定HP"></meter><span id="enemy-hit-label" class="field-hit-label" hidden></span></div>
 <button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">タップで技1</span></button><span id="hit-spark" class="hit-spark" aria-hidden="true">✴</span><span id="hit-own" class="hit-spark" data-target="own" aria-hidden="true">✴</span>
 <div class="fighter fighter--enemy" id="fighter-enemy" data-form="round" aria-hidden="true">
 <div class="fighter-body">
@@ -441,6 +463,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <details class="subbox"><summary>控え・公開された相手</summary>
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
 <div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div></details>
+<div id="battle-fullscreen-aux"></div>
 <dialog id="battle-hint" aria-labelledby="hint-title">
 <p class="hint-state">Ⅱ　対戦を一時停止中</p>
 <h3 id="hint-title">この場面の技カウント</h3>
@@ -490,6 +513,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="controls" hidden><button id="save-practice-position" type="button" hidden>この局面を保存</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
+/*BATTLE_DIAGNOSTICS_ADAPTER*/
+</script><script>
 'use strict';
 const $ = id => document.getElementById(id);
 let language='ja';
@@ -513,6 +538,118 @@ let fastCountExercise=null;
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 let recall;
+
+// Optional, failure-isolated adapter. Never pass raw API responses, identifiers,
+// network errors, DOM events or clipboard data into the core diagnostic recorder.
+const DIAG_CAPACITY=160,DIAG_PREVIEW_ROWS=16;
+let diag=null,diagEpoch=null,diagPartial=false,diagCopyVersion=0,diagFailed=false;
+const diagnosticGuard=fn=>{try{return fn();}catch{return undefined;}};
+function projectDiagnosticState(state){
+  const view=state?.observation;
+  if(!view?.own) {
+    return Number.isInteger(state?.result?.turns)&&Number.isInteger(state?.revision)
+      ? {revision:state.revision,turn:state.result.turns,settledAttacks:[]} : null;
+  }
+  const slot=view.own.active_slot;
+  const attacks=Array.isArray(view.recent_events)?view.recent_events.slice(-64):[];
+  return {revision:state.revision,turn:view.turn,ownSlot:slot,ownEnergy:view.own.team?.[slot]?.energy_points,
+    settledAttacks:attacks.map(e=>({seq:e?.seq,turn:e?.turn,actor:e?.actor,kind:e?.kind,moveId:e?.move_id}))};
+}
+function beginDiagnostics(state,freshOpening=false){
+  if(freshOpening)diagFailed=false;
+  if(diagFailed||!$('diagnostics-capture').checked||state?.status!=='battle'||
+     typeof createBattleDiagnostics!=='function')return;
+  const ok=diagnosticGuard(()=>{
+    diagCopyVersion++;diag=null;diagEpoch=null;
+    $('diagnostics-result').textContent='';$('diagnostics-preview').value='';
+    delete $('diagnostics-preview').dataset.full;
+    diag=createBattleDiagnostics({capacity:DIAG_CAPACITY,publicMoveIds:Object.keys(moves)});
+    diagEpoch=diag.begin();
+    diagPartial=!freshOpening&&(state.observation?.turn!==1||state.revision!==0);
+    diag.observe(diagEpoch,projectDiagnosticState(state));
+    diag.state(diagEpoch,'visibility',document.hidden?'hidden':'visible');
+    captureDiagnosticState('fullscreen',document.fullscreenElement===battleSurface?'native':immersiveFallback?'expanded':'windowed');
+    diag.state(diagEpoch,'pause',settingsPaused?'settings':pausedAt!==null?'hint':'running');
+    return true;
+  });
+  if(!ok){diag=null;diagEpoch=null;diagFailed=true;}
+}
+function endDiagnostics(){
+  const recorder=diag,token=diagEpoch;
+  diagEpoch=null;diagnosticGuard(()=>recorder?.end(token));
+}
+function captureDiagnosticState(kind,value){
+  diagnosticGuard(()=>{if(diagEpoch)diag?.state(diagEpoch,kind,value);});
+}
+function observeDiagnostics(state){
+  diagnosticGuard(()=>{if(diagEpoch)diag?.observe(diagEpoch,projectDiagnosticState(state));});
+}
+function diagnosticOutcome(error){
+  const status=error?.status;
+  return status===409?'conflict':!status?'transport_error':status>=500?'server_error':'rejected';
+}
+function renderDiagnostics(){
+  diagnosticGuard(()=>{
+    const enabled=!diagFailed&&$('diagnostics-capture').checked&&typeof createBattleDiagnostics==='function';
+    const snap=diag?.snapshot(),rows=snap?.rows??[];
+    $('diagnostics-capture').disabled=typeof createBattleDiagnostics!=='function';
+    $('diagnostics-title').textContent=t('対戦診断ログ','Battle diagnostics');
+    $('diagnostics-capture-label').textContent=t('このタブで記録する','Record in this tab');
+    $('diagnostics-privacy').textContent=t('このタブのメモリだけに保持します。自動送信・永続保存はしません。',
+      'Kept only in this tab. Nothing is uploaded or stored permanently.');
+    const full=$('diagnostics-preview').dataset.full==='true';
+    $('diagnostics-preview-label').textContent=full?t('コピー用の全件テキスト','Full log for manual copy'):
+      t('直近16件のプレビュー','Preview of the last 16 entries');
+    $('diagnostics-copy').textContent=t('診断ログをコピー','Copy diagnostic log');
+    $('diagnostics-copy').disabled=!enabled||!rows.length;
+    const turns=rows.map(row=>row.turn).filter(Number.isInteger);
+    const range=turns.length?t('／ターン ',' / turns ')+Math.min(...turns)+'–'+Math.max(...turns):'';
+    const partial=diagPartial&&snap?.initial?t('／途中から記録',' / started mid-battle'):'';
+    const dropped=snap?.dropped?t('／古い記録 ', ' / dropped ')+snap.dropped+t(' 件を除外',''):'';
+    $('diagnostics-range').textContent=enabled?rows.length+' / '+DIAG_CAPACITY+t(' 件（このタブの対戦）',' entries (this tab)')+
+      range+partial+dropped:t('診断ログは無効です。','Diagnostics are off or unavailable.');
+    if(!full)
+      $('diagnostics-preview').value=enabled?rows.slice(-DIAG_PREVIEW_ROWS).map(row=>JSON.stringify(row)).join('\n'):'';
+  });
+}
+$('diagnostics-capture').addEventListener('change',()=>{
+  diagCopyVersion++;diagFailed=false;
+  $('diagnostics-result').textContent='';delete $('diagnostics-preview').dataset.full;
+  if(!$('diagnostics-capture').checked){
+    const recorder=diag;diag=null;diagEpoch=null;diagPartial=false;
+    diagnosticGuard(()=>recorder?.clear());
+  }else if(current?.status==='battle')beginDiagnostics(current);
+  renderDiagnostics();
+});
+$('diagnostics-copy').addEventListener('click',async()=>{
+  const recorder=diag,version=diagCopyVersion;
+  const text=diagnosticGuard(()=>recorder?.copyText());
+  if(!text||!$('diagnostics-capture').checked||$('diagnostics-copy').disabled)return;
+  try{
+    await navigator.clipboard.writeText(text);
+    if(version===diagCopyVersion&&recorder===diag)
+      $('diagnostics-result').textContent=t('コピーしました。','Copied.');
+  }catch{
+    if(version!==diagCopyVersion||recorder!==diag||!$('practice-settings').open)return;
+    const panel=$('diagnostics-preview');
+    panel.dataset.full='true';panel.value=text;panel.focus();panel.select();
+    $('diagnostics-preview-label').textContent=t('コピー用の全件テキスト','Full log for manual copy');
+    $('diagnostics-result').textContent=t('自動コピーできませんでした。表示中のテキストを選択してコピーしてください。',
+      'Automatic copy was blocked. Copy the selected text manually.');
+  }
+});
+document.addEventListener('pointerdown',diagnosticPointer,true);
+document.addEventListener('pointercancel',diagnosticPointer,true);
+function diagnosticPointer(event){
+  diagnosticGuard(()=>{
+    if(!diagEpoch||current?.status!=='battle'||!event.isTrusted)return;
+    const target=event.target.closest('#battle-tap,#wait-once,.action-lane[data-lane=charge] button,#swipe-board');
+    if(!target)return;
+    const surface=target.id==='battle-tap'?'battle_field':target.id==='wait-once'?'wait_button':
+      target.id==='swipe-board'?'swipe_board':'charge_button';
+    diag.touch(diagEpoch,event.type==='pointerdown'?'start':'cancel',surface,event.pointerType);
+  });
+}
 
 function resetRecall(){
   recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
@@ -1209,7 +1346,7 @@ function clearVisualImpacts(){
   clearImpact('hit-spark');clearImpact('hit-own');
   for(const remove of bundledImpacts)remove();
 }
-function clearFastImpact(){clearVisualImpacts();pendingSounds.clear();}
+function clearFastImpact(){clearVisualImpacts();clearBattleHitLabels();pendingSounds.clear();}
 function drawAttackImpact(event,revision,bundleIndex=0){
   if(event.kind!=='fast')return;
   const id=event.actor==='self'?'hit-spark':'hit-own',base=$(id);
@@ -1343,6 +1480,51 @@ function packetFastImpacts(fresh,turn,identityChanged){
   if(identityChanged&&boundary<0)return [];
   return [...unique.values()].filter(e=>e.seq>boundary&&!conflicts.has(e.seq)).sort((a,b)=>b.seq-a.seq);
 }
+function selectVisibleHitEffects(fresh, currentTurn, active, changed=[]) {
+  const switches={self:-1,opponent:-1}, hits=new Map(), conflicts=new Set();
+  const side=x=>x==='self'||x==='opponent';
+  for(const event of fresh){
+    if(!side(event?.actor)||!Number.isSafeInteger(event.seq)||event.seq<1||
+      !Number.isSafeInteger(event.turn)||event.turn>currentTurn||event.turn<1)continue;
+    if(event.kind==='switch'||event.kind==='forced_switch'){
+      switches[event.actor]=Math.max(switches[event.actor],event.seq);
+      continue;
+    }
+    if(event.kind!=='fast'&&event.kind!=='charged'||currentTurn-event.turn>2)continue;
+    const effect=event.ui_hit_effect, target=event.actor==='self'?'opponent':'self';
+    const valid=event.shielded===false&&typeof active[target]==='string'&&effect?.target_species===active[target]&&
+      (effect.kind==='super'||effect.kind==='resisted');
+    const key=[event.actor,event.kind,event.move_id,event.turn,valid?effect.kind:null,valid?effect.target_species:null];
+    if(hits.has(event.seq)&&hits.get(event.seq).proof!==JSON.stringify(key))conflicts.add(event.seq);
+    hits.set(event.seq,{target, valid, kind:effect?.kind, seq:event.seq, proof:JSON.stringify(key)});
+  }
+  const result=Object.create(null);
+  for(const {target,valid,kind,seq} of hits.values()){
+    if(!valid||conflicts.has(seq)||seq<=switches[target]||changed.includes(target)&&switches[target]<0)continue;
+    if(!result[target]||seq>result[target].seq)result[target]={kind,seq};
+  }
+  return result;
+}
+const battleHitLabelTimers={self:null,opponent:null};
+function clearBattleHitLabel(side){
+  clearTimeout(battleHitLabelTimers[side]);battleHitLabelTimers[side]=null;
+  const el=$(side==='self'?'own-hit-label':'enemy-hit-label');
+  el.hidden=true;el.textContent='';
+}
+function clearBattleHitLabels(){clearBattleHitLabel('self');clearBattleHitLabel('opponent');}
+function drawBattleHitLabels(fresh,turn,active,changed=[]){
+  changed.forEach(clearBattleHitLabel);
+  const labels=selectVisibleHitEffects(fresh,turn,active,changed);
+  for(const [side,label] of Object.entries(labels)){
+    clearTimeout(battleHitLabelTimers[side]);
+    const el=$(side==='self'?'own-hit-label':'enemy-hit-label');
+    el.textContent=label.kind==='super'?t('効果ばつぐん！','Super effective!')
+      :t('いまひとつ…','Not very effective…');
+    el.hidden=false;
+    // Short training cue based on visible reference frames, not a GO timer.
+    battleHitLabelTimers[side]=setTimeout(()=>clearBattleHitLabel(side),1250);
+  }
+}
 function updateFighters(view,active,seen){
   const snapshot={
     battle:current.battle_id,revision:current.revision,turn:view.turn,
@@ -1383,6 +1565,11 @@ function updateFighters(view,active,seen){
   if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
   const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
   const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
+  if(recovered)clearBattleHitLabels();
+  else drawBattleHitLabels(fresh,snapshot.turn,{self:active.species,opponent:view.opponent.active_species},[
+    ...(snapshot.ownKey!==previous.ownKey?['self']:[]),
+    ...(snapshot.enemyKey!==previous.enemyKey?['opponent']:[]),
+  ]);
   const presentedFastSeqs=new Set();
   for(const who of ['self','opponent']){
     const hits=fast.filter(e=>e.actor===who).slice(0,3);
@@ -1415,6 +1602,36 @@ let swipeSession=null;
 const steelSwipeWaves=[
   [.68,.44,-1],[.38,.44,1],[.74,.43,-1],[.31,.44,1],[.64,.44,-1],[.39,.43,1],
 ];
+// Fairy's apparent orbit comes from new, fixed circles appearing in sequence.
+// Positions are reference-screen fractions projected into the existing board.
+const fairySwipeOrbit=[
+ [.494,.596],[.278,.626],[.147,.706],[.172,.808],[.283,.893],
+ [.503,.901],[.719,.886],[.839,.803],[.856,.700],[.717,.618],
+];
+// The capture shows a denser sequence than the app's 24 scoring slots.
+// Keep the 24-slot contract and match the local beat with periodic dropped
+// beats, so there is no new final pause or early damage submission.
+const FAIRY_SWIPE_LIFE_MS=620;
+const fairySwipeDiameters=[16,34,52,64,75,79,78,76,66,47,21];
+const fairySwipeSlopes=fairySwipeDiameters.map((d,i,rows)=>{
+ const back=i>0?d-rows[i-1]:null, next=i<rows.length-1?rows[i+1]-d:null;
+ if(back===null||next===null)return back??next;
+ return back*next>0?2*back*next/(back+next):0;
+});
+function fairySwipeRadius(f){
+ const sample=f*10, i=Math.min(9,Math.floor(sample)), u=sample-i, u2=u*u, u3=u2*u;
+ const [a,b]=[fairySwipeDiameters[i],fairySwipeDiameters[i+1]];
+ return ((2*u3-3*u2+1)*a+(u3-2*u2+u)*fairySwipeSlopes[i]+
+  (-2*u3+3*u2)*b+(u3-u2)*fairySwipeSlopes[i+1])/2;
+}
+function fairySwipeBeat(index){return index+Math.floor(index/3)+(index===23?1:0);}
+function fairySwipeStart(index){return fairySwipeBeat(index)*132;}
+function fairySwipeTarget(index,elapsed,width,height){
+ const age=elapsed-fairySwipeStart(index),life=FAIRY_SWIPE_LIFE_MS;
+ if(age<0||age>life)return null;
+ const f=age/life,[x,y]=fairySwipeOrbit[fairySwipeBeat(index)%fairySwipeOrbit.length];
+ return swipeCircle(x,y,fairySwipeRadius(f),f,width,height,0,40);
+}
 // Observed center paths and size bands, redrawn as plain circles. No video pixels
 // or assets. Coordinates are normalized to the field (not the full phone).
 const swipeTraits={
@@ -1423,17 +1640,19 @@ const swipeTraits={
  electric:['#edc13ccc','fall',29,47], dark:['#656279cf','shortWave',11,50],
  poison:['#ac55c3d6','pods',23,51], bug:['#8cb825db','ripple',36,54],
  rock:['#aea17edb','diagonal',26,36], ice:['#63c1c0d9','rows',23,35],
- water:['#4b9fccdc','stream',33,48], fairy:['#db78b8d9','orbitLow',14,42],
+ water:['#4b9fccdc','stream',33,48], fairy:'#db78b8d9',
  psychic:['#ec7a78df','orbitWide',21,55], ground:['#cb7b40da','hop',22,44],
  fighting:['#d14f65d9','pairs',23,43], ghost:['#7364bcd9','lanes',25,41],
  flying:['#91acd9db','wind',27,44], dragon:['#3c91c9e3','cluster',29,45],
 };
-function swipeCircle(x,y,radius,phase,width,height){
- const rad=Math.min(Math.max(radius,24)*width/360,width/2,height/2);
- return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase};
+function swipeCircle(x,y,radius,phase,width,height,minRadius=24,maxRadius=radius){
+ const limit=Math.min(Math.max(maxRadius,minRadius)*width/360,width/2,height/2);
+ const rad=Math.min(Math.max(radius,minRadius)*width/360,width/2,height/2);
+ return {x:Math.max(limit,Math.min(width-limit,x*width)),y:Math.max(limit,Math.min(height-limit,y*height)),radius:rad,phase};
 }
 function swipeTarget(index,elapsed,width,height,profile){
  if(index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
+ if(profile==='fairy')return fairySwipeTarget(index,elapsed,width,height);
  if(profile==='steel'){
   const wave=Math.floor(index/4), order=index%4;
   const age=elapsed-wave*715-order*73;
@@ -1471,7 +1690,6 @@ function swipeTarget(index,elapsed,width,height,profile){
   case 'diagonal': x=1-f; y=.30+.54*f+.04*Math.sin(index*.6); break;
   case 'rows': x=.20+.20*j+.08*Math.sin(wave*1.5); y=.31+.49*f; break;
   case 'stream': x=1-f; y=.30+.50*f+.08*Math.sin(f*Math.PI*2+Math.floor(index/6)); break;
-  case 'orbitLow': x=.50+.35*Math.cos(theta); y=.65+.20*Math.sin(theta); break;
   case 'orbitWide': x=.50+.43*Math.cos(theta); y=.53+.30*Math.sin(theta); break;
   case 'hop': x=f; y=.63-.13*Math.abs(Math.sin((f*2+index*.25)*Math.PI)); break;
   case 'pairs': x=.50+.20*Math.sin(j*2.4+wave*1.7)+.05*f; y=.60+.16*Math.cos(j*2.4+wave*1.7)-.045*f; break;
@@ -1492,12 +1710,32 @@ function swipeSegmentHits(x,y,from,to,radius){
  const t=d?Math.min(1,Math.max(0,((x-from.x)*dx+(y-from.y)*dy)/d)):0;
  return (x-from.x-t*dx)**2+(y-from.y-t*dy)**2<=radius*radius;
 }
-function movingSwipeHit(target,oldTarget,before,next,padding){
- const end={x:next.x-target.x,y:next.y-target.y};
- if(!oldTarget)return swipeSegmentHits(0,0,end,end,target.radius+padding);
- const start={x:before.x-oldTarget.x,y:before.y-oldTarget.y};
- return swipeSegmentHits(0,0,start,end,Math.min(oldTarget.radius,target.radius)+padding)||
-   swipeSegmentHits(0,0,end,end,target.radius+padding);
+const SWIPE_TRACE_MS=125;
+function sameSwipeGeometry(a,b){
+ return ['left','top','width','height'].every(k=>Math.abs(a[k]-b[k])<=.5);
+}
+function swipeSampleTime(sample,received){
+ const stamp=sample.timeStamp;
+ return Number.isFinite(stamp)&&stamp>=0&&stamp<=received+1?Math.min(stamp,received):received;
+}
+// Intersect the finger path with each already drawn interval, not an unpainted
+// future position. A frame drop holds the displayed circle at its last position.
+function hitDrawnSwipe(svp,before,next,padding){
+ const frames=svp.frames;
+ const at=(t)=>{
+  if(next.time===before.time)return next;
+  const f=(t-before.time)/(next.time-before.time);
+  return {x:before.x+(next.x-before.x)*f,y:before.y+(next.y-before.y)*f};
+ };
+ for(let n=0;n<frames.length;n++){
+  const frame=frames[n], following=frames[n+1]?.stamp??Infinity;
+  const from=Math.max(before.time,frame.stamp),to=Math.min(next.time,following);
+  if(from>to||from>=following)continue;
+  const a=at(from),b=at(to);
+  frame.targets.forEach((target,i)=>{
+   if(target&&!svp.hits.has(i)&&swipeSegmentHits(target.x,target.y,a,b,target.radius+padding))svp.hits.add(i);
+  });
+ }
 }
 function dismissSwipe(){
  const old=swipeSession;if(!old)return;
@@ -1517,7 +1755,7 @@ function beginChargeSwipe(action,view){
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
  const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
-  pointer:null,last:null,drawn:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+  pointer:null,last:null,frames:[],hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
  swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
@@ -1527,14 +1765,22 @@ function beginChargeSwipe(action,view){
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
   const time=now-svp.starts,rect=board.getBoundingClientRect();
-  svp.drawn={time,width:rect.width,height:rect.height};
-  board.dataset.inactive=String(time<0);
-  label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
-  svp.circles.forEach((el,index)=>{
-   const target=swipeTarget(index,time,rect.width,rect.height,svp.profile);
-   el.hidden=!target||svp.hits.has(index);
-   if(target&&!el.hidden){el.style.left=target.x+'px';el.style.top=target.y+'px';el.style.width=2*target.radius+'px';}
+  if(svp.frames.length&&!sameSwipeGeometry(svp.frames.at(-1).rect,rect)){svp.frames.length=0;svp.last=null;}
+  const inactive=String(time<0), caption=time<0?svp.moveName:'';
+  if(board.dataset.inactive!==inactive)board.dataset.inactive=inactive;
+  if(label.textContent!==caption)label.textContent=caption;
+  const targets=svp.circles.map((el,index)=>{
+   const target=svp.hits.has(index)?null:swipeTarget(index,time,rect.width,rect.height,svp.profile);
+   const hidden=!target;
+   if(el.hidden!==hidden)el.hidden=hidden;
+   if(!target)return null;
+   el.style.transform='translate3d('+target.x+'px,'+target.y+'px,0)';
+   el.style.width=2*target.radius+'px';
+   return target;
   });
+  const stamp=performance.now();
+  svp.frames.push({stamp,rect,targets});
+  while(svp.frames.length>1&&(svp.frames.length>48||svp.frames[1].stamp<stamp-SWIPE_TRACE_MS))svp.frames.shift();
   svp.raf=requestAnimationFrame(frame);
  }
  svp.raf=requestAnimationFrame(frame);
@@ -1549,26 +1795,19 @@ function sampleSwipe(e,directTap=false){
  const svp=swipeSession;
  if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
  const now=performance.now(),bounds=swipeBoard.getBoundingClientRect();
+ const latest=svp.frames.at(-1);
+ if(!latest||!sameSwipeGeometry(latest.rect,bounds)){svp.last=null;return;}
+ // Only pointer history expires. The last valid geometry remains visible
+ // on the board until the next paint, even during a dropped frame.
  const oldHits=svp.hits.size;
  const samples=(e.getCoalescedEvents?.()||[]).concat(e);
  const padding=e.pointerType==='touch'?8:e.pointerType==='pen'?4:2;
  for(const sample of samples){
-  const lag=sample===e?0:Math.max(0,Math.min(125,e.timeStamp-sample.timeStamp));
-  const time=now-lag-svp.starts;
-  if(time<0||time>SWIPE_ACTIVE_MS||(svp.last&&time<svp.last.time))continue;
+  const time=swipeSampleTime(sample,now),elapsed=time-svp.starts;
+  if(elapsed<0||elapsed>SWIPE_ACTIVE_MS||now-time>SWIPE_TRACE_MS||(svp.last&&time<svp.last.time))continue;
   const next={x:sample.clientX-bounds.left,y:sample.clientY-bounds.top,time};
-  // A direct tap should hit the last circle position the user could see, not
-  // where the simulation clock predicts it will be on the next paint.
-  const paint=svp.drawn;
-  if(directTap&&(!paint||paint.time<0||time-paint.time>125||
-      Math.abs(bounds.width-paint.width)>.5||Math.abs(bounds.height-paint.height)>.5))continue;
-  const before=svp.last&&time-svp.last.time<=125?svp.last:next;
-  for(let i=0;i<SWIPE_TARGET_COUNT;i++){
-   if(svp.hits.has(i))continue;
-   const target=swipeTarget(i,directTap?paint.time:time,bounds.width,bounds.height,svp.profile);
-   const oldTarget=directTap||before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
-   if(target&&movingSwipeHit(target,oldTarget,before,next,padding))svp.hits.add(i);
-  }
+  const before=!directTap&&svp.last&&time-svp.last.time<=SWIPE_TRACE_MS?svp.last:next;
+  hitDrawnSwipe(svp,before,next,padding);
   svp.last=next;
  }
  swipeBoard.dataset.hitCount=String(svp.hits.size);
@@ -1600,6 +1839,7 @@ function chooseBattleAction(action){
   if(view.phase!=='turn'||!(view.legal_actions.includes(action)||action==='fast')) return;
   if(action==='fast'&&queuedInput&&queuedInput.action!=='fast'&&queuedInput.active===activeKey(view)) return;
   queuedInput={action,active:activeKey(view)};
+  diagnosticGuard(()=>{if(diagEpoch)diag?.acceptInput(diagEpoch,action);});
   $('battle-tap').dataset.queued=String(action==='fast');
   if(action==='fast') $('tap-caption').textContent=t('技1を入力済み','Fast attack queued');
   for(const [id,button] of actionButtons) button.dataset.queued=String(id===action);
@@ -1611,6 +1851,7 @@ function stopBattleClock({reset=false}={}){
   if(reset){promptUntil=0;promptKind='';nextTickAt=0;queuedInput=null;}
 }
 function beginOpening(){
+  beginDiagnostics(current,true);
   stopBattleClock({reset:true});
   resetVisual();
   openingPending=true;openingAudioCycle++;fastSyncBoundary=null;
@@ -1665,6 +1906,7 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
+  captureDiagnosticState('visibility',document.hidden?'hidden':'visible');
   if(document.hidden){dismissSwipe();clearFastImpact();battleSfx.stop();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
@@ -1723,7 +1965,23 @@ document.addEventListener('click',event=>{
      (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
-$('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
+const manualFastTap=$('battle-tap');
+let manualFastPointerType='';
+manualFastTap.addEventListener('pointerdown',event=>{
+  if(!event.isPrimary)return;
+  manualFastPointerType=event.pointerType;
+  if(event.pointerType==='touch'&&!manualFastTap.disabled&&!$('autotap').checked){
+    chooseBattleAction('fast');
+  }
+});
+manualFastTap.addEventListener('click',event=>{
+  // A compatibility click can arrive on a later turn without device
+  // metadata. A real mouse/pen down replaces the last device; a keyboard
+  // activation has detail 0 and does not inherit the last touch.
+  if(typeof PointerEvent==='function'&&(event.pointerType==='touch'||
+     (event.detail>0&&(manualFastPointerType==='touch'||event.sourceCapabilities?.firesTouchEvents))))return;
+  if(!$('autotap').checked)chooseBattleAction('fast');
+});
 for(const id of ['battle-sound','enemy-sound','scene-sound','sfx-volume']) $(id).addEventListener('change',()=>{
   if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
   battleSfx.stop();unlockBattleAudio();showAudioState();
@@ -1734,6 +1992,7 @@ $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattl
 $('hint-open').addEventListener('click',()=>{
   if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden||swipeSession) return;
   pausedAt=performance.now();battleSfx.stop();
+  captureDiagnosticState('pause','hint');
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
   drawPrompt();
@@ -1745,6 +2004,7 @@ function resumeBattleFromHint(){
   if(pausedAt===null) return;
   const duration=performance.now()-pausedAt;
   pausedAt=null;
+  captureDiagnosticState('pause','running');
   if(promptUntil) promptUntil+=duration;
   if(nextTickAt) nextTickAt+=duration;
   render();
@@ -1832,11 +2092,20 @@ function applyLanguage(){
   }
 }
 applyLanguage();
-const settings=$('practice-settings'),shell=$('practice-shell');
-let immersiveFallback=false;
+const settings=$('practice-settings'),shell=$('practice-shell'),battleSurface=$('battle');
+let immersiveFallback=false,fullscreenPending=false;
+const isBattleFullscreen=()=>document.fullscreenElement===battleSurface||immersiveFallback;
 function refreshFullscreen(){
-  const wide=document.fullscreenElement===shell||immersiveFallback;
+  const wide=isBattleFullscreen(),aux=$('battle-fullscreen-aux');
+  captureDiagnosticState('fullscreen',document.fullscreenElement===battleSurface?'native':immersiveFallback?'expanded':'windowed');
   shell.dataset.immersive=String(wide);
+  // Keep warnings, saving and resync available inside fullscreen without
+  // rendering the setup/navigation. The End action is in settings.
+  if(wide&&$('controls').parentNode!==aux)aux.append($('status'),$('disguise-model'),$('controls'));
+  if(!wide&&$('controls').parentNode===aux){
+    $('login').before($('status'),$('disguise-model'));
+    $('fixed-lesson-result').after($('controls'));
+  }
   $('fullscreen-toggle').textContent=wide?t('全画面を解除','Exit full screen'):t('全画面にする','Full screen');
   const notice=$('fullscreen-note');
   notice.textContent=immersiveFallback?t('対戦画面を拡大しました。このブラウザではタブやアドレスバーは非表示にできません。',
@@ -1844,23 +2113,44 @@ function refreshFullscreen(){
   notice.hidden=!immersiveFallback;
 }
 async function setBattleFullscreen(enable){
-  if(!enable){
-    immersiveFallback=false;
-    if(document.fullscreenElement===shell)try{await document.exitFullscreen();}catch{}
-    refreshFullscreen();return;
-  }
-  if(typeof shell.requestFullscreen==='function'&&document.fullscreenEnabled){
-    try{await shell.requestFullscreen();refreshFullscreen();return;}catch{}
-  }
-  immersiveFallback=true;refreshFullscreen();
+  if(fullscreenPending)return;
+  fullscreenPending=true;
+  try{
+    if(!enable){
+      immersiveFallback=false;
+      if(document.fullscreenElement===battleSurface)try{await document.exitFullscreen();}catch{}
+      return;
+    }
+    if(current?.status!=='battle')return;
+    if(typeof battleSurface.requestFullscreen==='function'&&document.fullscreenEnabled){
+      try{await battleSurface.requestFullscreen();}catch{}
+      if(document.fullscreenElement===battleSurface){
+        if(current?.status!=='battle')try{await document.exitFullscreen();}catch{}
+        return;
+      }
+    }
+    if(current?.status==='battle')immersiveFallback=true;
+  }finally{fullscreenPending=false;refreshFullscreen();}
 }
 document.addEventListener('fullscreenchange',refreshFullscreen);
-$('fullscreen-toggle').addEventListener('click',()=>setBattleFullscreen(
-  !(document.fullscreenElement===shell||immersiveFallback)));
+$('fullscreen-toggle').addEventListener('click',()=>{
+  if(fullscreenPending)return;
+  const enable=!isBattleFullscreen();
+  // Close the top-layer modal and release its pause before making the native
+  // request. Keep requestFullscreen in the original user activation task.
+  closeSettings();
+  void setBattleFullscreen(enable);
+});
 $('menu-end-battle').addEventListener('click',()=>{if(!current||busy)return;closeSettings();$('close').click();});
 function renderSettingsLocation(inBattle){
   const opener=$('settings-open'),slot=$(inBattle?'settings-in-battle':'settings-home');
   if(opener.parentNode!==slot)slot.append(opener);
+  if(inBattle&&settings.parentNode!==battleSurface)battleSurface.append(settings);
+  if(!inBattle&&settings.parentNode===battleSurface){
+    if(settings.open){settingsPaused=false;settings.close();}
+    $('practice-title').parentElement.after(settings);
+    if(isBattleFullscreen())void setBattleFullscreen(false);
+  }
   opener.textContent=inBattle?'⚙':t('⚙ 設定','⚙ Settings');
   opener.setAttribute('aria-label',t('対戦設定','Battle settings'));
   $('battle-menu').hidden=!inBattle;
@@ -1870,11 +2160,14 @@ function renderSettingsLocation(inBattle){
 }
 let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
-  if(settings.open||$('battle-hint').open||swipeSession) return;
+  if(settings.open||fullscreenPending||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
+    captureDiagnosticState('pause','settings');
     stopBattleClock(); clearFastImpact();battleSfx.stop();drawPrompt();
   }
+  delete $('diagnostics-preview').dataset.full;
+  renderDiagnostics();
   settings.showModal();
 });
 function resumeSettingsPause(){
@@ -2085,6 +2378,9 @@ function renderFixedLesson(){
   if(panel.textContent!==message) panel.textContent=message||'';
 }
 function render(){
+  if(current?.status==='battle'&&!diagEpoch)beginDiagnostics(current);
+  else if(current&&current.status!=='battle'&&diagEpoch)endDiagnostics();
+  if($('practice-settings').open)renderDiagnostics();
   const nextSwipeBattleId=current?.battle_id??null;
   if(nextSwipeBattleId!==swipeBattleId){
     swipeBattleId=nextSwipeBattleId;
@@ -2160,10 +2456,11 @@ function render(){
   }
 }
 function clearBattle(){
+  endDiagnostics();
   battleSfx.stop();
   preparedPartyId=null;
   dismissSwipe();
-  if(document.fullscreenElement===shell||immersiveFallback)void setBattleFullscreen(false);
+  if(isBattleFullscreen())void setBattleFullscreen(false);
   openingPending=false;
   resetFastCount();
   current=null;
@@ -2281,13 +2578,17 @@ async function loadParties(){
   if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
   else await chooseRecentParty();
 }
-async function syncState(battle_id){
+async function syncState(battle_id,reason='manual'){
   stale=true;
+  const recorder=diag,token=diagEpoch;
+  const receipt=diagnosticGuard(()=>recorder?.beginRecovery(token,reason));
   try{
     current=await api(route+'state',{battle_id});
+    diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'ok',projectDiagnosticState(current)));
     fastSyncBoundary={battle:current.battle_id,revision:current.revision};
     stale=false;
   }catch(error){
+    diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'failed'));
     if(error.status===404){
       clearBattle();
       message('対戦セッションが見つかりません。パーティ選択からやり直してください。');
@@ -2304,16 +2605,23 @@ function step(action,paced=false){
   }
   perform(async()=>{
     const {battle_id,revision}=current;
-    const before=current.status;
-    try{current=await api(route+'step',{battle_id,revision,action});}
+    const before=current.status,recorder=diag,token=diagEpoch;
+    const receipt=diagnosticGuard(()=>recorder?.beginStep(token,action));
+    try{
+      current=await api(route+'step',{battle_id,revision,action});
+      if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,'ok',projectDiagnosticState(current)));
+      else observeDiagnostics(current);
+    }
     catch(error){
+      const reason=diagnosticOutcome(error);
+      if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,reason));
       queuedInput=null;
       if(error.status!==409 && error.status && error.status<500) {
         if(error.status===404) clearBattle();
         else if(paced) stale=true;
         throw error;
       }
-      await syncState(battle_id);
+      await syncState(battle_id,reason);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
     if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
@@ -2784,3 +3092,13 @@ _SOUND_ADAPTER = _ADAPTER.with_name("battle-sound.mjs")
 HTML = HTML.replace("/*BATTLE_SOUND_ADAPTER*/",
                     _SOUND_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleSound(",
                                                                       "function createBattleSound("))
+
+
+_DIAG_ADAPTER = _ADAPTER.parent.parent / "battle-diagnostics.mjs"
+try:
+    _DIAG_JS = _DIAG_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleDiagnostics(",
+                                                                "function createBattleDiagnostics(")
+except (OSError, UnicodeError):
+    # The practice app is still usable with diagnostics absent.
+    _DIAG_JS = ""
+HTML = HTML.replace("/*BATTLE_DIAGNOSTICS_ADAPTER*/", _DIAG_JS)
