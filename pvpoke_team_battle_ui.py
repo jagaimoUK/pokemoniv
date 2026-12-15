@@ -238,7 +238,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #swipe-board[data-inactive=true]{cursor:default}
 #battle[data-swiping=true] #actions,#battle[data-swiping=true] #field-switch,#battle[data-swiping=true] #battle-tap{visibility:hidden}
 .battle-options{flex-wrap:wrap;justify-content:flex-start;margin-top:7px}.battle-options button{min-height:44px}
-#autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}.battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+#autotap-wrap{margin-right:auto}.battle-info{margin:3px 0}#diagnostics-preview{width:100%;box-sizing:border-box} .battle-info summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .battle-info label{display:flex;min-height:44px;align-items:center;gap:8px}.battle-info input{width:18px;height:18px}
 #battle-hint{color:inherit;background:#20363a;border:1px solid #91bba8;border-radius:18px;
   width:min(400px,calc(100% - 24px));max-height:80dvh;padding:14px;overflow:auto}
@@ -285,6 +285,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label><input type="checkbox" data-show="counts" autocomplete="off">技1の回数・あと何回</label>
 <label><input type="checkbox" data-show="lastmove" autocomplete="off" checked>自分・相手が最後に使った技</label>
 </fieldset>
+<details id="battle-diagnostics" class="battle-info">
+<summary id="diagnostics-title">対戦診断ログ</summary>
+<label><input id="diagnostics-capture" type="checkbox" autocomplete="off" checked><span id="diagnostics-capture-label">このタブで記録する</span></label>
+<p id="diagnostics-privacy">このタブのメモリだけに保持します。自動送信・永続保存はしません。</p>
+<p id="diagnostics-range" role="status"></p>
+<label id="diagnostics-preview-label" for="diagnostics-preview">直近16件のプレビュー</label>
+<textarea id="diagnostics-preview" rows="5" readonly spellcheck="false" autocomplete="off" aria-describedby="diagnostics-privacy"></textarea>
+<button id="diagnostics-copy" type="button" disabled>診断ログをコピー</button>
+<p id="diagnostics-result" role="status"></p>
+</details>
 <button id="settings-close" type="button">閉じる</button></dialog>
 <p id="status" role="status" aria-live="polite"></p>
 <p id="disguise-model" hidden>ばけのかわの計算には仮仕様を使用します。</p>
@@ -503,6 +513,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="controls" hidden><button id="save-practice-position" type="button" hidden>この局面を保存</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
+/*BATTLE_DIAGNOSTICS_ADAPTER*/
+</script><script>
 'use strict';
 const $ = id => document.getElementById(id);
 let language='ja';
@@ -526,6 +538,118 @@ let fastCountExercise=null;
 const route = 'team-battle/';
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 let recall;
+
+// Optional, failure-isolated adapter. Never pass raw API responses, identifiers,
+// network errors, DOM events or clipboard data into the core diagnostic recorder.
+const DIAG_CAPACITY=160,DIAG_PREVIEW_ROWS=16;
+let diag=null,diagEpoch=null,diagPartial=false,diagCopyVersion=0,diagFailed=false;
+const diagnosticGuard=fn=>{try{return fn();}catch{return undefined;}};
+function projectDiagnosticState(state){
+  const view=state?.observation;
+  if(!view?.own) {
+    return Number.isInteger(state?.result?.turns)&&Number.isInteger(state?.revision)
+      ? {revision:state.revision,turn:state.result.turns,settledAttacks:[]} : null;
+  }
+  const slot=view.own.active_slot;
+  const attacks=Array.isArray(view.recent_events)?view.recent_events.slice(-64):[];
+  return {revision:state.revision,turn:view.turn,ownSlot:slot,ownEnergy:view.own.team?.[slot]?.energy_points,
+    settledAttacks:attacks.map(e=>({seq:e?.seq,turn:e?.turn,actor:e?.actor,kind:e?.kind,moveId:e?.move_id}))};
+}
+function beginDiagnostics(state,freshOpening=false){
+  if(freshOpening)diagFailed=false;
+  if(diagFailed||!$('diagnostics-capture').checked||state?.status!=='battle'||
+     typeof createBattleDiagnostics!=='function')return;
+  const ok=diagnosticGuard(()=>{
+    diagCopyVersion++;diag=null;diagEpoch=null;
+    $('diagnostics-result').textContent='';$('diagnostics-preview').value='';
+    delete $('diagnostics-preview').dataset.full;
+    diag=createBattleDiagnostics({capacity:DIAG_CAPACITY,publicMoveIds:Object.keys(moves)});
+    diagEpoch=diag.begin();
+    diagPartial=!freshOpening&&(state.observation?.turn!==1||state.revision!==0);
+    diag.observe(diagEpoch,projectDiagnosticState(state));
+    diag.state(diagEpoch,'visibility',document.hidden?'hidden':'visible');
+    captureDiagnosticState('fullscreen',document.fullscreenElement===battleSurface?'native':immersiveFallback?'expanded':'windowed');
+    diag.state(diagEpoch,'pause',settingsPaused?'settings':pausedAt!==null?'hint':'running');
+    return true;
+  });
+  if(!ok){diag=null;diagEpoch=null;diagFailed=true;}
+}
+function endDiagnostics(){
+  const recorder=diag,token=diagEpoch;
+  diagEpoch=null;diagnosticGuard(()=>recorder?.end(token));
+}
+function captureDiagnosticState(kind,value){
+  diagnosticGuard(()=>{if(diagEpoch)diag?.state(diagEpoch,kind,value);});
+}
+function observeDiagnostics(state){
+  diagnosticGuard(()=>{if(diagEpoch)diag?.observe(diagEpoch,projectDiagnosticState(state));});
+}
+function diagnosticOutcome(error){
+  const status=error?.status;
+  return status===409?'conflict':!status?'transport_error':status>=500?'server_error':'rejected';
+}
+function renderDiagnostics(){
+  diagnosticGuard(()=>{
+    const enabled=!diagFailed&&$('diagnostics-capture').checked&&typeof createBattleDiagnostics==='function';
+    const snap=diag?.snapshot(),rows=snap?.rows??[];
+    $('diagnostics-capture').disabled=typeof createBattleDiagnostics!=='function';
+    $('diagnostics-title').textContent=t('対戦診断ログ','Battle diagnostics');
+    $('diagnostics-capture-label').textContent=t('このタブで記録する','Record in this tab');
+    $('diagnostics-privacy').textContent=t('このタブのメモリだけに保持します。自動送信・永続保存はしません。',
+      'Kept only in this tab. Nothing is uploaded or stored permanently.');
+    const full=$('diagnostics-preview').dataset.full==='true';
+    $('diagnostics-preview-label').textContent=full?t('コピー用の全件テキスト','Full log for manual copy'):
+      t('直近16件のプレビュー','Preview of the last 16 entries');
+    $('diagnostics-copy').textContent=t('診断ログをコピー','Copy diagnostic log');
+    $('diagnostics-copy').disabled=!enabled||!rows.length;
+    const turns=rows.map(row=>row.turn).filter(Number.isInteger);
+    const range=turns.length?t('／ターン ',' / turns ')+Math.min(...turns)+'–'+Math.max(...turns):'';
+    const partial=diagPartial&&snap?.initial?t('／途中から記録',' / started mid-battle'):'';
+    const dropped=snap?.dropped?t('／古い記録 ', ' / dropped ')+snap.dropped+t(' 件を除外',''):'';
+    $('diagnostics-range').textContent=enabled?rows.length+' / '+DIAG_CAPACITY+t(' 件（このタブの対戦）',' entries (this tab)')+
+      range+partial+dropped:t('診断ログは無効です。','Diagnostics are off or unavailable.');
+    if(!full)
+      $('diagnostics-preview').value=enabled?rows.slice(-DIAG_PREVIEW_ROWS).map(row=>JSON.stringify(row)).join('\n'):'';
+  });
+}
+$('diagnostics-capture').addEventListener('change',()=>{
+  diagCopyVersion++;diagFailed=false;
+  $('diagnostics-result').textContent='';delete $('diagnostics-preview').dataset.full;
+  if(!$('diagnostics-capture').checked){
+    const recorder=diag;diag=null;diagEpoch=null;diagPartial=false;
+    diagnosticGuard(()=>recorder?.clear());
+  }else if(current?.status==='battle')beginDiagnostics(current);
+  renderDiagnostics();
+});
+$('diagnostics-copy').addEventListener('click',async()=>{
+  const recorder=diag,version=diagCopyVersion;
+  const text=diagnosticGuard(()=>recorder?.copyText());
+  if(!text||!$('diagnostics-capture').checked||$('diagnostics-copy').disabled)return;
+  try{
+    await navigator.clipboard.writeText(text);
+    if(version===diagCopyVersion&&recorder===diag)
+      $('diagnostics-result').textContent=t('コピーしました。','Copied.');
+  }catch{
+    if(version!==diagCopyVersion||recorder!==diag||!$('practice-settings').open)return;
+    const panel=$('diagnostics-preview');
+    panel.dataset.full='true';panel.value=text;panel.focus();panel.select();
+    $('diagnostics-preview-label').textContent=t('コピー用の全件テキスト','Full log for manual copy');
+    $('diagnostics-result').textContent=t('自動コピーできませんでした。表示中のテキストを選択してコピーしてください。',
+      'Automatic copy was blocked. Copy the selected text manually.');
+  }
+});
+document.addEventListener('pointerdown',diagnosticPointer,true);
+document.addEventListener('pointercancel',diagnosticPointer,true);
+function diagnosticPointer(event){
+  diagnosticGuard(()=>{
+    if(!diagEpoch||current?.status!=='battle'||!event.isTrusted)return;
+    const target=event.target.closest('#battle-tap,#wait-once,.action-lane[data-lane=charge] button,#swipe-board');
+    if(!target)return;
+    const surface=target.id==='battle-tap'?'battle_field':target.id==='wait-once'?'wait_button':
+      target.id==='swipe-board'?'swipe_board':'charge_button';
+    diag.touch(diagEpoch,event.type==='pointerdown'?'start':'cancel',surface,event.pointerType);
+  });
+}
 
 function resetRecall(){
   recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
@@ -1715,6 +1839,7 @@ function chooseBattleAction(action){
   if(view.phase!=='turn'||!(view.legal_actions.includes(action)||action==='fast')) return;
   if(action==='fast'&&queuedInput&&queuedInput.action!=='fast'&&queuedInput.active===activeKey(view)) return;
   queuedInput={action,active:activeKey(view)};
+  diagnosticGuard(()=>{if(diagEpoch)diag?.acceptInput(diagEpoch,action);});
   $('battle-tap').dataset.queued=String(action==='fast');
   if(action==='fast') $('tap-caption').textContent=t('技1を入力済み','Fast attack queued');
   for(const [id,button] of actionButtons) button.dataset.queued=String(id===action);
@@ -1726,6 +1851,7 @@ function stopBattleClock({reset=false}={}){
   if(reset){promptUntil=0;promptKind='';nextTickAt=0;queuedInput=null;}
 }
 function beginOpening(){
+  beginDiagnostics(current,true);
   stopBattleClock({reset:true});
   resetVisual();
   openingPending=true;openingAudioCycle++;fastSyncBoundary=null;
@@ -1780,6 +1906,7 @@ function scheduleBattle(){
   },Math.max(0,nextTickAt-now));
 }
 document.addEventListener('visibilitychange',()=>{
+  captureDiagnosticState('visibility',document.hidden?'hidden':'visible');
   if(document.hidden){dismissSwipe();clearFastImpact();battleSfx.stop();pendingResume=null;centerGoUntil=0;centerMove=null;drawCenter();}
   else unlockBattleAudio({create:false});
   stopBattleClock({reset:pausedAt===null});
@@ -1865,6 +1992,7 @@ $('autotap').addEventListener('change',()=>{if($('autotap').checked) unlockBattl
 $('hint-open').addEventListener('click',()=>{
   if(current?.status!=='battle'||stale||pausedAt!==null||document.hidden||swipeSession) return;
   pausedAt=performance.now();battleSfx.stop();
+  captureDiagnosticState('pause','hint');
   stopBattleClock();
   cancelFighterEffect('own'); cancelFighterEffect('enemy'); clearFastImpact();
   drawPrompt();
@@ -1876,6 +2004,7 @@ function resumeBattleFromHint(){
   if(pausedAt===null) return;
   const duration=performance.now()-pausedAt;
   pausedAt=null;
+  captureDiagnosticState('pause','running');
   if(promptUntil) promptUntil+=duration;
   if(nextTickAt) nextTickAt+=duration;
   render();
@@ -1968,6 +2097,7 @@ let immersiveFallback=false,fullscreenPending=false;
 const isBattleFullscreen=()=>document.fullscreenElement===battleSurface||immersiveFallback;
 function refreshFullscreen(){
   const wide=isBattleFullscreen(),aux=$('battle-fullscreen-aux');
+  captureDiagnosticState('fullscreen',document.fullscreenElement===battleSurface?'native':immersiveFallback?'expanded':'windowed');
   shell.dataset.immersive=String(wide);
   // Keep warnings, saving and resync available inside fullscreen without
   // rendering the setup/navigation. The End action is in settings.
@@ -2033,8 +2163,11 @@ $('settings-open').addEventListener('click',()=>{
   if(settings.open||fullscreenPending||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
+    captureDiagnosticState('pause','settings');
     stopBattleClock(); clearFastImpact();battleSfx.stop();drawPrompt();
   }
+  delete $('diagnostics-preview').dataset.full;
+  renderDiagnostics();
   settings.showModal();
 });
 function resumeSettingsPause(){
@@ -2245,6 +2378,9 @@ function renderFixedLesson(){
   if(panel.textContent!==message) panel.textContent=message||'';
 }
 function render(){
+  if(current?.status==='battle'&&!diagEpoch)beginDiagnostics(current);
+  else if(current&&current.status!=='battle'&&diagEpoch)endDiagnostics();
+  if($('practice-settings').open)renderDiagnostics();
   const nextSwipeBattleId=current?.battle_id??null;
   if(nextSwipeBattleId!==swipeBattleId){
     swipeBattleId=nextSwipeBattleId;
@@ -2320,6 +2456,7 @@ function render(){
   }
 }
 function clearBattle(){
+  endDiagnostics();
   battleSfx.stop();
   preparedPartyId=null;
   dismissSwipe();
@@ -2441,13 +2578,17 @@ async function loadParties(){
   if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
   else await chooseRecentParty();
 }
-async function syncState(battle_id){
+async function syncState(battle_id,reason='manual'){
   stale=true;
+  const recorder=diag,token=diagEpoch;
+  const receipt=diagnosticGuard(()=>recorder?.beginRecovery(token,reason));
   try{
     current=await api(route+'state',{battle_id});
+    diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'ok',projectDiagnosticState(current)));
     fastSyncBoundary={battle:current.battle_id,revision:current.revision};
     stale=false;
   }catch(error){
+    diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'failed'));
     if(error.status===404){
       clearBattle();
       message('対戦セッションが見つかりません。パーティ選択からやり直してください。');
@@ -2464,16 +2605,23 @@ function step(action,paced=false){
   }
   perform(async()=>{
     const {battle_id,revision}=current;
-    const before=current.status;
-    try{current=await api(route+'step',{battle_id,revision,action});}
+    const before=current.status,recorder=diag,token=diagEpoch;
+    const receipt=diagnosticGuard(()=>recorder?.beginStep(token,action));
+    try{
+      current=await api(route+'step',{battle_id,revision,action});
+      if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,'ok',projectDiagnosticState(current)));
+      else observeDiagnostics(current);
+    }
     catch(error){
+      const reason=diagnosticOutcome(error);
+      if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,reason));
       queuedInput=null;
       if(error.status!==409 && error.status && error.status<500) {
         if(error.status===404) clearBattle();
         else if(paced) stale=true;
         throw error;
       }
-      await syncState(battle_id);
+      await syncState(battle_id,reason);
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
     if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
@@ -2932,3 +3080,13 @@ _SOUND_ADAPTER = _ADAPTER.with_name("battle-sound.mjs")
 HTML = HTML.replace("/*BATTLE_SOUND_ADAPTER*/",
                     _SOUND_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleSound(",
                                                                       "function createBattleSound("))
+
+
+_DIAG_ADAPTER = _ADAPTER.parent.parent / "battle-diagnostics.mjs"
+try:
+    _DIAG_JS = _DIAG_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleDiagnostics(",
+                                                                "function createBattleDiagnostics(")
+except (OSError, UnicodeError):
+    # The practice app is still usable with diagnostics absent.
+    _DIAG_JS = ""
+HTML = HTML.replace("/*BATTLE_DIAGNOSTICS_ADAPTER*/", _DIAG_JS)
