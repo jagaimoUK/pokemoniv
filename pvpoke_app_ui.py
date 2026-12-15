@@ -3879,8 +3879,32 @@ function returnReaderAutomation(results,discardSafe=true){
  try{window.location.assign(url);}catch{}
 }
 
+// Reader-to-browser handoff is kept in a URL fragment, never sent in an HTTP request.
+function receiveReaderInput(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ const encoded=params.get('ivdata');
+ if(!encoded)return false;
+ // Remove imported data from the address bar before parsing or showing it.
+ history.replaceState(null,'',location.pathname+location.search);
+ try{
+  if(encoded.length>512000||!/^[A-Za-z0-9_-]+$/.test(encoded))throw Error('Invalid payload');
+  const pad='='.repeat((4-encoded.length%4)%4);
+  const bytes=Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')+pad),c=>c.charCodeAt(0));
+  const value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  if(bytes.length>384000||!/(?:^|\r?\n)#[ \t]+\S/.test(value))throw Error('Invalid IV input');
+  if(value===readerInputText&&(readerImportPending||active))return false;
+  if(active&&readerAutomation&&params.get('digest')!==readerAutomation.digest){
+   message('自動厳選が進行中です。完了後に読み取りアプリからもう一度送ってください。',true);
+   return false;
+  }
+  configureReaderAutomation(params);readerInputText=value;readerImportPending=true;
+  if(!active)el('importText').value=value;
+  message('読み取りアプリから個体値を受け取りました。接続後に取り込み、計算します。');
+  return true;
+ }catch(e){message('読み取りデータを自動入力できませんでした。コピーした内容を手動で貼り付けてください。',true);return false;}
+}
 // One-shot read-only preview. No ordinary work queue, write, automation,
- // sessionStorage, global results binding, or search handoff via app links.
+// sessionStorage, global results binding, or search handoff via app links.
 let purifyInput=null, purifyGeneration=0, purifyPageMode=false;
 const purifySeen=new Set();
 const purifySchema='pokemoniv-box-purification-preview-v1';
@@ -3999,30 +4023,6 @@ if(el('purifyPreviewRun'))el('purifyPreviewRun').onclick=async()=>{
  }catch{if(gen===purifyGeneration){el('purifyPreviewResult').replaceChildren();purifyMessage('試算を確認できませんでした。通常の厳選や元の記録は変更していません。必要なら読み取りアプリから送り直してください。');}}
 };
 
-// Reader-to-browser handoff is kept in a URL fragment, never sent in an HTTP request.
-function receiveReaderInput(){
- const params=new URLSearchParams(location.hash.slice(1));
- const encoded=params.get('ivdata');
- if(!encoded)return false;
- // Remove imported data from the address bar before parsing or showing it.
- history.replaceState(null,'',location.pathname+location.search);
- try{
-  if(encoded.length>512000||!/^[A-Za-z0-9_-]+$/.test(encoded))throw Error('Invalid payload');
-  const pad='='.repeat((4-encoded.length%4)%4);
-  const bytes=Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')+pad),c=>c.charCodeAt(0));
-  const value=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  if(bytes.length>384000||!/(?:^|\r?\n)#[ \t]+\S/.test(value))throw Error('Invalid IV input');
-  if(value===readerInputText&&(readerImportPending||active))return false;
-  if(active&&readerAutomation&&params.get('digest')!==readerAutomation.digest){
-   message('自動厳選が進行中です。完了後に読み取りアプリからもう一度送ってください。',true);
-   return false;
-  }
-  configureReaderAutomation(params);readerInputText=value;readerImportPending=true;
-  if(!active)el('importText').value=value;
-  message('読み取りアプリから個体値を受け取りました。接続後に取り込み、計算します。');
-  return true;
- }catch(e){message('読み取りデータを自動入力できませんでした。コピーした内容を手動で貼り付けてください。',true);return false;}
-}
 const access=new URLSearchParams(location.hash.slice(1)).get('access');
 if(receivePurifyInput()){connect(true);}else if(access){history.replaceState(null,'',location.pathname+location.search);el('remember').checked=false;el('credential').value=access;connect(false);}else{receiveReaderInput();connect(true);}
 if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{if(receivePurifyInput())return;if(receiveReaderInput()){resetPurifyPreview();autoImportReader();}});
