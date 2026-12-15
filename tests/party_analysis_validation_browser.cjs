@@ -87,6 +87,14 @@ const assert=require('node:assert/strict');
   await ownedPanel.getByText('保有個体から空き枠を補う案',{exact:true}).waitFor({timeout:90000});
   assert.match(await ownedPanel.textContent(),/条件の合う台帳候補 6種/);
   assert((await page.evaluate(()=>getMon())).every(x=>!x.species),'Computing a real owned proposal must not apply it');
+  await ownedPanel.getByRole('button',{name:'提案の詳しい分析',exact:true}).click();
+  const ownedReport=page.locator('#weakResult');
+  await ownedReport.getByText('提案中の6体（未反映）',{exact:true}).waitFor();
+  assert.match(await ownedReport.textContent(),/構築に使った詳細戦略/);
+  assert.equal(await ownedReport.locator('button').filter({hasText:/^(この6体を反映|採用中の6体)$/}).count(),0);
+  assert.equal(await page.locator('#saveBuiltParty').count(),0);
+  assert.equal(await page.locator('#partyCurrentTable').isVisible(),false);
+  await page.click('[data-tab=compose]');
   const applyOwned=ownedPanel.getByRole('button',{name:'この案で空き枠を埋める（未保存）',exact:true}).first();
   const apiOwned=/\/app-api\/party\/owned-candidates$/;
   await page.route(apiOwned,async route=>{

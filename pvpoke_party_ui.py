@@ -159,7 +159,10 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠を選び、同種族の別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
 <section><h2>弱点・補完</h2><div id="swapAdvice"></div><div id="weakResult">分析後に表示します。</div></section></div>
 <div id="selection" hidden><section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div>
-<p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div></section></div>
+<p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div>
+<!--SAVED_PRACTICE_NAV_START--><aside id="savedPracticeFromParty" class="note">
+<p><a id="savedPracticePartyLink" href="/app/team-battle#saved-practice-positions">保存した対戦局面から練習</a><br>この選出比較とは別です。以前の練習で保存した自分の局面を開けます。</p>
+</aside><!--SAVED_PRACTICE_NAV_END--></section></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -713,7 +716,7 @@ function addBuildChoice(result,plan,box){
   applyCompletedParty(result,{roster:ordered});};
  actions.append(apply,partyComparisonButton(result,'相性表',plan.roster));box.append(actions);
 }
-function showUncertainty(result,root){
+function showUncertainty(result,root,actions=true){
  const r=result.uncertainty;if(!r)return;
  const panel=node('div');panel.dataset.uncertainty='true';root.append(panel);
  panel.append(node('h3','相手の技・IVに対する頑健性'));
@@ -743,7 +746,7 @@ function showUncertainty(result,root){
   if(s.groups.some(g=>g.members.some(m=>m.robust_answer)))addLine(d,'✓ は全標本でRatingが500を超えた担当です。');
   for(const u of s.unique_answers){const group=r.groups.find(g=>g.id===u.group);addLine(d,
    label(u.member)+'を外すと、'+name(group.species)+'への標本内の頑健な担当がなくなります。');}
-  box.append(d);if(result.search)addBuildChoice(result,plan,box);panel.append(box);
+  box.append(d);if(actions&&result.search)addBuildChoice(result,plan,box);panel.append(box);
  }
  addLine(panel,'詳細セル再利用 '+r.cache.hits+' / 同一ジョブ内再利用 '+r.cache.memory_hits+' / 新規対戦 '+r.cache.new_battles);
 }
@@ -977,8 +980,9 @@ function showOwnedBuildProposal(result,still){
  const plans=result.search.finalists||[];
  $('swapAdvice').replaceChildren();$('weakResult').replaceChildren();
  showBuiltMatchups(result,pane);
- if(!owned&&result.search.source==='meta_provisional')addLine($('weakResult'),'メタから仮の6体。所持候補ではありません。');
- showMatchupBrief(result,$('weakResult'));
+ show(result,{proposalOnly:true});
+ const details=node('button','提案の詳しい分析');details.type='button';
+ details.onclick=()=>{if(latest===result&&still())tab('weakness');};pane.append(details);
  const shown=node('div');pane.append(shown);
  function readyPlan(plan,index){
   if(!Array.isArray(plan.roster)||plan.roster.length!==6||plan.roster.some(id=>!result.labels[id]))return;
@@ -1029,8 +1033,12 @@ function showOwnedBuildProposal(result,still){
  }
  plans.forEach(readyPlan);
 }
-function show(result){latest=result;lastReportRevision=inputRevision;
- if(result.search){const fixed=new Set(result.search.locked||[]),filled=result.search.filled_slots;
+function isCompleteBuildReport(result){
+ return Array.isArray(result.search?.filled_slots)&&result.search.filled_slots.length===0;
+}
+function show(result,{proposalOnly=false}={}){latest=result;lastReportRevision=inputRevision;
+ if(!proposalOnly){
+ if(result.search&&!isCompleteBuildReport(result)){const fixed=new Set(result.search.locked||[]),filled=result.search.filled_slots;
  const current=getMon();
  renderMon(result.roster.map((id,i)=>{
  const p=result.labels[id];
@@ -1049,11 +1057,12 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  }
  }
  showBuiltMatchups(result);
-
+ }
  const t=result.team,overview=$('weakResult');
- overview.replaceChildren(partyComparisonHeading(result,'採用中の6体','相性表',result.roster,true));
+ overview.replaceChildren(partyComparisonHeading(result,proposalOnly?'提案中の6体（未反映）':'採用中の6体','相性表',result.roster,!proposalOnly));
  const currentTable=$('partyCurrentTable');
- currentTable.hidden=false;currentTable.onclick=()=>showPartyCandidateComparison(result,result.roster,true);
+ currentTable.hidden=proposalOnly;
+ currentTable.onclick=proposalOnly?null:()=>showPartyCandidateComparison(result,result.roster,true);
  const gaps=t.critical.slice(0,3).map(row=>label(row.opponent));
  if(gaps.length)addLine(overview,'特に確認したい相手：'+gaps.join('、'));
  else addLine(overview,t.unknown_weight>0?'計算済みの範囲に未対応の重要相手はありません。未計算の対面は別に表示します。':
@@ -1068,9 +1077,9 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  if(candidateData){
   const ranking=node('details');ranking.append(node('summary','候補の順位・評価根拠'));
   ranking.append(partyComparisonHeading(result,'候補の比較'));
-  showUncertainty(result,ranking);
+  showUncertainty(result,ranking,!proposalOnly);
   if(result.uncertainty&&result.refinement){const d=node('details');d.append(node('summary','技・IV感度比較前の詳細戦略の順位'));showRefinement(result,d,d,false);ranking.append(d);}
-  else showRefinement(result,ranking);
+  else showRefinement(result,ranking,ranking,!proposalOnly);
   overview.append(ranking);
  }
  if(result.search&&t.complete&&Number.isFinite(t.backup_coverage))
@@ -1103,6 +1112,7 @@ function show(result){latest=result;lastReportRevision=inputRevision;
  if(result.mega_policy)addLine(root,'大会ルール上限: 6体登録メガ最大'+result.mega_policy.max_megas_in_six+'体 / 3体選出メガ最大'+result.mega_policy.max_megas_in_three+'体');
  partyReadableTable(root,null,['3体','未対応 D0','担当1体 D1','未計算'],
   result.triples.map(x=>[x.members.map(label).join(' / '),...partyCoverageRows(x.summary)]));
+ if(proposalOnly)return;
  const sel=$('selectionResult');sel.replaceChildren();if(result.selection.status==='計算済み'){sel.append(node('h3','推奨選出（先頭が初手）'));result.selection.recommendations.forEach((x,i)=>{const b=node('div',null,'result');b.append(node('strong',(i+1)+'案: '+x.selection.map(label).join(' → ')));addLine(b,'保守的な静的比較値 '+x.worst+' / 危険な相手選出 '+x.worst_opponent.map(label).join(' / '));sel.append(b)})}else addLine(sel,result.selection.missing_condition||result.selection.status);
  $('result').replaceChildren(node('p','キャッシュ再利用 '+result.cache.hits+' / 新規セル '+result.cache.computed+' / '+result.elapsed_seconds+'秒'),
  node('p','未計算: '+result.not_calculated.join('、')));
@@ -1187,7 +1197,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  const {job_id:job}=await api('party/start',request);activeJob=job;$('cancel').disabled=false;$('analyze').disabled=true;status('計算中...');
  dockStart(modeTitle,'準備しています…',true);
  for(;;){await new Promise(resolve=>setTimeout(resolve,2000));const s=await api('party/status',{job_id:job});
- if(s.status==='done'){if(cancelRequestedJob===job){const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch});else if(s.result.kind==='owned_build_unavailable'||s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ if(s.status==='done'){if(cancelRequestedJob===job){const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch});else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
@@ -1609,6 +1619,56 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
   finally{running=false;run.disabled=false;}
  });
 }
+function showOpponentChargeContrast(pane,selected,handoff){
+ const box=node('details'),form=node('div'),choice=node('select'),label=node('label','比較する例 '),result=node('div');
+ const msg=node('p');msg.setAttribute('role','status');
+ // This local chooser is not a roster edit; retain the normal handoff revision.
+ box.addEventListener('input',event=>event.stopPropagation());
+ box.append(node('summary','相手のゲージ技を1回変えて比べる'));
+ addLine(box,'通常GLの同じ3体・同じ順番で最初から試算し、自分のシールドが無く相手にゲージ技が2択ある最初の場面で、相手だけ別の技を1回選びます。普段のCPU設定や保存パーティは変わりません。');
+ choice.append(new Option('現在選んだ3体と、表示した仮の相手','selected'));
+ choice.append(new Option('固定のお手本（現在のパーティとは別）','built_in'));
+ label.append(choice);form.append(label);
+ const run=node('button','同じ条件で技だけ比較');run.type='button';
+ form.append(run,msg,result);box.append(form);pane.append(box);
+ let generation=0;
+ choice.onchange=()=>{generation++;msg.textContent='';result.replaceChildren();};
+ run.onclick=async()=>{
+  if(!pane.contains(box))return;
+  if(!handoff.inputsStillMatch()){msg.textContent='編成や条件が変わりました。選出を確定し直してください。';return;}
+  const version=++generation,contrast=choice.value;
+  const active=()=>generation===version&&pane.contains(box)&&handoff.inputsStillMatch();
+  const selectedInput=contrast==='selected'?{own_members:selected.own_members,opponent_members:selected.opponent_members}:{};
+  const send={quick_three:true,ruleset_id:'cp1500-lv50-v1',mode:'second-opponent-charge-once-v1',contrast,...selectedInput};
+  result.replaceChildren();run.disabled=true;msg.textContent='同じ分岐まで確認しています。';
+  try{
+   const r=await api('team-battle/party-continuity',send);
+   if(!active())return;
+   if(r?.comparison!=='same_prefix_one_opponent_move'||r.contrast!==contrast||r.mode!==send.mode||
+      r.ruleset_id!==send.ruleset_id||!['verified_comparison','uncomputed'].includes(r.status))throw Error();
+   if(r.status==='uncomputed'){
+    msg.textContent=r.reason==='no_legal_alternate'?'条件を満たす技の分岐が見つかりませんでした。未計算です。':
+      r.reason==='native_timeout'||r.reason==='time_budget'||r.reason==='decision_budget'?'両方の完走を確認できなかったため未計算です。勝敗には含めません。':
+      '同じ条件で2回の対戦を確認できなかったため未計算です。勝敗には含めません。';
+    return;
+   }
+   const a=r.original,b=r.variant,f=r.fork;
+   if(!a||!b||!f?.before||!Object.hasOwn(PAIR_OUTCOMES,a.outcome)||!Object.hasOwn(PAIR_OUTCOMES,b.outcome)||
+      a?.own_after?.species!==f.before.species||b?.own_after?.species!==f.before.species||
+      ![f.turn,f.decisions_before,f.before.hp,a.own_after.hp,b.own_after.hp].every(Number.isInteger)||
+      typeof a.resolved_move!=='string'||typeof b.resolved_move!=='string'||a.resolved_move===b.resolved_move||
+      !/^[a-f0-9]{64}$/.test(r.condition_key||''))throw Error();
+   msg.textContent=(contrast==='built_in'?'固定のお手本':'現在選んだ3体の仮試合')+'：2回とも完走。分岐まで同じ'+f.decisions_before+'手。';
+   addLine(result,f.turn+'ターン目：相手 '+partyDisplay(f.active_opponent)+'、こちら '+partyDisplay(f.before.species)+'。分岐前HP '+f.before.hp+'。');
+   for(const [label,row] of [['いつものCPU',a],['別の技を1回',b]]){
+    addLine(result,label+'：'+partyMoveLabel(row.resolved_move)+' → 直後HP '+row.own_after.hp+' ／ 結果 '+PAIR_OUTCOMES[row.outcome]);
+   }
+   const gap=b.own_after.hp-a.own_after.hp;
+   addLine(result,'直後のHP差 '+(gap>0?'+':'')+gap+'。'+(a.outcome===b.outcome?'この試算では勝敗は同じです。':'この試算では勝敗が変わりました。')+'実戦の勝率・選出率ではありません。');
+  }catch{if(active())msg.textContent='技の比較結果を確認できませんでした。勝敗には含めません。';}
+  finally{run.disabled=false;}
+ };
+}
 function showSelectOnlyPractice(result,handoff=null){
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
@@ -1622,6 +1682,7 @@ function showSelectOnlyPractice(result,handoff=null){
  if(threat)addLine(pane,'静的比較で要警戒：'+names(threat.members)+'（相手の初手：'+partyDisplay(result.labels[threat.leads[0].selection[0]]||threat.leads[0].selection[0])+'）');
  const practiceGroup=threat||groups.find(group=>group.floor!==null);
  const practiceOpponent=practiceGroup?.leads[0].selection;
+ let selectedForContrast=null;
  if(practiceOpponent&&handoff){
   const launch=selectionPracticeLaunchButton(pane,'選んだ3体で最初から練習',handoff,result,review.selected.selection,practiceOpponent);
   if(launch){
@@ -1631,10 +1692,10 @@ function showSelectOnlyPractice(result,handoff=null){
    const alternate=alternative&&selectionPracticeLaunchButton(pane,'別の先発で最初から練習：'+team(alternative.selection),
     handoff,result,alternative.selection,practiceOpponent);
    if(alternate)pane.append(alternate);
-   showContinuityComparison(pane,
-    selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent),handoff,
+   const selected=selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent);
+   showContinuityComparison(pane,selected,handoff,
     (label,payload,still,source)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still,source));
-
+   selectedForContrast=selected;
   }else if(handoff.request.ruleset!=='cp1500-lv50'||handoff.request.mega_rules!=null){
    addLine(pane,'大会・メガ条件を通常GLに置き換えて練習することはできません。');
   }
@@ -1658,6 +1719,7 @@ function showSelectOnlyPractice(result,handoff=null){
   for(const row of review.opponent_patterns)list.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.own_relative_floor)+' ／ 盾2対2の初手Rating '+(row.own_lead_rating_2_2??'未計算')));
   panel.append(list);
  }));
+ if(selectedForContrast)showOpponentChargeContrast(pane,selectedForContrast,handoff);
  const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
  pane.scrollIntoView({block:'nearest'});

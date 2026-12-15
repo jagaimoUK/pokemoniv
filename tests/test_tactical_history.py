@@ -1,6 +1,7 @@
 """Saved native replay against the authorized HTTP entry and isolated records."""
 from contextlib import closing
 from hashlib import sha256
+import http.client
 import json
 import os
 import sqlite3
@@ -37,6 +38,29 @@ class SavedHistoryTests(unittest.TestCase):
             with patch.dict("os.environ", {flag: "0"}):
                 self.assertFalse(generated_tests.generated.enabled())
                 self.assertFalse(history.history_enabled())
+
+    def test_party_saved_positions_navigation_preserves_existing_feature_gates(self):
+        def get(path):
+            conn = http.client.HTTPConnection(*self.app.gateway.server_address, timeout=10)
+            try:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                return response.read().decode()
+            finally:
+                conn.close()
+        party = get("/app/party")
+        self.assertIn('href="/app/team-battle#saved-practice-positions"', party)
+        self.assertIn('href="/app/team-battle"', party)
+        self.assertNotIn("action:'replay'", party)
+        self.assertIn('id="practice-history">', get("/app/team-battle"))
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+            self.assertNotIn('href="/app/team-battle#saved-practice-positions"', get("/app/party"))
+            disabled = get("/app/team-battle")
+            self.assertIn('id="practice-history" hidden>', disabled)
+            self.assertIn("この環境では保存した対戦局面を開けません。", disabled)
+        self.assertFalse(self.app.sessions._sessions)
+        self.assertFalse(self.store.path.exists())
 
     def add_legacy(self, owner, ident):
         with closing(sqlite3.connect(self.store.legacy)) as db, db:

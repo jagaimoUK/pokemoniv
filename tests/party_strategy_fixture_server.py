@@ -28,9 +28,15 @@ workspace = tempfile.TemporaryDirectory()
 work = Path(workspace.name)
 # Keep test login cookies in a writable, disposable fixture database.
 gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
-gm = json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
+approved = os.environ.get("TASK34_APPROVED_DATA_DIR") if NATIVE else None
+approved_bytes = (Path(approved)/"gamemaster.json").read_bytes() if approved else None
+if approved_bytes is not None:
+    from pvpoke_data_snapshot import FILES
+    if hashlib.sha256(approved_bytes).hexdigest()!=FILES["gamemaster.json"][1]:
+        raise ValueError("Fixture requires exact approved GameMaster")
+gm = json.loads(approved_bytes) if approved_bytes is not None else json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 from copy import deepcopy
-if NATIVE:
+if NATIVE and not approved:
     shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
     shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
     gm['pokemon'].append(shadow)
@@ -43,8 +49,11 @@ if os.environ.get('PARTY_TEST_SYNTHETIC_MEGA') == '1':
     mega.update(speciesId='quagsire_mega', speciesName='Synthetic Mega Quagsire',
                 tags=['mega'])
     gm['pokemon'].append(mega)
-(work/'gamemaster.json').write_text(json.dumps(gm))
-js = (ROOT/'vendor/pvpoke/src/js/pokemon/Pokemon.js').read_text()
+(work/'gamemaster.json').write_bytes(approved_bytes if approved_bytes is not None else json.dumps(gm).encode('utf-8'))
+js_path = (Path(approved)/"Pokemon.js") if approved else (ROOT/'vendor/pvpoke/src/js/pokemon/Pokemon.js')
+if approved and hashlib.sha256(js_path.read_bytes()).hexdigest()!=FILES["Pokemon.js"][1]:
+    raise ValueError("Fixture requires exact approved CPM")
+js = js_path.read_text()
 (work/'Pokemon.js').write_text(js)
 engine.DATA = work
 cpms = [float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',js,re.S)[1].split(',') if x.strip()]
