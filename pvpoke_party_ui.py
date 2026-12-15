@@ -162,7 +162,20 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div>
 <!--SAVED_PRACTICE_NAV_START--><aside id="savedPracticeFromParty" class="note">
 <p><a id="savedPracticePartyLink" href="/app/team-battle#saved-practice-positions">保存した対戦局面から練習</a><br>この選出比較とは別です。以前の練習で保存した自分の局面を開けます。</p>
-</aside><!--SAVED_PRACTICE_NAV_END--></section></div>
+</aside><!--SAVED_PRACTICE_NAV_END--></section>
+<section id="tournamentExport"><details><summary>大会相手の分析データを出力（API不要）</summary>
+<p>「構築」の自分6体と、この画面で指定した相手の公開登録6体を使います。不明は空欄のまま。「対戦なしで選出を練習」で同じ相手への3体を確定すると、計算結果も別枠で付けます。</p>
+<label for="tournamentHistory">許諾済みの対戦履歴（任意・1行1試合・最大64試合）</label>
+<p id="tournamentHistoryHelp">セット番号,試合番号,先発,控え,控え。分からない欄は「?」。控えの順番は無視します。例：1,1,ヌオー,マリルリ,?</p>
+<textarea id="tournamentHistory" maxlength="12000" aria-describedby="tournamentHistoryHelp" autocomplete="off" placeholder="1,1,ヌオー,マリルリ,?"></textarea>
+<label><input id="tournamentHistoryPermitted" type="checkbox"> 履歴は分析に使う許諾を得た記録だけを入力しました</label>
+<p>大会前の準備・大会後の復習用です。名前・試合リンク・動画は不要ですが、出力には編成と観測内容が含まれます。元の記録は変更せず、ここから外部AIには送りません。</p>
+<div class="tools"><button id="tournamentBuildExport" type="button">匿名の出力を作る</button></div>
+<p id="tournamentExportStatus" role="status"></p>
+<div id="tournamentOutput" hidden>
+<label for="tournamentExportPreview">AIへの依頼文・JSON・CSV</label><textarea id="tournamentExportPreview" readonly rows="5"></textarea>
+<div class="tools"><button id="tournamentCopy" type="button">依頼文・JSON・CSVをコピー</button><button id="tournamentSaveJSON" type="button">JSONを保存</button><button id="tournamentSaveCSV" type="button">CSVを保存</button></div>
+</div></details><div id="tournamentManager"></div></section></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -1554,6 +1567,28 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
     bits.push('ゲージ技を温存し通常技（'+hold.turn+'ターン目）');
   return bits;
  };
+ const toTournament=node('button','この選出を仮説検証に使う');toTournament.type='button';
+ run.insertAdjacentElement('afterend',toTournament);
+ toTournament.onclick=()=>{
+  const a=initial.own_members,bMembers=b.read(),x=initial.opponent_members;
+  if(useSaved.checked||!handoff.inputsStillMatch()||!bMembers||JSON.stringify(a)===JSON.stringify(bMembers)){
+   note.textContent='現在の編成からAと異なるBの3体・順番を指定してください。保存版同士は手動比較を利用してください。';return;
+  }
+  const slim=members=>members.map(({species,fast,charged1,charged2,atk,def,hp,level_override})=>
+    ({species,fast,charged1,charged2,atk,def,hp,level_override:level_override??null}));
+  const value={own_a:slim(a),own_b:slim(bMembers),opponent:slim(x)},at=revision,stamp=inputs();
+  if(Object.values(value).flat().some(card=>[card.atk,card.def,card.hp].some(iv=>!Number.isInteger(iv)))){
+   note.textContent='固定比較では3組それぞれの個体値が必要です。個体値が揃った練習条件を選択してください。';return;
+  }
+  const current=()=>still(at,stamp)&&!useSaved.checked;
+  prepareTournamentCase?.(value,current,host=>{
+   for(const [label,members] of [['練習：A/X',a],['練習：B/X',bMembers]]){
+    const button=selectionPracticeLaunchPayload(host,label,handoff,
+      {quick_three:true,own_members:members,opponent_members:x},current);
+    if(button)host.append(button);
+   }
+  });
+ };
  run.addEventListener('click',async()=>{
   if(running)return;
   result.replaceChildren();
@@ -1648,6 +1683,7 @@ function showOpponentChargeContrast(pane,selected,handoff){
    if(r?.comparison!=='same_prefix_one_opponent_move'||r.contrast!==contrast||r.mode!==send.mode||
       r.ruleset_id!==send.ruleset_id||!['verified_comparison','uncomputed'].includes(r.status))throw Error();
    if(r.status==='uncomputed'){
+    rememberTournamentDynamic(r,active);
     msg.textContent=r.reason==='no_legal_alternate'?'条件を満たす技の分岐が見つかりませんでした。未計算です。':
       r.reason==='native_timeout'||r.reason==='time_budget'||r.reason==='decision_budget'?'両方の完走を確認できなかったため未計算です。勝敗には含めません。':
       '同じ条件で2回の対戦を確認できなかったため未計算です。勝敗には含めません。';
@@ -1659,6 +1695,7 @@ function showOpponentChargeContrast(pane,selected,handoff){
       ![f.turn,f.decisions_before,f.before.hp,a.own_after.hp,b.own_after.hp].every(Number.isInteger)||
       typeof a.resolved_move!=='string'||typeof b.resolved_move!=='string'||a.resolved_move===b.resolved_move||
       !/^[a-f0-9]{64}$/.test(r.condition_key||''))throw Error();
+   rememberTournamentDynamic(r,active);
    msg.textContent=(contrast==='built_in'?'固定のお手本':'現在選んだ3体の仮試合')+'：2回とも完走。分岐まで同じ'+f.decisions_before+'手。';
    addLine(result,f.turn+'ターン目：相手 '+partyDisplay(f.active_opponent)+'、こちら '+partyDisplay(f.before.species)+'。分岐前HP '+f.before.hp+'。');
    for(const [label,row] of [['いつものCPU',a],['別の技を1回',b]]){
@@ -1672,6 +1709,7 @@ function showOpponentChargeContrast(pane,selected,handoff){
 }
 function showSelectOnlyPractice(result,handoff=null){
  partyAutoSelectedSwap.forgetSelection();
+ rememberTournamentStatic(result,handoff);
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
  const score=n=>n==null?'未計算':n.toFixed(3);
@@ -2686,6 +2724,84 @@ async function executeMegaImportance(){
 }
 $('runMegaImportance')?.addEventListener('click',()=>executeMegaImportance());
 setup().then(()=>refreshManualSwapControls()).catch(()=>{status('ログインが必要です。接続キーを入力してください。')});
+/*TOURNAMENT_EXPORT*/
+/*TOURNAMENT_MANAGER*/
+const prepareTournamentCase=mountTournamentManager($('tournamentManager'), body=>api('tournament-analysis',body));
+let tournamentReview=null,tournamentContrast=null,tournamentPacket=null;
+function notifyTournamentReport(detail){
+ document.dispatchEvent(new CustomEvent('pvpoke:tournament-report',{detail}));
+}
+function clearTournamentOutput(){
+ const hadPacket=tournamentPacket!==null;
+ tournamentPacket=null;$('tournamentExportPreview').value='';$('tournamentOutput').hidden=true;
+ $('tournamentExportStatus').textContent='';
+ if(hadPacket)notifyTournamentReport(null);
+}
+function rememberTournamentStatic(result,handoff){
+ tournamentReview=handoff?{result,handoff}:null;tournamentContrast=null;clearTournamentOutput();
+}
+function rememberTournamentDynamic(result,still){
+ if(result.contrast!=='selected')return;
+ tournamentContrast={result,still};clearTournamentOutput();
+}
+function tournamentInput(){
+ const own=getMon(),opponent=partyRosterRows('enemy'),settings=partyRulePayload();
+ const signature=rows=>JSON.stringify(rows.map(r=>SELECT_PRACTICE_FIELDS.map(k=>r?.[k]??null)));
+ const h=tournamentReview?.handoff;
+ // Random draws are separate from the user's public registered six; do not
+ // attach their calculation to a different explicit opponent roster.
+ const same=h?.inputsStillMatch()&&signature(h.request.members)===signature(own)&&
+   signature(h.request.opponents)===signature(opponent);
+ return {own,opponent,rules:settings,metaId:$('meta').value,history:$('tournamentHistory').value,
+   historyPermitted:$('tournamentHistoryPermitted').checked,
+   staticReview:same?tournamentReview.result:null,
+   dynamicReview:same&&tournamentContrast?.still()?tournamentContrast.result:null};
+}
+function tournamentStamp(input){
+ return JSON.stringify([inputRevision,input.own,input.opponent,input.rules,input.metaId,input.history,
+   input.historyPermitted,!!input.staticReview,input.dynamicReview?.status??null]);
+}
+function currentTournamentPacket(){
+ try{if(tournamentPacket&&tournamentPacket.stamp===tournamentStamp(tournamentInput()))return tournamentPacket.output;}catch{}
+ clearTournamentOutput();$('tournamentExportStatus').textContent='条件が変わりました。匿名の出力を作り直してください。';return null;
+}
+function setupTournamentExport(){
+ const panel=$('tournamentExport'),message=$('tournamentExportStatus');
+ // Also invalidate when loading/applying a roster rebuilds the cards.
+ new MutationObserver(()=>{if(tournamentPacket)clearTournamentOutput();}).observe($('members'),{childList:true});
+ for(const kind of ['input','change']){
+  panel.addEventListener(kind,event=>{event.stopPropagation();clearTournamentOutput();});
+  $('workspace').addEventListener(kind,event=>{if(!panel.contains(event.target)&&tournamentPacket)clearTournamentOutput();});
+ }
+ $('tournamentBuildExport').onclick=()=>{
+  clearTournamentOutput();
+  try{
+   const input=tournamentInput();
+   const data=TournamentExport.buildTournamentExport(input,catalog,resolvePartyName);
+   const output=TournamentExport.formatTournamentExport(data);
+   tournamentPacket={stamp:tournamentStamp(input),output};
+   $('tournamentExportPreview').value=output.combined;$('tournamentOutput').hidden=false;
+   const n=data.observations.sample;
+   message.textContent='履歴 '+n.matches+'試合（先発確認 '+n.lead_known+'・3体確認 '+n.trio_known+'）。'+
+     '静的比較 '+(data.analysis.static?'あり':'未計算')+'、動的比較 '+(data.analysis.dynamic?.status==='verified_comparison'?'あり':'未計算')+'。';
+   notifyTournamentReport(data);
+  }catch(error){message.textContent=error.message||'匿名データを作れませんでした。';}
+ };
+ $('tournamentCopy').onclick=async()=>{
+  const data=currentTournamentPacket();if(!data)return;
+  try{await navigator.clipboard.writeText(data.combined);message.textContent='コピーしました。外部には送っていません。';}
+  catch{const area=$('tournamentExportPreview');area.focus();area.select();message.textContent='上の欄を手動でコピーしてください。';}
+ };
+ for(const [kind,button,mime] of [['json','tournamentSaveJSON','application/json'],['csv','tournamentSaveCSV','text/csv']]){
+  $(button).onclick=()=>{
+   const data=currentTournamentPacket();if(!data)return;
+   const url=URL.createObjectURL(new Blob([data[kind]],{type:mime+';charset=utf-8'}));
+   const a=node('a');a.href=url;a.download='tournament-analysis.'+kind;document.body.append(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+ }
+}
+setupTournamentExport();
 /*STRATEGY_UI*/
 </script></body></html>'''
 
@@ -2697,3 +2813,6 @@ HTML = HTML.replace('/*SHARED_META_EDITOR_JS*/', SHARED_META_EDITOR_JS)
 HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_strategy_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_input.js').read_text(encoding='utf-8'))
+HTML = HTML.replace('/*TOURNAMENT_EXPORT*/', Path(__file__).with_name('pvpoke_tournament_export.js').read_text(encoding='utf-8'))
+
+HTML = HTML.replace('/*TOURNAMENT_MANAGER*/', Path(__file__).with_name('pvpoke_tournament_manager.js').read_text(encoding='utf-8'))

@@ -54,6 +54,12 @@ import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
+import pvpoke_tournament_gateway as tournament_gateway
+from pvpoke_tournament_ai import server_actor as tournament_actor
+from pvpoke_tournament_budget import Denied as TournamentDenied
+
+_TOURNAMENT_GATEWAY = None
+_TOURNAMENT_GATEWAY_LOCK = threading.Lock()
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -1144,6 +1150,38 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.respond(405, {'error': 'POST /mcp for MCP requests'})
 
+    def tournament_analysis_request(self, token):
+        """Exact same-origin, private application-root bearer only. No cookie escalation."""
+        global _TOURNAMENT_GATEWAY
+        if not API_KEY or not safe_equal(token, "Bearer " + API_KEY):
+            return self.unauthorized()
+        if self.headers.get_all("Origin", []) != [APP_ORIGIN]:
+            return self.respond(403, {"error":"origin_not_allowed"})
+        if self.headers.get("Content-Type", "").split(";",1)[0].strip().lower() != "application/json":
+            return self.respond(415, {"error":"content_type"})
+        if not self.rate_allowed("tournament-ai-entry", 18, 60):
+            return
+        if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
+            return self.respond(503, {"error":"disabled","manual_available":True})
+        try:
+            size=int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= tournament_gateway.BODY_LIMIT:
+                return self.respond(413, {"error":"invalid_input","manual_available":True})
+            args=tournament_gateway.decode(self.read_body(size))
+            if _TOURNAMENT_GATEWAY is None:
+                with _TOURNAMENT_GATEWAY_LOCK:
+                    if _TOURNAMENT_GATEWAY is None:
+                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,
+                            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR","")))
+            actor=tournament_actor(private_root_key=True)
+            return self.respond(200,_TOURNAMENT_GATEWAY.request(actor,args))
+        except TournamentDenied as exc:
+            return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
+        except (ValueError,TimeoutError):
+            return self.respond(400,{"error":"invalid_input","manual_available":True})
+        except Exception:
+            return self.respond(503,{"error":"analysis_unavailable","manual_available":True})
+
     def do_POST(self):
         # Framing check first with zero budget cost
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
@@ -1176,6 +1214,8 @@ class Handler(BaseHTTPRequestHandler):
                 BACKUP_SLOTS.release()
 
         token = self.headers.get('Authorization', '')
+        if self.path == tournament_gateway.PATH:
+            return self.tournament_analysis_request(token)
         if self.path == READER_SYNC_PATH:
             if not self.rate_allowed('reader-sync-entry', 180, 60):
                 return

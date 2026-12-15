@@ -433,9 +433,20 @@ const makeEl = (id='') => ({{
 const $ = id => (els[id] ??= makeEl(id));
 class Option {{ constructor(text, value) {{ this.text = text; this.value = value ?? text; }} }}
 
+const documentListeners = new Map();
 let fetchHandler = async () => ({{ ok: false, status: 401, json: async () => ({{ error: 'auth' }}) }});
 const ctx = {{
-  document: {{ getElementById: $, createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [] }},
+  document: {{ getElementById: $, createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [],
+    addEventListener(type, listener) {{
+      if (!documentListeners.has(type)) documentListeners.set(type, []);
+      documentListeners.get(type).push(listener);
+    }},
+    dispatchEvent(event) {{
+      for (const listener of documentListeners.get(event.type) ?? []) listener(event);
+    }},
+  }},
+  MutationObserver: class {{ observe() {{}} }},
+  CustomEvent: class {{ constructor(type, opts) {{this.type = type; this.detail = opts.detail;}} }},
   Option,
   URLSearchParams,
   location: {{ hash: '' }},
@@ -516,7 +527,8 @@ vm.runInContext(script, ctx);
   console.log('PARTY_UI_OFFLINE_CONFLICT_OK');
 }})().catch(e => {{ console.error(e); process.exitCode = 1; }});
 """
-        proc = subprocess.run(['node', '-e', test_js], capture_output=True, text=True, check=True, timeout=10)
+        proc = subprocess.run(['node', '-e', test_js], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('PARTY_UI_OFFLINE_CONFLICT_OK', proc.stdout)
 
 
