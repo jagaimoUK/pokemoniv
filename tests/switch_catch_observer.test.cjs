@@ -1,6 +1,10 @@
 "use strict";
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),crypto=require("node:crypto");
-const {createSwitchCatchObserver}=require("../pvpoke_switch_catch_observer.js");
+const path=require("node:path");
+// Runtime modules may be mounted separately; fixture data still lives beside this test.
+const runtimeRoot=process.env.PVP_TEST_APP_ROOT || path.resolve(__dirname,"..");
+const fromRuntime=name=>require.resolve(path.join(runtimeRoot,name));
+const {createSwitchCatchObserver}=require(fromRuntime("pvpoke_switch_catch_observer.js"));
 const views=()=>{
  const previous={seq:10,turn:10,kind:"fast",actor:"opponent",species:"enemy"};
  const swap={seq:11,turn:11,kind:"switch",actor:"self",species:"bench",previous_species:"lead",forced:false};
@@ -69,18 +73,18 @@ test("wrong preceding prompt, explicit reset, declined event, or older state can
 });
 const datasets = [{
  name:"committed synthetic",
- path:require("node:path").join(__dirname,"fixtures","strategy_gamemaster.json"),
+ path:path.join(__dirname,"fixtures","strategy_gamemaster.json"),
  sha:"70b35b855df04cb1b4be77ccc60580ec1488acc2d8b51e72075e78b354c39e9d",
 }];
 if(process.env.TASK86_APPROVED_DATA_DIR)datasets.push({
  name:"approved pinned",
- path:require("node:path").join(process.env.TASK86_APPROVED_DATA_DIR,"gamemaster.json"),
+ path:path.join(process.env.TASK86_APPROVED_DATA_DIR,"gamemaster.json"),
  sha:"51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776",
 });
 const mkRows=prefix=>require("./fixtures/strategy_rows.json").map(r=>({...r,
  combatant_id:prefix+r.species,roster_clause_id:r.species}));
-const nativeFile=require.resolve("../pvpoke_rl_team_native");
-const runnerFile=require.resolve("../pvpoke_party_continuity");
+const nativeFile=fromRuntime("pvpoke_rl_team_native.js");
+const runnerFile=fromRuntime("pvpoke_party_continuity.js");
 
 function checkFile(data){
  assert.equal(crypto.createHash("sha256").update(fs.readFileSync(data.path)).digest("hex"),data.sha);
@@ -154,7 +158,7 @@ for(const data of datasets)test(data.name+": held-out full-health t10 switch wit
 test("single observer per Native cell; calls contain ordinary public views only",()=>{
  const data=datasets[0];
  checkFile(data);
- const observerFile=require.resolve("../pvpoke_switch_catch_observer.js"),
+ const observerFile=fromRuntime("pvpoke_switch_catch_observer.js"),
   real=require(observerFile), previous=require.cache[runnerFile], callCounts=[];
  require.cache[observerFile].exports={
   createSwitchCatchObserver(){

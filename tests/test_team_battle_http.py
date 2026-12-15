@@ -137,10 +137,13 @@ class TeamBattleHTTPTests(unittest.TestCase):
     def test_paired_switch_catch_ordinary_ci_runs_native_observer(self):
         import subprocess
         from pvpoke_child_env import child_environment
-        root = Path(__file__).resolve().parent.parent
+        # The container mounts test files at /tests but imports the runtime from /app.
+        tests = Path(__file__).resolve().parent
+        root = Path(battle.__file__).resolve().parent
         result = subprocess.run(
-            ["node", "--test", str(root / "tests/switch_catch_observer.test.cjs")],
-            cwd=root, env=child_environment({"PVP_PVPOKE_SOURCE": str(root / "vendor/pvpoke")}),
+            ["node", "--test", str(tests / "switch_catch_observer.test.cjs")],
+            cwd=root, env=child_environment({"PVP_PVPOKE_SOURCE": str(root / "vendor/pvpoke"),
+                                             "PVP_TEST_APP_ROOT": str(root)}),
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
