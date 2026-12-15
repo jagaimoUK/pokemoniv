@@ -45,6 +45,7 @@ import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
+import pvpoke_tactical_switch_clock as switch_clock
 import pvpoke_tactical_history as tactical_history
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
@@ -879,6 +880,10 @@ class Handler(BaseHTTPRequestHandler):
                         if not switch_catch.enabled():
                             return self.respond(404, {'error': 'Switch catch exercise is unavailable'})
                         exercise = switch_catch
+                    elif payload.get(fixed_lessons.SELECTOR) == switch_clock.PROBLEM_ID:
+                        if not switch_clock.enabled():
+                            return self.respond(404, {'error': 'Switch clock exercise is unavailable'})
+                        exercise = switch_clock
                     else:
                         if not fixed_lessons.banked_enabled():
                             return self.respond(404, {'error': 'Banked charge exercise is unavailable'})

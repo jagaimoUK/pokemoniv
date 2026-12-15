@@ -247,6 +247,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
+#switch-clock-lesson{box-sizing:border-box;width:min(30rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
+#switch-clock-lesson h2{margin-top:0}
+#switch-clock-actions{display:flex;flex-wrap:wrap;gap:8px}
+#switch-clock-actions button{min-height:44px}
+#switch-clock-actions button[hidden]{display:none}
 </style></head><body><main id="practice-shell">
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><span id="settings-home"><button type="button" id="settings-open" aria-haspopup="dialog" aria-controls="practice-settings">⚙ 設定</button></span></header>
@@ -345,6 +350,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--GENERATED_SHIELD_START-->
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
+<!--SWITCH_CLOCK_START-->
 <details class="subbox" id="practice-history" hidden>
 <summary id="history-title">保存済みの対戦局面</summary>
 <label id="history-key-label" for="history-key">接続キーで履歴を確認</label>
@@ -2354,6 +2360,132 @@ $('quick-opponent').addEventListener('change',()=>{
 $('quick-saved').addEventListener('change',updateSetupControls);
 $('quick-draw-parties').addEventListener('change',updateSetupControls);
 $('quick-draw-seed').addEventListener('input',updateSetupControls);
+// The demo owns its session and advances only through explicit lesson actions.
+function wireSwitchClockLesson(){
+  const open=$('switch-clock-start'), dialog=$('switch-clock-lesson');
+  if(!open||!dialog) return;
+  const controls={wait:$('switch-clock-wait'),fast:$('switch-clock-bubble'),switch_0:$('switch-clock-swap')};
+  const retry=$('switch-clock-retry'), close=$('switch-clock-close');
+  const status=$('switch-clock-status'), feedback=$('switch-clock-feedback');
+  const problem='switch-window-v1';
+  let lease=null, state=null, pending=false, error='', phase='';
+
+  function choose(next){
+    const v=next?.observation, own=v?.own, legal=v?.legal_actions;
+    if(next?.exercise_id!==problem||next?.mode!=='fixed_tactical_lesson'||next?.status!=='battle'||
+       v?.phase!=='turn'||!Array.isArray(legal)||!Number.isInteger(own?.switch_timer_ms)||own.switch_timer_ms<0) return '';
+    const clock=own.switch_timer_ms, allowed=legal.includes('switch_0');
+    const motion=v.fast_timing?.find(q=>q.actor==='self'&&q.started_turn===40);
+    const result=next.exercise_result?.status;
+    if(result){
+      if((result==='switch_clock_wait_verified'&&v.turn===42&&clock===45000&&own.active_slot===0)||
+         (result==='switch_clock_bubble_verified'&&v.turn===44&&clock===45000&&own.active_slot===0))return result;
+      return '';
+    }
+    if(v.turn===40&&clock===1000&&!allowed&&legal.includes('wait')&&legal.includes('fast'))return 'opening';
+    if(v.turn===41&&clock===500&&allowed)return 'wait_ready';
+    if(v.turn===41&&clock===500&&!allowed&&motion?.left===2&&legal.includes('wait'))return 'bubble_running';
+    if(v.turn===42&&clock===0&&!allowed&&motion?.left===1&&legal.includes('wait'))return 'bubble_locked';
+    if(v.turn===43&&clock===0&&allowed&&!motion)return 'bubble_released';
+    return '';
+  }
+
+  function paint(){
+    const actions={opening:['wait','fast'],wait_ready:['switch_0'],bubble_running:['wait'],
+                   bubble_locked:['wait'],bubble_released:['switch_0']}[phase]||[];
+    const result=phase==='switch_clock_wait_verified'||phase==='switch_clock_bubble_verified';
+    const guidance={
+      opening:t('交代時計と、交代できるかどうかを別々に確認してください。','Compare the clock with whether switching is available.'),
+      wait_ready:t('時計は0.5秒ですが、この操作では交代できます。','The clock shows 0.5 s, but you can switch on this action.'),
+      bubble_running:t('「あわ」の動作中なので、まだ交代できません。','Bubble is still in progress, so you cannot switch yet.'),
+      bubble_locked:t('時計は0.0秒ですが、「あわ」の動作があと1ターン残っています。','The clock is at 0.0 s, but Bubble has one turn remaining.'),
+      bubble_released:t('「あわ」の動作が終わり、交代できるようになりました。','Bubble has finished. Switching is now available.'),
+      switch_clock_wait_verified:t('この局面では、1ターン待つと時計が0.5秒でもヌオーに交代できました。','In this position, waiting a turn let you switch to Quagsire with 0.5 s left on the clock.'),
+      switch_clock_bubble_verified:t('時計が0.0秒になったあとも、「あわ」が終わるまでは交代できませんでした。','When the clock reached 0.0 s, you still had to wait until Bubble finished to switch.'),
+    };
+    if(state&&phase&&!error){
+      const suffix=result?t('交代済み','Switched'):actions.includes('switch_0')?t('交代できる','Switch available'):t('交代できない','Switch unavailable');
+      status.textContent=t('交代時計：','Switch clock: ')+(state.observation.own.switch_timer_ms/1000).toFixed(1)+t('秒',' s')+' ／ '+suffix;
+    }else status.textContent=pending?t('固定局面を確認中…','Checking the fixed position…'):'';
+    feedback.textContent=error||(guidance[phase]||'');
+    for(const [key,button] of Object.entries(controls)){
+      button.hidden=!!error||!actions.includes(key);
+      button.disabled=pending||button.hidden||!state?.observation?.legal_actions.includes(key);
+    }
+    retry.hidden=!result&&!error;
+    retry.disabled=pending;
+    close.disabled=pending;
+  }
+
+  async function act(fn, closing=false){
+    if(pending)return;
+    pending=true;
+    paint();
+    try{await fn();}
+    catch{
+      phase='';
+      error=closing?t('練習の終了を確認できませんでした。もう一度「練習を閉じる」を押せます。',
+                      'Closing the lesson was not confirmed. You can try closing it again.')
+        :t('局面または操作を確認できなかったため採点しません。同じ固定局面からやり直せます。',
+           'This position or action could not be verified. Start the same fixed lesson again.');
+    }finally{
+      pending=false;
+      paint();
+      if(dialog.open){
+        const focus=[...Object.values(controls),retry,close].find(button=>!button.hidden&&!button.disabled);
+        focus?.focus();
+      }
+    }
+  }
+
+  async function closeLease(){
+    if(lease){
+      try{await api(route+'close',{battle_id:lease});}
+      catch(e){if(e.status!==404)throw e;}
+    }
+    lease=null;
+    state=null;
+  }
+
+  async function fresh(){
+    await closeLease();
+    phase='';
+    error='';
+    paint();
+    const next=await api(route+'start',{tactical_problem:problem});
+    if(next.exercise_id!==problem||next.mode!=='fixed_tactical_lesson'||
+       typeof next.battle_id!=='string'||!(/^[A-Za-z0-9_-]{32}$/).test(next.battle_id))throw Error('Unknown lesson session');
+    lease=next.battle_id;
+    const incoming=choose(next);
+    if(incoming!=='opening'||next.revision!==0)throw Error('Unverified fixed opening');
+    state=next;
+    phase=incoming;
+  }
+
+  open.addEventListener('click',()=>{
+    if(busy||current?.status==='battle'||current?.status==='select_three'||dialog.open)return;
+    dialog.showModal();
+    void act(fresh);
+  });
+  for(const [action,button] of Object.entries(controls)) button.addEventListener('click',()=>{
+    if(!state||button.disabled||button.hidden||!dialog.open)return;
+    void act(async()=>{
+      const {battle_id,revision}=state;
+      const next=await api(route+'step',{battle_id,revision,action});
+      const incoming=choose(next);
+      if(next.battle_id!==battle_id||next.revision!==revision+1||!incoming)throw Error('Unverified lesson step');
+      state=next;
+      phase=incoming;
+    });
+  });
+  retry.addEventListener('click',()=>{if(dialog.open&&!retry.hidden)void act(fresh);});
+  function leave(){
+    void act(async()=>{await closeLease(); phase='';error='';dialog.close();},true);
+  }
+  close.addEventListener('click',leave);
+  dialog.addEventListener('cancel',event=>{event.preventDefault();leave();});
+}
+wireSwitchClockLesson();
 $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
 }));

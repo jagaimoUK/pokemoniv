@@ -56,6 +56,7 @@ import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
+import pvpoke_tactical_switch_clock as switch_clock
 import pvpoke_tactical_history as tactical_history
 
 APP_ACCESS = AppAccess()
@@ -711,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
             if switch_catch.enabled():
                 page = page.replace('<!--SWITCH_CATCH_START-->',
                     '<button class="ghost" id="switch-catch-start" type="button">交代受けを練習</button>')
+            if switch_clock.enabled():
+                page = page.replace('<!--SWITCH_CLOCK_START-->', switch_clock.menu())
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -789,7 +792,12 @@ class Handler(BaseHTTPRequestHandler):
             if status in (404, 422) and operation == 'start' and generated_shield.SELECTOR in args:
                 return self.respond(status, {'error': 'この編成では比較できる盾の局面を確認できません'})
             if status in (404, 422) and operation == 'start' and fixed_lessons.SELECTOR in args:
-                label = '交代受け' if args.get(fixed_lessons.SELECTOR) == switch_catch.PROBLEM_ID else 'ゲージ温存'
+                selector = args.get(fixed_lessons.SELECTOR)
+                label = 'ゲージ温存'
+                if selector == switch_catch.PROBLEM_ID:
+                    label = '交代受け'
+                elif selector == switch_clock.PROBLEM_ID:
+                    label = '交代時計'
                 return self.respond(status, {'error': label + 'の固定局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
