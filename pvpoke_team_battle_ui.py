@@ -1377,9 +1377,13 @@ function updateFighters(view,active,seen){
   if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
   const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
   const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
+  const presentedFastSeqs=new Set();
   for(const who of ['self','opponent']){
     const hits=fast.filter(e=>e.actor===who).slice(0,3);
-    hits.forEach((hit,index)=>drawAttackImpact(hit,snapshot.revision,index));
+    hits.forEach((hit,index)=>{
+      drawAttackImpact(hit,snapshot.revision,index);
+      presentedFastSeqs.add(hit.seq);
+    });
   }
   for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
     const attacks=fast.filter(e=>e.actor===who);
@@ -1388,6 +1392,7 @@ function updateFighters(view,active,seen){
       :hitByFast&&Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
     if(kind) showFighterEffect(side,kind,snapshot.revision);
   }
+  return presentedFastSeqs;
 }
 function localPrompt(view){
   if(view?.phase==='shield'&&view.legal_actions.includes('shield_no')) return 'shield';
@@ -1908,7 +1913,7 @@ function renderBattle(view){
   drawPips('enemy-remaining',3-opponent.revealed.filter(row=>row.fainted).length,3,'相手の残りポケモン');
   drawPips('own-shields',own.shields,2,'自分の残りシールド');
   drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
-  updateFighters(view,active,seen);
+  const presentedFastSeqs=updateFighters(view,active,seen);
   drawTempo(view);
   $('own-count').textContent=t('直近の通常技：','Recent fast attacks: ')+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+t('回','');
   $('enemy-count').textContent=t('直近に見えた通常技：','Observed fast attacks: ')+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+t('回','');
@@ -1989,10 +1994,11 @@ function renderBattle(view){
     lane.hidden=![...lane.children].some(button=>!button.hidden);
   }
   displayOptions();
+  return presentedFastSeqs;
 }
-function renderFastCount(){
+function renderFastCount(presentedFastSeqs){
   const ex=fastCountExercise;
-  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current);
+  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current,presentedFastSeqs);
   const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
   $('fast-count-result').hidden=!finished;
   if(!finished) return;
@@ -2000,7 +2006,7 @@ function renderFastCount(){
   $('fast-count-target').textContent=t(...fastCountLabels['fast-count-'+ex.side])+' · '+name(ex.species)+' / '+move(ex.moveId);
   $('fast-count-form').hidden=state!=='answer';
   let feedback='';
-  if(state==='unverified') feedback=t('命中を確認できない区間があるため、採点しません。','Not scored: the hit count could not be verified.');
+  if(state==='unverified') feedback=t('命中の表示や記録を確認できない区間があるため、採点しません。','Not scored: not all relevant hit cues or events could be verified.');
   if(state==='cancelled') feedback=t('採点をスキップしました。','Scoring skipped.');
   if(state==='graded'){
     const {actual,error,correct}=ex.grade;
@@ -2115,7 +2121,8 @@ function render(){
   updateSetupControls();
   if(current?.status==='select_three') renderPreview(view);
   else stopSelectionTimer();
-  if(current?.status==='battle') renderBattle(view);
+  let presentedFastSeqs;
+  if(current?.status==='battle') presentedFastSeqs=renderBattle(view);
   else{
     if(current?.status==='terminated'&&lastVisual?.battle===current.battle_id){
       const outcome={self_ko_win:'win',opponent_ko_win:'loss',simultaneous_ko:'draw'}[current.result?.outcome];
@@ -2134,7 +2141,7 @@ function render(){
   $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
   $('rematch').disabled=busy||stale;
   $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
-  renderFastCount();
+  renderFastCount(presentedFastSeqs);
   $('review-wrap').hidden=current?.status!=='terminated'||tactical;
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
@@ -2386,7 +2393,7 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
   beginOpening();
   if(side){
     const ex={side,species:lead.species,moveId:lead.fast,battleId:current.battle_id};
-    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId]});}catch{}
+    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId],requirePresentedHits:true});}catch{}
     fastCountExercise=ex;
   }
 }));
@@ -2442,7 +2449,7 @@ $('restart-battle').addEventListener('click',()=>perform(async()=>{
   resetFastCount();
   if(exercise&&current.mode==='quick_three'){
     const ex={side:exercise.side,species:exercise.species,moveId:exercise.moveId,battleId:current.battle_id};
-    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId]});}catch{}
+    try{ex.collector=createFastCount(current,{...ex,oneTurnMoveIds:[ex.moveId],requirePresentedHits:true});}catch{}
     fastCountExercise=ex;
   }
   $('review-output').replaceChildren();

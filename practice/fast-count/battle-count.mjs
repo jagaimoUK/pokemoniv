@@ -32,7 +32,7 @@ function parseEvents(events) {
   return parsed;
 }
 
-export function createBattleCount(initial, {side, species, moveId, oneTurnMoveIds}) {
+export function createBattleCount(initial, {side, species, moveId, oneTurnMoveIds, requirePresentedHits = false}) {
   if (!["self", "opponent"].includes(side) || !validIdentifier(species) || !validIdentifier(moveId) ||
       !Array.isArray(oneTurnMoveIds) || !oneTurnMoveIds.includes(moveId)) {
     throw new RangeError("Select one publicly known one-turn move and its active combatant.");
@@ -63,7 +63,7 @@ export function createBattleCount(initial, {side, species, moveId, oneTurnMoveId
     return current();
   }
 
-  function ingest(snapshot) {
+  function ingest(snapshot, presentedFastSeqs) {
     if (state !== "observing" || snapshot?.battle_id !== battleId) return current();
     if (!validInteger(snapshot.revision)) return end("unverified");
     // Older responses are replayed, not a new turn. A missed response within
@@ -111,7 +111,12 @@ export function createBattleCount(initial, {side, species, moveId, oneTurnMoveId
       confirmed.set(seq, JSON.stringify(event));
       if (confirmed.size > 100) confirmed.delete(confirmed.keys().next().value);
       if (actor === side && (who !== species || move !== moveId)) return end("unverified");
-      if (actor === side) hits++;
+      if (actor === side) {
+        // A confirmed engine hit is not a fair quiz input if its impact was
+        // intentionally withheld (for example, during state recovery).
+        if (requirePresentedHits && !presentedFastSeqs?.has(seq)) return end("unverified");
+        hits++;
+      }
     }
     if (!sealed && activeSpecies(next, side) !== species) return end("unverified");
     if (next.phase === "shield" || next.phase === "replace") sealed = true;

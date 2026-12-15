@@ -154,3 +154,57 @@ test("consumes the real engine's public fast-hit events through boundary and KO"
   assert.equal(engine.response().terminated, true);
   assert.deepEqual(run.answer(1), {state: "graded", actual: 1, error: 0, correct: true});
 });
+
+test("graded UI exercise requires presentation of new target hits for either actor", async () => {
+  const {createBattleCount} = await adapter;
+  for (const side of ["self", "opponent"]) {
+    const species = side === "self" ? "altaria" : "kingdra";
+    const target = hit(1, side, species);
+    const opening = frame(0);
+    const options = {...choose, side, species, requirePresentedHits: true};
+    for (const presented of [new Set(), undefined]) {
+      const withheld = createBattleCount(opening, options);
+      assert.deepEqual(withheld.ingest(frame(1, observation([target])), presented), {state: "unverified"});
+      withheld.ingest(frame(2, observation([target, edge(2, "faint")])));
+      withheld.ingest(terminated(3));
+      assert.deepEqual(withheld.answer(1), {state: "unverified"});
+    }
+    const shown = createBattleCount(opening, options);
+    const fresh = frame(1, observation([target]));
+    assert.deepEqual(shown.ingest(fresh, new Set([1])), {state: "observing"});
+    assert.deepEqual(shown.ingest(fresh), {state: "observing"}); // Render dedupe must not erase proof.
+    assert.deepEqual(shown.ingest(opening), {state: "observing"});
+    shown.ingest(frame(2, observation([target, edge(2, "faint")])));
+    shown.ingest(terminated(3));
+    assert.deepEqual(shown.answer(1), {state: "graded", actual: 1, error: 0, correct: true});
+  }
+});
+
+test("withheld unrelated hits and hits past the public scoring boundary do not affect grading", async () => {
+  const {createBattleCount} = await adapter;
+  const run = createBattleCount(frame(0), {...choose, requirePresentedHits: true});
+  const other = hit(1, "self", "altaria", "LICK"), target = hit(2);
+  const sealed = [other, target, edge(3, "switch"), hit(4)];
+  assert.deepEqual(run.ingest(frame(1, observation([other])), new Set()), {state: "observing"});
+  assert.deepEqual(run.ingest(frame(2, observation(sealed, "replace")), new Set([2])), {state: "observing"});
+  assert.deepEqual(run.ingest(frame(3, observation([...sealed, hit(5)])), new Set()), {state: "observing"});
+  assert.deepEqual(run.ingest(terminated(4)), {state: "answer"});
+  assert.deepEqual(run.answer(1), {state: "graded", actual: 1, error: 0, correct: true});
+  const confirmedZero = createBattleCount(frame(0), {...choose, requirePresentedHits: true});
+  confirmedZero.ingest(frame(1, observation([other, edge(2,"switch"), hit(3)])), new Set());
+  confirmedZero.ingest(terminated(2));
+  assert.deepEqual(confirmedZero.answer(0), {state: "graded", actual: 0, error: 0, correct: true});
+});
+
+test("partial impact rendering in a controlled 3-hit packet makes only the affected question unverified", async () => {
+  const {createBattleCount} = await adapter;
+  const options = {...choose, requirePresentedHits: true};
+  const packet = [hit(1), hit(2), hit(3)];
+  const incomplete = createBattleCount(frame(0), options);
+  assert.deepEqual(incomplete.ingest(frame(1, observation(packet)), new Set([2,3])), {state: "unverified"});
+  const complete = createBattleCount(frame(0), options);
+  complete.ingest(frame(1, observation(packet)), new Set([1,2,3]));
+  complete.ingest(frame(2, observation([...packet, edge(4,"switch")])));
+  complete.ingest(terminated(3));
+  assert.deepEqual(complete.answer(3), {state: "graded", actual: 3, error: 0, correct: true});
+});
