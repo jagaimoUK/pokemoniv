@@ -10,6 +10,15 @@ HTML = r'''<!doctype html>
 .quick-nav a:focus-visible{outline:3px solid #90ddbc;outline-offset:3px}
 @media(max-width:560px){.quick-nav{right:6px;top:58vh;bottom:auto}.quick-nav a{min-height:48px;min-width:48px;padding:9px 5px;font-size:11px}}
 main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin:4px 0 8px}h2{font-size:20px;margin:0 0 12px}p{line-height:1.65;color:#afc0d6}.eyebrow{color:#90ddbc;font-size:12px;letter-spacing:.15em}.card{background:#1a2637;border:1px solid #33465d;border-radius:16px;padding:20px;margin-top:18px}label{display:block;font-size:14px;margin:14px 0 6px}input,select,textarea,button{font:inherit;border-radius:9px}input,select,textarea{width:100%;padding:12px;border:1px solid #49627d;background:#101c2b;color:#ecf3ff}input[type=checkbox]{width:auto;margin:0 8px 0 0;accent-color:#90ddbc}.checkline{display:flex;align-items:center;gap:3px;cursor:pointer}textarea{min-height:142px;line-height:1.7}button{min-height:48px;padding:12px 18px;border:1px solid #76b1dc;background:#266b9b;color:white;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.secondary{background:transparent;border-color:#597086}.note{font-size:13px}.status{background:#21374a;border-radius:10px;padding:14px;white-space:pre-wrap;line-height:1.7}.error{background:#5a303a}.badge{color:#96e8c4;font-size:13px}.recommendation{border-top:1px solid #3c5068;padding-top:18px;margin-top:18px}.search{display:block;background:#0d1726;padding:12px;border-radius:8px;overflow-wrap:anywhere;font-size:14px;color:#b1e5ff}summary{cursor:pointer;color:#a4cdff}details{margin-top:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font-size:12px}[hidden]{display:none!important}@media(max-width:560px){.row{grid-template-columns:1fr}.card{padding:16px}main{padding-top:22px}.actions button{flex:1}}
+.quota-note{display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px}
+.quota-score{display:inline-block;padding:3px 9px;border:1px dashed #8294af;border-radius:8px;
+ color:#e8eef9;background:#202e41;font-weight:700;font-variant-numeric:tabular-nums}
+.quota-score[data-band]:not([data-band=unknown]){border-style:solid;background:linear-gradient(110deg,var(--quota-tint),#202e41)}
+.quota-score[data-band=under70]{--quota-tint:#3c3341;border-color:#a297a9}
+.quota-score[data-band="70"]{--quota-tint:#214254;border-color:#6da7c7}
+.quota-score[data-band="80"]{--quota-tint:#245044;border-color:#80bba9}
+.quota-score[data-band="90"]{--quota-tint:#4b3f68;border-color:#b69bda}
+.quota-score[data-band="95"]{--quota-tint:#5b451c;border-color:#d0ab64}
 .mimikyu-details,.mimikyu-details button{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .low-score-list{display:grid;gap:12px;margin-top:14px}.low-score-item{padding:12px;border-radius:16px;background:#202f3d;border:1px solid #41594f}.low-score-item code{white-space:pre-wrap;overflow-wrap:anywhere;color:#d1ebd8;display:block;margin:8px 0}.low-score-item button{border-radius:999px;background:#536e61;border-color:#749783}.low-score-tools{display:grid;grid-template-columns:2fr 1fr;gap:10px}@media(max-width:560px){.low-score-tools{grid-template-columns:1fr}}
 
@@ -1549,6 +1558,20 @@ function renderSaveSelection(result,parent){
  };
 }
 
+function rankingScoreBand(score){
+ // Display only. Quota settings and manual count overrides are independent.
+ if(!Number.isFinite(score)||score<0||score>100)return 'unknown';
+ return score>=95?'95':score>=90?'90':score>=80?'80':score>=70?'70':'under70';
+}
+function renderRankingQuotaNote(quota,parent){
+ const line=node('p','',parent,'note quota-note');
+ const band=quota.source==='unavailable'?'unknown':rankingScoreBand(quota.score);
+ const score=node('span',band==='unknown'?'PvPokeスコア未取得':'PvPoke '+quota.score+'点',line,'quota-score');
+ score.dataset.band=band;
+ node('span',quota.source==='unavailable'?'従来の最大4体':
+  (quota.source==='override'?'ポケモン別設定：':'')+'新規確保の上限 '+quota.limit+'体',line);
+}
+
 function resetResults(){
  const root=el('results');
  root.replaceChildren();displayedResults=[];nicknameBindings=[];
@@ -1577,8 +1600,7 @@ function render(result,append=false){
  if(result.moveset_comparison)renderMovesetComparison(result,panel);
  node('h2','おすすめ個体',panel);
  const quota=selection.ranking_quota;
- if(quota)node('p',quota.source==='unavailable'?'PvPokeスコア未取得：従来の最大4体':
-  (quota.source==='override'?'ポケモン別設定':('PvPoke '+quota.score+'点'))+'：新規確保の上限 '+quota.limit+'体',panel,'note');
+ if(quota)renderRankingQuotaNote(quota,panel);
  for(const {species,limit} of Object.values(result.ranking_quota_shared||{}))
   node('p',(catalog[species]?.name_ja||species)+'：計算済みの進化先・リーグで確保枠を共有（最大 '+limit+'体）',panel,'note');
  node('p','検索式ではXXLの実際の身長を比較できないため、通常の検索式からXXLを除外します。XXLは手動で比較し、最大の個体を残してください。サイズがフォルムそのものを表す場合は例外です。',panel,'note');

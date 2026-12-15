@@ -30,3 +30,24 @@ const dup={search:'base&cp500',nickname:'One'};
 assert.equal(context.uniqueQuotaExports([dup,dup]).length,1);
 assert.throws(()=>context.uniqueQuotaExports([dup,{...dup,nickname:'Two'}]));
 console.log('Cross-target quota, distinct status, staged results, missing rankings and export deduplication: PASS');
+
+const visual=vm.createContext({
+ node(tag,text,parent,cls){const n={tag,text,cls,dataset:{},children:[]};parent.children.push(n);return n;}
+});
+vm.runInContext(body('function rankingScoreBand(','function resetResults('),visual);
+for(const [score,band] of [[0,'under70'],[69.99,'under70'],[70,'70'],[79.99,'70'],
+ [80,'80'],[89.99,'80'],[90,'90'],[94.99,'90'],[95,'95'],[100,'95'],
+ [null,'unknown'],[undefined,'unknown'],['0','unknown'],[false,'unknown'],[-1,'unknown'],[101,'unknown'],[NaN,'unknown']]){
+ assert.equal(visual.rankingScoreBand(score),band);
+}
+function note(input){
+ const parent={children:[]},before=JSON.stringify(input);
+ visual.renderRankingQuotaNote(input,parent);
+ assert.equal(JSON.stringify(input),before,'presenting scores cannot change the quota or result');
+ return parent.children[0].children.map(e=>[e.text,e.dataset.band]);
+}
+assert.deepEqual(note({source:'ranking',score:0,limit:0}),[['PvPoke 0点','under70'],['新規確保の上限 0体',undefined]]);
+assert.deepEqual(note({source:'unavailable',score:null,limit:4}),[['PvPokeスコア未取得','unknown'],['従来の最大4体',undefined]]);
+assert.deepEqual(note({source:'override',score:95,limit:0}),[['PvPoke 95点','95'],['ポケモン別設定：新規確保の上限 0体',undefined]]);
+assert.deepEqual(note({source:'override',score:null,limit:0}),[['PvPokeスコア未取得','unknown'],['ポケモン別設定：新規確保の上限 0体',undefined]]);
+console.log('PvPoke score bands, missing scores and independent quota override labels: PASS');
