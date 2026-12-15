@@ -818,7 +818,7 @@ async function checkFastCount(browser, origin, width, fault = null) {
 }
 
 async function checkChargeSwipe(browser,origin,profile='normal'){
-  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE'}[profile];
+  const charged={normal:'SWIFT',steel:'DOUBLE_IRON_BASH',dragon:'DRAGON_PULSE',fairy:'MOONBLAST'}[profile];
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const page=await context.newPage(),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -889,7 +889,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
               const v=swipeTarget(i,t,320,440,k);
               if(v)arc.push([v.x,v.y,v.radius]);
             }
-            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<23.9||r*360/320>55))return null;
+            if(!arc.length||arc.some(([x,y,r])=>![x,y,r].every(Number.isFinite)||x<0||y<0||x>320||y>440||r*360/320<(k==='fairy'?7.9:23.9)||r*360/320>55))return null;
             samples.push([arc[0],arc.at(-1)]);
           }
           result[k]=samples;
@@ -900,12 +900,28 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
       assert.equal(new Set(Object.values(got).map(v=>JSON.stringify(v))).size,18);
     }
     assert.deepEqual(await page.evaluate(()=>{
-      const c={x:100,y:100,radius:24},old={x:80,y:100,radius:24}, at=(x,y)=>({x,y});
-      return [movingSwipeHit(c,null,at(100,131),at(100,131),8),
-        movingSwipeHit(c,null,at(100,133),at(100,133),8),
-        movingSwipeHit(c,old,at(78,55),at(102,145),8),
-        movingSwipeHit(c,null,at(80,55),at(102,145),8)];
-    }),[true,false,true,false]);
+      const c={x:100,y:100,radius:24}, at=(x,y,time)=>({x,y,time});
+      const held=[{stamp:10,targets:[c]}], appeared=[{stamp:10,targets:[null]},{stamp:70,targets:[c]}];
+      function hit(frames,before,next){
+        const svp={frames,hits:new Set()};hitDrawnSwipe(svp,before,next,8);return svp.hits.size;
+      }
+      return [
+        hit(held,at(100,131,270),at(100,131,271)), // actually visible during a held frame
+        hit(held,at(100,133,270),at(100,133,271)), // same 8px tolerance
+        hit(held,at(60,100,40),at(140,100,55)), // movement crossing, no tap inside
+        hit(appeared,at(50,100,40),at(170,100,75)), // do not hit before first rendered interval
+        hit([...held,{stamp:70,targets:[null]}],at(50,100,71),at(170,100,90)), // no hit once removed
+      ];
+    }),[1,0,1,0,0]);
+    if(profile==='fairy'){
+      const pulse=await page.evaluate(()=>{
+        const states=[0,310,620].map(t=>swipeTarget(0,t,360,520,'fairy'));
+        return {sameCentre:states.every(s=>s.x===states[0].x&&s.y===states[0].y),
+          diameters:states.map(s=>s.radius*2), retires:swipeTarget(0,621,360,520,'fairy')===null,
+          lastTime:fairySwipeStart(23)+FAIRY_SWIPE_LIFE_MS};
+      });
+      assert.deepEqual(pulse,{sameCentre:true,diameters:[16,79,21],retires:true,lastTime:4712});
+    }
     await page.evaluate(()=>{
       window.swipeAudioAccepted=0;
       const original=battleSfx.play.bind(battleSfx);
@@ -915,7 +931,7 @@ async function checkChargeSwipe(browser,origin,profile='normal'){
         return accepted;
       };
     });
-    await page.clock.runFor(profile==='normal'?910:875);
+    await page.clock.runFor(profile==='normal'?910:profile==='fairy'?1140:875);
     const target=page.locator('.swipe-target:visible').first();
     const position=await target.boundingBox();
     assert(position.width>=(profile==='steel'?30:40)&&position.width<=100);
@@ -1021,6 +1037,7 @@ async function main() {
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin));
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'steel'),'DOUBLE_IRON_BASH');
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'dragon'),'DRAGON_PULSE');
+      await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'fairy'),'MOONBLAST');
     }
     if(process.argv.includes('--swipe-only'))return;
     for(const width of [390,320]){

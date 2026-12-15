@@ -219,8 +219,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
 #swipe-status{position:absolute;top:50%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
   color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
-#swipe-targets{position:absolute;inset:0;pointer-events:none}
-.swipe-target{position:absolute;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
+#swipe-targets{position:absolute;inset:0;pointer-events:none;contain:layout paint}
+.swipe-target{position:absolute;left:0;top:0;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
   background:var(--swipe-color,#cfdae377);display:grid;place-items:center}
 #swipe-board[data-profile=steel] .swipe-target{background:#5998a680;border-color:#c4e7ee}
 .swipe-target::after{content:'';width:31%;aspect-ratio:1;border:3px solid #fff;border-radius:50%}
@@ -1415,6 +1415,36 @@ let swipeSession=null;
 const steelSwipeWaves=[
   [.68,.44,-1],[.38,.44,1],[.74,.43,-1],[.31,.44,1],[.64,.44,-1],[.39,.43,1],
 ];
+// Fairy's apparent orbit comes from new, fixed circles appearing in sequence.
+// Positions are reference-screen fractions projected into the existing board.
+const fairySwipeOrbit=[
+ [.494,.596],[.278,.626],[.147,.706],[.172,.808],[.283,.893],
+ [.503,.901],[.719,.886],[.839,.803],[.856,.700],[.717,.618],
+];
+// The capture shows a denser sequence than the app's 24 scoring slots.
+// Keep the 24-slot contract and match the local beat with periodic dropped
+// beats, so there is no new final pause or early damage submission.
+const FAIRY_SWIPE_LIFE_MS=620;
+const fairySwipeDiameters=[16,34,52,64,75,79,78,76,66,47,21];
+const fairySwipeSlopes=fairySwipeDiameters.map((d,i,rows)=>{
+ const back=i>0?d-rows[i-1]:null, next=i<rows.length-1?rows[i+1]-d:null;
+ if(back===null||next===null)return back??next;
+ return back*next>0?2*back*next/(back+next):0;
+});
+function fairySwipeRadius(f){
+ const sample=f*10, i=Math.min(9,Math.floor(sample)), u=sample-i, u2=u*u, u3=u2*u;
+ const [a,b]=[fairySwipeDiameters[i],fairySwipeDiameters[i+1]];
+ return ((2*u3-3*u2+1)*a+(u3-2*u2+u)*fairySwipeSlopes[i]+
+  (-2*u3+3*u2)*b+(u3-u2)*fairySwipeSlopes[i+1])/2;
+}
+function fairySwipeBeat(index){return index+Math.floor(index/3)+(index===23?1:0);}
+function fairySwipeStart(index){return fairySwipeBeat(index)*132;}
+function fairySwipeTarget(index,elapsed,width,height){
+ const age=elapsed-fairySwipeStart(index),life=FAIRY_SWIPE_LIFE_MS;
+ if(age<0||age>life)return null;
+ const f=age/life,[x,y]=fairySwipeOrbit[fairySwipeBeat(index)%fairySwipeOrbit.length];
+ return swipeCircle(x,y,fairySwipeRadius(f),f,width,height,0,40);
+}
 // Observed center paths and size bands, redrawn as plain circles. No video pixels
 // or assets. Coordinates are normalized to the field (not the full phone).
 const swipeTraits={
@@ -1423,17 +1453,19 @@ const swipeTraits={
  electric:['#edc13ccc','fall',29,47], dark:['#656279cf','shortWave',11,50],
  poison:['#ac55c3d6','pods',23,51], bug:['#8cb825db','ripple',36,54],
  rock:['#aea17edb','diagonal',26,36], ice:['#63c1c0d9','rows',23,35],
- water:['#4b9fccdc','stream',33,48], fairy:['#db78b8d9','orbitLow',14,42],
+ water:['#4b9fccdc','stream',33,48], fairy:'#db78b8d9',
  psychic:['#ec7a78df','orbitWide',21,55], ground:['#cb7b40da','hop',22,44],
  fighting:['#d14f65d9','pairs',23,43], ghost:['#7364bcd9','lanes',25,41],
  flying:['#91acd9db','wind',27,44], dragon:['#3c91c9e3','cluster',29,45],
 };
-function swipeCircle(x,y,radius,phase,width,height){
- const rad=Math.min(Math.max(radius,24)*width/360,width/2,height/2);
- return {x:Math.max(rad,Math.min(width-rad,x*width)),y:Math.max(rad,Math.min(height-rad,y*height)),radius:rad,phase};
+function swipeCircle(x,y,radius,phase,width,height,minRadius=24,maxRadius=radius){
+ const limit=Math.min(Math.max(maxRadius,minRadius)*width/360,width/2,height/2);
+ const rad=Math.min(Math.max(radius,minRadius)*width/360,width/2,height/2);
+ return {x:Math.max(limit,Math.min(width-limit,x*width)),y:Math.max(limit,Math.min(height-limit,y*height)),radius:rad,phase};
 }
 function swipeTarget(index,elapsed,width,height,profile){
  if(index<0||index>=SWIPE_TARGET_COUNT||width<=0||height<=0)return null;
+ if(profile==='fairy')return fairySwipeTarget(index,elapsed,width,height);
  if(profile==='steel'){
   const wave=Math.floor(index/4), order=index%4;
   const age=elapsed-wave*715-order*73;
@@ -1471,7 +1503,6 @@ function swipeTarget(index,elapsed,width,height,profile){
   case 'diagonal': x=1-f; y=.30+.54*f+.04*Math.sin(index*.6); break;
   case 'rows': x=.20+.20*j+.08*Math.sin(wave*1.5); y=.31+.49*f; break;
   case 'stream': x=1-f; y=.30+.50*f+.08*Math.sin(f*Math.PI*2+Math.floor(index/6)); break;
-  case 'orbitLow': x=.50+.35*Math.cos(theta); y=.65+.20*Math.sin(theta); break;
   case 'orbitWide': x=.50+.43*Math.cos(theta); y=.53+.30*Math.sin(theta); break;
   case 'hop': x=f; y=.63-.13*Math.abs(Math.sin((f*2+index*.25)*Math.PI)); break;
   case 'pairs': x=.50+.20*Math.sin(j*2.4+wave*1.7)+.05*f; y=.60+.16*Math.cos(j*2.4+wave*1.7)-.045*f; break;
@@ -1492,12 +1523,32 @@ function swipeSegmentHits(x,y,from,to,radius){
  const t=d?Math.min(1,Math.max(0,((x-from.x)*dx+(y-from.y)*dy)/d)):0;
  return (x-from.x-t*dx)**2+(y-from.y-t*dy)**2<=radius*radius;
 }
-function movingSwipeHit(target,oldTarget,before,next,padding){
- const end={x:next.x-target.x,y:next.y-target.y};
- if(!oldTarget)return swipeSegmentHits(0,0,end,end,target.radius+padding);
- const start={x:before.x-oldTarget.x,y:before.y-oldTarget.y};
- return swipeSegmentHits(0,0,start,end,Math.min(oldTarget.radius,target.radius)+padding)||
-   swipeSegmentHits(0,0,end,end,target.radius+padding);
+const SWIPE_TRACE_MS=125;
+function sameSwipeGeometry(a,b){
+ return ['left','top','width','height'].every(k=>Math.abs(a[k]-b[k])<=.5);
+}
+function swipeSampleTime(sample,received){
+ const stamp=sample.timeStamp;
+ return Number.isFinite(stamp)&&stamp>=0&&stamp<=received+1?Math.min(stamp,received):received;
+}
+// Intersect the finger path with each already drawn interval, not an unpainted
+// future position. A frame drop holds the displayed circle at its last position.
+function hitDrawnSwipe(svp,before,next,padding){
+ const frames=svp.frames;
+ const at=(t)=>{
+  if(next.time===before.time)return next;
+  const f=(t-before.time)/(next.time-before.time);
+  return {x:before.x+(next.x-before.x)*f,y:before.y+(next.y-before.y)*f};
+ };
+ for(let n=0;n<frames.length;n++){
+  const frame=frames[n], following=frames[n+1]?.stamp??Infinity;
+  const from=Math.max(before.time,frame.stamp),to=Math.min(next.time,following);
+  if(from>to||from>=following)continue;
+  const a=at(from),b=at(to);
+  frame.targets.forEach((target,i)=>{
+   if(target&&!svp.hits.has(i)&&swipeSegmentHits(target.x,target.y,a,b,target.radius+padding))svp.hits.add(i);
+  });
+ }
 }
 function dismissSwipe(){
  const old=swipeSession;if(!old)return;
@@ -1517,7 +1568,7 @@ function beginChargeSwipe(action,view){
  stopBattleClock();nextTickAt=0;clearFastImpact();
  const board=$('swipe-board'),layer=$('swipe-targets'),label=$('swipe-status');
  const svp={battle:current.battle_id,revision:current.revision,action,profile,moveName:move(learned.move_id),starts:performance.now()+SWIPE_LEAD_MS,
-  pointer:null,last:null,drawn:null,hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
+  pointer:null,last:null,frames:[],hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
  swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
@@ -1527,14 +1578,22 @@ function beginChargeSwipe(action,view){
  function frame(now){
   if(!matchSwipeGuard(svp)){if(swipeSession===svp)dismissSwipe();return;}
   const time=now-svp.starts,rect=board.getBoundingClientRect();
-  svp.drawn={time,width:rect.width,height:rect.height};
-  board.dataset.inactive=String(time<0);
-  label.textContent=time<0?svp.moveName:'';board.dataset.hitCount=String(svp.hits.size);
-  svp.circles.forEach((el,index)=>{
-   const target=swipeTarget(index,time,rect.width,rect.height,svp.profile);
-   el.hidden=!target||svp.hits.has(index);
-   if(target&&!el.hidden){el.style.left=target.x+'px';el.style.top=target.y+'px';el.style.width=2*target.radius+'px';}
+  if(svp.frames.length&&!sameSwipeGeometry(svp.frames.at(-1).rect,rect)){svp.frames.length=0;svp.last=null;}
+  const inactive=String(time<0), caption=time<0?svp.moveName:'';
+  if(board.dataset.inactive!==inactive)board.dataset.inactive=inactive;
+  if(label.textContent!==caption)label.textContent=caption;
+  const targets=svp.circles.map((el,index)=>{
+   const target=svp.hits.has(index)?null:swipeTarget(index,time,rect.width,rect.height,svp.profile);
+   const hidden=!target;
+   if(el.hidden!==hidden)el.hidden=hidden;
+   if(!target)return null;
+   el.style.transform='translate3d('+target.x+'px,'+target.y+'px,0)';
+   el.style.width=2*target.radius+'px';
+   return target;
   });
+  const stamp=performance.now();
+  svp.frames.push({stamp,rect,targets});
+  while(svp.frames.length>1&&(svp.frames.length>48||svp.frames[1].stamp<stamp-SWIPE_TRACE_MS))svp.frames.shift();
   svp.raf=requestAnimationFrame(frame);
  }
  svp.raf=requestAnimationFrame(frame);
@@ -1549,26 +1608,19 @@ function sampleSwipe(e,directTap=false){
  const svp=swipeSession;
  if(!svp||svp.pointer!==e.pointerId||!matchSwipeGuard(svp))return;
  const now=performance.now(),bounds=swipeBoard.getBoundingClientRect();
+ const latest=svp.frames.at(-1);
+ if(!latest||!sameSwipeGeometry(latest.rect,bounds)){svp.last=null;return;}
+ // Only pointer history expires. The last valid geometry remains visible
+ // on the board until the next paint, even during a dropped frame.
  const oldHits=svp.hits.size;
  const samples=(e.getCoalescedEvents?.()||[]).concat(e);
  const padding=e.pointerType==='touch'?8:e.pointerType==='pen'?4:2;
  for(const sample of samples){
-  const lag=sample===e?0:Math.max(0,Math.min(125,e.timeStamp-sample.timeStamp));
-  const time=now-lag-svp.starts;
-  if(time<0||time>SWIPE_ACTIVE_MS||(svp.last&&time<svp.last.time))continue;
+  const time=swipeSampleTime(sample,now),elapsed=time-svp.starts;
+  if(elapsed<0||elapsed>SWIPE_ACTIVE_MS||now-time>SWIPE_TRACE_MS||(svp.last&&time<svp.last.time))continue;
   const next={x:sample.clientX-bounds.left,y:sample.clientY-bounds.top,time};
-  // A direct tap should hit the last circle position the user could see, not
-  // where the simulation clock predicts it will be on the next paint.
-  const paint=svp.drawn;
-  if(directTap&&(!paint||paint.time<0||time-paint.time>125||
-      Math.abs(bounds.width-paint.width)>.5||Math.abs(bounds.height-paint.height)>.5))continue;
-  const before=svp.last&&time-svp.last.time<=125?svp.last:next;
-  for(let i=0;i<SWIPE_TARGET_COUNT;i++){
-   if(svp.hits.has(i))continue;
-   const target=swipeTarget(i,directTap?paint.time:time,bounds.width,bounds.height,svp.profile);
-   const oldTarget=directTap||before===next?null:swipeTarget(i,before.time,bounds.width,bounds.height,svp.profile);
-   if(target&&movingSwipeHit(target,oldTarget,before,next,padding))svp.hits.add(i);
-  }
+  const before=!directTap&&svp.last&&time-svp.last.time<=SWIPE_TRACE_MS?svp.last:next;
+  hitDrawnSwipe(svp,before,next,padding);
   svp.last=next;
  }
  swipeBoard.dataset.hitCount=String(svp.hits.size);
