@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
 COPY practice/fast-count/battle-count.mjs practice/fast-count/battle-sound.mjs /app/practice/fast-count/
+COPY practice/battle-diagnostics.mjs /app/practice/
 COPY tools/cloud_migration_backup.py /app/tools/cloud_migration_backup.py
 # Fetch and verify the approved data while building, not on each container start.
 RUN python -c "from pathlib import Path; from pvpoke_data_snapshot import install_snapshot, SEED; from pvpoke_batch_v2 import urlget; install_snapshot(SEED, urlget)"
@@ -48,6 +49,7 @@ COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evo
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
 RUN python -c "from pvpoke_app_catalog import load_pvpoke_gl_update_info; info = load_pvpoke_gl_update_info(); assert info['status'] == 'ok' and 'MYSTICAL_FIRE' in info['moves'].get('clefable', [])"
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
+RUN python -c "from pvpoke_team_battle_ui import HTML; assert 'function createBattleDiagnostics(' in HTML and '/*BATTLE_DIAGNOSTICS_ADAPTER*/' not in HTML"
 RUN python -c "from pvpoke_meta_presets import bundled; assert any(p['id'] == 'pvpoke:fantasy' for p in bundled()['items'])"
 # Fail deployment at build time instead of returning 500 from /app-api/low-score.
 RUN python -c "from pvpoke_score_search import load_snapshot, evolution_descendants; assert len(load_snapshot()[1]) == 1153; assert len(evolution_descendants()) == 1025"
