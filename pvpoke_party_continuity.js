@@ -1,0 +1,292 @@
+"use strict";
+// Bounded offline worker; never returns private replay or accesses saved data.
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
+const RULESET = "cp1500-lv50-v1";
+const STANDARD_POLICY = "native-standard-both-v1";
+const HOLD_POLICY = "native-self-hold-first-charge-once-v1";
+const BYTE_LIMIT = 5 * 1024 * 1024;
+const MAX_DECISIONS = 300;
+const MAX_MS = 12000;
+const KO = new Set(["self_ko_win", "opponent_ko_win", "simultaneous_ko"]);
+const KEY = /^[a-zA-Z0-9_-]{1,48}$/;
+const int = (v, lo, hi) => Number.isSafeInteger(v) && v >= lo && v <= hi;
+const fail = reason => { throw new ContinuityError(reason); };
+class ContinuityError extends Error {
+  constructor(reason) { super(reason); this.reason = reason; }
+}
+
+function boundedRows(rows, lo, hi) {
+  if (!Array.isArray(rows) || rows.length < lo || rows.length > hi)
+    throw new RangeError("Unexpected candidate count");
+  const ids = new Set();
+  return rows.map(({id, roster}) => {
+    if (typeof id !== "string" || !KEY.test(id) || ids.has(id) ||
+        !Array.isArray(roster) || roster.length !== 3 ||
+        new Set(roster.map(row => row.combatant_id)).size !== 3 ||
+        new Set(roster.map(row => row.roster_clause_id)).size !== 3)
+      throw new TypeError("Invalid prepared trio");
+    ids.add(id);
+    // Native start revalidates the complete existing prepared card contract.
+    return {id, roster: structuredClone(roster)};
+  });
+}
+
+function side(view) {
+  const {team, active_slot: active, shields, switch_timer_ms: clock} = view;
+  if (!Array.isArray(team) || team.length !== 3 || !int(active, 0, 2) ||
+      !int(shields, 0, 2) || !int(clock, 0, 45000)) fail("invalid_resource_snapshot");
+  return {active_slot: active, shields, switch_clock_ms: clock, slots: team.map(member => {
+    const {species, hp, max_hp, energy_points: energy, buffs, cooldown_ms: cooldown} = member;
+    if (typeof species !== "string" || !int(max_hp, 1, 2000) || !int(hp, 0, max_hp) ||
+        !int(energy, 0, 100) || !Array.isArray(buffs) || buffs.length !== 2 ||
+        buffs.some(x => !int(x, -4, 4)) || !int(cooldown, 0, 5000))
+      fail("invalid_resource_snapshot");
+    return {species, hp, max_hp, energy, buffs: buffs.slice(), cooldown_ms: cooldown};
+  })};
+}
+
+function visible(view, roster) {
+  if (!view || !int(view.turn, 0, 501) || !int(view.elapsed_ms, 0, 240000) ||
+      view.ruleset_id !== RULESET || view.own.team.length !== 3 ||
+      view.own.team.some((row, i) => row.combatant_id !== roster[i].combatant_id ||
+        row.species !== roster[i].species) || !int(view.opponent.shields, 0, 2))
+    fail("invalid_public_snapshot");
+  const active = view.opponent.revealed.find(r => r.species === view.opponent.active_species);
+  if (!active || !int(active.hp_bucket_5pct, 0, 20) || typeof active.fainted !== "boolean")
+    fail("invalid_public_snapshot");
+  return {turn: view.turn, elapsed_ms: view.elapsed_ms, own: side(view.own),
+    opponent: {species: active.species, hp_bucket_5pct: active.hp_bucket_5pct,
+      fainted: active.fainted, shields: view.opponent.shields}};
+}
+
+const seq = event => Number.isSafeInteger(event?.seq) ? event.seq : fail("missing_public_event");
+function freshEvents(available, since) {
+  const found = available.filter(event => seq(event) > since);
+  if (found.some((event, i) => seq(event) !== since + i + 1)) fail("missing_public_event");
+  return found;
+}
+const actors = new Map([[0, "self"], [1, "opponent"], ["self", "self"], ["opponent", "opponent"]]);
+const publicEvent = event => ({seq: seq(event), turn: event.turn, side: actors.get(event.actor),
+  species: event.species, ...(event.move_id ? {move: event.move_id} : {})});
+const active = s => s.own.slots[s.own.active_slot];
+
+function traceEvidence(evidence, before, after, events, action, legal) {
+  const current = active(after), ownBefore = active(before);
+  const sameOwn = before.own.active_slot === after.own.active_slot;
+  for (const e of events) {
+    if (e.kind !== "charged") continue;
+    if (e.shielded === false) evidence.first_unshielded_charge ??= publicEvent(e);
+    const loss = e.actor === "self" ? before.opponent.shields - after.opponent.shields :
+      before.own.shields - after.own.shields;
+    if (e.shielded === true && loss === 1 &&
+        events.filter(x => x.kind === "charged" && x.actor === e.actor && x.shielded === true).length === 1)
+      evidence.shield_trade ??= publicEvent(e);
+  }
+  if (!sameOwn) {
+    const swap = events.find(e => e.kind === "switch" && e.actor === "self" &&
+      e.forced === false && e.previous_species === ownBefore.species && e.species === current.species);
+    if (swap) {
+      const hit = events.find(e => e.seq > swap.seq && e.kind === "charged" && e.actor === "opponent" &&
+        e.turn === swap.turn && e.shielded === false);
+      const fromBench = before.own.slots[after.own.active_slot];
+      if (hit && fromBench.hp > current.hp)
+        evidence.switch_catch ??= {...publicEvent(hit), into: current.species};
+    }
+    const replacement = events.find(e => e.kind === "switch" && e.actor === "self" &&
+      e.forced === true && e.previous_species === ownBefore.species && e.species === current.species);
+    if (replacement && evidence.pending_let_faint === ownBefore.species)
+      evidence.let_faint_then_replace ??= publicEvent(replacement);
+  }
+  const foeFaint = events.find(e => e.kind === "faint" && e.actor === "opponent" &&
+    e.species === before.opponent.species);
+  if (foeFaint && sameOwn && before.opponent.hp_bucket_5pct <= 4 && current.hp > 0 &&
+      current.energy > ownBefore.energy && !events.some(e => e.kind === "switch" && e.actor === "opponent") &&
+      !events.some(e => e.kind === "charged" && e.actor === "self")) {
+    // A normal hit resolves on the decision turn; Native appends the
+    // corresponding faint at the post-decision turn. Both must come from
+    // this single observation transition, never from adjacent observations.
+    const fast = events.find(e => e.seq < foeFaint.seq &&
+      (e.turn === before.turn || e.turn === after.turn) && foeFaint.turn === after.turn &&
+      e.kind === "fast" && e.actor === "self" && e.species === current.species);
+    if (fast) evidence.farm_down_finish ??= {...publicEvent(fast), target: foeFaint.species,
+      retained_energy: current.energy, faint_turn:foeFaint.turn};
+  }
+  if (action === "wait" && legal.some(move => move.startsWith("switch_")) &&
+      events.some(e => e.kind === "faint" && e.actor === "self" && e.species === ownBefore.species))
+    evidence.pending_let_faint = ownBefore.species;
+}
+
+function terminal(team, result, expectedSha, own) {
+  // Only the terminal own snapshot and the preexisting public KO result leave
+  // this scope. The authoritative native trace itself never travels to the caller.
+  const proof = team.privateReplay(), native = proof.state;
+  if (proof.game_data_sha256 !== expectedSha || proof.ruleset_id !== RULESET ||
+      proof.result?.outcome !== result.info.outcome ||
+      native.sides[0].team.some((row, i) => row.species !== own[i].species))
+    fail("terminal_unverified");
+  if (result.truncated || !result.terminated || !KO.has(result.info.outcome)) return null;
+  const alive = native.sides.map(s => s.team.some(row => row.hp > 0));
+  const expected = alive[0] && !alive[1] ? "self_ko_win" :
+    (!alive[0] && alive[1] ? "opponent_ko_win" : (!alive[0] && !alive[1] ? "simultaneous_ko" : null));
+  if (expected !== result.info.outcome) fail("terminal_unverified");
+  return {status: "completed", outcome: expected, turns: result.info.turns, elapsed_ms: result.info.elapsed_ms,
+    own: side(native.sides[0])};
+}
+
+function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy) {
+  const team = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
+    own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true});
+  const opening = team.observe(0);
+  if (!opening) return {status:"uncomputed", reason:team.response().info.outcome === "unsupported" ?
+    "unsupported" : "opening_unverified", decisions:0};
+  const initial = visible(opening, own), proof = team.privateReplay();
+  // Verify that the exact bound inputs were consumed; never use this object
+  // as policy input or emit its contents.
+  if (proof.game_data_sha256 !== sha || proof.ruleset_id !== RULESET || proof.seed !== seed ||
+      JSON.stringify(proof.handoff.own_team) !== JSON.stringify(own) ||
+      JSON.stringify(proof.handoff.opponent_team) !== JSON.stringify(opponent) ||
+      JSON.stringify(side(proof.initial.sides[0])) !== JSON.stringify(initial.own))
+    fail("opening_unverified");
+  let view = opening, prior = initial, firstKo = null, firstReplacement = null, firstOwnSwitch = null,
+    contributionTarget = null, last = 0, decisions = 0;
+  let result = {status:"uncomputed",reason:"decision_budget"}, alternative = null;
+  const evidence = {};
+  for (; decisions < maxDecisions; ) {
+    if (performance.now() >= deadline) {result.reason="time_budget";break;}
+    let action = chooseTeamCpu(view);
+    const opposing = team.observe(1);
+    // The variant differs once, only on a legal charged/fast choice for the
+    // same active member. No hidden adversary state or new engine action.
+    if (policy === HOLD_POLICY && !alternative && action.startsWith("charge_") &&
+        view.legal_actions.includes("fast")) {
+      alternative = {turn:view.turn, species:active(prior).species,
+        available:action, chosen:"fast"};
+      action = "fast";
+    }
+    // The opponent policy uses only its *own* ordinary observation; the
+    // selector and returned exercise summary never receive that observation.
+    const cpu = chooseTeamCpu(opposing);
+    if (!view.legal_actions.includes(action) || !opposing.legal_actions.includes(cpu)) fail("illegal_native_action");
+    const move = team.step([action,cpu]);decisions++;
+    if (!move.observation) {
+      result = terminal(team, move, sha, own) ?? {status:"uncomputed",
+        reason:move.info.outcome === "timeout" ? "timeout" : "unsupported",
+        turns:move.info.turns,elapsed_ms:move.info.elapsed_ms};
+      break;
+    }
+    const now = visible(move.observation, own);
+    if (now.turn < prior.turn || now.turn > prior.turn + 1 || now.elapsed_ms < prior.elapsed_ms)
+      fail("inconsistent_timeline");
+    const events = freshEvents(move.observation.recent_events, last);
+    traceEvidence(evidence, prior, now, events, action, view.legal_actions);
+    if (contributionTarget && !evidence.post_replacement_hp_drop) {
+      const target = contributionTarget;
+      if (prior.opponent.species !== target.opponent || now.opponent.species !== target.opponent ||
+          active(prior).species !== target.own || active(now).species !== target.own ||
+          events.some(event => event.kind === "switch")) {
+        contributionTarget = null;
+      } else if (prior.opponent.hp_bucket_5pct > now.opponent.hp_bucket_5pct) {
+        const strikes = events.filter(event => event.actor === "self" &&
+          (event.kind === "fast" || (event.kind === "charged" && event.shielded === false)));
+        // Only attribute a public decrease when a single own confirmed hit
+        // resolved into the same visible target, without a passive or switch.
+        // Bucket steps are not exact damage or a percentage-point lower bound.
+        if (strikes.length === 1 && strikes[0].species === target.own &&
+            !events.some(event => event.kind === "passive"))
+          evidence.post_replacement_hp_drop = {...publicEvent(strikes[0]),target:target.opponent,
+            target_kind:target.kind,bucket_before:prior.opponent.hp_bucket_5pct,
+            bucket_after:now.opponent.hp_bucket_5pct};
+      }
+    }
+    if (!firstOwnSwitch) {
+      const change = events.find(event => event.kind === "switch" && event.forced === false &&
+        event.actor === "self" && event.previous_species === active(prior).species &&
+        event.species === active(now).species && now.own.active_slot !== prior.own.active_slot);
+      if (change) firstOwnSwitch = {event:publicEvent(change),before:prior,after:now};
+    }
+    const fades = events.filter(event => event.kind === "faint");
+    if (!firstKo && fades.length) firstKo = {events:fades.map(publicEvent),before:prior,after:now};
+    if (firstKo && !firstReplacement) {
+      const change = events.find(event => event.kind === "switch" && event.forced === true &&
+        firstKo.events.some(faint => faint.seq < event.seq && faint.species === event.previous_species &&
+          faint.side === actors.get(event.actor)));
+      if (change) {
+        firstReplacement = {event:publicEvent(change),before:prior,after:now};
+        if (!now.opponent.fainted && active(now).hp > 0)
+          contributionTarget = {own:active(now).species,opponent:now.opponent.species,
+            kind:change.actor === "opponent" ? "next_opponent" : "existing_opponent"};
+      }
+    }
+    if (events.length) last = seq(events.at(-1));
+    view = move.observation;prior=now;
+  }
+  delete evidence.pending_let_faint;
+  return {...result, decisions, opening:initial, first_ko:firstKo, first_replacement:firstReplacement,
+    first_voluntary_switch:firstOwnSwitch, alternate_action:alternative, evidence};
+}
+
+function evaluatePartyContinuity({gamemasterPath, expectedSha256, rulesetId, seed, candidates, cases,
+  policy = STANDARD_POLICY, maxDecisions = MAX_DECISIONS, budgetMs = MAX_MS}) {
+  const own = boundedRows(candidates, 1, 2), opponents = boundedRows(cases, 1, 2);
+  if (![STANDARD_POLICY,HOLD_POLICY].includes(policy) || rulesetId !== RULESET || !int(seed, 0, 0xffffffff) || !int(maxDecisions, 1, MAX_DECISIONS) ||
+      !int(budgetMs, 1, MAX_MS) || typeof expectedSha256 !== "string" || !/^[0-9a-f]{64}$/.test(expectedSha256))
+    throw new RangeError("Invalid server rehearsal settings");
+  const pending = own.flatMap(candidate => opponents.map(opponent => [candidate,opponent]));
+  const open = {ruleset_id:RULESET, policy, practice_start:"from_full_health",
+    comparison:"fixed_native_scenarios_not_probability"};
+  const uncomputed = reason => pending.map(([a,b]) =>
+    ({candidate_id:a.id,case_id:b.id,status:"uncomputed",reason,decisions:0}));
+  let fd;
+  try {
+    fd=fs.openSync(gamemasterPath,"r");
+    const stat=fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > BYTE_LIMIT) fail("game_data_unverified");
+    const data=Buffer.allocUnsafe(stat.size+1);
+    let bytes=0;
+    while (bytes < data.length) {
+      const found=fs.readSync(fd,data,bytes,data.length-bytes,null);
+      if (!found) break;
+      bytes+=found;
+    }
+    if (bytes !== stat.size ||
+        crypto.createHash("sha256").update(data.subarray(0,bytes)).digest("hex") !== expectedSha256)
+      fail("game_data_unverified");
+  } catch {return summary(open, uncomputed("game_data_unverified"));}
+  finally {if (fd !== undefined) fs.closeSync(fd);}
+  // This path comes from a private read-only stage owned/removed by the
+  // synchronous parent even when the hard subprocess deadline terminates us.
+  // Native must prove the same digest before exposing any trace.
+  const deadline = performance.now() + budgetMs;
+  const rows = pending.map(([a,b]) => {
+    const key = {candidate_id:a.id,case_id:b.id};
+    if (performance.now() >= deadline) return {...key,status:"uncomputed",reason:"time_budget",decisions:0};
+    try {
+      return {...key,...runCell(gamemasterPath,expectedSha256,seed,a.roster,b.roster,deadline,maxDecisions,policy)};
+    } catch (error) {
+      return {...key,status:"uncomputed",reason:error instanceof ContinuityError ? error.reason : "native_unavailable",
+        decisions:0};
+    }
+  });
+  return summary(open,rows);
+}
+function summary(settings,rows) {
+  const completed = rows.filter(row => row.status === "completed").length;
+  return {...settings, counts:{requested:rows.length,completed,uncomputed:rows.length-completed},rows};
+}
+
+if (require.main === module) {
+  const chunks=[];
+  let size=0;
+  process.stdin.on("data", part => {
+    size+=part.length;
+    if (size>32768) {process.exit(2);return;}
+    chunks.push(part);
+  });
+  process.stdin.on("end", () => {
+    try {process.stdout.write(JSON.stringify(evaluatePartyContinuity(JSON.parse(Buffer.concat(chunks).toString("utf8")))));}
+    catch {process.exitCode=2;}
+  });
+}
+module.exports={evaluatePartyContinuity};

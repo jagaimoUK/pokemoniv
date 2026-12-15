@@ -126,6 +126,140 @@ class TeamBattleHTTPTests(unittest.TestCase):
     def _snapshot_synthetic_saved(self):
         return self.store.save_party({"name": "Probe old private three", "members": self.enemy[:3]})
 
+    def _paired(self):
+        return {"quick_three": True, "ruleset_id": battle.RULESET,
+                "policy": "native-standard-both-v1",
+                "candidates": [{"id": "A", "members": [self.rows[i] for i in (0, 4, 5)]},
+                               {"id": "B", "members": [self.rows[i] for i in (1, 4, 5)]}],
+                "cases": [{"id": "X", "members": [self.rows[i] for i in (1, 3, 2)]},
+                          {"id": "Y", "members": [self.rows[i] for i in (3, 1, 2)]}]}
+
+    def test_paired_native_same_conditions_one_member_difference_and_policy(self):
+        request = self._paired()
+        with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "1"}):
+            status, result = self.request(battle.CONTINUITY_OPERATION, request)
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["counts"], {"requested": 4, "completed": 3, "uncomputed": 1})
+            r = result["rows"]
+            self.assertEqual([(x["candidate_id"], x["case_id"]) for x in r],
+                             [("A", "X"), ("A", "Y"), ("B", "X"), ("B", "Y")])
+            for row in r:
+                if row["candidate_id"] == "B" and row["case_id"] == "X":
+                    self.assertEqual((row["status"], row["reason"]), ("uncomputed", "timeout"))
+                    self.assertNotIn("outcome", row)
+                    self.assertEqual(row["elapsed_ms"], 240000)
+                else:
+                    self.assertEqual(row["status"], "completed")
+                    self.assertIn(row["outcome"], ("self_ko_win", "opponent_ko_win", "simultaneous_ko"))
+                initial = row["opening"]
+                self.assertTrue(all(m["hp"] == m["max_hp"] and m["energy"] == 0
+                                    for m in initial["own"]["slots"]))
+                self.assertEqual(initial["own"]["shields"], 2)
+                self.assertEqual(initial["own"]["switch_clock_ms"], 0)
+                self.assertIsNone(row["alternate_action"])
+                ko = row["first_ko"]
+                self.assertTrue(ko["events"])
+                self.assertTrue(any(k["side"] == "opponent" and ko["after"]["opponent"]["fainted"] or
+                                    k["side"] == "self" and any(m["species"] == k["species"] and m["hp"] == 0
+                                                               for m in ko["after"]["own"]["slots"])
+                                    for k in ko["events"]))
+                replacement = row["first_replacement"]
+                self.assertGreater(replacement["event"]["seq"], ko["events"][0]["seq"])
+                # A forced replacement is not a new match: no Pokémon regains life,
+                # no shield/energy falls back to a fabricated fresh opening.
+                before, after = replacement["before"]["own"], replacement["after"]["own"]
+                self.assertEqual(before["shields"], after["shields"])
+                self.assertEqual([(m["hp"],m["energy"],m["buffs"]) for m in before["slots"]],
+                                 [(m["hp"],m["energy"],m["buffs"]) for m in after["slots"]])
+                self.assertEqual(replacement["before"]["elapsed_ms"], replacement["after"]["elapsed_ms"])
+                switch = row["first_voluntary_switch"]
+                if switch:
+                    self.assertNotEqual(switch["before"]["own"]["active_slot"], switch["after"]["own"]["active_slot"])
+                    self.assertGreater(switch["after"]["own"]["switch_clock_ms"], 0)
+                self.assertIn("shield_trade", row["evidence"])
+                self.assertIn("first_unshielded_charge", row["evidence"])
+                progress = row["evidence"].get("post_replacement_hp_drop")
+                if progress:
+                    self.assertGreater(progress["seq"], replacement["event"]["seq"])
+                    self.assertGreater(progress["bucket_before"], progress["bucket_after"])
+                    self.assertEqual(progress["target"], replacement["after"]["opponent"]["species"])
+                    self.assertNotIn("exact_damage", progress)
+                for known in (initial, ko["before"], ko["after"], replacement["before"], replacement["after"]):
+                    self.assertEqual(set(known["opponent"]), {"species", "hp_bucket_5pct", "fainted", "shields"})
+            self.assertTrue(any(row["evidence"].get("post_replacement_hp_drop", {}).get("target_kind") ==
+                                "next_opponent" for row in r))
+            farm = r[2]["evidence"]["farm_down_finish"]
+            self.assertEqual((farm["species"],farm["target"],farm["move"],farm["turn"],farm["faint_turn"],
+                              farm["retained_energy"]), ("skarmory","fearow","STEEL_WING",112,113,10))
+            self.assertTrue(all("switch_catch" not in row["evidence"] and
+                                "let_faint_then_replace" not in row["evidence"] for row in r))
+            self.assertEqual(r[0]["opening"]["opponent"], r[2]["opening"]["opponent"])
+            self.assertEqual(r[1]["opening"]["opponent"], r[3]["opening"]["opponent"])
+            self.assertNotEqual(r[0]["opening"]["own"]["slots"][0], r[2]["opening"]["own"]["slots"][0])
+            self.assertEqual(r[0]["opening"]["own"]["slots"][1:], r[2]["opening"]["own"]["slots"][1:])
+            cookie_name = self.browser_login.COOKIE_NAME
+            cookie = SimpleCookie(self.browser_login.issue(secure=False))[cookie_name].value
+            self.assertEqual(self.request(battle.CONTINUITY_OPERATION, request,
+                                          {"Cookie": f"{cookie_name}={cookie}"}), (200, result))
+            changed = {**request, "policy": "native-self-hold-first-charge-once-v1"}
+            status, alternative = self.request(battle.CONTINUITY_OPERATION, changed)
+            self.assertEqual(status, 200, alternative)
+            self.assertEqual(alternative["counts"]["requested"], 4)
+            self.assertGreaterEqual(alternative["counts"]["completed"], 1)
+            self.assertEqual(alternative["counts"]["completed"] + alternative["counts"]["uncomputed"], 4)
+            self.assertNotEqual(alternative["condition_key"], result["condition_key"])
+            self.assertEqual([x["opening"] for x in alternative["rows"]], [x["opening"] for x in r])
+            for row in alternative["rows"]:
+                self.assertTrue(row["alternate_action"]["available"].startswith("charge_"))
+                self.assertEqual(row["alternate_action"]["chosen"], "fast")
+            for bad_key in ("opponent_team", "seed", "combatant_id", "gamemasterPath", "battle_id",
+                            "scope", "record_owner", "privateReplay", "advantaged", "probability_value"):
+                self.assertNotIn(f'"{bad_key}":', json.dumps(result, separators=(",", ":")))
+        self.assertEqual(self.sessions._sessions, {})
+        self.assertEqual(self.store.get_party(self.party["id"])["revision"], self.party["revision"])
+
+    def test_paired_gateway_auth_origin_limits_disabled_and_fail_closed(self):
+        request = self._paired()
+        op = battle.CONTINUITY_OPERATION
+        with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
+            self.assertEqual(self.request(op, request)[0], 503)
+        with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "1"}):
+            self.assertEqual(self.request(op, request, headers={})[0], 401)
+            self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"})[0], 403)
+            self.assertEqual(self.request(op, {**request, "seed": 1})[0], 400)
+            self.assertEqual(self.request(op, {**request, "oversize": "a"*16385})[0], 413)
+            self.assertEqual(self.request(op, {**request, "ruleset_id": "mega-cup"})[0], 422)
+            self.assertEqual(self.request(op, {**request, "candidates":[{
+                **request["candidates"][0], "members": [request["candidates"][0]["members"][0]]*3
+            }, request["candidates"][1]]})[0], 422)
+            with patch.object(web, "try_reserve_compute", return_value=None):
+                self.assertEqual(self.request(op, request)[0], 409)
+            from subprocess import TimeoutExpired
+            import pvpoke_party_continuity as continuity
+            staged = []
+            def time_out(*args, **kwargs):
+                data = json.loads(kwargs["input"])
+                filename = Path(data["gamemasterPath"])
+                self.assertEqual(sha256(filename.read_bytes()).hexdigest(), data["expectedSha256"])
+                self.assertEqual(len(data["candidates"]), 2)
+                self.assertEqual(kwargs["timeout"], continuity.MAX_RUN_SECONDS)
+                self.assertNotIn("PVP_MCP_API_KEY", kwargs["env"])
+                staged.append(filename)
+                raise TimeoutExpired(args[0], kwargs["timeout"])
+            with patch.object(continuity.subprocess, "run", side_effect=time_out):
+                status, result = self.request(op, request)
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["counts"], {"requested": 4, "completed": 0, "uncomputed": 4}, result)
+            self.assertTrue(all(row["reason"] == "time_budget" and "outcome" not in row for row in result["rows"]))
+            self.assertEqual(len(staged), 1)
+            self.assertFalse(staged[0].parent.exists())
+            self.assertIsNone(web.COMPUTE_OWNER)
+            with patch.object(gateway, "RATE_BUDGET", RateBudget()):
+                for _ in range(12):
+                    self.assertEqual(self.request(op, {**request, "seed": 1})[0], 400)
+                self.assertEqual(self.request(op, request)[0], 429)
+            self.assertEqual(self.sessions._sessions, {})
+
     def _snapshot_start_quick(self, saved):
         code, result = self.request("start", {"quick_three": True, "own_members": self.rows[:3],
              "opponent_saved": {k: saved[k] for k in ("id", "revision")}})

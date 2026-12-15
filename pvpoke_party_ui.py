@@ -2,6 +2,7 @@
 HTML = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>パーティ作成</title><style>
+.continuity-table{max-width:100%;overflow-x:auto}.continuity-table table{width:100%;min-width:420px}.continuity-table td,.continuity-table th{vertical-align:top}.continuity-table td p{margin:5px 0;font-size:.85em}
 :root{font:16px system-ui,sans-serif;background:#122126;color:#e2f1e9;color-scheme:dark}*{box-sizing:border-box}
 body{margin:0}main{max-width:1040px;margin:auto;padding:16px 14px 110px}h1{margin:9px 0}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
 p{line-height:1.65;color:#b6cac4}a{color:#bbebd4}
@@ -1093,7 +1094,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  const {job_id:job}=await api('party/start',request);activeJob=job;$('cancel').disabled=false;$('analyze').disabled=true;status('計算中...');
  dockStart(modeTitle,'準備しています…',true);
  for(;;){await new Promise(resolve=>setTimeout(resolve,2000));const s=await api('party/status',{job_id:job});
- if(s.status==='done'){if(cancelRequestedJob===job){const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result);else show(s.result);const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ if(s.status==='done'){if(cancelRequestedJob===job){const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch});else show(s.result);const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
@@ -1181,7 +1182,223 @@ function selectPracticeDetails(title,fill){
  });
  return panel;
 }
-function showSelectOnlyPractice(result){
+const SELECT_PRACTICE_TRANSFER='pvpoke-select-practice-transfer-v1';
+const SELECT_PRACTICE_FIELDS=['species','fast','charged1','charged2','atk','def','hp','level_override'];
+function selectionPracticeQuickRequest(request,result,ownOrder,enemyOrder){
+ if(request?.ruleset!=='cp1500-lv50'||request.mega_rules!=null||result.review.kind!=='static_relative_comparison')return null;
+ const {members,opponents,practice_slots:slots}=request,review=result.review;
+ if(members?.length!==6||opponents?.length!==6||slots?.length!==3||
+    new Set(slots).size!==3||slots.some(i=>!Number.isInteger(i)||i<0||i>5))return null;
+ const key=ids=>JSON.stringify(ids);
+ if(ownOrder?.length!==3||enemyOrder?.length!==3||new Set(ownOrder).size!==3||new Set(enemyOrder).size!==3||
+    !review.opponent_patterns.some(row=>key(row.selection)===key(enemyOrder)&&Number.isFinite(row.own_relative_floor)))return null;
+ const chosen=slots.map(i=>members[i]);
+ if(chosen.some((row,i)=>row?.species!==result.labels[review.selected.selection[i]]))return null;
+ const lookup=(ids,rows)=>ids.map(id=>{
+  const matches=rows.filter(row=>row.species===result.labels[id]);
+  return matches.length===1?matches[0]:null;
+ });
+ const isChosen=key(ownOrder)===key(review.selected.selection);
+ if(!isChosen&&!review.alternatives.some(row=>key(row.selection)===key(ownOrder)&&row.complete))return null;
+ const own=isChosen?chosen:lookup(ownOrder,members),opponent=lookup(enemyOrder,opponents);
+ if([...own,...opponent].some(row=>!row||row.mega_level!=null||row.charged3||
+    SELECT_PRACTICE_FIELDS.slice(0,4).some(k=>typeof row[k]!=='string'||!row[k])))return null;
+ const project=row=>Object.fromEntries(SELECT_PRACTICE_FIELDS.filter(k=>row[k]!=null).map(k=>[k,row[k]]));
+ return {quick_three:true,own_members:own.map(project),opponent_members:opponent.map(project)};
+}
+function selectionPracticeLaunchButton(pane,label,handoff,result,own,enemy){
+ if(!handoff)return null;
+ const payload=selectionPracticeQuickRequest(handoff.request,result,own,enemy);
+ return payload?selectionPracticeLaunchPayload(pane,label,handoff,payload):null;
+}
+function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>true){
+ const battle=[...document.querySelectorAll('nav a')].find(a=>a.getAttribute('href')==='/app/team-battle');
+ if(!battle)return null;
+ const button=node('button',label);button.type='button';
+ button.onclick=()=>{
+  if(!pane.contains(button)||!handoff.inputsStillMatch()||!still()){
+   status('対戦条件が変更されました。選出の振り返りをやり直してください。');return;
+  }
+  try{
+   const target=new URL(battle.href,location.href);
+   if(target.origin!==location.origin||target.pathname!=='/app/team-battle')return;
+   const nonce=crypto.randomUUID(),saved=savedBattleSnapshot;
+   const source=saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
+     ?{id:saved.id,revision:saved.revision}:null;
+   sessionStorage.setItem(SELECT_PRACTICE_TRANSFER,JSON.stringify({nonce,at:Date.now(),source,payload}));
+   target.search='';target.hash=new URLSearchParams({'selection-practice':nonce}).toString();
+   location.assign(target.href);
+  }catch(_){status('練習の編成を渡せませんでした。現在の選出は変更していません。');}
+ };
+ return button;
+}
+const PAIR_POLICY_LABELS={
+ 'native-standard-both-v1':'標準CPU同士',
+ 'native-self-hold-first-charge-once-v1':'自分だけ最初のゲージ技を1回温存'
+};
+const PAIR_OUTCOMES={self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'同時KO'};
+function continuityCards(rows){
+ if(!Array.isArray(rows)||rows.length!==3||new Set(rows.map(row=>row?.species)).size!==3||
+    rows.some(row=>!row||row.mega_level!=null||row.charged3||
+    SELECT_PRACTICE_FIELDS.slice(0,4).some(k=>typeof row[k]!=='string'||!row[k])))return null;
+ return rows.map(row=>Object.fromEntries(SELECT_PRACTICE_FIELDS.filter(k=>row[k]!=null).map(k=>[k,row[k]])));
+}
+function verifyContinuityReply(reply,request){
+ if(reply?.comparison!=='fixed_native_scenarios_not_probability'||reply.practice_start!=='from_full_health'||
+    reply.policy!==request.policy||reply.ruleset_id!==request.ruleset_id||!(/^[a-f0-9]{64}$/).test(reply.condition_key))return null;
+ const expected=request.candidates.flatMap(own=>request.cases.map(foe=>own.id+'/'+foe.id));
+ if(!Array.isArray(reply.rows)||reply.rows.length!==expected.length)return null;
+ const verified=new Map();
+ for(const row of reply.rows){
+  const key=row?.candidate_id+'/'+row?.case_id;
+  if(!expected.includes(key)||verified.has(key)||!['completed','uncomputed'].includes(row.status)||
+     (row.status==='completed'&&!Object.hasOwn(PAIR_OUTCOMES,row.outcome)))return null;
+  verified.set(key,row);
+ }
+ const completed=reply.rows.filter(row=>row.status==='completed').length;
+ if(reply.counts?.requested!==expected.length||reply.counts.completed!==completed||
+    reply.counts.uncomputed!==expected.length-completed)return null;
+ return verified;
+}
+function showContinuityComparison(panel,initial,handoff,launchBase){
+ const {request}=handoff;
+ const section=node('section'),cap=node('details'),result=node('div'),note=node('p');
+ cap.append(node('summary','同じ相手でA/Bの対戦を比較'));
+ addLine(cap,'通常GLの初期状態から、同じ相手・CPU方針・固定された乱数条件で比較します。ゲージ技のスワイプ精度は比べません。仮の対戦例で、実戦勝率の予測ではありません。');
+ const labelTrio=rows=>rows.map(row=>partyDisplay(row.species)).join(' → ');
+ addLine(cap,'A 選んだ順番：'+labelTrio(initial.own_members));
+ addLine(cap,'相手X（仮）：'+labelTrio(initial.opponent_members));
+ function chooser(container,title,rows,pick){
+  const team=node('fieldset');team.append(node('legend',title));
+  const controls=['先発','控え1','控え2'].map((label,i)=>{
+   const parent=node('label',label+' '), select=node('select');
+   select.append(new Option('選択',''));
+   rows.forEach((row,j)=>select.append(new Option(partyDisplay(row.species),String(j))));
+   if(pick?.[i]>=0)select.value=String(pick[i]);
+   parent.append(select);team.append(parent);return select;
+  });
+  container.append(team);
+  return {controls,read:()=>{
+   const values=controls.map(s=>s.value);
+   return values.every(Boolean)?continuityCards(values.map(i=>rows[Number(i)])):null;
+  }};
+ }
+ addLine(cap,'Bは今の自分6体から選びます。別の保存パーティとの比較ではありません。');
+ const chosen=initial.own_members.map(row=>request.members.findIndex(r=>r.species===row.species));
+ const b=chooser(cap,'B 別の選出・順番',request.members,[chosen[1],chosen[0],chosen[2]]);
+ const second=node('label'), enabled=node('input');enabled.type='checkbox';
+ second.append(enabled,document.createTextNode(' 相手Yも比較する'));cap.append(second);
+ const foreign=node('div');foreign.hidden=true;cap.append(foreign);
+ const y=chooser(foreign,'相手Y（仮）',request.opponents,null);
+ const policyLabel=node('label','CPU方針 '),policy=node('select');
+ for(const [id,name] of Object.entries(PAIR_POLICY_LABELS))policy.append(new Option(name,id));
+ policyLabel.append(policy);cap.append(policyLabel);
+ const run=node('button','同じ条件で比較');run.type='button';
+ note.setAttribute('role','status');note.setAttribute('aria-live','polite');
+ cap.addEventListener('input',event=>event.stopPropagation()); // only the comparison options, not roster input
+ cap.append(run,note,result);section.append(cap);panel.append(section);
+ let revision=0,running=false;
+ const inputs=()=>[enabled.checked,policy.value,...b.controls.concat(y.controls).map(node=>node.value)].join('|');
+ const still=(version,sent)=>cap.isConnected&&panel.contains(cap)&&handoff.inputsStillMatch()&&revision===version&&sent===inputs();
+ for(const control of [enabled,policy,...b.controls,...y.controls])control.addEventListener('change',()=>{
+  ++revision;foreign.hidden=!enabled.checked;result.replaceChildren();note.textContent='条件を変えました。比較し直してください。';
+ });
+ const display=(row,own,foe)=>{
+  const bits=[];
+  const isCount=(v,max)=>Number.isInteger(v)&&v>=0&&v<=max;
+  const named=(item,allowed)=>item&&allowed.some(r=>r.species===item.species)?partyDisplay(item.species):null;
+  const eventLabel=event=>event?.side==='self'?named(event,own):event?.side==='opponent'?named(event,foe):null;
+  const validTurn=event=>Number.isInteger(event?.turn)&&event.turn>=1;
+  const first=row.first_ko?.events;
+  if(Array.isArray(first)&&first.length<=2){
+   const facts=first.filter(validTurn).map(x=>eventLabel(x)).filter(Boolean);
+   if(facts.length)bits.push('最初のKO：'+facts.join('・'));
+   if(first.length===1&&first[0]?.side==='self'&&first[0].species===own[0].species)
+    bits.push('この順番では自分の先発が先に倒れました');
+   const resource=state=>{
+    const side=state?.own, slot=side?.slots?.[side.active_slot];
+    if(!named(slot,own)||!isCount(slot.max_hp,999)||slot.max_hp===0||!isCount(slot.hp,slot.max_hp)||
+       !isCount(slot.energy,100)||!isCount(side.shields,2))return null;
+    return partyDisplay(slot.species)+' HP '+slot.hp+'/'+slot.max_hp+'、ゲージ '+slot.energy+'、盾 '+side.shields+'枚';
+   };
+   const before=resource(row.first_ko.before), after=resource(row.first_ko.after);
+   if(before&&after)bits.push('最初のKO前→後（自分）：'+before+' → '+after);
+  }
+  const shield=row.evidence?.shield_trade,farm=row.evidence?.farm_down_finish;
+  if(validTurn(shield)&&eventLabel(shield))
+   bits.push((shield.side==='self'?'相手':'自分')+'の盾が消費されたゲージ技を確認（'+shield.turn+'ターン目）');
+  else if(validTurn(farm)&&farm.side==='self'&&named(farm,own)&&named({species:farm.target},foe)&&isCount(farm.retained_energy,100))
+   bits.push('通常技で'+partyDisplay(farm.target)+'を倒し、ゲージ '+farm.retained_energy+' を保持');
+  const replacement=row.first_replacement?.event;
+  if(validTurn(replacement)&&eventLabel(replacement))
+    bits.push('KO後に'+eventLabel(replacement)+'（'+replacement.turn+'ターン目）');
+  const drop=row.evidence?.post_replacement_hp_drop;
+  if(validTurn(drop)&&drop.side==='self'&&named(drop,own)&&named({species:drop.target},foe)&&
+     Number.isInteger(drop.bucket_before)&&Number.isInteger(drop.bucket_after)&&drop.bucket_before<=20&&
+     drop.bucket_after>=0&&drop.bucket_before>drop.bucket_after)
+    bits.push('交代後に'+named(drop,own)+'の命中と'+partyDisplay(drop.target)+'のHP目盛り低下を確認');
+  const hold=row.alternate_action;
+  if(validTurn(hold)&&hold.chosen==='fast'&&['charge_0','charge_1','charge_2'].includes(hold.available)&&named(hold,own))
+    bits.push('ゲージ技を温存し通常技（'+hold.turn+'ターン目）');
+  return bits;
+ };
+ run.addEventListener('click',async()=>{
+  if(running)return;
+  result.replaceChildren();
+  if(!handoff.inputsStillMatch()){note.textContent='パーティが変更されました。選出を振り返り直してください。';return;}
+  const bMembers=b.read(),secondary=enabled.checked?y.read():null;
+  if(!bMembers||JSON.stringify(initial.own_members)===JSON.stringify(bMembers)||
+     (enabled.checked&&(!secondary||JSON.stringify(initial.opponent_members)===JSON.stringify(secondary)))){
+   note.textContent='BはAと異なる3体または順番を、相手Yを使う場合はXと異なる3体または順番を選んでください。';return;
+  }
+  const candidates=[{id:'A',members:initial.own_members},{id:'B',members:bMembers}];
+  const cases=[{id:'X',members:initial.opponent_members}];
+  if(secondary)cases.push({id:'Y',members:secondary});
+  const sent={quick_three:true,ruleset_id:'cp1500-lv50-v1',policy:policy.value,candidates,cases};
+  const version=revision, captured=inputs();
+  running=true;run.disabled=true;note.textContent='同じ条件で比較しています。';
+  try{
+   const reply=await api('team-battle/party-continuity',sent);
+   if(!still(version,captured)){if(panel.contains(cap))note.textContent='条件が変わったため、前の結果は表示しません。';return;}
+   const checked=verifyContinuityReply(reply,sent);
+   if(!checked)throw Error('比較条件を確認できなかったため結果を表示しません。');
+   note.textContent=PAIR_POLICY_LABELS[sent.policy]+' / '+reply.counts.completed+'件計算済み・'+reply.counts.uncomputed+'件未計算';
+   const table=node('table'),caption=node('caption','同条件で比較（固定シナリオ）'),head=node('thead'),body=node('tbody'), header=node('tr');
+   for(const text of ['相手（仮）','A','B','比較']){const cell=node('th',text);cell.scope='col';header.append(cell);}
+   head.append(header);table.append(caption,head,body);
+   for(const foe of cases){
+    const tr=node('tr'),h=node('th',foe.id+' '+labelTrio(foe.members));h.scope='row';tr.append(h);
+    const rows=candidates.map(x=>checked.get(x.id+'/'+foe.id));
+    for(let i=0;i<rows.length;i++){
+     const row=rows[i],own=candidates[i],done=row.status==='completed';
+     const cell=node('td',done?PAIR_OUTCOMES[row.outcome]:'未計算'+(row.reason==='timeout'?'（時間切れ）':''));
+     const facts=display(row,own.members,foe.members);
+     if(facts.length){
+      const trace=node('details');
+      trace.append(node('summary',done?'対戦の途中経過':'途中の観測のみ'));
+      for(const fact of facts)trace.append(node('p',fact));
+      cell.append(trace);
+     }
+     const button=launchBase('練習：'+own.id+'/'+foe.id,
+       {quick_three:true,own_members:own.members,opponent_members:foe.members},()=>still(version,captured));
+     if(button)cell.append(button);
+     tr.append(cell);
+    }
+    const rank={opponent_ko_win:0,simultaneous_ko:1,self_ko_win:2};
+    const both=rows.every(row=>row.status==='completed');
+    const delta=both?rank[rows[1].outcome]-rank[rows[0].outcome]:null;
+    tr.append(node('td',delta===null?'判定なし':delta===0?'この条件では同じ':
+     (delta>0?'この条件ではBが上。Bの先発から練習':'この条件ではAが上。Aの先発から練習')));
+    body.append(tr);
+   }
+   const tableShell=node('div',null,'continuity-table');tableShell.tabIndex=0;tableShell.setAttribute('role','region');
+   tableShell.setAttribute('aria-label','同じ相手で比較した表');tableShell.append(table);result.append(tableShell);
+   addLine(result,'この表では交代受け・起点作り・あえて倒される手の優劣は比較しません。練習は表示した編成と順番で通常GLの最初からです。同じ乱数や途中の局面は再現しません。');
+  }catch(error){if(still(version,captured))note.textContent=error.message;}
+  finally{running=false;run.disabled=false;}
+ });
+}
+function showSelectOnlyPractice(result,handoff=null){
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
  const score=n=>n==null?'未計算':n.toFixed(3);
@@ -1192,6 +1409,25 @@ function showSelectOnlyPractice(result){
  const threat=groups.find(group=>group.floor!==null&&group.floor<0);
  const names=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join('・');
  if(threat)addLine(pane,'静的比較で要警戒：'+names(threat.members)+'（相手の初手：'+partyDisplay(result.labels[threat.leads[0].selection[0]]||threat.leads[0].selection[0])+'）');
+ const practiceGroup=threat||groups.find(group=>group.floor!==null);
+ const practiceOpponent=practiceGroup?.leads[0].selection;
+ if(practiceOpponent&&handoff){
+  const launch=selectionPracticeLaunchButton(pane,'選んだ3体で最初から練習',handoff,result,review.selected.selection,practiceOpponent);
+  if(launch){
+   addLine(pane,'練習の相手（仮の候補・順番指定）：'+team(practiceOpponent)+'。実際の選出ではありません。通常GLの最初からで、同じ乱数や途中の局面は再現しません。');
+   pane.append(launch);
+   const alternative=review.alternatives.find(row=>row.source==='same_trio_other_lead'&&row.complete);
+   const alternate=alternative&&selectionPracticeLaunchButton(pane,'別の先発で最初から練習：'+team(alternative.selection),
+    handoff,result,alternative.selection,practiceOpponent);
+   if(alternate)pane.append(alternate);
+   showContinuityComparison(pane,
+    selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent),handoff,
+    (label,payload,still)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still));
+
+  }else if(handoff.request.ruleset!=='cp1500-lv50'||handoff.request.mega_rules!=null){
+   addLine(pane,'大会・メガ条件を通常GLに置き換えて練習することはできません。');
+  }
+ }
  pane.append(selectPracticeDetails('相手の3体の組み合わせ（'+groups.length+'組）',panel=>{
   const list=node('ol');
   for(const group of groups){
