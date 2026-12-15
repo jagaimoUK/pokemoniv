@@ -888,7 +888,7 @@ class Handler(BaseHTTPRequestHandler):
                     ready, catalog = CATALOG['ready'], CATALOG['species']
                 if not ready:
                     return self.respond(503, {'error': 'Game data unavailable'})
-                _, cpms, full_species = engine.game_data()
+                game_master, cpms, full_species = engine.game_data()
                 gamemaster = engine.DATA / 'gamemaster.json'
 
                 def rate_matchups(candidates, opponents, shields=(1, 1)):
@@ -943,7 +943,8 @@ class Handler(BaseHTTPRequestHandler):
                             result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=PARTY.get_party, **game_data)
                         else:
                             own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
-                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True)
+                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                        quick_game_master=game_master)
                     finally:
                         release_compute(token)
                 else:

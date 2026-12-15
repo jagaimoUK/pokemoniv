@@ -45,6 +45,7 @@ def diagnostic_message(value):
         return f"この練習対戦では未対応の技です ({species}: {move})"
     return None
 MAX_REQUEST_BYTES = 16384
+MAX_QUICK_GAMEMASTER_BYTES = 5 * 1024 * 1024  # Same ceiling as approved upstream fetch.
 RULESET = "cp1500-lv50-v1"
 CPU_MODES = ("manual", "random", "counter", "meta", "mirror")
 MOVE_FIELDS = ("fast", "charged1", "charged2")
@@ -1230,7 +1231,7 @@ class BattleSession:
     seed: int = 0
     quick: bool = False
     fixed_replay: object | None = field(default=None, repr=False)
-    fixed_files: ExitStack | None = field(default=None, repr=False)
+    master_files: ExitStack | None = field(default=None, repr=False)
     exercise_opening: dict | None = field(default=None, repr=False)
     exercise_result: dict | None = None
     selection: str | None = None
@@ -1271,11 +1272,27 @@ class BattleSession:
                 "result": deepcopy(self.result)}
 
 
+def quick_gamemaster_bytes(game_master):
+    """Bound the server-resolved document, preserving the roster validator's data."""
+    if type(game_master) is not dict:
+        raise BattleRequestError(503, "Quick battle game data unavailable")
+    content = io.BytesIO()
+    for part in json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), allow_nan=False).iterencode(game_master):
+        data = part.encode("utf-8")
+        if content.tell() + len(data) > MAX_QUICK_GAMEMASTER_BYTES:
+            raise BattleRequestError(503, "Quick battle game data exceeds size limit")
+        content.write(data)
+    if not content.tell():
+        raise BattleRequestError(503, "Quick battle game data unavailable")
+    return content.getvalue()
+
+
 @contextmanager
-def stage_fixed_gamemaster(content):
-    with TemporaryDirectory(prefix="pokemoniv-task86-") as directory:
+def stage_fixed_gamemaster(content, *, prefix="pokemoniv-task86-"):
+    with TemporaryDirectory(prefix=prefix) as directory:
         path = Path(directory) / "gamemaster.json"
         path.write_bytes(content)
+        del content  # Do not retain an extra in-memory snapshot for the session lifetime.
         path.chmod(0o400)
         yield path
 
@@ -1287,9 +1304,12 @@ class BattleSessions:
         self._capacity = capacity
         self._idle_seconds = idle_seconds
 
-    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None, quick=False, fixed_replay=None):
-        if fixed_replay is not None and (not quick or gamemaster is not None):
+    def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None,
+              quick=False, fixed_replay=None, quick_game_master=None):
+        if fixed_replay is not None and (not quick or gamemaster is not None or quick_game_master is not None):
             raise ValueError("A fixed replay requires pinned quick practice")
+        if fixed_replay is None and quick != (quick_game_master is not None):
+            raise ValueError("Quick practice requires a server game-data snapshot")
         with self._lock, ExitStack() as files:
             if len(self._sessions) >= self._capacity:
                 raise BattleRequestError(503, "All battle slots are occupied")
@@ -1297,7 +1317,12 @@ class BattleSessions:
             if ordered_selection:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS]
-            active_master = files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster)) if fixed_replay else gamemaster
+            active_master = gamemaster
+            if fixed_replay:
+                active_master = files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster))
+            elif quick:
+                active_master = files.enter_context(stage_fixed_gamemaster(
+                    quick_gamemaster_bytes(quick_game_master), prefix="pokemoniv-quick-three-"))
             def make_environment():
                 if quick:
                     return QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
@@ -1334,8 +1359,8 @@ class BattleSessions:
             except RuntimeError:
                 environment.close()
                 raise
-            if fixed_replay:
-                session.fixed_files = files.pop_all()
+            if quick:
+                session.master_files = files.pop_all()
             self._sessions[battle_id] = session
             return session.snapshot(battle_id)
 
@@ -1358,7 +1383,7 @@ class BattleSessions:
         session.closed = True
         session.timer.cancel()
         try:
-            with session.fixed_files or ExitStack():
+            with session.master_files or ExitStack():
                 session.environment.close()
         finally:
             with self._lock:

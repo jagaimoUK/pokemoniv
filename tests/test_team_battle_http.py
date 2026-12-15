@@ -1,9 +1,10 @@
 """Exercise saved-party practice sessions through both HTTP servers."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import http.client
 from http.cookies import SimpleCookie
+from hashlib import sha256
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -113,6 +114,331 @@ class TeamBattleHTTPTests(unittest.TestCase):
         code, next_state = self.request("step", self.step_payload(state, action))
         self.assertEqual(code, 200, next_state)
         return next_state
+
+    @staticmethod
+    def _snapshot_revision(state):
+        return {"battle_id": state["battle_id"], "revision": state["revision"]}
+
+    @staticmethod
+    def _snapshot_lead(state):
+        return state["observation"]["opponent"]["active_species"]
+
+    def _snapshot_synthetic_saved(self):
+        return self.store.save_party({"name": "Probe old private three", "members": self.enemy[:3]})
+
+    def _snapshot_start_quick(self, saved):
+        code, result = self.request("start", {"quick_three": True, "own_members": self.rows[:3],
+             "opponent_saved": {k: saved[k] for k in ("id", "revision")}})
+        if code == 200:
+            self.battles.append((result["battle_id"], None))
+        return code, result
+
+    def _snapshot_close_quick(self, state):
+        self.assertEqual(self.request("close", self.reference(state))[0], 200)
+        self.battles.remove((state["battle_id"], None))
+
+    def _snapshot_private_mask(self, state, saved):
+        line=json.dumps(state)
+        for field in ("opponent_team", "seed", "handoff", "gamemaster_path", "opponent_public_six",
+                      "game_data_sha256", "master_files", "quick_game_master"):
+            self.assertNotIn('"'+field+'"', line)
+        self.assertNotIn("Probe old private three", line)
+        self.assertNotIn("Probe edited private three", line)
+        self.assertNotIn(saved["id"], line)
+        if state.get("revision",3) < 3 and state.get("observation"):
+            self.assertEqual(len(state["observation"]["opponent"]["revealed"]), 1)
+
+    def _snapshot_native_rollout(self, start):
+        state=start
+        actions=[]
+        for _ in range(180):
+            if state["status"]!="battle": break
+            move=action_for(state["observation"])
+            state=self.step(state,move)
+            actions.append(move)
+        self.assertEqual(state["status"],"terminated",state)
+        return state, actions
+
+    def _snapshot_alter_fixture(self):
+        old_bytes=self.master.read_bytes()
+        new = deepcopy(self.gm)
+        row = next(x for x in new["moves"] if x["moveId"]=="CHARM")
+        original=row["power"]; row["power"]=120
+        self.assertNotEqual(original,120)
+        staged=self.master.with_suffix(".next")
+        staged.write_text(json.dumps(new))
+        staged.replace(self.master)
+        return old_bytes, self.master.read_bytes()
+
+    def _snapshot_follow_opening(self,state, steps=6):
+        states=[]
+        for _ in range(steps):
+            if state["status"]!="battle": break
+            action="fast" if "fast" in state["observation"]["legal_actions"] else action_for(state["observation"])
+            state=self.step(state,action)
+            states.append(state)
+        return states
+
+    def test_quick_snapshot_saved_change_old_session_restarts_old_version(self):
+        saved=self._snapshot_synthetic_saved()
+        code, initial=self._snapshot_start_quick(saved)
+        self.assertEqual(code,200,initial)
+        self.assertEqual(self._snapshot_lead(initial),"wigglytuff")
+        first=self.step(initial,"wait")
+        new=self.store.save_party({**saved,"name":"Probe edited private three","members":self.rows[:3]})
+        self.assertEqual(new["revision"],saved["revision"]+1)
+        before=self.store.path.read_bytes()
+        with patch.object(self.store, "get_party", side_effect=AssertionError("restart re-read opponent party")):
+            code, restarted=self.request("restart",self._snapshot_revision(first))
+        self.assertEqual(code,200,restarted)
+        self.assertEqual(restarted["observation"],initial["observation"])
+        self.assertEqual(self._snapshot_lead(restarted),"wigglytuff")
+        self.assertEqual(self.step(restarted,"wait")["observation"],first["observation"])
+        self.assertEqual(self.request("step",self.step_payload(first,"wait"))[0],409)
+        self._snapshot_private_mask(initial,saved)
+        self._snapshot_private_mask(restarted,saved)
+        self.assertEqual(self._snapshot_start_quick(saved)[0],409)
+        code, opened=self._snapshot_start_quick(new)
+        self.assertEqual(code,200,opened)
+        self.assertEqual(self._snapshot_lead(opened),"quagsire")
+        self._snapshot_private_mask(opened,new)
+        self.assertEqual(self.store.path.read_bytes(),before)
+
+    def test_quick_snapshot_pinned_restart_rematch_and_review(self):
+        saved=self._snapshot_synthetic_saved()
+        before=self.store.path.read_bytes()
+        code, opening=self._snapshot_start_quick(saved)
+        self.assertEqual(code,200,opening)
+        session=self.sessions._sessions[opening["battle_id"]]
+        path=session.environment._gamemaster
+        self.assertNotEqual(path,self.master)
+        self.assertEqual(json.loads(path.read_bytes()),self.gm)
+        self.assertEqual(path.stat().st_mode & 0o777,0o400)
+        self.assertEqual(path.parent.stat().st_mode & 0o777,0o700)
+        first=self._snapshot_follow_opening(opening)
+        self.assertTrue(first)
+        self._snapshot_alter_fixture()
+        self.assertNotEqual(json.loads(path.read_bytes()),json.loads(self.master.read_bytes()))
+        result, restarted=self.request("restart",self._snapshot_revision(first[-1]))
+        self.assertEqual(result,200,restarted)
+        self.assertEqual(restarted["observation"],opening["observation"])
+        self.assertEqual(self._snapshot_follow_opening(restarted)[-1]["observation"],first[-1]["observation"])
+        result, restarted=self.request("restart",self._snapshot_revision(
+            self.request("state",self.reference(opening))[1]))
+        self.assertEqual(result,200,restarted)
+        terminal,actions=self._snapshot_native_rollout(restarted)
+        status, reviewed=self.request("review",self._snapshot_revision(terminal))
+        self.assertEqual(status,200,reviewed)
+        self.assertEqual(reviewed["status"],"complete",reviewed)
+        self._snapshot_private_mask(reviewed,saved)
+        self._snapshot_private_mask(opening,saved)
+        result, rematched=self.request("rematch",self._snapshot_revision(terminal))
+        self.assertEqual(result,200,rematched)
+        self.assertEqual(rematched["observation"],opening["observation"])
+        pin_digest = sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(session.environment.private_replay()["game_data_sha256"], pin_digest)
+        repeated,again=self._snapshot_native_rollout(rematched)
+        self.assertEqual(again,actions)
+        self.assertEqual(repeated["result"],terminal["result"])
+        review_code, replay_review = self.request("review", self._snapshot_revision(repeated))
+        self.assertEqual((review_code, replay_review), (200, reviewed))
+        for public in (opening, *first, restarted, terminal, reviewed, rematched, repeated, replay_review):
+            with self.subTest(status=public.get("status"), revision=public.get("revision")):
+                self._snapshot_private_mask(public, saved)
+                wire = json.dumps(public)
+                self.assertNotIn(str(path), wire)
+                self.assertNotIn(pin_digest, wire)
+        self.assertEqual(self.store.path.read_bytes(),before)
+        self.assertTrue(path.is_file())
+        self._snapshot_close_quick(repeated)
+        self.assertFalse(path.parent.exists())
+
+    def test_quick_snapshot_capacity_then_expiry_and_no_private_file_in_response(self):
+        self.sessions._capacity=1
+        saved=self._snapshot_synthetic_saved()
+        with patch.object(battle,"stage_fixed_gamemaster",wraps=battle.stage_fixed_gamemaster) as stage:
+            code, state=self._snapshot_start_quick(saved)
+            self.assertEqual(code,200,state)
+            sess=self.sessions._sessions[state["battle_id"]]
+            pinned=sess.environment._gamemaster
+            self.assertEqual(stage.call_count,1)
+            self.assertLessEqual(pinned.stat().st_size,battle.MAX_QUICK_GAMEMASTER_BYTES)
+            self.assertNotIn(str(pinned),json.dumps(state))
+            self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+            self.assertEqual(stage.call_count,1)
+            self.assertEqual(len(self.sessions._sessions),1)
+            # Credential differs from initial bearer and cannot close the old session.
+            cookie=self.browser_login.issue().split(";",1)[0]
+            self.assertEqual(self.request("close",self.reference(state),{"Cookie":cookie})[0],404)
+            self.assertTrue(pinned.is_file())
+            sess.expires_at=0
+            self.sessions._expire(state["battle_id"],sess)
+            self.battles.remove((state["battle_id"],None))
+            self.assertFalse(pinned.parent.exists())
+            self.assertEqual(self.request("state",self.reference(state))[0],404)
+
+    def test_quick_snapshot_max_size_rejection_before_staging(self):
+        saved=self._snapshot_synthetic_saved()
+        with patch.object(battle,"stage_fixed_gamemaster",wraps=battle.stage_fixed_gamemaster) as stage:
+            with patch.object(battle,"MAX_QUICK_GAMEMASTER_BYTES",1024):
+                self.assertGreater(len(json.dumps(self.gm).encode()),1024)
+                self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+            stage.assert_not_called()
+            self.assertEqual(len(self.sessions._sessions),0)
+        cap=battle.MAX_QUICK_GAMEMASTER_BYTES
+        # Prove exact cap with valid JSON representation, and one extra UTF-8 byte.
+        allowance=cap-len(battle.quick_gamemaster_bytes({"fill":""}))
+        self.assertEqual(len(battle.quick_gamemaster_bytes({"fill":"a"*allowance})),cap)
+        with self.assertRaises(battle.BattleRequestError):
+            battle.quick_gamemaster_bytes({"fill":"a"*(allowance+1)})
+
+    def test_quick_snapshot_initial_worker_failure_releases_only_staged_file(self):
+        saved=self._snapshot_synthetic_saved()
+        stages=[]
+        real=battle.stage_fixed_gamemaster
+        @contextmanager
+        def observe_stage(*args,**kw):
+            with real(*args,**kw) as path:
+                stages.append(path)
+                yield path
+        with patch.object(battle,"stage_fixed_gamemaster",observe_stage), \
+             patch.object(battle.QuickPracticeEnvironment,"reset",side_effect=RuntimeError("synthetic start failure")), \
+             patch.object(battle.QuickPracticeEnvironment,"close",autospec=True) as closed:
+            self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+            self.assertEqual(closed.call_count,1)
+        self.assertEqual(len(stages),1)
+        self.assertFalse(stages[0].parent.exists())
+        self.assertFalse(self.sessions._sessions)
+
+    def test_quick_snapshot_fresh_worker_restart_failure_keeps_old_pin_and_battle(self):
+        saved=self._snapshot_synthetic_saved()
+        code, first=self._snapshot_start_quick(saved)
+        self.assertEqual(code,200,first)
+        old=self.sessions._sessions[first["battle_id"]].environment
+        pinned=old._gamemaster
+        running=self.step(first,"wait")
+        actual_close=battle.QuickPracticeEnvironment.close
+        closed=[]
+        def tracked_close(worker):
+            closed.append(worker)
+            return actual_close(worker)
+        with patch.object(battle.QuickPracticeEnvironment,"reset",side_effect=RuntimeError("synthetic restart failure")), \
+             patch.object(battle.QuickPracticeEnvironment,"close",new=tracked_close):
+            result, report=self.request("restart",self._snapshot_revision(running))
+        self.assertEqual(result,503,report)
+        self.assertEqual(len(closed),1)
+        self.assertIsNot(closed[0],old)
+        self.assertEqual(closed[0]._gamemaster,pinned)
+        self.assertTrue(pinned.is_file())
+        self.assertIs(self.sessions._sessions[first["battle_id"]].environment,old)
+        self.assertEqual(self.request("state",self.reference(running)),(200,running))
+        next_state=self.step(running,action_for(running["observation"]))
+        self.assertEqual(next_state["revision"],running["revision"]+1)
+        self._snapshot_close_quick(next_state)
+        self.assertFalse(pinned.parent.exists())
+
+    def test_quick_snapshot_roster_and_first_native_start_use_one_snapshot_during_source_swap(self):
+        saved=self._snapshot_synthetic_saved()
+        initial=deepcopy(self.gm)
+        seen=[]
+        setup=battle.setup_quick_rosters
+        def change_source_after_old_roster_accepted(*args,**kw):
+            result=setup(*args,**kw)
+            self.assertEqual(kw["species"]["wigglytuff"],next(
+                row for row in initial["pokemon"] if row["speciesId"]=="wigglytuff"))
+            seen.append(self._snapshot_alter_fixture())
+            return result
+        with patch.object(battle,"setup_quick_rosters",side_effect=change_source_after_old_roster_accepted):
+            code, state=self._snapshot_start_quick(saved)
+        self.assertEqual(code,200,state)
+        self.assertEqual(len(seen),1)
+        self.assertNotEqual(*seen[0])
+        session=self.sessions._sessions[state["battle_id"]]
+        raw=session.environment._gamemaster.read_bytes()
+        pinned=json.loads(raw)
+        self.assertEqual(pinned,initial)
+        self.assertEqual(list(pinned),list(initial))
+        self.assertEqual([r["moveId"] for r in pinned["moves"]],[r["moveId"] for r in initial["moves"]])
+        self.assertEqual([r["speciesId"] for r in pinned["pokemon"]],[r["speciesId"] for r in initial["pokemon"]])
+        self.assertNotEqual(raw,seen[0][0])  # Compact trusted serialization, not raw-file identity.
+        native=session.environment.private_replay()
+        self.assertEqual(native["game_data_sha256"],sha256(raw).hexdigest())
+        self.assertNotIn(native["game_data_sha256"],json.dumps(state))
+
+    def test_quick_snapshot_serializer_retains_order_and_number_semantics(self):
+        import subprocess
+        gm={"second":[0.1,-0.0,1.0,9007199254740991],"first":{"finite":1.005}}
+        raw=battle.quick_gamemaster_bytes(gm)
+        verified=subprocess.check_output(["node","-e", """
+          const g=JSON.parse(require('node:fs').readFileSync(0,'utf8')); if(Object.keys(g).join()!=='second,first'||
+          g.second[0]!==0.1||!Object.is(g.second[1],-0)||g.second[2]!==1.0||
+          g.second[3]!==Number.MAX_SAFE_INTEGER||g.first.finite!==1.005)process.exit(1);"""],input=raw)
+        self.assertEqual(verified,b"")
+
+    def test_quick_snapshot_global_two_session_bound(self):
+        saved=self._snapshot_synthetic_saved()
+        self.assertEqual(self.sessions._capacity,2)
+        pins=[]
+        for _ in range(2):
+            code,state=self._snapshot_start_quick(saved)
+            self.assertEqual(code,200,state)
+            pins.append(self.sessions._sessions[state["battle_id"]].environment._gamemaster)
+        self.assertEqual(len(set(pins)),2)
+        self.assertLessEqual(sum(p.stat().st_size for p in pins),2*battle.MAX_QUICK_GAMEMASTER_BYTES)
+        with patch.object(battle,"stage_fixed_gamemaster",side_effect=AssertionError("capacity attempted to stage")), \
+             patch.object(battle,"quick_gamemaster_bytes",side_effect=AssertionError("capacity attempted to encode")):
+            self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+
+    def test_quick_snapshot_temporary_write_failure_releases_directory_and_no_session(self):
+        saved=self._snapshot_synthetic_saved()
+        write=Path.write_bytes
+        attempted=[]
+        def fault(path,content):
+            if path.parent.name.startswith("pokemoniv-quick-three-") and path.name=="gamemaster.json":
+                attempted.append(path)
+                write(path,content[:11])  # partial disk write, before completing snapshot
+                raise OSError("synthetic snapshot disk error")
+            return write(path,content)
+        with patch.object(Path,"write_bytes",fault):
+            self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+        self.assertEqual(len(attempted),1)
+        self.assertFalse(attempted[0].parent.exists())
+        self.assertFalse(self.sessions._sessions)
+
+    def test_quick_snapshot_missing_staged_path_cannot_fall_back_to_live_on_start(self):
+        saved=self._snapshot_synthetic_saved()
+        before=self.store.path.read_bytes()
+        recorded=[]
+        real=battle.stage_fixed_gamemaster
+        @contextmanager
+        def stage_but_lose_path(*args,**kw):
+            with real(*args,**kw) as path:
+                path.unlink()
+                recorded.append(path)
+                self.assertTrue(self.master.is_file())
+                yield path
+        with patch.object(battle,"stage_fixed_gamemaster",stage_but_lose_path):
+            self.assertEqual(self._snapshot_start_quick(saved)[0],503)
+        self.assertEqual(len(recorded),1)
+        self.assertFalse(recorded[0].parent.exists())
+        self.assertEqual(len(self.sessions._sessions),0)
+        self.assertEqual(self.store.path.read_bytes(),before)
+
+    def test_quick_snapshot_lost_pin_in_live_session_blocks_restart_without_fallback(self):
+        saved=self._snapshot_synthetic_saved()
+        code,state=self._snapshot_start_quick(saved)
+        self.assertEqual(code,200,state)
+        session=self.sessions._sessions[state["battle_id"]]
+        old_worker=session.environment
+        path=old_worker._gamemaster
+        path.unlink()
+        self.assertTrue(self.master.is_file())
+        self.assertEqual(self.request("restart",self._snapshot_revision(state))[0],503)
+        self.assertIs(session.environment,old_worker)
+        self.assertEqual(self.request("state", self.reference(state)),(200,state))
+        active=self.step(state,"wait")  # Already loaded native worker still has its old data.
+        self._snapshot_close_quick(active)
+        self.assertFalse(path.parent.exists())
 
     def test_practice_page_and_navigation_follow_the_api_flag(self):
         def get(path):
