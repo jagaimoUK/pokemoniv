@@ -1541,8 +1541,25 @@ function renderSaveSelection(result,parent){
   return {row,id,goal,link};
  }));
  const save=node('button','最新結果として保存',details);
+ const partyHint=node('p','',details,'note');
+ partyHint.hidden=true;partyHint.setAttribute('aria-live','polite');
+ let hintGeneration=0;
+ function checkPartyHint(revision,generation){
+  if(!Number.isSafeInteger(revision)||revision<1)return;
+  api('missing-analysis',{action:'selection_party_hint',species_id:species,revision}).then(value=>{
+   if(!details.isConnected||generation!==hintGeneration||value?.status!=='overlap_only'||
+      value.revision!==revision||!Number.isSafeInteger(value.affected_count)||value.affected_count<1||
+      !Number.isSafeInteger(value.confirmed_candidates)||value.confirmed_candidates<1)return;
+   partyHint.replaceChildren();
+   node('span','同じ形態を採用している保存パーティ '+value.affected_count+'件に、比較できる確認済みの個体が'+value.confirmed_candidates+'体あります。改善・採用は未確定です。 ',partyHint);
+   const link=node('a','パーティで比較する',partyHint);link.href='/app/party';
+   partyHint.hidden=false;
+  }).catch(()=>{});
+ }
+
  let previous='',requestId='';
  save.onclick=async()=>{
+  const hintRequest=++hintGeneration;partyHint.hidden=true;
   save.disabled=true;
   try{
    const candidates=fields.map(({row,id,goal,link})=>{
@@ -1571,6 +1588,7 @@ function renderSaveSelection(result,parent){
    const data=await api('missing-analysis',savePayload);
    candidates.forEach((candidate,i)=>{fields[i].link=candidate.instance_id?candidate:null;});
    message('重要個体の結果を保存しました（保存版 '+data.revision+'）。');
+   if(candidates.some(candidate=>candidate.instance_id))checkPartyHint(data.revision,hintRequest);
   }catch(e){message(e.message,true);}
   finally{save.disabled=false;}
  };
