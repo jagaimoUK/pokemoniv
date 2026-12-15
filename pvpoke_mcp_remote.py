@@ -54,6 +54,7 @@ import pvpoke_flashcards as flashcards
 import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
+import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -812,7 +813,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/party/start', '/app-api/party/status', '/app-api/party/cancel',
                              '/app-api/party/meta-weights', '/app-api/party/owned-candidates',
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
-                             '/app-api/selection-diff',
+                             '/app-api/selection-diff', purification.APP_PATH,
                              '/app-api/battles/simulate', MISSING_APP_PATH, SANDBOX_APP_PATH,
                              WEB_SYNC_PATH, READER_SYNC_PATH) and self.path not in BATCH_PATHS:
             return self.respond(404, {'error': 'Not found'})
@@ -826,7 +827,8 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
             workspace = self.path in (MISSING_APP_PATH, SANDBOX_APP_PATH)
             battle = self.path in ('/app-api/battles/simulate', SANDBOX_APP_PATH)
-            limit = {MISSING_APP_PATH: MAX_MISSING_REQUEST_BYTES, WEB_SYNC_PATH: 8192, READER_SYNC_PATH: 8192}.get(
+            limit = {MISSING_APP_PATH: MAX_MISSING_REQUEST_BYTES, WEB_SYNC_PATH: 8192, READER_SYNC_PATH: 8192,
+                     purification.APP_PATH: purification.MAX_REQUEST_BYTES}.get(
                 self.path, MAX_BATTLE_REQUEST_BYTES if battle else MAX_APP_REQUEST_BYTES)
             if is_team_battle:
                 limit = team_battle.MAX_REQUEST_BYTES
@@ -840,6 +842,15 @@ class Handler(BaseHTTPRequestHandler):
                               parse_constant=_reject_constant)
             if not isinstance(args, dict):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
+            if self.path == purification.APP_PATH:
+                # Like the existing browser routes, accept only the configured
+                # app origin; do not admit remote integrations to this UX.
+                if not origin or origin not in (APP_ORIGIN, f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'):
+                    return self.respond(403, {'error': 'Origin not allowed'})
+                purification.decode(args)
+                result = backend._request(purification.API_PATH, args,
+                                          headers={'X-PvPoke-Token': backend._token()})
+                return self.respond(200, result)
             if self.path in (WEB_SYNC_PATH, READER_SYNC_PATH):
                 return self.individual_sync_request(args, reader_instance)
             if is_team_battle:
@@ -1232,7 +1243,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.unauthorized()
         compute_route = (self.path in ('/app-api/run', '/app-api/selection-diff', '/app-api/party/start',
                                         '/app-api/party/compare-swap', '/app-api/party/mega-importance',
-                                        '/app-api/batch-start', '/app-api/batch-resume') or
+                                        '/app-api/batch-start', '/app-api/batch-resume', purification.APP_PATH) or
                          (self.path == '/app-api/battles/simulate' and
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
