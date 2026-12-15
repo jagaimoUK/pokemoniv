@@ -968,6 +968,7 @@ function setNicknameSettings(settings){
  nicknameSettings={grade:settings.grade===true,opponent:settings.opponent===true};
  try{localStorage.setItem(NICKNAME_SETTINGS_KEY,JSON.stringify(nicknameSettings));}catch{}
  refreshNicknames();
+ if(el('allCopyActions'))updateAllCopy();
 }
 for(const [id,key] of [['nicknameIncludeGrade','grade'],['nicknameIncludeOpponent','opponent']]){
  const input=el(id);input.checked=nicknameSettings[key];
@@ -1100,54 +1101,56 @@ function uniqueQuotaExports(items){
  if(duplicates.size)throw Error('同じ検索条件で別の個体名が必要な候補があります。個別の結果から確認してください。');
  return [...targets.values()];
 }
-function overlayExport(results){
- recommendationExportText(results); // Validate every pair before writing anything.
- let items=results.flatMap(result=>(result.selection?.recommendations||[]).flatMap(row=>
-  quotaExportRows(result,row).flatMap(iv=>individualSearches(result,iv).map(source=>{
-   const isMega=!!(result.candidate?.species?.endsWith('_mega')||result.candidate?.mega_level||row.mega_level);
-   const item={
-    search:source.search,nickname:nicknameFor(result,row,iv.ivs,source.species).text,ivs:iv.ivs,
-    cp:source.cp||null,species:source.species||result.candidate.species,
-    target_species:result.candidate.species,
-    target_name:catalog[result.candidate.species]?.name_ja||result.display_name||catalog[result.candidate.species]?.name||result.candidate.species
-   };
-   if(isMega){
-    item.mega_level=row.mega_level||result.candidate?.mega_level||3;
-    if(result.candidate?.charged3||row.charged3)item.charged3=result.candidate?.charged3||row.charged3;
-    item.super_max_pl_hypothesis_status='unconfirmed_deferred';
-    if(row.needs_evolution!==undefined)item.needs_evolution=row.needs_evolution;
-    if(row.needs_power_up!==undefined)item.needs_power_up=row.needs_power_up;
-   }
-   return item;
-  }))));
- if(results.some(r=>r.selection?.ranking_quota))items=uniqueQuotaExports(items);
- return JSON.stringify({format:'pokemoniv-overlay-v2',items});
-}
-async function copyOverlay(results,button){try{await copy(overlayExport(results),button);}catch(e){message(e.message,true);}}
-function recommendationExport(result){
+function recommendationItems(result){
  return (result.selection?.recommendations||[]).flatMap(row=>
   quotaExportRows(result,row).flatMap(iv=>{
    if(result.saved_selection?.added_ivs.includes(iv.ivs))return [];
+   // Use the same owned/CP/shared-quota checks as an individual search.
+   const sources=individualSearches(result,iv);
+   if(!sources.length)return [];
    if(!iv.search_string)throw Error('検索式を確認できない個体があります。結果を再取得してください。');
-   return individualSearches(result,iv).map(source=>{
-    if(!source.search)throw Error('検索式が欠けています。再度取り込んでください。');
+   return sources.map(source=>{
+    if(typeof source.search!=='string'||!source.search.trim()||/[\r\n]/.test(source.search))
+     throw Error('検索式が欠けています。再度取り込んでください。');
     const nick=nicknameFor(result,row,iv.ivs,source.species);
-    if(!nick)throw Error('ニックネームの生成に必要な個体値を確認できません。結果を再取得してください。');
-    return source.search+'\n'+nick.text;
+    if(typeof nick?.text!=='string'||!nick.text.trim()||/[\r\n]/.test(nick.text))
+     throw Error('ニックネームの生成に必要な個体値を確認できません。結果を再取得してください。');
+    const item={
+     search:source.search,nickname:nick.text,ivs:iv.ivs,
+     cp:source.cp||null,species:source.species||result.candidate.species,
+     target_species:result.candidate.species,
+     target_name:catalog[result.candidate.species]?.name_ja||result.display_name||catalog[result.candidate.species]?.name||result.candidate.species
+    };
+    const isMega=!!(result.candidate?.species?.endsWith('_mega')||result.candidate?.mega_level||row.mega_level);
+    if(isMega){
+     item.mega_level=row.mega_level||result.candidate?.mega_level||3;
+     if(result.candidate?.charged3||row.charged3)item.charged3=result.candidate?.charged3||row.charged3;
+     item.super_max_pl_hypothesis_status='unconfirmed_deferred';
+     if(row.needs_evolution!==undefined)item.needs_evolution=row.needs_evolution;
+     if(row.needs_power_up!==undefined)item.needs_power_up=row.needs_power_up;
+    }
+    return item;
    });
-  })).join('\n');
+  }));
+}
+function bulkRecommendationItems(results){
+ const items=results.flatMap(recommendationItems);
+ return results.some(r=>r.selection?.ranking_quota)?uniqueQuotaExports(items):items;
+}
+function requireRecommendationItems(results){
+ const items=bulkRecommendationItems(results);
+ if(!items.length)throw Error('共有する推薦個体がありません。');
+ return items;
+}
+function overlayExport(results){
+ return JSON.stringify({format:'pokemoniv-overlay-v2',items:requireRecommendationItems(results)});
+}
+async function copyOverlay(results,button){try{await copy(overlayExport(results),button);}catch(e){message(e.message,true);}}
+function recommendationExport(result){
+ return recommendationItems(result).map(({search,nickname})=>search+'\n'+nickname).join('\n');
 }
 function recommendationExportText(results){
- const exported=results.filter(hasExportableRecommendations).map(recommendationExport);
- if(!exported.length)throw Error('共有する推薦個体がありません。');
- if(results.some(r=>r.selection?.ranking_quota)){
-  const pairs=exported.flatMap(entry=>{
-   const lines=entry.split('\n');
-   return lines.filter((_,i)=>i%2===0).map((search,i)=>({search,nickname:lines[i*2+1]}));
-  });
-  return uniqueQuotaExports(pairs).map(({search,nickname})=>search+'\n'+nickname).join('\n');
- }
- return exported.join('\n');
+ return requireRecommendationItems(results).map(({search,nickname})=>search+'\n'+nickname).join('\n');
 }
 async function copyRecommendations(results,button){try{await copy(recommendationExportText(results),button);}catch(e){message(e.message,true);}}
 // Chrome on Android can open an installed reader directly from the user's click.
@@ -1201,14 +1204,17 @@ function renderNickname(result,row,parent,ivs=row.ivs){
  nicknameBindings.push({result,row,ivs,label,code,button,note});
  button.onclick=()=>{const nick=nicknameFor(result,row,ivs);if(nick)copy(nick.text,button);};
 }
+function hasBulkExportableRecommendations(results){
+ try{return bulkRecommendationItems(results).length>0;}catch{return false;}
+}
 function hasExportableRecommendations(result){
- const rows=result.selection?.recommendations||[];
- return rows.some(row=>[row,...(row.equivalent_candidates||[])].some(candidate=>!result.saved_selection?.added_ivs.includes(candidate.ivs)));
+ return hasBulkExportableRecommendations([result]);
 }
 function updateAllCopy(){
  const available=displayedResults.filter(hasExportableRecommendations);
  const ordinary=available.filter(r=>!r.gourgeist_group).length;
- el('allCopyActions').hidden=ordinary+Number(ordinary<available.length)<2;
+ el('allCopyActions').hidden=ordinary+Number(ordinary<available.length)<2||
+  !hasBulkExportableRecommendations(displayedResults);
 }
 function renderCopyActions(parent,results,all=false){
  const actions=node('div','',parent,'actions');
@@ -1580,7 +1586,7 @@ function resetResults(){
 function render(result,append=false){
  lastResult=result;const root=el('results');
  if(!append)resetResults();
- displayedResults.push(result);updateAllCopy();root.hidden=false;
+ displayedResults.push(result);if(!append)updateAllCopy();root.hidden=false;
  const panel=node('div','',root),sid=result.candidate.species;
  node('h2',result.display_name||catalog[sid]?.name_ja||result.selection?.english_name||sid,panel);
  if(result.saved_selection){
@@ -1615,7 +1621,13 @@ function render(result,append=false){
  if(selection.policy?.version&&selection.policy.version!=='box-first-v3'){
   node('p','保存済みの結果は以前の推薦基準です。最新のS本命・少数厳選を使うには、同じ入力を再計算してください。',panel,'note');
  }
- if(hasExportableRecommendations(result)){renderCopyActions(panel,[result]);node('p','検索式→改行→ニックネームの順で、同じ性能の代替個体も含めてコピーします。Androidへの送信は共有先で「厳選コピーリスト」を選んでください。Android Chromeではインストール済みの読み取りアプリを直接開きます。その他は共有メニューを使います。個体値の見出しを引き継ぐ場合は「Androidへ送る」か「オーバーレイ用にコピー」を使ってください。',panel,'note');}
+ if(hasExportableRecommendations(result)){
+  renderCopyActions(panel,[result]);
+  const copies=quota&&quota.source!=='unavailable'
+   ?'今回の確保対象だけコピーします。同等の代替個体は個別に確認できます。'
+   :'同じ性能の代替個体も含めてコピーします。';
+  node('p','検索式→改行→ニックネームの順で、'+copies+'Androidへの送信は共有先で「厳選コピーリスト」を選んでください。Android Chromeではインストール済みの読み取りアプリを直接開きます。その他は共有メニューを使います。個体値の見出しを引き継ぐ場合は「Androidへ送る」か「オーバーレイ用にコピー」を使ってください。',panel,'note');
+ }
  if(selection.excluded&&(!Array.isArray(selection.excluded)||selection.excluded.length))node('p','計算対象から除外された対面があります：'+JSON.stringify(selection.excluded),panel);
  const searchCounts=new Map();for(const r of selection.recommendations)for(const item of [r,...(r.equivalent_candidates||[])]){for(const source of individualSearches(result,item)){const v=searchCounts.get(source.search)||new Set();v.add(item.ivs);searchCounts.set(source.search,v);}}if([...searchCounts.values()].some(x=>x.size>1))node('p','注意：同じ検索式に異なる個体値が含まれます。検索式は範囲指定なので、名前を付ける前に各個体の攻撃・防御・HPを確認してください。',panel,'note');
  if(selection.unmatched_focus.length)node('p','一致しなかった重要相手：'+selection.unmatched_focus.map(x=>opponentLabel(x).name).join('、'),panel);
@@ -3210,7 +3222,7 @@ function renderGourgeist(group,pending,root){
  const keep=selected.map(({result,row})=>({...result,gourgeist_group:true,selection:{...result.selection,recommendations:[row]}}));
  displayedResults.push(...keep);
  const exportable=keep.filter(hasExportableRecommendations);
- if(exportable.length){
+ if(hasBulkExportableRecommendations(exportable)){
   renderCopyActions(panel,exportable);
   if(exportable.some(r=>!individualSearches(r,r.selection.recommendations[0])[0]?.cp))
    node('p','読み取り時のCPがない検索式は、GO上で複数の個体に一致することがあります。',panel,'note');
