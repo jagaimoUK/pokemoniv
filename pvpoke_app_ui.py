@@ -1542,7 +1542,7 @@ function renderSaveSelection(result,parent){
  }));
  const save=node('button','最新結果として保存',details);
  const partyHint=node('p','',details,'note');
- partyHint.hidden=true;partyHint.setAttribute('aria-live','polite');
+ partyHint.hidden=true;partyHint.setAttribute?.('aria-live','polite');
  let hintGeneration=0;
  function checkPartyHint(revision,generation){
   if(!Number.isSafeInteger(revision)||revision<1)return;
