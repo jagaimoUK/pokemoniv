@@ -116,6 +116,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
 .hit-spark[data-visible=true]{opacity:1}
+.hit-spark[data-fast-trail]::after{content:attr(data-fast-trail);position:absolute;left:67%;top:56%;
+  font-size:.48em;line-height:1;opacity:.78;pointer-events:none}
 #hint-steps li{display:flex;align-items:center;gap:4px}
 .practice-head{display:flex;gap:8px;justify-content:space-between;align-items:center}
 #practice-settings{width:min(400px,calc(100% - 24px));max-height:82dvh;overflow:auto;color:inherit;background:#20363a;
@@ -1284,6 +1286,7 @@ function showFighterEffect(side,kind,rev){
   fighterEffects.set(side,{animation,timer});
 }
 /*BATTLE_SOUND_ADAPTER*/
+/*FAST_HIT_VISUAL_ADAPTER*/
 let battleAudio=null, pendingResume=null;
 const battleSfx=createBattleSound(), shapeVolume=()=>(Number($('sfx-volume').value)||0)/100;
 const impacts=new Map(), pendingSounds=new Map();
@@ -1342,7 +1345,10 @@ function playAttack(who,turns,move,key){
 function clearImpact(id){
   const effect=impacts.get(id);
   if(effect){clearTimeout(effect.timer);effect.animation?.cancel();impacts.delete(id);}
-  $(id).dataset.visible='false';
+  const spark=$(id);
+  spark.dataset.visible='false';
+  delete spark.dataset.fastTrail;delete spark.dataset.fastStyle;
+  spark.style.color='';
 }
 const bundledImpacts=new Set();
 function clearVisualImpacts(){
@@ -1367,11 +1373,18 @@ function drawAttackImpact(event,revision,bundleIndex=0){
   spark.dataset.outcome='hit';spark.dataset.turns=turns??'';
   // A confirmed bundled hit gets its own sprite; the newest takes the normal
   // location immediately. The extra sprites do not queue or replay any sound.
-  spark.textContent=({1:'✴',2:'◆',3:'▲',4:'✦',5:'✺'})[turns]||'•';
-  const duration=turns===1?180:240;
-  const animation=!matchMedia('(prefers-reduced-motion: reduce)').matches&&spark.animate
-    ?spark.animate([{opacity:1,transform:'translate(-50%,50%) scale(.72)'},
-      {opacity:0,transform:'translate(-50%,50%) scale(1.45)'}],{duration,easing:'ease-out'}):null;
+  const visual=selectFastHitVisual({kind:event.kind,actor:event.actor,moveId:event.move_id,turns,
+    reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches});
+  spark.textContent=visual.symbol;
+  spark.style.color=visual.color??'';
+  if(visual.trail){
+    spark.dataset.fastTrail=visual.trail;spark.dataset.fastStyle=visual.style;
+  }else{
+    delete spark.dataset.fastTrail;delete spark.dataset.fastStyle;
+  }
+  const duration=visual.durationMs;
+  const animation=visual.frames.length&&spark.animate
+    ?spark.animate(visual.frames,{duration,easing:'ease-out'}):null;
   if(bundleIndex){
     const remove=()=>{clearTimeout(timer);animation?.cancel();spark.remove();bundledImpacts.delete(remove);};
     const timer=setTimeout(remove,duration);
@@ -3124,6 +3137,14 @@ _SOUND_ADAPTER = _ADAPTER.with_name("battle-sound.mjs")
 HTML = HTML.replace("/*BATTLE_SOUND_ADAPTER*/",
                     _SOUND_ADAPTER.read_text(encoding="utf-8").replace("export function createBattleSound(",
                                                                       "function createBattleSound("))
+
+
+_FAST_HIT_VISUAL_ADAPTER = _ADAPTER.with_name("fast-hit-visual.mjs")
+_FAST_HIT_VISUAL_JS = _FAST_HIT_VISUAL_ADAPTER.read_text(encoding="utf-8").replace(
+    "export function selectFastHitVisual(", "function selectFastHitVisual(")
+HTML = HTML.replace("/*FAST_HIT_VISUAL_ADAPTER*/",
+                    "const selectFastHitVisual=(()=>{\n" + _FAST_HIT_VISUAL_JS +
+                    "\nreturn selectFastHitVisual;})();")
 
 
 _DIAG_ADAPTER = _ADAPTER.parent.parent / "battle-diagnostics.mjs"

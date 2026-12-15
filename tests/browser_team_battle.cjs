@@ -1209,14 +1209,17 @@ async function checkPacketImpactDom(browser, width) {
   const page=await context.newPage();
 const raw=readFileSync(join(__dirname,'..','pvpoke_team_battle_ui.py'),'utf8');
 const cut=(a,b)=>raw.slice(raw.indexOf(a),raw.indexOf(b,raw.indexOf(a)));
-const actual=cut("function clearImpact(id)","function drawCenter()")+"\n"+cut("function packetFastImpacts(","function localPrompt(");
+const motifCode=readFileSync(join(__dirname,"..","practice","fast-count","fast-hit-visual.mjs"),"utf8")
+  .replace("export function selectFastHitVisual(","function selectFastHitVisual(");
+const actual=motifCode+"\n"+cut("function clearImpact(id)","function drawCenter()")+"\n"+cut("function packetFastImpacts(","function localPrompt(");
 const css=cut(".hit-spark{","#hint-steps li");
 const fixture=`
-const $=id=>document.getElementById(id),impacts=new Map(),pendingSounds=new Map(),moves={A:{cooldown:500}};
+const $=id=>document.getElementById(id),impacts=new Map(),pendingSounds=new Map(),
+  moves={A:{cooldown:500},BUBBLE:{cooldown:1500},CHARM:{cooldown:1500}};
 const audio=[];const playAttack=(...args)=>audio.push(args);const openingAudioCycle=1;
 let current={battle_id:'test',revision:0},lastVisual=null,pausedAt=null,fastSyncBoundary=null;
 const showFighterEffect=()=>{},fighterIdentity=()=>{},showCenterMoves=()=>{},playBattleCue=()=>{};
-const moveset=[1,2,3].map(seq=>({kind:'fast',actor:'self',species:'test',move_id:'A',seq,turn:seq}));
+const moveset=['A','BUBBLE','CHARM'].map((move_id,i)=>({kind:'fast',actor:'self',species:'test',move_id,seq:i+1,turn:i+1}));
 function call(revision, turn, recent_events, enemy='enemy'){
   current.revision=revision;updateFighters({turn,recent_events,opponent:{active_species:enemy}},{species:'own',hp:100},{hp_bucket_5pct:100});
 }
@@ -1227,13 +1230,20 @@ try{
    const shown=visible();const rects=shown.map(x=>Math.round(x.getBoundingClientRect().left));
    need(shown.length===3 && new Set(rects).size===3,'simultaneous distinct positions: '+rects);
    need(shown.every(x=>x.getAnimations().length===1),'native animation missing');
+   const variants=shown.map(node=>[node.textContent,node.dataset.fastTrail??null,node.dataset.turns]);
+   need(JSON.stringify(variants[0])===JSON.stringify(['♥','♡','3'])&&
+     variants.slice(1).some(v=>JSON.stringify(v)===JSON.stringify(['◯°','◦','3']))&&
+     variants.slice(1).some(v=>JSON.stringify(v)===JSON.stringify(['✴',null,'1'])),
+     'bundled motif or unprofiled fallback leaked: '+JSON.stringify(variants));
    need(audio.length===1,'audio changed');call(1,3,moveset);need(visible().length===3,'duplicate packet');
    clearFastImpact();need(visible().length===0&&document.querySelectorAll('.hit-spark').length===2,'cleanup');
    fastSyncBoundary={battle:'test',revision:2};call(2,4,[{...moveset[2],seq:4,turn:4}]);
    need(visible().length===0,'sync replay');call(3,5,[{...moveset[2],seq:5,turn:5}]);
    need(visible().length===1,'fresh event after sync');
-   const hit={...moveset[2],seq:6,turn:5}, faint={...hit,seq:7,turn:6,actor:'opponent',kind:'faint'};
+   const hit={...moveset[0],seq:6,turn:5}, faint={...hit,seq:7,turn:6,actor:'opponent',kind:'faint'};
    call(4,6,[hit,faint]);need(visible().length===1&&audio.length===3,'keep KO on same displayed opponent');
+   need($('hit-spark').textContent==='✴'&&!$('hit-spark').dataset.fastTrail&&
+     !($('hit-spark').style.color),'old known motif leaked onto fallback/KO');
    call(5,7,[{...hit,seq:8,turn:7},{...faint,seq:9,turn:7,kind:'switch'}],'replacement');
    need(visible().length===0&&audio.length===3,'never attribute previous hit to replacement');
 
@@ -1250,6 +1260,65 @@ try{
     assert.match(evidence,/^PASS /);
     console.log(width+'px batched fast impacts: '+evidence);
   } finally {await context.close();}
+}
+
+async function checkFastHitMotifsNative(browser,origin,width,reduced) {
+  const ctx=await browser.newContext({viewport:{width,height:800},isMobile:true,hasTouch:true,
+    reducedMotion:reduced?'reduce':'no-preference'});
+  const page=await ctx.newPage(),route='/app-api/team-battle/';
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  try{
+    const login=await ctx.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(login.status(),200);
+    await page.goto(origin+'/app/team-battle');await page.waitForFunction(()=>loaded&&!busy);
+    await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+5000));
+    const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...row})=>({...row,level_override:level}));
+    const playerMembers=(reduced?[2,0,4]:[5,0,4]).map(i=>rows[i]);
+    const cpuMembers=(reduced?[5,1,3]:[2,1,3]).map(i=>rows[i]);
+    const created=await ctx.request.post(origin+route+'start',{headers:{Origin:origin},
+      data:{quick_three:true,own_members:playerMembers,opponent_members:cpuMembers}});
+    assert.equal(created.status(),200,await created.text());const opening=await created.json();
+    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    const pure=await page.evaluate(()=>typeof selectFastHitVisual==='function'&&!('motifs' in window));
+    assert.equal(pure,true,'production HTML must include the private-scope visual adapter');
+    const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();await field.tap();
+    assert.equal(await page.locator('.hit-spark[data-visible="true"]').count(),0,'local press is not a hit');
+    let state;let beforeResolve;
+    for(let turn=1;turn<=3;turn++){
+      if(turn===3)beforeResolve=await page.evaluate(()=>structuredClone(lastVisual));
+      const next=page.waitForResponse(r=>r.url()===origin+route+'step');
+      await page.clock.runFor(turn===1?2010:500);
+      const res=await next;assert.equal(res.status(),200,await res.text());state=await res.json();
+      await page.waitForFunction(revision=>!busy&&current.revision===revision,state.revision);
+      if(turn<3)assert.equal(await page.locator('.hit-spark[data-visible="true"]').count(),0,'cannot render windup as hit');
+    }
+    const confirmed=state.observation.recent_events.filter(e=>e.kind==='fast');
+    assert.deepEqual(confirmed.map(e=>[e.actor,e.move_id,e.turn]),
+      [['self',playerMembers[0].fast,3],['opponent',cpuMembers[0].fast,3]]);
+    const got=await page.evaluate(()=>['hit-spark','hit-own'].map(id=>{
+      const hit=$(id),r=hit.getBoundingClientRect();
+      return {visible:hit.dataset.visible,text:hit.textContent,trail:hit.dataset.fastTrail,turns:hit.dataset.turns,
+        color:getComputedStyle(hit).color,trailGlyph:getComputedStyle(hit,'::after').content,
+        anime:hit.getAnimations().length,
+        inFrame:r.width>0&&r.height>0&&r.right>0&&r.x<innerWidth&&r.bottom>0&&r.y<innerHeight};
+    }));
+    const charm={visible:'true',text:'♥',trail:'♡',turns:'3',color:'rgb(255, 175, 225)',
+      trailGlyph:'"♡"',anime:reduced?0:1,inFrame:true};
+    const bubble={visible:'true',text:'◯°',trail:'◦',turns:'3',color:'rgb(139, 219, 255)',
+      trailGlyph:'"◦"',anime:reduced?0:1,inFrame:true};
+    assert.deepEqual(got,reduced?[bubble,charm]:[charm,bubble]);
+    await page.clock.runFor(250);
+    assert.equal(await page.locator('.hit-spark[data-visible="true"]').count(),0,'expiry unchanged');
+    await page.evaluate(async previous=>{
+      lastVisual=previous;await syncState(current.battle_id);render();stopBattleClock();
+    },beforeResolve);
+    assert.equal(await page.locator('.hit-spark[data-visible="true"]').count(),0,'state refresh must not re-animate old motifs');
+    assert.deepEqual(errors,[]);
+    const closed=await ctx.request.post(origin+route+'close',{headers:{Origin:origin},data:{battle_id:opening.battle_id}});
+    assert.equal(closed.status(),200);
+    console.log(width+'px real native confirmed CHARM/BUBBLE turn 3 with '+(reduced?'static reduced-motion ':'native animation ')+
+      ': both sides, visibility, expiry and no recovery replay PASS');
+  }finally{await ctx.close();}
 }
 
 async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
@@ -1329,6 +1398,14 @@ async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
     const chargeCueOnly=process.argv.includes('--charge-cue-only');
+    const motifsOnly=process.argv.includes('--fast-motifs-only');
+    if(motifsOnly){
+      for(const width of [320,390]){
+        await checkPacketImpactDom(browser,width);
+        await withNativeGateway(origin=>checkFastHitMotifsNative(browser,origin,width,width===390));
+      }
+      return;
+    }
     if(chargeCueOnly||(!process.argv.includes('--swipe-only')&&!process.argv.includes('--fast-count-only')
          &&!process.argv.includes('--packet-impact-only'))){
       await withNativeGateway(origin=>checkChargedCenter(browser,origin,320,false,false),'SWIFT');
@@ -1349,6 +1426,8 @@ async function main() {
     }
     if(process.argv.includes('--swipe-only'))return;
     if(!process.argv.includes('--fast-count-only')){
+      for(const width of [320,390])
+        await withNativeGateway(origin=>checkFastHitMotifsNative(browser,origin,width,width===390));
       await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,390,false));
       await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,320,true));
     }

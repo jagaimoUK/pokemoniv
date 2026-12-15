@@ -20,7 +20,7 @@ COPY requirements.lock /app/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
-COPY practice/fast-count/battle-count.mjs practice/fast-count/battle-sound.mjs /app/practice/fast-count/
+COPY practice/fast-count/battle-count.mjs practice/fast-count/battle-sound.mjs practice/fast-count/fast-hit-visual.mjs /app/practice/fast-count/
 COPY practice/battle-diagnostics.mjs /app/practice/
 COPY tools/cloud_migration_backup.py /app/tools/cloud_migration_backup.py
 # Fetch and verify the approved data while building, not on each container start.
