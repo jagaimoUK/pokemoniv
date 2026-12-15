@@ -15,6 +15,8 @@ on:
       - "tests/test_party*"
       - "tests/browser_party_*continuity.cjs"
       - "pvpoke_opponent_paired_analysis.cjs"
+      - "pvpoke_deliberate_wait_sample.cjs"
+      - "tests/test_team_battle_http.py"
       - "tests/browser_party_opponent_contrast.cjs"
       - "tests/browser_party_selected_swap_continuity.cjs"
       - "tests/party_strategy_fixture_server.py"
@@ -44,6 +46,7 @@ jobs:
           python -m compileall -q pvpoke_party_core.py pvpoke_party_backend.py pvpoke_party_strategy.py pvpoke_party_ui.py pvpoke_web.py pvpoke_mcp_remote.py
           node --check pvpoke_node_matrix.js
           node --check pvpoke_battle_policy.js
+          node --check pvpoke_deliberate_wait_sample.cjs
           node tests/test_party_input.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
       - name: Verify embedded Party UI JavaScript syntax

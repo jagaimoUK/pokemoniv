@@ -154,6 +154,49 @@ class TeamBattleHTTPTests(unittest.TestCase):
                               "status":"uncomputed","reason":"version_mismatch"})
         self.assertIsNone(web.COMPUTE_OWNER)
 
+    def test_fixed_wait_comparison_existing_scope_and_uncomputed(self):
+        from pvpoke_party_deliberate_wait import PRESET
+        op = battle.CONTINUITY_OPERATION
+        payload = {"quick_three": True, "ruleset_id": battle.RULESET, "wait_comparison": PRESET}
+        self.assertEqual(self.request(op,payload,headers={})[0],401)
+        self.assertEqual(self.request(op,{**payload,"seed":31})[0],400)
+        self.assertEqual(self.request(op,{**payload,"ruleset_id":"mega-cup"})[0],422)
+        with patch.object(web,"try_reserve_compute",return_value=None):
+            self.assertEqual(self.request(op,payload)[0],409)
+        self.assertEqual(self.request(op,payload),(200,{"sample_id":PRESET,
+            "source":"fixed_synthetic_example","status":"uncomputed","reason":"version_mismatch"}))
+        self.assertIsNone(web.COMPUTE_OWNER)
+
+    @unittest.skipUnless(os.environ.get("TASK54_APPROVED_DATA_DIR"), "opt-in exact pinned GameMaster")
+    def test_fixed_wait_through_gateway_compares_same_turn_without_saving(self):
+        from pvpoke_party_deliberate_wait import PRESET
+        pin = Path(os.environ["TASK54_APPROVED_DATA_DIR"]).resolve()
+        gm = json.loads((pin/"gamemaster.json").read_bytes())
+        files_before = sorted(path.name for path in self.work.iterdir())
+        payload = {"quick_three": True, "ruleset_id": battle.RULESET, "wait_comparison": PRESET}
+        with patch.object(web.engine,"DATA",pin), patch.object(web.engine,"game_data",
+                return_value=(gm,self.cpms,self.species)):
+            status, result = self.request(battle.CONTINUITY_OPERATION,payload)
+        self.assertEqual(status,200)
+        self.assertEqual(result["status"],"verified_comparison",result)
+        stayed, moved = result["wait"]["at_comparison"], result["switch"]["at_comparison"]
+        self.assertEqual((stayed["turn"],moved["turn"],stayed["elapsed_ms"],moved["elapsed_ms"]),
+                         (41,41,77000,77000))
+        self.assertEqual((stayed["lead"]["hp"],moved["lead"]["hp"]),(0,9))
+        self.assertEqual((stayed["switch_clock_ms"],moved["switch_clock_ms"]),(0,43000))
+        self.assertEqual(set(result),{"sample_id","source","status","opening","wait","switch","limits"})
+        # Bounded subprocess timeout is uncomputed, not a loss or a stale result.
+        from subprocess import TimeoutExpired
+        with patch.object(web.engine,"DATA",pin), patch.object(web.engine,"game_data",
+                return_value=(gm,self.cpms,self.species)), patch(
+                "pvpoke_party_deliberate_wait.subprocess.run", side_effect=TimeoutExpired("node",5)):
+            code, timed_out = self.request(battle.CONTINUITY_OPERATION,payload)
+        self.assertEqual((code,timed_out),(200,{"sample_id":PRESET,"source":"fixed_synthetic_example",
+                                             "status":"uncomputed","reason":"time_budget"}))
+
+        self.assertEqual(sorted(path.name for path in self.work.iterdir()),files_before)
+        self.assertIsNone(web.COMPUTE_OWNER)
+
     @unittest.skipUnless(os.environ.get("TASK34_APPROVED_DATA_DIR"),"opt-in exact pinned GameMaster")
     def test_opponent_move_contrast_from_selected_and_fixed_and_real_timeout(self):
         from pvpoke_party_opponent_contrast import MODE

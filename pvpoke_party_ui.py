@@ -1670,6 +1670,40 @@ function showOpponentChargeContrast(pane,selected,handoff){
   finally{run.disabled=false;}
  };
 }
+function showFixedWaitComparison(pane){
+ const box=node('details'),run=node('button','固定の例で比べる'),msg=node('p'),result=node('div');
+ run.type='button'; msg.setAttribute('role','status');
+ box.append(node('summary','待ってからの交代と今すぐ交代を比べる'));
+ addLine(box,'通常GLの固定例です。現在のパーティは使わず、同じ局面からヌオーを残す場合とエアームドへ交代する場合を比較します。');
+ box.append(run,msg,result); pane.append(box);
+ run.onclick=async()=>{
+  if(run.disabled||!pane.contains(box))return;
+  run.disabled=true;result.replaceChildren();msg.textContent='共通の局面から試算しています。';
+  try{
+   const sample='quagsire-hold-or-swap-fixed-gl-v1';
+   const r=await api('team-battle/party-continuity',{quick_three:true,ruleset_id:'cp1500-lv50-v1',wait_comparison:sample});
+   if(!pane.contains(box))return;
+   const a=r?.wait?.at_comparison,b=r?.switch?.at_comparison;
+   if(r?.sample_id!==sample||r.source!=='fixed_synthetic_example'||r.status!=='verified_comparison'||
+      r.wait?.confirmed_forced_replacement!==true||r.switch?.confirmed_voluntary_switch!==true||
+      !a||!b||a.turn!==b.turn||a.elapsed_ms!==b.elapsed_ms)throw Error();
+   msg.textContent='同じ '+a.turn+' ターン目で比較。試合の勝敗は判定しません。';
+   const table=node('table');table.append(node('caption','自分側に残ったもの'));
+   const head=node('tr');
+   for(const label of ['選択','ヌオーHP','エアームドHP／ゲージ','盾','交代待ち']) {
+    const cell=node('th',label);cell.scope='col';head.append(cell);
+   }
+   const thead=node('thead'),tbody=node('tbody');thead.append(head);table.append(thead,tbody);
+   for(const [label,row] of [['残す → ひんし後に交代',a],['今すぐ交代',b]]){
+    const tr=node('tr'),title=node('th',label);title.scope='row';tr.append(title);
+    for(const value of [row.lead.hp,row.bench.hp+' ／ '+row.bench.energy,row.shields,(row.switch_clock_ms/1000)+'秒'])tr.append(node('td',String(value)));
+    tbody.append(tr);
+   }
+   result.append(table);
+  }catch{if(pane.contains(box))msg.textContent='同じ条件を確認できなかったため未計算です。';}
+  finally{run.disabled=false;}
+ };
+}
 function showSelectOnlyPractice(result,handoff=null){
  partyAutoSelectedSwap.forgetSelection();
  const pane=$('practiceReview'), review=result.review;
@@ -1725,6 +1759,7 @@ function showSelectOnlyPractice(result,handoff=null){
   panel.append(list);
  }));
  if(selectedForContrast)showOpponentChargeContrast(pane,selectedForContrast,handoff);
+ if(handoff)showFixedWaitComparison(pane);
  const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
  pane.scrollIntoView({block:'nearest'});

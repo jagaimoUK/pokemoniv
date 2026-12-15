@@ -82,6 +82,26 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),{spawn}=require
   await run.click();
   await panel.getByText(/編成や条件が変わりました。/).waitFor();
   assert.equal(wire.length,2,"A genuine roster edit blocks previously computed results from being rerun");
+  const waitSummary=page.getByText("待ってからの交代と今すぐ交代を比べる",{exact:true});
+  const waitPanel=waitSummary.locator("..");
+  await waitSummary.click();
+  assert.equal(wire.length,2,"Opening the fixed example does not calculate");
+  const waitReply=page.waitForResponse(r=>r.url().endsWith("/team-battle/party-continuity"));
+  await waitPanel.getByRole("button",{name:"固定の例で比べる",exact:true}).click();
+  const waitResponse=await waitReply, exampleWait=await waitResponse.json();
+  assert.equal(waitResponse.status(),200,JSON.stringify(exampleWait));
+  assert.deepEqual(wire[2],{quick_three:true,ruleset_id:"cp1500-lv50-v1",
+    wait_comparison:"quagsire-hold-or-swap-fixed-gl-v1"});
+  assert.equal(exampleWait.status,"verified_comparison",JSON.stringify(exampleWait));
+  const waitTable=waitPanel.getByRole("table",{name:"自分側に残ったもの"});
+  await waitTable.waitFor();
+  assert.match(await waitTable.getByRole("row",{name:/残す/}).innerText(),/123 ／ 0/);
+  assert.match(await waitTable.getByRole("row",{name:/今すぐ交代/}).innerText(),/117 ／ 10.*43秒/s);
+  for(const width of [320,390]){
+   await page.setViewportSize({width,height:844});
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }
+  assert.equal(wire.length,3);
   assert(writes.length===0);
   assert.deepEqual(errors,[]);
   console.log("Party Chrome action current ordered picks + fixed example, 2-layer auth, Native HP72→9/20, 320/390, never mutate or auto-start: PASS (current="+current.status+")");

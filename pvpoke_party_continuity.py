@@ -10,6 +10,7 @@ import pvpoke_team_battle as battle
 import pvpoke_tactical_history as history
 import pvpoke_party_opponent_contrast as opponent_contrast
 import pvpoke_party_swap_rehearsal as selected_swap
+import pvpoke_party_deliberate_wait as deliberate_wait
 
 OPERATION = battle.CONTINUITY_OPERATION
 POLICIES = ("native-standard-both-v1", "native-self-hold-first-charge-once-v1")
@@ -24,6 +25,8 @@ MAX_WORKER_INPUT = 32 * 1024
 
 
 def validate(payload):
+    if deliberate_wait.matches(payload):
+        return deliberate_wait.validate(payload)
     if opponent_contrast.is_contrast(payload):
         return opponent_contrast.validate(payload)
     if selected_swap.is_selected_swap(payload):
@@ -51,6 +54,8 @@ def validate(payload):
 
 
 def request(payload, *, game_master, catalog, cpms, engine):
+    if deliberate_wait.matches(payload):
+        return deliberate_wait.request(payload, game_master=game_master, engine=engine)
     if opponent_contrast.is_contrast(payload):
         return opponent_contrast.request(payload, game_master=game_master,catalog=catalog,cpms=cpms,engine=engine)
     swap = selected_swap.parse(payload) if selected_swap.is_selected_swap(payload) else None
