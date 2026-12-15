@@ -43,6 +43,7 @@ import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
+import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -97,6 +98,7 @@ PRESETS = [
 TOKEN = secrets.token_urlsafe(32)
 LOCK = threading.RLock()
 BATTLE_RUNNING = False  # Shares LOCK with standard selection and party job admission.
+PURIFICATION_PREVIEW_REQUESTS = purification.ConsumeOnce()
 COMPUTE_OWNER = None  # None または {'token': str, 'kind': str, 'started_at': float}
 ACTIVE_PROCESS = None
 CANCEL_REQUESTED = False
@@ -1003,7 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/party/list','/api/party/get','/api/party/save',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
-                         '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH):
+                         '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH):
             return self.respond(404, {'error': '見つかりません'})
         # Only same-origin JS with the random session token can start a job.
         origin = self.headers.get('Origin','')
@@ -1020,7 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
         common_battle = workspace_route or path == '/api/battles/simulate'
         try:
             n = int(self.headers.get('Content-Length','0'))
-            limit = {MISSING_API_PATH: MAX_MISSING_REQUEST_BYTES}.get(
+            limit = {MISSING_API_PATH: MAX_MISSING_REQUEST_BYTES,
+                     purification.API_PATH: purification.MAX_REQUEST_BYTES}.get(
                 path, MAX_BATTLE_REQUEST_BYTES if common_battle else MAX_APP_REQUEST_BYTES)
             if is_team_battle:
                 limit = team_battle.MAX_REQUEST_BYTES
@@ -1033,6 +1036,22 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if is_team_battle:
                 return self.team_battle_request(path.removeprefix(team_battle.API_PATH), payload)
+            if path == purification.API_PATH:
+                preview = purification.decode(payload)
+                with LOCK:
+                    ready = CATALOG["ready"]
+                if not ready:
+                    return self.respond(503, {'error': 'Game data unavailable'})
+                reserved = try_reserve_compute('purification_preview')
+                if reserved is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    if not PURIFICATION_PREVIEW_REQUESTS.take(preview):
+                        return self.respond(409, {'error': '試算データは使用済みです'})
+                    return self.respond(200, purification.run(preview, meta_path=meta_live.active_path(WORK),
+                                                               engine=engine))
+                finally:
+                    release_compute(reserved)
             if common_battle:
                 enabled = {MISSING_API_PATH: missing_enabled, SANDBOX_API_PATH: sandbox_enabled}.get(path)
                 allowed = enabled() if enabled else os.environ.get('PVP_BATTLE_API_ENABLED') == '1'

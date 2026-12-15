@@ -210,6 +210,18 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <label class="checkline" for="forceRecalculate"><input type="checkbox" id="forceRecalculate"> 対戦キャッシュを使わず全件再計算</label><p class="note">同じ対戦条件では過去の対戦結果を再利用します。ゲームデータ・計算コードの更新時は自動で再計算します。</p>
 <p class="guide-hint">👇 Step 2: ここをタップして推薦を計算</p>
 <div class="actions"><button id="run">計算して推薦を表示</button><button id="cancelRun" class="secondary" type="button" hidden>計算を中止</button><button id="resume" class="secondary" hidden>前の計算を再開</button><button id="disconnect" class="secondary">接続を解除</button></div><p class="note">CP1500以下・最大Lv50。自分0/相手1、自分0/相手2、自分1/相手2も比較します。</p></section>
+<section class="card" id="purifyPreviewPanel" tabindex="-1" hidden>
+<h2>リトレーン後の参考厳選（通常GL）</h2>
+<p class="note">トレーナーLv25以上・相棒CPブーストなしとして試算します。計算用の個体値だけ各+2（上限15）。元のシャドウ、CP、個体値、履歴、タグは一切変更しません。</p>
+<p class="note">有効な現在メタの先頭から最大24技構成で比較します。通常の全メタ厳選ではありません。選んだ進化先に対応しない元個体は未計算です。</p>
+<p id="purifyPreviewStatus" role="status"></p>
+<label for="purifyPreviewTarget">試算する姿（進化先）</label><select id="purifyPreviewTarget"></select>
+<label for="purifyPreviewFast">ノーマルアタック</label><select id="purifyPreviewFast"></select>
+<label for="purifyPreviewCharge1">スペシャルアタック1</label><select id="purifyPreviewCharge1"></select>
+<label for="purifyPreviewCharge2">スペシャルアタック2</label><select id="purifyPreviewCharge2"></select>
+<div class="actions"><button id="purifyPreviewRun" type="button">この条件で試算（1回）</button><button id="purifyPreviewClose" type="button" class="secondary">試算を閉じる</button></div>
+<div id="purifyPreviewResult"></div>
+</section>
 <section class="card" id="results" tabindex="-1" hidden></section>
 <details class="card" id="metaManager">
 <summary>カスタムメタを追加</summary>
@@ -3553,7 +3565,7 @@ async function executeBatch(){
  if(readerAutomation)returnReaderAutomation(latestBatchCompletedResults(batchState));
  sessionStorage.removeItem('pvpoke-app-batch');batchState=null;runRef=null;el('resume').hidden=true;
 }
-async function connect(auto=false){credential=auto?'':el('credential').value.trim();if(!auto&&!credential){message('接続キーを入力してください。',true);return;}el('connect').disabled=true;try{if(!auto&&el('remember').checked){try{await api('session');credential='';}catch(e){if(e.status!==401)throw e;el('remember').checked=false;}}const cat=await api('catalog');if(!cat.ready)throw Error(cat.error||'ゲームデータを読込中です。少し待って接続してください。');catalog=cat.species;serverBatches=cat.server_selection_batches===true;cpms=Array.isArray(cat.cpms)?cat.cpms:[];activeSelectionContext=cat.selection_context||null;el('savedSelectionOpen').hidden=!savedSelectionsEnabled();el('includeSavedLabel').hidden=!savedSelectionsEnabled();el('savedSelectionOpen').onclick=openSavedSelections;moveCatalog=cat.moves||{};prepareLabels();presets=cat.app_presets||cat.presets;el('credential').value='';el('login').hidden=true;el('workspace').hidden=false;el('selectionSettingsOpen').hidden=false;updateLowScorePanelVisibility();const opts=el('preset');opts.replaceChildren();const custom=document.createElement('option');custom.value='';custom.textContent='直接指定・貼り付け';opts.append(custom);for(const p of presets){const o=document.createElement('option');o.value=presetKey(p);o.textContent=p.name+' / '+p.fast+' / '+p.charged1+' / '+p.charged2;opts.append(o);}el('presetHint').textContent='登録済みの技構成 '+presets.length+'件。プリセット外も、全ポケモンの選択・CSV貼り付けから計算できます。';const speciesOptions=Object.keys(catalog).sort((a,b)=>(catalog[a].name_ja||catalog[a].name||a).localeCompare(catalog[b].name_ja||catalog[b].name||b,'ja'));el('allSpecies').replaceChildren();el('speciesList').replaceChildren();for(const sid of speciesOptions){const label=(catalog[sid].name_ja||catalog[sid].name||sid)+' ('+sid+')';const o=document.createElement('option');o.value=sid;o.textContent=label;el('allSpecies').append(o);const hint=document.createElement('option');hint.value=sid;hint.label=label;el('speciesList').append(hint);}const preferred=presets.find(p=>p.species==='quagsire'&&p.charged2==='STONE_EDGE')||presets[0];if(preferred)setCandidate(preferred);runRef=sessionStorage.getItem('pvpoke-app-run');try{batchState=JSON.parse(sessionStorage.getItem('pvpoke-app-batch')||'null');}catch{batchState=null;}if(batchState?.jobs){const jobs=batchState.jobs.every(j=>j.moveset_group!==undefined)?batchState.jobs.filter((j,i,a)=>a.findIndex(x=>x.moveset_group===j.moveset_group)===i):batchState.jobs;setImportedJobs(jobs);if(batchState.auto_moves!==undefined)el('autoMoves').checked=batchState.auto_moves;if(batchState.move_threshold!==undefined)el('moveThreshold').value=batchState.move_threshold_setting??batchState.move_threshold;if(batchState.move_strategy)el('moveStrategy').value=batchState.move_strategy;}if(batchState?.results?.length)renderBatchResults();el('resume').hidden=!(runRef||batchState);message('接続できました。');if(new URLSearchParams(location.search||'').get('tool')==='low-score'){el('lowScorePanel').scrollIntoView?.();await loadLowScores();}await refreshMetaStatus(true);if(serverBatches&&!runRef&&(!batchState||batchState.server_request_id))await restoreServerBatch();if(readerAutomation&&batchState&&(batchState.reader_automation_digest!==readerAutomation.digest||(batchState.server_request_id&&batchState.server_request_id!==await readerAutomationRequestId())))throw Error('別の計算が残っています。既存の計算を完了または中止してください');await autoImportReader();if(!active&&batchState&&(readerAutomation||batchState.server_id||batchState.server_request_id)&&serverStatus?.state!=='paused')Promise.resolve().then(()=>el('resume').onclick());}catch(e){credential='';if(!auto||e.status!==401)message(e.message,true);}finally{el('connect').disabled=false;}}
+async function connect(auto=false){credential=auto?'':el('credential').value.trim();if(!auto&&!credential){message('接続キーを入力してください。',true);return;}el('connect').disabled=true;try{if(!auto&&el('remember').checked){try{await api('session');credential='';}catch(e){if(e.status!==401)throw e;el('remember').checked=false;}}const cat=await api('catalog');if(!cat.ready)throw Error(cat.error||'ゲームデータを読込中です。少し待って接続してください。');catalog=cat.species;refreshPurifyPreview();serverBatches=cat.server_selection_batches===true;cpms=Array.isArray(cat.cpms)?cat.cpms:[];activeSelectionContext=cat.selection_context||null;el('savedSelectionOpen').hidden=!savedSelectionsEnabled();el('includeSavedLabel').hidden=!savedSelectionsEnabled();el('savedSelectionOpen').onclick=openSavedSelections;moveCatalog=cat.moves||{};prepareLabels();presets=cat.app_presets||cat.presets;el('credential').value='';el('login').hidden=true;el('workspace').hidden=false;el('selectionSettingsOpen').hidden=false;updateLowScorePanelVisibility();const opts=el('preset');opts.replaceChildren();const custom=document.createElement('option');custom.value='';custom.textContent='直接指定・貼り付け';opts.append(custom);for(const p of presets){const o=document.createElement('option');o.value=presetKey(p);o.textContent=p.name+' / '+p.fast+' / '+p.charged1+' / '+p.charged2;opts.append(o);}el('presetHint').textContent='登録済みの技構成 '+presets.length+'件。プリセット外も、全ポケモンの選択・CSV貼り付けから計算できます。';const speciesOptions=Object.keys(catalog).sort((a,b)=>(catalog[a].name_ja||catalog[a].name||a).localeCompare(catalog[b].name_ja||catalog[b].name||b,'ja'));el('allSpecies').replaceChildren();el('speciesList').replaceChildren();for(const sid of speciesOptions){const label=(catalog[sid].name_ja||catalog[sid].name||sid)+' ('+sid+')';const o=document.createElement('option');o.value=sid;o.textContent=label;el('allSpecies').append(o);const hint=document.createElement('option');hint.value=sid;hint.label=label;el('speciesList').append(hint);}if(purifyPageMode){message('リトレーン後の試算専用です。通常の厳選は開始していません。');return;}const preferred=presets.find(p=>p.species==='quagsire'&&p.charged2==='STONE_EDGE')||presets[0];if(preferred)setCandidate(preferred);runRef=sessionStorage.getItem('pvpoke-app-run');try{batchState=JSON.parse(sessionStorage.getItem('pvpoke-app-batch')||'null');}catch{batchState=null;}if(batchState?.jobs){const jobs=batchState.jobs.every(j=>j.moveset_group!==undefined)?batchState.jobs.filter((j,i,a)=>a.findIndex(x=>x.moveset_group===j.moveset_group)===i):batchState.jobs;setImportedJobs(jobs);if(batchState.auto_moves!==undefined)el('autoMoves').checked=batchState.auto_moves;if(batchState.move_threshold!==undefined)el('moveThreshold').value=batchState.move_threshold_setting??batchState.move_threshold;if(batchState.move_strategy)el('moveStrategy').value=batchState.move_strategy;}if(batchState?.results?.length)renderBatchResults();el('resume').hidden=!(runRef||batchState);message('接続できました。');if(new URLSearchParams(location.search||'').get('tool')==='low-score'){el('lowScorePanel').scrollIntoView?.();await loadLowScores();}await refreshMetaStatus(true);if(serverBatches&&!runRef&&(!batchState||batchState.server_request_id))await restoreServerBatch();if(readerAutomation&&batchState&&(batchState.reader_automation_digest!==readerAutomation.digest||(batchState.server_request_id&&batchState.server_request_id!==await readerAutomationRequestId())))throw Error('別の計算が残っています。既存の計算を完了または中止してください');await autoImportReader();if(!active&&batchState&&(readerAutomation||batchState.server_id||batchState.server_request_id)&&serverStatus?.state!=='paused')Promise.resolve().then(()=>el('resume').onclick());}catch(e){credential='';if(!auto||e.status!==401)message(e.message,true);}finally{el('connect').disabled=false;}}
 el('connect').onclick=()=>connect(false);
 el('preset').onchange=()=>{bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;setPreset();};el('species').onchange=()=>{inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;resolveTypedSpecies();el('allSpecies').value=el('species').value;el('preset').value='';moves();};
 el('allSpecies').onchange=()=>{inputPokemonStatus=null;bulkStatusUndo=null;el('bulkStatusUndo').hidden=true;el('species').value=el('allSpecies').value;el('preset').value='';moves();};
@@ -3789,8 +3801,128 @@ el('resume').onclick=async()=>{
   else{const result=await finish(await api('result',{run_ref:runRef,wait_seconds:2}));renderSelectionResults([result]);runRef=null;sessionStorage.removeItem('pvpoke-app-run');el('resume').hidden=true;const msg='計算と結果の確認が完了しました。';message(msg);appDockFinish(true,'計算完了',msg,true);}
  }catch(e){handleCalculationError(e);}finally{calculating=false;setBusy(false);}
 };
-el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
+el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};resetPurifyPreview();metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
 // Opt-in reader automation uses the existing authenticated browser and selected meta.
+// One-shot read-only preview. No ordinary work queue, write, automation,
+// sessionStorage, global results binding, or search handoff via app links.
+let purifyInput=null, purifyGeneration=0, purifyPageMode=false;
+const purifySeen=new Set();
+const purifySchema='pokemoniv-box-purification-preview-v1';
+const purifyScope='purification-evaluation-v1';
+function resetPurifyPreview(){
+ purifyGeneration++;purifyInput=null;purifyPageMode=false;
+ if(el('purifyPreviewPanel'))el('purifyPreviewPanel').hidden=true;
+ if(el('purifyPreviewResult'))el('purifyPreviewResult').replaceChildren();
+ if(el('purifyPreviewStatus'))el('purifyPreviewStatus').textContent='';
+}
+function purifyMessage(text){
+ const status=el('purifyPreviewStatus');if(status)status.textContent=text;
+}
+function fillPurifySelect(id,values,name){
+ el(id).replaceChildren();
+ const blank=document.createElement('option');blank.value='';blank.textContent='選択してください';el(id).append(blank);
+ for(const value of values){
+  const opt=document.createElement('option');opt.value=value;opt.textContent=name(value);el(id).append(opt);
+ }
+}
+function purifyLabel(id){return catalog[id]?.name_ja||catalog[id]?.name||id;}
+function refreshPurifyMoves(){
+ const id=el('purifyPreviewTarget').value, p=catalog[id]||{};
+ for(const [field,moves] of [['purifyPreviewFast',p.fastMoves],['purifyPreviewCharge1',p.chargedMoves],['purifyPreviewCharge2',p.chargedMoves]]){
+  fillPurifySelect(field,(moves||[]).filter(x=>x!=='FRUSTRATION'),m=>moveCatalog[m]?.name_ja||m);
+ }
+}
+function refreshPurifyPreview(){
+ if(!purifyInput||!Object.keys(catalog).length)return;
+ fillPurifySelect('purifyPreviewTarget',purifyInput.targets.filter(id=>Object.hasOwn(catalog,id)),purifyLabel);
+ refreshPurifyMoves();
+ el('purifyPreviewRun').disabled=false;
+}
+function receivePurifyInput(){
+ const params=new URLSearchParams(location.hash.slice(1));
+ if(!params.has('purify_preview')&&!params.has('purify_preview_sha256'))return false;
+ // Never leave original records in the address bar/history even on malformed
+ // data or a fragment combining multiple incompatible operations.
+ history.replaceState(null,'',location.pathname+location.search);
+ resetPurifyPreview();
+ purifyPageMode=true;
+ el('purifyPreviewPanel').hidden=false;
+ el('purifyPreviewRun').disabled=true;
+ if(active||calculating||readerImportPending){purifyMessage('通常の厳選が進行中です。このデータは取り込んでいません。');return true;}
+ const gen=purifyGeneration;
+ const encoded=params.get('purify_preview'),sha=params.get('purify_preview_sha256');
+ const reject=()=>{if(gen===purifyGeneration)purifyMessage('試算データを確認できません。読み取りアプリの専用ボタンから送り直してください。');};
+ if([...params.keys()].length!==2||params.getAll('purify_preview').length!==1||params.getAll('purify_preview_sha256').length!==1||
+    !encoded||encoded.length>10923||!/^[A-Za-z0-9_-]+$/.test(encoded)||!/^[a-f0-9]{64}$/.test(sha||'')||!globalThis.crypto?.subtle){reject();return true;}
+ async function stage(){
+  try{
+   const pad='='.repeat((4-encoded.length%4)%4);
+   const bytes=Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')+pad), c=>c.charCodeAt(0));
+   if(!bytes.length||bytes.length>8192)throw Error();
+   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+   if(Array.from(digest,x=>x.toString(16).padStart(2,'0')).join('')!==sha)throw Error();
+   const d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+   if(d.schema!==purifySchema||d.profile!=='assume-tl25-or-higher-no-buddy-v1'||!Number.isSafeInteger(d.issued_ms)||d.issued_ms>Date.now()+60000||Date.now()-d.issued_ms>600000||
+      !/^[a-f0-9]{32}$/.test(d.nonce||'')||purifySeen.has(d.nonce)||purifySeen.size>=128||!Array.isArray(d.rows)||d.rows.length<1||d.rows.length>24)throw Error();
+   const targets=new Set();
+   for(const [i,row] of d.rows.entries()){
+    if(!row||row.row_id!==i||row.actual_status!=='shadow'||row.source_kind!=='box_shadow_badge'||
+       !/^[a-z0-9_]{1,64}$/.test(row.source_species||'')||!Array.isArray(row.verified_evolution_targets)||row.verified_evolution_targets.length>8||
+       row.verified_evolution_targets.some(id=>typeof id!=='string'||!/^[a-z0-9_]{1,64}$/.test(id)))throw Error();
+    targets.add(row.source_species);row.verified_evolution_targets.forEach(id=>targets.add(id));
+   }
+   if(gen!==purifyGeneration)return;
+   purifySeen.add(d.nonce);
+   purifyInput={encoded,sha,targets:[...targets],rowCount:d.rows.length};
+   purifyMessage(d.rows.length+'件の読取データを受信しました。進化先と技を選んで試算してください。');
+   refreshPurifyPreview();
+  }catch{reject();}
+ }
+ stage();
+ return true;
+}
+function displayPurifyPreview(result,rowCount){
+ if(!result||result.schema!==purifyScope||result.preview_only!==true||!Array.isArray(result.rows)||result.rows.length!==rowCount)throw Error('試算結果を確認できません');
+ const target=el('purifyPreviewResult');target.replaceChildren();
+ function line(parent,text,tag='p'){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el;}
+ const labels={ranked_reference_only:'参考厳選を計算済み',excluded_post_cp_over_cap:'進化後の試算CPが1500を超過、未評価',ranking_unavailable:'対照計算を確認できません',evolution_target_unverified:'この進化先を確認できないため未計算',post_purification_level_unverified:'PLを確定できないため未計算'};
+ const ranked=result.rows.filter(row=>row.status==='ranked_reference_only').length;
+ purifyMessage(ranked+'件を参考評価、'+(rowCount-ranked)+'件は未評価。対照'+result.reference_opponent_count+' / 登録'+result.configured_opponent_count+'技構成、シールド'+result.condition_count+'条件。');
+ for(const [index,row] of result.rows.entries()){
+  if(!row.observed||row.row_id!==index||row.observed.status!=='shadow')throw Error('元の行を確認できません');
+  const section=document.createElement('section');section.className='card';target.append(section);
+  const source=row.observed, calc=row.evaluation;
+  line(section,'#'+(index+1)+' '+purifyLabel(source.source_species)+'（元はシャドウ）','h3');
+  line(section,'元の個体値：'+source.ivs.join('/')+'　元のCP：'+source.cp);
+  line(section,labels[row.status]||'安全な照合材料が足りないため未計算');
+  if(calc)line(section,'試算用個体値：'+calc.ivs.join('/')+'　リトレーン後CP：'+calc.post_purification_source_cp+'　'+purifyLabel(calc.species)+'にしてからのCP：'+calc.post_purification_evolved_cp+(calc.goal_cp==null?'':'　強化目標CP：'+calc.goal_cp));
+  if(row.reference_summary)line(section,'試算の平均Rating：'+row.reference_summary.mean_matrix_rating+(row.reference_summary.grade?'　'+row.reference_summary.grade:''));
+  const handoff=row.original_search_handoff;
+  if(handoff&&handoff.kind==='manual-original-search-only'&&handoff.row_id===index&&handoff.status==='shadow'&&handoff.cp===source.cp&&handoff.source_species===source.source_species&&String(handoff.ivs)===String(source.ivs)&&/&shadow&cp\d+$/.test(handoff.query)){
+   line(section,'元の個体を手動で検索（候補が複数あれば個体値を照合）：');
+   const field=document.createElement('input');field.readOnly=true;field.value=handoff.query;field.setAttribute('aria-label','元の個体の検索式');section.append(field);
+   const copy=document.createElement('button');copy.type='button';copy.textContent='元の検索式をコピー';section.append(copy);
+   const status=line(section,'');status.setAttribute('role','status');
+   copy.onclick=async()=>{try{await navigator.clipboard.writeText(field.value);status.textContent='元の検索式をコピーしました。';}catch{field.focus();field.select();status.textContent='コピーできませんでした。表示中の検索式を手動でコピーしてください。';}};
+  }
+ }
+}
+if(el('purifyPreviewTarget'))el('purifyPreviewTarget').onchange=refreshPurifyMoves;
+if(el('purifyPreviewClose'))el('purifyPreviewClose').onclick=resetPurifyPreview;
+if(el('purifyPreviewRun'))el('purifyPreviewRun').onclick=async()=>{
+ const input=purifyInput,gen=purifyGeneration;
+ if(!input)return;
+ const target=el('purifyPreviewTarget').value;
+ const moves=['purifyPreviewFast','purifyPreviewCharge1','purifyPreviewCharge2'].map(id=>el(id).value);
+ if(!target||moves.some(x=>!x)||moves[1]===moves[2]){purifyMessage('進化先、ノーマル技と異なる2つのスペシャル技を選んでください。');return;}
+ purifyInput=null;el('purifyPreviewRun').disabled=true;
+ purifyMessage('元の記録を変更せずに試算しています…');
+ try{
+  const result=await api('purification-preview',{payload:input.encoded,sha256:input.sha,target,moves});
+  if(gen===purifyGeneration)displayPurifyPreview(result,input.rowCount);
+ }catch{if(gen===purifyGeneration){el('purifyPreviewResult').replaceChildren();purifyMessage('試算を確認できませんでした。通常の厳選や元の記録は変更していません。必要なら読み取りアプリから送り直してください。');}}
+};
+
 let readerAutomation=null;
 try{readerAutomation=JSON.parse(sessionStorage.getItem('pokemoniv-reader-automation')||'null');}catch{}
 function configureReaderAutomation(params){
@@ -3892,8 +4024,8 @@ function receiveReaderInput(){
  }catch(e){message('読み取りデータを自動入力できませんでした。コピーした内容を手動で貼り付けてください。',true);return false;}
 }
 const access=new URLSearchParams(location.hash.slice(1)).get('access');
-if(access){history.replaceState(null,'',location.pathname+location.search);el('remember').checked=false;el('credential').value=access;connect(false);}else{receiveReaderInput();connect(true);}
-if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{if(receiveReaderInput())autoImportReader();});
+if(receivePurifyInput()){connect(true);}else if(access){history.replaceState(null,'',location.pathname+location.search);el('remember').checked=false;el('credential').value=access;connect(false);}else{receiveReaderInput();connect(true);}
+if(typeof window!=='undefined')window.addEventListener('hashchange',()=>{if(receivePurifyInput())return;if(receiveReaderInput()){resetPurifyPreview();autoImportReader();}});
 </script></body></html>'''
 
 
