@@ -133,7 +133,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         section['ivs'].append(triple)
         return triple
 
-    def add_record(iv, cp, source, line, status=None):
+    def add_record(iv, cp, source, line, status=None, tallest=False):
         if not re.fullmatch(r'\d{1,5}', str(cp)) or not 1 <= int(cp) <= 10000:
             raise ValueError(f'{line}行目: 読み取りCPは1〜10000です')
         sid = resolve(source)
@@ -150,6 +150,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                   'search_string': search_string(name, iv_text, shadow, sid) + f'&cp{int(cp)}' + suffix}
         if status is not None:
             record['pokemon_status'] = status
+        if tallest:
+            record['tallest'] = True
         section['records'].append(record)
 
     def record_identity(record):
@@ -174,8 +176,13 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         observed = re.fullmatch(r'(' + iv_pattern + r')\s+CP\s*(\d+)\s*\|\s*(.+)', line, re.I)
         if observed:
             iv = add_iv(re.split(r'\s*[,/]\s*', observed[1]), number)
-            source, sep, status = observed[3].partition('|')
-            add_record(iv, observed[2], source.strip(), number, normalized(status) if sep else None)
+            source, *fields = map(str.strip, observed[3].split('|'))
+            tallest = bool(fields and normalized(fields[-1]) == 'tallest')
+            if tallest:
+                fields.pop()
+            if len(fields) > 1:
+                raise ValueError(f'{number}行目: 読み取った個体の区分が不正です')
+            add_record(iv, observed[2], source, number, normalized(fields[0]) if fields else None, tallest)
             continue
         groups = re.findall(iv_pattern, line)
         if groups and not re.sub(iv_pattern, '', line).strip():
@@ -311,6 +318,37 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         # GO IV filters use buckets, not exact IVs. Be conservative with
         # status changes, but never block unrelated species with the same CP.
         return row['search_string'].split('&', 1)[0].casefold(), row['cp']
+
+    # An observation is not a tag instruction. Remove marked rows, and
+    # any same-species/CP overlap that GO could return for a normal search,
+    # before jobs, regular recommendations, rename or discard see them.
+    tallest_by_identity = {}
+    for part in sections:
+        for row in part["records"]:
+            if row.get("tallest"):
+                tallest_by_identity[record_identity(row)] = row
+    held_scopes = {cleanup_scope(row) for row in tallest_by_identity.values()}
+    tallest_overlap = {}
+    if held_scopes:
+        withheld_bare = False
+        for part in sections:
+            parsed_ivs = {tuple(map(int, row["ivs"].split("/"))) for row in part["records"]}
+            withheld_bare |= any(iv not in parsed_ivs for iv in part["ivs"])
+            remaining = []
+            for row in part["records"]:
+                if cleanup_scope(row) not in held_scopes:
+                    remaining.append(row)
+                elif not row.get("tallest"):
+                    tallest_overlap[record_identity(row)] = row
+            remaining_ivs = {tuple(map(int, row["ivs"].split("/"))) for row in remaining}
+            # Ambiguous bare IV searches have no source/CP and may include
+            # the tallest even if their evaluation target is another form.
+            part["ivs"] = [iv for iv in part["ivs"] if iv in remaining_ivs]
+            part["records"] = remaining
+        if tallest_overlap:
+            notices.append(f"TALLEST候補と同じ種・CPで個体を区別できないため、通常の読み取り{len(tallest_overlap)}件を保留しました。元の入力は変更していません")
+        if withheld_bare:
+            notices.append("TALLEST候補の保護のため、元の種とCPがない個体値は今回の計算対象外です")
 
     def target_parts(part):
         sids = part['species'] or [current.get('species')]
@@ -501,11 +539,11 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         cp_notes.append(f'元のCP・個体値から進化後の参加可否を確定できないため保留：{len(uncertain)}件')
     if cp_notes:
         notices.extend(cp_notes)
-        if not jobs:
+        if not jobs and not tallest_by_identity:
             raise ValueError('計算対象がありません。' + '。'.join(cp_notes))
-    if not jobs and filtered:
+    if not jobs and filtered and not tallest_by_identity:
         raise ValueError('ランキング判定で計算対象がありません。全種モードで再取り込みできます')
-    if not jobs:
+    if not jobs and not tallest_by_identity:
         raise ValueError('個体値がありません。攻撃,防御,HPの順に貼り付けてください')
     for job in jobs.values():
         job['source_records'] = list({record_identity(r): r for r in job['source_records']}.values())
@@ -536,6 +574,15 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
     values = list(jobs.values())
     output = {'jobs': values, 'group_count': len(values), 'batch_mode': mode,
               'total_candidate_count': sum(x['candidate_count'] for x in values), 'warnings': notices}
+    if tallest_by_identity:
+        # Deliberately omit search_string: the future dedicated tag flow
+        # must re-identify the current individual in Pokémon GO itself.
+        def advisory(rows):
+            return [{k: row[k] for k in ("ivs", "cp", "species", "pokemon_status", "tallest") if k in row}
+                    for row in rows]
+        output["tallest_records"] = advisory(tallest_by_identity.values())
+        if tallest_overlap:
+            output["tallest_review_records"] = advisory(tallest_overlap.values())
     if cp_notes:
         output['cp_notices'] = cp_notes
     if excluded_reasons:
