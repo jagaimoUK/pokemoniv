@@ -1,6 +1,6 @@
 """Bounded, process-local web sessions for the native 6-to-3 practice battle."""
 from contextlib import ExitStack, contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 import csv
@@ -1390,7 +1390,10 @@ class BattleSessions:
                 self._remove(battle_id, session)
                 return {"battle_id": battle_id, "closed": True}
             try:
-                if session.fixed_replay and operation in ("review", "scenario-review", "restart"):
+                if session.fixed_replay and (
+                    operation in ("review", "scenario-review") or
+                    (operation == "restart" and getattr(session.fixed_replay, "supports_active_restart", False) is not True)
+                ):
                     raise BattleRequestError(409, "Ordinary battle operations are unavailable for tactical replays")
                 if operation == "step":
                     self._step(session, payload["revision"], payload["action"])
@@ -1456,7 +1459,10 @@ class BattleSessions:
         # lineups/selection and the original seed enter a fresh simulation.
         fresh = session.make_environment()
         try:
-            view, _ = fresh.reset(seed=session.seed)
+            # A fixed lesson may stage its explicitly opted-in opening. Its comparison
+            # is copied too, so a failed restore cannot change the active verdict.
+            fixed = copy(session.fixed_replay) if session.fixed_replay else None
+            view = fixed.restore(fresh) if fixed else fresh.reset(seed=session.seed)[0]
             if not session.quick:
                 view, _, terminated, truncated, _ = fresh.step(session.selection)
                 if terminated or truncated:
@@ -1475,6 +1481,9 @@ class BattleSessions:
         session.review_actions.clear()
         session.review_result = None
         session.scenario_result = None
+        if fixed:
+            session.fixed_replay = fixed
+            session.reset_exercise()
         old.close()
 
     @staticmethod

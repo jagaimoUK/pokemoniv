@@ -44,6 +44,7 @@ from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
+import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_history as tactical_history
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
@@ -874,9 +875,14 @@ class Handler(BaseHTTPRequestHandler):
                     if not exercise.enabled():
                         return self.respond(404, {'error': 'Generated practice is unavailable'})
                 elif fixed_lessons.SELECTOR in payload:
-                    if not fixed_lessons.banked_enabled():
-                        return self.respond(404, {'error': 'Banked charge exercise is unavailable'})
-                    exercise = fixed_lessons
+                    if payload.get(fixed_lessons.SELECTOR) == switch_catch.PROBLEM_ID:
+                        if not switch_catch.enabled():
+                            return self.respond(404, {'error': 'Switch catch exercise is unavailable'})
+                        exercise = switch_catch
+                    else:
+                        if not fixed_lessons.banked_enabled():
+                            return self.respond(404, {'error': 'Banked charge exercise is unavailable'})
+                        exercise = fixed_lessons
 
                 with LOCK:
                     ready, catalog = CATALOG['ready'], CATALOG['species']
