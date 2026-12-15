@@ -419,7 +419,10 @@ const makeEl = (id='') => ({{
   addEventListener() {{}},
   setAttribute() {{}},
   removeAttribute() {{}},
-  querySelector() {{ return {{ checked: false, value: '' }}; }},
+  querySelector(selector) {{
+    if (selector === '.fields') return this.children.find(child => child.className === 'fields') ?? null;
+    return {{ checked: false, value: '' }};
+  }},
   querySelectorAll() {{ return []; }},
   prepend(x) {{ this.children.unshift(x); }},
   before() {{}},

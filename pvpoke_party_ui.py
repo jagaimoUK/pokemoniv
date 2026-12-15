@@ -289,7 +289,33 @@ const partyMetaEditor=createSharedMetaEditor({
  },
 });
 if($('partyMetaEdit'))$('partyMetaEdit').onclick=()=>partyMetaEditor.open();
-function renderMon(rows=[]){$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createMon(rows[i]||{}))}
+// An explicit clear of an own slot uses the same empty defaults as normal initialization.
+function ownPartySlotHasInput(card){
+ return [...card.querySelectorAll('[data-field]')].some(field=>
+  !field.closest('[data-mega-wrap]')?.hidden&&
+  (field.type==='checkbox'?field.checked:!!field.value.trim()));
+}
+function createOwnPartySlot(row,slot){
+ const card=createMon(row),clear=node('button','この枠を空にする','secondary');
+ clear.type='button';clear.style.gridColumn='1/-1';
+ clear.setAttribute('aria-label','この枠を空にする（'+(slot+1)+'枠目）');
+ const refreshClear=()=>{clear.disabled=!ownPartySlotHasInput(card)};
+ card.querySelector('.fields').prepend(clear);
+ card.addEventListener('input',refreshClear);
+ card.addEventListener('change',refreshClear);
+ refreshClear();
+ clear.onclick=()=>{
+  if($('members').children[slot]!==card||!ownPartySlotHasInput(card))return;
+  const empty=createOwnPartySlot({},slot);
+  card.replaceWith(empty);
+  // Invalidate stale analysis and battle links exactly like an ordinary input edit.
+  empty.dispatchEvent(new Event('input',{bubbles:true}));
+  empty.querySelector('summary').focus();
+  status((slot+1)+'枠目を空にしました。保存済みのパーティは変更していません。');
+ };
+ return card;
+}
+function renderMon(rows=[]){$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createOwnPartySlot(rows[i]||{},i))}
 function getMon(){return [...$('members').children].map((box,i)=>readPartyCard(box,i))}
 function locks(){return [...$('members').children].flatMap((box,i)=>box.querySelector('[data-field=locked]').checked?[i]:[])}
 function normalizeMetaId(value){
