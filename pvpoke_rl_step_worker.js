@@ -14,7 +14,7 @@ let session = null;
 let team = null;
 let webUi = false;
 function teamResult(result) {
-  return webUi&&result.observation ? {...result, ui_fast_timing: team.fastTiming()} : result;
+  return webUi&&result.observation ? {...result, ui_fast_timing: team.fastTiming(), ui_hit_effects: team.hitEffects()} : result;
 }
 
 function exact(value, allowed) {

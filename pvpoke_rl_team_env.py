@@ -46,18 +46,23 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
             raise ValueError("GameMaster must be a file")
         self._observation = None
         self._fast_timing = []
+        self._hit_effects = []
         self._web_ui = web_ui
 
     def close(self):
         super().close()
         self._observation = None
         self._fast_timing = []
+        self._hit_effects = []
 
     def observe(self):
         return deepcopy(self._observation)
 
     def ui_fast_timing(self):
         return deepcopy(self._fast_timing)
+
+    def ui_hit_effects(self):
+        return deepcopy(self._hit_effects)
 
     def legal_actions(self):
         return tuple(self._observation["legal_actions"]) if self._observation else ()
@@ -81,6 +86,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                         truncated and reward is None and outcome in ("timeout", "unsupported")):
                     self._observation = None
                     self._fast_timing = []
+                    self._hit_effects = []
                     return None, reward, terminated, truncated, info
                 if (not terminated and not truncated and reward is None and outcome is None
                         and type(observation) is dict and observation.get("schema") == SCHEMA
@@ -90,6 +96,7 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
                                 for action in observation["legal_actions"])):
                     self._observation = observation
                     self._fast_timing = result.get("ui_fast_timing", []) if self._web_ui else []
+                    self._hit_effects = result.get("ui_hit_effects", []) if self._web_ui else []
                     return self.observe(), None, False, False, info
         self.close()
         raise InvalidNativeTeamResult("Invalid native team result")
@@ -193,6 +200,9 @@ class SixToThreeEnvironment:
 
     def ui_fast_timing(self):
         return self._battle.ui_fast_timing() if self._chosen_action is not None else []
+
+    def ui_hit_effects(self):
+        return self._battle.ui_hit_effects() if self._chosen_action is not None else []
 
     def legal_actions(self):
         if self._selection is None:
