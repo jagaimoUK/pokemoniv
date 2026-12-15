@@ -1451,7 +1451,12 @@ class BattleSessions:
                             if session.selection and 0 < len(session.review_actions) <= 900
                             else {"status": "unverified"}
                         )
-                    return deepcopy(session.review_result)
+                    report = deepcopy(session.review_result)
+                    # The new position-specific note needs the same immutable game
+                    # snapshot as the accepted match, not the shared 6-to-3 data path.
+                    if not session.quick or session.master_files is None:
+                        report.pop("disguise_advice", None)
+                    return report
                 elif operation == "scenario-review":
                     if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
                         raise BattleRequestError(400, "Explicit hypothetical review consent required")

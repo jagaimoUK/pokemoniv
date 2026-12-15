@@ -2910,11 +2910,14 @@ $('rematch').addEventListener('click',()=>perform(async()=>{
   }
 }));
 $('review').addEventListener('click',()=>perform(async()=>{
+  if(current?.status!=='terminated')return;
   const {battle_id,revision}=current, output=$('review-output');
+  const sameReplay=()=>current?.status==='terminated'&&current.battle_id===battle_id&&current.revision===revision;
   output.textContent='対戦を再現して、別の行動を試しています…';
   let report;
   try{report=await api(route+'review',{battle_id,revision});}
-  catch(error){output.textContent='試算できませんでした。';throw error;}
+  catch(error){if(!sameReplay())return;output.textContent='試算できませんでした。';throw error;}
+  if(!sameReplay())return;
   output.replaceChildren();
   const paragraph=text=>{
     const row=document.createElement('p');row.textContent=text;output.append(row);
@@ -2939,6 +2942,15 @@ $('review').addEventListener('click',()=>perform(async()=>{
     paragraph('別の手を選ぶと：'+summary(result.result));
   }
   paragraph('同じCPUと乱数で、その一手だけを変えて試算しました。その後はどちらも同じ自動操作です。対人戦での最適解ではありません。');
+  const disguise=current.mode==='quick_three'?report.disguise_advice:null;
+  if(disguise){
+    const used=move(disguise.used_move_id)+' ('+disguise.used_energy+')';
+    const alternative=move(disguise.alternative_move_id)+' ('+disguise.alternative_energy+')';
+    paragraph(t(disguise.turn+'ターン目：'+used+'でミミッキュの「ばけのかわ」を破りました。'+alternative+'も選べる状態でした。次は消費ゲージの違いを比べてみましょう。',
+      'Turn '+disguise.turn+': '+used+' broke Mimikyu’s Disguise. '+alternative+' was also available. Try comparing their energy costs next time.'));
+    paragraph(t('練習ルールでの振り返りです。別の技で同じ結果になるとは限りません。',
+      'This uses the practice rules. The other move may not produce the same result.'));
+  }
 }));
 function renderScenarioReport(report,output){
   const add=(tag,value,root=output)=>{
