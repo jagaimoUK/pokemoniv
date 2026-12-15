@@ -134,6 +134,22 @@ class TeamBattleHTTPTests(unittest.TestCase):
                 "cases": [{"id": "X", "members": [self.rows[i] for i in (1, 3, 2)]},
                           {"id": "Y", "members": [self.rows[i] for i in (3, 1, 2)]}]}
 
+    def test_paired_switch_catch_ordinary_ci_runs_native_observer(self):
+        import subprocess
+        from pvpoke_child_env import child_environment
+        # The container mounts test files at /tests but imports the runtime from /app.
+        tests = Path(__file__).resolve().parent
+        root = Path(battle.__file__).resolve().parent
+        result = subprocess.run(
+            ["node", "--test", str(tests / "switch_catch_observer.test.cjs")],
+            cwd=root, env=child_environment({"PVP_PVPOKE_SOURCE": str(root / "vendor/pvpoke"),
+                                             "PVP_TEST_APP_ROOT": str(root)}),
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertRegex(result.stdout, r"(?m)^.*pass 25$")
+        self.assertRegex(result.stdout, r"(?m)^.*skipped 0$")
+
     def test_paired_native_same_conditions_one_member_difference_and_policy(self):
         request = self._paired()
         with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "1"}):

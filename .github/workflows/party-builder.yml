@@ -13,6 +13,8 @@ on:
       - "pvpoke_mcp_remote.py"
       - "pvpoke_app_ui.py"
       - "tests/test_party*"
+      - "tests/browser_party_*continuity.cjs"
+      - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
       - "tests/fixtures/strategy*"
       - ".github/workflows/party-builder.yml"
@@ -66,3 +68,6 @@ jobs:
       - name: Paired lineups and same-tab Quick Battle handoff with real Native worker
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
+      - name: Isolated saved-party A/B and catch-explanation browser contract
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs

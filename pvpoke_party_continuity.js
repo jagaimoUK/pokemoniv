@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
+const {createSwitchCatchObserver} = require("./pvpoke_switch_catch_observer.js");
 const RULESET = "cp1500-lv50-v1";
 const STANDARD_POLICY = "native-standard-both-v1";
 const HOLD_POLICY = "native-self-hold-first-charge-once-v1";
@@ -85,15 +86,6 @@ function traceEvidence(evidence, before, after, events, action, legal) {
       evidence.shield_trade ??= publicEvent(e);
   }
   if (!sameOwn) {
-    const swap = events.find(e => e.kind === "switch" && e.actor === "self" &&
-      e.forced === false && e.previous_species === ownBefore.species && e.species === current.species);
-    if (swap) {
-      const hit = events.find(e => e.seq > swap.seq && e.kind === "charged" && e.actor === "opponent" &&
-        e.turn === swap.turn && e.shielded === false);
-      const fromBench = before.own.slots[after.own.active_slot];
-      if (hit && fromBench.hp > current.hp)
-        evidence.switch_catch ??= {...publicEvent(hit), into: current.species};
-    }
     const replacement = events.find(e => e.kind === "switch" && e.actor === "self" &&
       e.forced === true && e.previous_species === ownBefore.species && e.species === current.species);
     if (replacement && evidence.pending_let_faint === ownBefore.species)
@@ -153,6 +145,9 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     contributionTarget = null, last = 0, decisions = 0;
   let result = {status:"uncomputed",reason:"decision_budget"}, alternative = null;
   const evidence = {};
+  // The observer belongs to exactly this cell and cannot consume another
+  // candidate, case, or process's pending prompt. Feed only public views.
+  const switchCatch = createSwitchCatchObserver();
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
     let action = chooseTeamCpu(view);
@@ -181,6 +176,10 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
       fail("inconsistent_timeline");
     const events = freshEvents(move.observation.recent_events, last);
     traceEvidence(evidence, prior, now, events, action, view.legal_actions);
+    const caught = switchCatch.observe(view, move.observation, action);
+    if (caught)
+      evidence.switch_catch ??= {seq:caught.seq,turn:caught.turn,side:"opponent",
+        species:view.opponent.active_species,move:caught.move,into:caught.target};
     if (contributionTarget && !evidence.post_replacement_hp_drop) {
       const target = contributionTarget;
       if (prior.opponent.species !== target.opponent || now.opponent.species !== target.opponent ||
