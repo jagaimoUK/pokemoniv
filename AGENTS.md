@@ -123,6 +123,12 @@ HEAD: <SHA>
 - Android現行開発正本は `jagaimoUK/PokemonIVReader-public-ci` の `main`。歴史的Private `PokemonIVReader` の作業ブランチを現行開発先と推定しない。
 - 設計書がWeb `main` に存在するか、取得してから参照URLを選ぶ。未反映の場合は上記DraftのURLを使う。**本指示を読めたことと本番反映は別**。当該案件の個別制限を優先し、通常のマージ・本番反映は「通常リリースの事前許可とAI間の引き継ぎ」に従う。
 
+## パーティ分析・保有個体・厳選履歴：確定設計（2026-12-15）
+
+- パーティ機能と保有/理想の個体最適化は [パーティ分析・個体最適化・最新厳選履歴連携](docs/party-analysis-owned-inventory-design.md) を参照する。正本URL（main 反映後）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-analysis-owned-inventory-design.md
+- main 未反映時は [設計の作業ブランチ](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-party-analysis-design-v1/docs/party-analysis-owned-inventory-design.md) を参照。全15問・開発順・検証条件を最新 main と作業対象PRの AI-HANDOFF に照合する。
+- 大会期限までの優先範囲は動的評価、実保有個体での構築改善、選出と練習。既存のメガ・厳選連携設計、保存・GO操作の分離、PR #123 Draft と既存の承認・配備ルールは維持する。
+
 ## Termux から本番 VM（pokemoniv-web）への接続・本番反映ガイド（2026-11-30 追加）
 
 - **手順書の単一正本**：`deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md`（本リポジトリ内）

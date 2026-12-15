@@ -379,6 +379,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--SWITCH_CLOCK_START-->
 <details class="subbox" id="practice-history" hidden>
 <summary id="history-title">保存済みの対戦局面</summary>
+<p id="saved-practice-note" hidden>以前にこのアプリで練習して保存した局面です。今回の選出比較とは別です。選ぶだけでは始まらず、再現を押した時に版と局面を確認します。</p>
 <label id="history-key-label" for="history-key">接続キーで履歴を確認</label>
 <input id="history-key" type="password" autocomplete="off">
 <button id="history-load" type="button">自分の記録を表示</button>
@@ -2102,6 +2103,8 @@ function applyLanguage(){
   document.documentElement.lang=language;  for(const [id,ja,en] of [
     ['history-title','保存済みの対戦局面','Saved battle positions'],
     ['history-key-label','接続キーで履歴を確認','Access key for history'],
+    ['saved-practice-note','以前にこのアプリで練習して保存した局面です。今回の選出比較とは別です。選ぶだけでは始まらず、再現を押した時に版と局面を確認します。',
+      'These positions were saved in this app, separately from this party comparison. Selecting one does not start a battle. Replay verifies the version and position.'],
     ['history-load','自分の記録を表示','Show my records'],
     ['history-select-label','保存済み記録を選ぶ','Choose saved record'],
     ['history-replay','局面を再現する','Replay this position'],
@@ -2639,6 +2642,33 @@ async function acceptSelectionPracticeTransfer(packet){
   updateSetupControls();
   message(t('選出の仮の相手を設定しました。通常GLを最初から練習します。','Hypothetical lineups loaded. Practice begins from the start in Great League.'));
 }
+const SAVED_PRACTICE_ENTRY='saved-practice-positions';
+let fromSavedPracticeLink=false;
+function focusSavedPractice(){
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  if(!fragment.has(SAVED_PRACTICE_ENTRY))return false;
+  // No roster, record ID or credential is accepted from this navigation marker.
+  const exact=location.hash==='#'+SAVED_PRACTICE_ENTRY;
+  history.replaceState(history.state,'',location.pathname+location.search);
+  if(!exact){
+    message(t('保存局面へのリンクが正しくありません。','The saved-position link is invalid.'));
+    return true;
+  }
+  const panel=$('practice-history');
+  if(panel.hidden){
+    message(t('この環境では保存した対戦局面を開けません。','Saved battle positions are not available in this environment.'));
+    return true;
+  }
+  fromSavedPracticeLink=true;
+  $('practice-format').value='quick';
+  $('saved-practice-note').hidden=false;
+  updateSetupControls();
+  panel.open=true;
+  requestAnimationFrame(()=>{
+    if(loaded&&!current&&panel.open&&$('practice-format').value==='quick')$('history-title').focus();
+  });
+  return true;
+}
 async function loadParties(selectionPractice=null){
   const {items}=await api('party/list');
   savedPartyRevisions.clear();
@@ -2672,6 +2702,7 @@ async function loadParties(selectionPractice=null){
   buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
   buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
   const fragment=new URLSearchParams(location.hash.slice(1));
+  if(focusSavedPractice())return;
   if(selectionPractice)await acceptSelectionPracticeTransfer(selectionPractice);
   else if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
   else await chooseRecentParty();
@@ -3140,15 +3171,21 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
   try{
     const {items}=await api(route+'history',{action:'list'},historyCredential);
     $('history-key').value='';
-    for(const {kind,battle_id,saved_at} of items){
+    const candidates=fromSavedPracticeLink?items.filter(row=>row.kind==='native'):items;
+    // A native record is only a candidate; existing replay verification still checks
+    // engine, game data and continuous public state when explicitly started.
+    for(const [index,{kind,battle_id,saved_at}] of candidates.entries()){
       const label=kind==='native'?t('保存した局面','Saved position'):t('手入力の対戦','Manual record');
       const date=Number.isInteger(saved_at)?new Date(saved_at*1000).toLocaleString():'';
-      historySelect.add(new Option([label,date,battle_id].filter(Boolean).join(' · '),kind+':'+battle_id));
+      const suffix=fromSavedPracticeLink?'#'+(index+1):battle_id;
+      historySelect.add(new Option([label,date,suffix].filter(Boolean).join(' · '),kind+':'+battle_id));
     }
-    historySelect.hidden=!items.length;
+    historySelect.hidden=!candidates.length;
     $('history-select-label').hidden=historySelect.hidden;
     $('history-replay').hidden=historySelect.hidden;
-    if(!items.length) historyStatus.textContent=t('自分の保存済み記録がありません。','No saved records for this owner.');
+    if(!candidates.length) historyStatus.textContent=fromSavedPracticeLink
+      ?t('自分が保存した練習局面はありません。手入力の記録は再現できません。','No saved practice positions. Manual records cannot be replayed.')
+      :t('自分の保存済み記録がありません。','No saved records for this owner.');
   }catch(error){
     historyStatus.textContent=error.message;
   }
@@ -3177,7 +3214,12 @@ $('save-practice-position').addEventListener('click',()=>perform(async()=>{
   await api(route+'history',{action:'save',battle_id:current.battle_id,revision:current.revision});
   message(t('この局面を自分の履歴に保存しました。','Saved this position to your history.'));
 }));
-const selectionPracticeOnEntry=takeSelectionPracticeTransfer();
+const selectionPracticeOnEntry=new URLSearchParams(location.hash.slice(1)).has(SAVED_PRACTICE_ENTRY)
+  ?null:takeSelectionPracticeTransfer();
+window.addEventListener('hashchange',()=>{
+  // In-page links must not interrupt a battle or in-flight operation.
+  if(loaded&&!current&&!busy)focusSavedPractice();
+});
 perform(()=>loadParties(selectionPracticeOnEntry));
 </script></body></html>'''
 
