@@ -9,6 +9,7 @@ from pvpoke_child_env import child_environment
 import pvpoke_team_battle as battle
 import pvpoke_tactical_history as history
 import pvpoke_party_opponent_contrast as opponent_contrast
+import pvpoke_party_swap_rehearsal as selected_swap
 
 OPERATION = battle.CONTINUITY_OPERATION
 POLICIES = ("native-standard-both-v1", "native-self-hold-first-charge-once-v1")
@@ -25,6 +26,8 @@ MAX_WORKER_INPUT = 32 * 1024
 def validate(payload):
     if opponent_contrast.is_contrast(payload):
         return opponent_contrast.validate(payload)
+    if selected_swap.is_selected_swap(payload):
+        payload = selected_swap.parse(payload).matrix
     if (set(payload) != REQUEST_FIELDS or payload["quick_three"] is not True
             or payload["policy"] not in POLICIES):
         raise battle.BattleRequestError(400, "Invalid paired rehearsal")
@@ -50,6 +53,9 @@ def validate(payload):
 def request(payload, *, game_master, catalog, cpms, engine):
     if opponent_contrast.is_contrast(payload):
         return opponent_contrast.request(payload, game_master=game_master,catalog=catalog,cpms=cpms,engine=engine)
+    swap = selected_swap.parse(payload) if selected_swap.is_selected_swap(payload) else None
+    if swap is not None:
+        payload = swap.matrix
     candidates, cases = validate(payload)
     policy = payload["policy"]
     # The validator index comes from the very same parsed document as Native.
@@ -60,6 +66,8 @@ def request(payload, *, game_master, catalog, cpms, engine):
         item["members"], size=3, label="自分の3体", **game_data)} for item in candidates]
     opponents = [{"id": item["id"], "roster": battle.prepare_free_roster(
         item["members"], size=3, label="相手の3体", **game_data)} for item in cases]
+    if swap is not None:
+        selected_swap.verify_prepared(swap, own, opponents)
     if own[0]["roster"] == own[1]["roster"]:
         raise battle.BattleRequestError(422, "Choose two different trios or lead orders")
     staged = battle.quick_gamemaster_bytes(game_master)
@@ -71,6 +79,9 @@ def request(payload, *, game_master, catalog, cpms, engine):
         sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     settings = dict(condition_key=condition_key, ruleset_id=battle.RULESET, policy=policy,
                     practice_start="from_full_health", comparison="fixed_native_scenarios_not_probability")
+
+    if swap is not None:
+        settings.update(swap.summary())
 
     def unavailable(reason):
         return {**settings, "counts": {"requested": len(keys), "completed": 0, "uncomputed": len(keys)},
