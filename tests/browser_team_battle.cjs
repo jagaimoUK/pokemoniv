@@ -1111,11 +1111,86 @@ try{
   try {
     await page.setContent('<!doctype html><style>.field{position:relative;width:100vw;height:600px}'+css+
       '</style><body><div class="field"><span id="hit-spark" class="hit-spark">✴</span>'+
-      '<span id="hit-own" class="hit-spark" data-target="own">✴</span></div><script>'+actual+'\n'+fixture+'</script></body>');
+      '<span id="hit-own" class="hit-spark" data-target="own">✴</span>'+
+      '<span id="own-hit-label" hidden></span><span id="enemy-hit-label" hidden></span></div>'+
+      '<script>'+actual+'\n'+fixture+'</script></body>');
     const evidence=await page.locator('body').getAttribute('data-result');
     assert.match(evidence,/^PASS /);
     console.log(width+'px batched fast impacts: '+evidence);
   } finally {await context.close();}
+}
+
+async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
+  const context=await browser.newContext({viewport:{width,height:800},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  const route='/app-api/team-battle/';
+  try {
+    const login=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{},
+    });
+    assert.equal(login.status(),200);
+    await page.goto(origin+'/app/team-battle');
+    await page.waitForFunction(()=>loaded&&!busy);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+5000));
+    const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...row})=>({...row,level_override:level}));
+    const created=await context.request.post(origin+route+'start',{headers:{Origin:origin},
+      data:{quick_three:true,own_members:[0,2,3].map(i=>rows[i]),opponent_members:[1,4,5].map(i=>rows[i])}});
+    assert.equal(created.status(),200);
+    const opening=await created.json();
+    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    assert.equal(await page.locator('#autotap').isChecked(),false);
+    const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();
+    const p=await field.boundingBox(), x=p.x+p.width*.5,y=p.y+p.height*.34;
+    assert.equal(await page.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest('button')?.id,[x,y]),'battle-tap');
+    const cdp=await context.newCDPSession(page);
+    const touch=async(type,point)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:point?[point]:[]});
+    let state;
+    for(let turn=1;turn<=8;turn++){
+      if(hold){
+        if(turn===1)await touch('touchStart',{x,y});
+        if(turn===3){
+          await touch('touchEnd');
+          // This legacy compatibility event has neither pointerType nor device
+          // metadata. It follows a completed press after that turn was sent.
+          await field.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1})));
+          assert(await page.evaluate(()=>queuedInput===null),'an untyped compatibility click cannot queue a second move');
+        }
+      }else if(turn%2){
+        await touch('touchStart',{x,y});
+        if(turn>=5)await touch('touchMove',{x:x+25,y:y+29});
+        await touch('touchEnd');
+      }
+      const next=page.waitForResponse(r=>r.url()===origin+route+'step');
+      await page.clock.runFor(turn===1?2010:500);
+      const response=await next;
+      assert.equal(response.status(),200);
+      state=await response.json();
+      await page.waitForFunction(r=>!busy&&current.revision===r,state.revision);
+      if(turn===2){
+        const hit=state.observation.recent_events.filter(e=>e.kind==='fast');
+        assert.deepEqual(hit.map(e=>[e.actor,e.ui_hit_effect]), [
+          ['self',{target_species:'clodsire',kind:'super'}],
+          ['opponent',{target_species:'quagsire',kind:'resisted'}],
+        ]);
+        const pos=await page.evaluate(()=>['own','enemy'].map(side=>{
+          const label=$(`${side}-hit-label`),a=label.getBoundingClientRect(),b=$(`${side}-hp`).getBoundingClientRect();
+          return {text:label.textContent,hidden:label.hidden,gap:b.y-a.bottom,offset:Math.abs(a.x+a.width/2-b.x-b.width/2)};
+        }));
+        assert.deepEqual(pos.map(d=>d.text),['いまひとつ…','効果ばつぐん！']);
+        assert(pos.every(d=>!d.hidden&&d.gap>=2&&d.gap<=4&&d.offset<.1),JSON.stringify(pos));
+      }
+    }
+    const hits=state.observation.recent_events.filter(e=>e.kind==='fast');
+    assert.equal(hits.filter(e=>e.actor==='self').length,hold?1:4);
+    assert.equal(hits.filter(e=>e.actor==='opponent').length,4);
+    await page.evaluate(()=>{pausedAt=performance.now();stopBattleClock();});
+    await page.clock.runFor(1300);
+    assert(await page.evaluate(()=>$('own-hit-label').hidden&&$('enemy-hit-label').hidden));
+    const closed=await context.request.post(origin+route+'close',{headers:{Origin:origin},data:{battle_id:opening.battle_id}});
+    assert.equal(closed.status(),200);
+    console.log(width+'px '+(hold?'long touch':'moving touch')+': exactly one/turn & target health feedback PASS');
+  }finally{await context.close();}
 }
 
 async function main() {
@@ -1134,6 +1209,10 @@ async function main() {
       await withNativeGateway(origin=>checkChargeSwipe(browser,origin,'fairy'),'MOONBLAST');
     }
     if(process.argv.includes('--swipe-only'))return;
+    if(!process.argv.includes('--fast-count-only')){
+      await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,390,false));
+      await withNativeGateway(origin=>checkFastInputAndHitFeedback(browser,origin,320,true));
+    }
     if(!process.argv.includes('--fast-count-only')){
       await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,390,'native'));
       await withNativeGateway((origin,party,opponent)=>checkWidth(browser,origin,party,opponent,390,'fallback'));

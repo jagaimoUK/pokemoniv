@@ -94,7 +94,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   display:grid;place-items:center;background:#142931e8;color:#fff5c7;border:1px solid #fcdfa3;opacity:0;font-weight:800}
 .fighter[data-cue-visible=true] .fighter-cue{opacity:1}
 #battle-tap{min-height:44px;z-index:0;position:absolute;inset:0;width:100%;border:0;background:transparent;padding:0;
-  touch-action:manipulation;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
+  touch-action:none;box-shadow:none}#battle-tap:focus-visible{outline-offset:-4px}
 #battle-tap span{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);
   padding:3px 7px;border-radius:20px;background:#14282bea;white-space:nowrap;font-size:.7rem;pointer-events:none}
 #battle[data-prompt=true] #battle-tap{pointer-events:none}
@@ -126,8 +126,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #settings-in-battle button{min-width:44px;min-height:44px;padding:2px 6px;font-size:1.15rem}
 #practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;padding:0}
 #practice-shell[data-immersive=true]>:not(#battle),
-#practice-shell[data-immersive=true] #battle>details,
 #practice-shell[data-immersive=true] #battle>.battle-top,
+#practice-shell[data-immersive=true] #battle>details,
 #practice-shell[data-immersive=true] #status:empty,
 #battle-fullscreen-aux #close,
 #battle-fullscreen-aux #controls:not(:has(button:not(#close):not([hidden]))){display:none}
@@ -174,20 +174,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .battle-hud .enemy .side-indicators{flex-direction:row-reverse}
 /* 720px-wide reference: visible border ~208×22px, colored core ~11px.
    Use a CSS paint rather than the browser's narrower native meter fill. */
-.field-hp{position:absolute;display:block;z-index:3;width:29%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
+.field-hp-anchor{position:absolute;z-index:3;width:29%;pointer-events:none}
+.field-hit-label{position:absolute;left:50%;top:-3px;transform:translate(-50%,-100%);pointer-events:none;
+  color:#fff;text-shadow:0 1px 2px #141414,0 0 3px #141414;font-weight:800;white-space:nowrap;font-size:clamp(9px,3cqw,16px)}
+.field-hp{display:block;width:100%;height:clamp(9px,3.05cqw,19px);pointer-events:none;
   appearance:none;-webkit-appearance:none;border:1px solid #bed0d1;border-radius:7px;overflow:hidden;
   --hp-color:#64db8b;
   background:linear-gradient(to right,var(--hp-color) var(--hp-fill,0%),#47545a 0) center/100% 62% no-repeat,#243940}
 /* Keep full-screen portrait HP bars close to phone-proportional width. */
-@media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp{width:min(29vw,34%)} }
+@media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp-anchor{width:min(29vw,34%)} }
 .field-hp[data-health=low]{--hp-color:#ef786a}
 .field-hp[data-health=medium]{--hp-color:#edd16b}
 .field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
 .field-hp::-webkit-meter-suboptimum-value,.field-hp::-webkit-meter-even-less-good-value{
   background:transparent;border:0;box-shadow:none}
 .field-hp::-moz-meter-bar{background:transparent;border:0}
-#own-hp{left:5%;top:48%}
-#enemy-hp{right:14%;top:19%}
+.field-hp-anchor[data-side=own]{left:5%;top:48%}
+.field-hp-anchor[data-side=enemy]{right:14%;top:19%}
 .fighter--enemy{left:70%;bottom:51%;width:clamp(82px,29%,140px)}
 .fighter--own{left:27%;bottom:24%;width:clamp(120px,49%,230px)}
 #field-switch{right:3px;bottom:25%;max-width:25%}
@@ -403,8 +406,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="enemy-count" class="arena-extra" data-info="counts" hidden></p></div>
 </div>
 <div class="field-plane">
-<meter id="own-hp" class="field-hp" min="0" max="100" aria-label="自分のHP"></meter>
-<meter id="enemy-hp" class="field-hp" min="0" max="100" aria-label="相手の推定HP"></meter>
+<div class="field-hp-anchor" data-side="own"><meter id="own-hp" class="field-hp" min="0" max="100" aria-label="自分のHP"></meter><span id="own-hit-label" class="field-hit-label" hidden></span></div>
+<div class="field-hp-anchor" data-side="enemy"><meter id="enemy-hp" class="field-hp" min="0" max="100" aria-label="相手の推定HP"></meter><span id="enemy-hit-label" class="field-hit-label" hidden></span></div>
 <button id="battle-tap" type="button" aria-label="対戦フィールドをタップして通常技"><span id="tap-caption">タップで技1</span></button><span id="hit-spark" class="hit-spark" aria-hidden="true">✴</span><span id="hit-own" class="hit-spark" data-target="own" aria-hidden="true">✴</span>
 <div class="fighter fighter--enemy" id="fighter-enemy" data-form="round" aria-hidden="true">
 <div class="fighter-body">
@@ -1219,7 +1222,7 @@ function clearVisualImpacts(){
   clearImpact('hit-spark');clearImpact('hit-own');
   for(const remove of bundledImpacts)remove();
 }
-function clearFastImpact(){clearVisualImpacts();pendingSounds.clear();}
+function clearFastImpact(){clearVisualImpacts();clearBattleHitLabels();pendingSounds.clear();}
 function drawAttackImpact(event,revision,bundleIndex=0){
   if(event.kind!=='fast')return;
   const id=event.actor==='self'?'hit-spark':'hit-own',base=$(id);
@@ -1353,6 +1356,51 @@ function packetFastImpacts(fresh,turn,identityChanged){
   if(identityChanged&&boundary<0)return [];
   return [...unique.values()].filter(e=>e.seq>boundary&&!conflicts.has(e.seq)).sort((a,b)=>b.seq-a.seq);
 }
+function selectVisibleHitEffects(fresh, currentTurn, active, changed=[]) {
+  const switches={self:-1,opponent:-1}, hits=new Map(), conflicts=new Set();
+  const side=x=>x==='self'||x==='opponent';
+  for(const event of fresh){
+    if(!side(event?.actor)||!Number.isSafeInteger(event.seq)||event.seq<1||
+      !Number.isSafeInteger(event.turn)||event.turn>currentTurn||event.turn<1)continue;
+    if(event.kind==='switch'||event.kind==='forced_switch'){
+      switches[event.actor]=Math.max(switches[event.actor],event.seq);
+      continue;
+    }
+    if(event.kind!=='fast'&&event.kind!=='charged'||currentTurn-event.turn>2)continue;
+    const effect=event.ui_hit_effect, target=event.actor==='self'?'opponent':'self';
+    const valid=event.shielded===false&&typeof active[target]==='string'&&effect?.target_species===active[target]&&
+      (effect.kind==='super'||effect.kind==='resisted');
+    const key=[event.actor,event.kind,event.move_id,event.turn,valid?effect.kind:null,valid?effect.target_species:null];
+    if(hits.has(event.seq)&&hits.get(event.seq).proof!==JSON.stringify(key))conflicts.add(event.seq);
+    hits.set(event.seq,{target, valid, kind:effect?.kind, seq:event.seq, proof:JSON.stringify(key)});
+  }
+  const result=Object.create(null);
+  for(const {target,valid,kind,seq} of hits.values()){
+    if(!valid||conflicts.has(seq)||seq<=switches[target]||changed.includes(target)&&switches[target]<0)continue;
+    if(!result[target]||seq>result[target].seq)result[target]={kind,seq};
+  }
+  return result;
+}
+const battleHitLabelTimers={self:null,opponent:null};
+function clearBattleHitLabel(side){
+  clearTimeout(battleHitLabelTimers[side]);battleHitLabelTimers[side]=null;
+  const el=$(side==='self'?'own-hit-label':'enemy-hit-label');
+  el.hidden=true;el.textContent='';
+}
+function clearBattleHitLabels(){clearBattleHitLabel('self');clearBattleHitLabel('opponent');}
+function drawBattleHitLabels(fresh,turn,active,changed=[]){
+  changed.forEach(clearBattleHitLabel);
+  const labels=selectVisibleHitEffects(fresh,turn,active,changed);
+  for(const [side,label] of Object.entries(labels)){
+    clearTimeout(battleHitLabelTimers[side]);
+    const el=$(side==='self'?'own-hit-label':'enemy-hit-label');
+    el.textContent=label.kind==='super'?t('効果ばつぐん！','Super effective!')
+      :t('いまひとつ…','Not very effective…');
+    el.hidden=false;
+    // Short training cue based on visible reference frames, not a GO timer.
+    battleHitLabelTimers[side]=setTimeout(()=>clearBattleHitLabel(side),1250);
+  }
+}
 function updateFighters(view,active,seen){
   const snapshot={
     battle:current.battle_id,revision:current.revision,turn:view.turn,
@@ -1393,6 +1441,11 @@ function updateFighters(view,active,seen){
   if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
   const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
   const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
+  if(recovered)clearBattleHitLabels();
+  else drawBattleHitLabels(fresh,snapshot.turn,{self:active.species,opponent:view.opponent.active_species},[
+    ...(snapshot.ownKey!==previous.ownKey?['self']:[]),
+    ...(snapshot.enemyKey!==previous.enemyKey?['opponent']:[]),
+  ]);
   const presentedFastSeqs=new Set();
   for(const who of ['self','opponent']){
     const hits=fast.filter(e=>e.actor===who).slice(0,3);
@@ -1785,7 +1838,23 @@ document.addEventListener('click',event=>{
      (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
-$('battle-tap').addEventListener('click',()=>{if(!$('autotap').checked) chooseBattleAction('fast');});
+const manualFastTap=$('battle-tap');
+let manualFastPointerType='';
+manualFastTap.addEventListener('pointerdown',event=>{
+  if(!event.isPrimary)return;
+  manualFastPointerType=event.pointerType;
+  if(event.pointerType==='touch'&&!manualFastTap.disabled&&!$('autotap').checked){
+    chooseBattleAction('fast');
+  }
+});
+manualFastTap.addEventListener('click',event=>{
+  // A compatibility click can arrive on a later turn without device
+  // metadata. A real mouse/pen down replaces the last device; a keyboard
+  // activation has detail 0 and does not inherit the last touch.
+  if(typeof PointerEvent==='function'&&(event.pointerType==='touch'||
+     (event.detail>0&&(manualFastPointerType==='touch'||event.sourceCapabilities?.firesTouchEvents))))return;
+  if(!$('autotap').checked)chooseBattleAction('fast');
+});
 for(const id of ['battle-sound','enemy-sound','scene-sound','sfx-volume']) $(id).addEventListener('change',()=>{
   if(!soundEnabled(id==='battle-sound'?'self':'opponent')) pendingSounds.delete(id==='battle-sound'?'self':'opponent');
   battleSfx.stop();unlockBattleAudio();showAudioState();
