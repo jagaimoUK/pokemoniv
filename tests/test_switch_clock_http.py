@@ -8,6 +8,7 @@ import re
 import unittest
 from unittest import mock
 
+import pvpoke_tactical_switch_clock as clock
 import test_team_battle_http as real
 from pvpoke_data_snapshot import snapshot_metadata
 
@@ -16,12 +17,30 @@ FLAGS = {"PVP_TACTICAL_SWITCH_CLOCK_ENABLED":"1","PVP_TACTICAL_TRIAL_ENABLED":"1
 PROBLEM = {"tactical_problem":"switch-window-v1"}
 
 
+SYNTHETIC_GM_SHA256 = "70b35b855df04cb1b4be77ccc60580ec1488acc2d8b51e72075e78b354c39e9d"
+PIN_ENV = ("PINNED_GM", "PINNED_POKEMON_JS")
+
+
 def use_pinned_data(t):
-    meta = snapshot_metadata()
-    assert meta["source_commit"] == "551be0ea72262a7902443c76a31bfe6677c71525"
-    gm, pokemon = [Path(os.environ[k]).read_bytes() for k in ("PINNED_GM", "PINNED_POKEMON_JS")]
-    for name, blob in (("gamemaster.json", gm), ("Pokemon.js", pokemon)):
-        assert hashlib.sha256(blob).hexdigest() == meta["files"][name]["sha256"]
+    paths = [os.environ.get(key) for key in PIN_ENV]
+    if all(path is None for path in paths):
+        # Mandatory CI exercises the real native trace with the committed fixture.
+        # The test-only pin does not change the published snapshot or engine.
+        gm = (real.FIXTURES / "strategy_gamemaster.json").read_bytes()
+        t.assertEqual(hashlib.sha256(gm).hexdigest(), SYNTHETIC_GM_SHA256)
+        t.enterContext(mock.patch.object(clock, "snapshot_metadata", return_value={
+            "files": {"gamemaster.json": {"sha256": SYNTHETIC_GM_SHA256}},
+        }))
+        pokemon = Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_bytes()
+    else:
+        # An explicit approved-snapshot run must use both original, verified files.
+        if any(not path for path in paths):
+            raise ValueError("PINNED_GM and PINNED_POKEMON_JS must both be provided")
+        meta = snapshot_metadata()
+        t.assertEqual(meta["source_commit"], "551be0ea72262a7902443c76a31bfe6677c71525")
+        gm, pokemon = [Path(path).read_bytes() for path in paths]
+        for name, blob in (("gamemaster.json", gm), ("Pokemon.js", pokemon)):
+            t.assertEqual(hashlib.sha256(blob).hexdigest(), meta["files"][name]["sha256"])
     t.master.write_bytes(gm)
     t.gm.clear()
     t.gm.update(json.loads(gm))
@@ -139,3 +158,10 @@ class SwitchClockHTTPTests(unittest.TestCase):
         self.master.write_bytes(self.master.read_bytes()+b"\n")
         self.assertEqual(self.request("start",PROBLEM)[0],422)
 
+
+    def test_clock_approved_pin_rejects_committed_synthetic_master(self):
+        self.master.write_bytes((real.FIXTURES / "strategy_gamemaster.json").read_bytes())
+        # This exercises the unmodified approval pin even in ordinary CI.
+        with mock.patch.object(clock, "snapshot_metadata", snapshot_metadata):
+            self.assertEqual(self.request("start", PROBLEM)[0], 422)
+        self.assertFalse(self.sessions._sessions)
