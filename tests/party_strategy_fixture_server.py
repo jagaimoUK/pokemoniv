@@ -63,7 +63,10 @@ from pvpoke_app_catalog import enrich_catalog
 from pvpoke_flashcards import public_catalog
 enrich_catalog(catalog, species)
 party = PartyBuilder(work)
-battle_store = BattleStore(work / 'battle_analysis.sqlite3')
+OWNED_BUILD = os.environ.get('PARTY_TEST_OWNED_BUILD') == '1'
+if OWNED_BUILD:
+    os.environ['PVP_ARCHIVE_DIR'] = str(work)
+battle_store = BattleStore.from_volume() if OWNED_BUILD else BattleStore(work / 'battle_analysis.sqlite3')
 ownership = Ownership(battle_store, species_ids=species)
 if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
     ownership.confirm(
@@ -82,6 +85,16 @@ if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
         register_if_missing=True,
     )
 fixture_rows = json.loads((ROOT/'tests/fixtures/strategy_rows.json').read_text())
+if OWNED_BUILD:
+    from pvpoke_mega import compute_cp
+    for i,row in enumerate(fixture_rows[:6]):
+        ivs={'attack':row['atk'],'defense':row['def'],'hp':row['hp']}
+        level=row['level']
+        cp=compute_cp(species[row['species']]['baseStats'],ivs,level,cpms)
+        ownership.confirm('fixture-build-event-'+str(i),'fixture-build-instance-'+str(i),
+             expected_revision=0,state='confirmed_owned',register_if_missing=True,
+             observation={'species_id':row['species'],'ivs':ivs,'current_level':level,'current_cp':cp,
+                          'current_moves':{'fast':row['fast'],'charged':[row['charged1'],row['charged2']]}})
 own_fixture = fixture_rows
 if NATIVE:
     own_fixture = deepcopy(fixture_rows)
