@@ -122,15 +122,23 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   border:1px solid #91bba8;border-radius:16px;padding:14px}
 #practice-settings::backdrop{background:#081713c9}
 #battle-menu .danger{background:#713b42}
-#settings-in-battle button{min-width:44px;padding:2px 6px;font-size:1.15rem}
-#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>nav,
-#practice-shell[data-immersive=true]:has(#battle:not([hidden]))>.practice-head,
-#practice-shell[data-immersive=true] #battle:not([hidden])>details{display:none}
+#settings-in-battle{display:block;margin-top:3px}
+#settings-in-battle button{min-width:44px;min-height:44px;padding:2px 6px;font-size:1.15rem}
+#practice-shell[data-immersive=true]{background:#122126;width:100%;max-width:none;height:100dvh;overflow:auto;padding:0}
+#practice-shell[data-immersive=true]>:not(#battle),
+#practice-shell[data-immersive=true] #battle>details,
+#practice-shell[data-immersive=true] #battle>.battle-top,
+#practice-shell[data-immersive=true] #status:empty,
+#battle-fullscreen-aux #close,
+#battle-fullscreen-aux #controls:not(:has(button:not(#close):not([hidden]))){display:none}
 #practice-shell[data-immersive=true] #battle{width:min(100%,720px);margin:0 auto;padding:4px}
+#practice-shell[data-immersive=true] #battle:fullscreen{
+  width:100%;overflow:auto;padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right))
+  max(4px,env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))
+}
+#battle:fullscreen>.battle-top,#battle:fullscreen>.arena-stage,#battle:fullscreen>.battle-options,
+#battle:fullscreen>#prompt,#battle:fullscreen>#battle-fullscreen-aux{width:min(100%,720px);margin-inline:auto}
 #practice-shell[data-immersive=true] .field-plane{height:max(320px,calc(100dvh - 171px - env(safe-area-inset-top) - env(safe-area-inset-bottom)))}
-#practice-shell[data-immersive=true] #status:empty{display:none}
 #practice-settings label{padding:5px 0}
 #practice-settings input{margin-right:6px}
 .hud-tempo{display:flex;gap:4px;align-items:center;margin:4px 0;height:10px}
@@ -373,7 +381,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <button id="select-three">対戦開始</button></section>
 <section id="battle" hidden>
-<div class="battle-top"><span id="settings-in-battle"></span><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
+<div class="battle-top"><h2 id="phase" aria-live="polite"></h2><p id="clock"></p></div>
 <div class="arena-stage">
 <div class="battle-hud">
 <div class="arena own">
@@ -383,7 +391,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div id="tempo-own" class="hud-tempo" role="img" hidden></div>
 <p id="own-hp-number" class="arena-extra" data-info="hp" hidden></p>
 <p id="last-own-move" class="arena-extra" data-info="lastmove" hidden></p>
-<p id="own-count" class="arena-extra" data-info="counts" hidden></p></div>
+<p id="own-count" class="arena-extra" data-info="counts" hidden></p>
+<span id="settings-in-battle"></span></div>
 <div class="arena enemy">
 <div class="arena-heading"><h3 id="active-enemy"></h3></div>
 <div class="side-indicators"><span id="enemy-remaining" class="pips" role="img"></span>
@@ -441,6 +450,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <details class="subbox"><summary>控え・公開された相手</summary>
 <div class="grid"><div><h3 id="own-heading"></h3><ul id="own-team"></ul></div>
 <div><h3 id="enemy-heading"></h3><ul id="enemy-team"></ul></div></div></details>
+<div id="battle-fullscreen-aux"></div>
 <dialog id="battle-hint" aria-labelledby="hint-title">
 <p class="hint-state">Ⅱ　対戦を一時停止中</p>
 <h3 id="hint-title">この場面の技カウント</h3>
@@ -1884,11 +1894,19 @@ function applyLanguage(){
   }
 }
 applyLanguage();
-const settings=$('practice-settings'),shell=$('practice-shell');
-let immersiveFallback=false;
+const settings=$('practice-settings'),shell=$('practice-shell'),battleSurface=$('battle');
+let immersiveFallback=false,fullscreenPending=false;
+const isBattleFullscreen=()=>document.fullscreenElement===battleSurface||immersiveFallback;
 function refreshFullscreen(){
-  const wide=document.fullscreenElement===shell||immersiveFallback;
+  const wide=isBattleFullscreen(),aux=$('battle-fullscreen-aux');
   shell.dataset.immersive=String(wide);
+  // Keep warnings, saving and resync available inside fullscreen without
+  // rendering the setup/navigation. The End action is in settings.
+  if(wide&&$('controls').parentNode!==aux)aux.append($('status'),$('disguise-model'),$('controls'));
+  if(!wide&&$('controls').parentNode===aux){
+    $('login').before($('status'),$('disguise-model'));
+    $('fixed-lesson-result').after($('controls'));
+  }
   $('fullscreen-toggle').textContent=wide?t('全画面を解除','Exit full screen'):t('全画面にする','Full screen');
   const notice=$('fullscreen-note');
   notice.textContent=immersiveFallback?t('対戦画面を拡大しました。このブラウザではタブやアドレスバーは非表示にできません。',
@@ -1896,23 +1914,44 @@ function refreshFullscreen(){
   notice.hidden=!immersiveFallback;
 }
 async function setBattleFullscreen(enable){
-  if(!enable){
-    immersiveFallback=false;
-    if(document.fullscreenElement===shell)try{await document.exitFullscreen();}catch{}
-    refreshFullscreen();return;
-  }
-  if(typeof shell.requestFullscreen==='function'&&document.fullscreenEnabled){
-    try{await shell.requestFullscreen();refreshFullscreen();return;}catch{}
-  }
-  immersiveFallback=true;refreshFullscreen();
+  if(fullscreenPending)return;
+  fullscreenPending=true;
+  try{
+    if(!enable){
+      immersiveFallback=false;
+      if(document.fullscreenElement===battleSurface)try{await document.exitFullscreen();}catch{}
+      return;
+    }
+    if(current?.status!=='battle')return;
+    if(typeof battleSurface.requestFullscreen==='function'&&document.fullscreenEnabled){
+      try{await battleSurface.requestFullscreen();}catch{}
+      if(document.fullscreenElement===battleSurface){
+        if(current?.status!=='battle')try{await document.exitFullscreen();}catch{}
+        return;
+      }
+    }
+    if(current?.status==='battle')immersiveFallback=true;
+  }finally{fullscreenPending=false;refreshFullscreen();}
 }
 document.addEventListener('fullscreenchange',refreshFullscreen);
-$('fullscreen-toggle').addEventListener('click',()=>setBattleFullscreen(
-  !(document.fullscreenElement===shell||immersiveFallback)));
+$('fullscreen-toggle').addEventListener('click',()=>{
+  if(fullscreenPending)return;
+  const enable=!isBattleFullscreen();
+  // Close the top-layer modal and release its pause before making the native
+  // request. Keep requestFullscreen in the original user activation task.
+  closeSettings();
+  void setBattleFullscreen(enable);
+});
 $('menu-end-battle').addEventListener('click',()=>{if(!current||busy)return;closeSettings();$('close').click();});
 function renderSettingsLocation(inBattle){
   const opener=$('settings-open'),slot=$(inBattle?'settings-in-battle':'settings-home');
   if(opener.parentNode!==slot)slot.append(opener);
+  if(inBattle&&settings.parentNode!==battleSurface)battleSurface.append(settings);
+  if(!inBattle&&settings.parentNode===battleSurface){
+    if(settings.open){settingsPaused=false;settings.close();}
+    $('practice-title').parentElement.after(settings);
+    if(isBattleFullscreen())void setBattleFullscreen(false);
+  }
   opener.textContent=inBattle?'⚙':t('⚙ 設定','⚙ Settings');
   opener.setAttribute('aria-label',t('対戦設定','Battle settings'));
   $('battle-menu').hidden=!inBattle;
@@ -1922,7 +1961,7 @@ function renderSettingsLocation(inBattle){
 }
 let settingsPaused=false;
 $('settings-open').addEventListener('click',()=>{
-  if(settings.open||$('battle-hint').open||swipeSession) return;
+  if(settings.open||fullscreenPending||$('battle-hint').open||swipeSession) return;
   if(current?.status==='battle'&&pausedAt===null){
     pausedAt=performance.now(); settingsPaused=true;
     stopBattleClock(); clearFastImpact();battleSfx.stop();drawPrompt();
@@ -2215,7 +2254,7 @@ function clearBattle(){
   battleSfx.stop();
   preparedPartyId=null;
   dismissSwipe();
-  if(document.fullscreenElement===shell||immersiveFallback)void setBattleFullscreen(false);
+  if(isBattleFullscreen())void setBattleFullscreen(false);
   openingPending=false;
   resetFastCount();
   current=null;
