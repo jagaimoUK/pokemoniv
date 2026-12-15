@@ -222,13 +222,16 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   max-width:85%;font-size:clamp(17px,5cqw,24px);line-height:1.17;text-align:center;font-weight:800;
   color:white;text-shadow:0 2px 5px #000,0 0 4px #000;overflow-wrap:anywhere;pointer-events:none;
   padding:5px 10px;border-radius:8px;background:#102020dd}
+/* The native reference's charged captions are horizontally centered in the
+   upper part of the field; keep its major tap/animation area unobstructed. */
+#battle-center[data-cue=charged],#battle-center[data-cue=incoming]{top:max(23%,116px);white-space:pre-line}
 #battle-center[data-cue=countdown],#battle-center[data-cue=go]{font-size:clamp(60px,23cqw,104px);background:transparent}
 .hit-spark[data-turns="1"]{font-size:clamp(25px,9cqw,40px)}
 .hit-spark[data-turns="2"]{font-size:clamp(28px,10cqw,44px)}
 .hit-spark[data-turns="3"],.hit-spark[data-turns="4"],.hit-spark[data-turns="5"]{font-size:clamp(31px,11cqw,49px)}
 #swipe-board{position:absolute;inset:0;z-index:7;touch-action:none;user-select:none;overflow:hidden;
   background:linear-gradient(#12294294,transparent 44%,#18242964);outline-offset:-4px}
-#swipe-status{position:absolute;top:50%;left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
+#swipe-status{position:absolute;top:max(23%,116px);left:50%;translate:-50% -50%;margin:0;width:90%;text-align:center;
   color:#fff;font-size:clamp(16px,5.2cqw,25px);font-weight:800;text-shadow:0 2px 4px #000;pointer-events:none}
 #swipe-targets{position:absolute;inset:0;pointer-events:none;contain:layout paint}
 .swipe-target{position:absolute;left:0;top:0;translate:-50% -50%;aspect-ratio:1;border:2px solid #edf2ffeb;border-radius:50%;
@@ -283,7 +286,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <label><input type="checkbox" data-show="hp" autocomplete="off">HPの数値</label>
 <label><input type="checkbox" data-show="energy" autocomplete="off">スペシャル技のゲージ数値</label>
 <label><input type="checkbox" data-show="counts" autocomplete="off">技1の回数・あと何回</label>
-<label><input type="checkbox" data-show="lastmove" autocomplete="off" checked>自分・相手が最後に使った技</label>
+<label><input type="checkbox" data-show="lastmove" autocomplete="off" checked>直前の技・通常技名（スペシャル技の発動案内は常に表示）</label>
 </fieldset>
 <details id="battle-diagnostics" class="battle-info">
 <summary id="diagnostics-title">対戦診断ログ</summary>
@@ -1378,6 +1381,15 @@ function drawAttackImpact(event,revision,bundleIndex=0){
     if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
   }
 }
+// This is a display interval only. It neither delays the engine nor lets a
+// swipe preview masquerade as an accepted action.
+const CHARGED_CAPTION_MS=1700, CHARGED_BEFORE_SHIELD_MS=850;
+function centerAttackText(entries,charged){
+ return entries.map(e=>t(e.actor==='self'?'自分：':'相手：',e.actor==='self'?'You: ':'Opponent: ')+move(e.move_id)+
+   (charged&&e.shielded===true
+     ?t(e.actor==='self'?'（シールドで防がれた）':'（シールドで防いだ）',e.actor==='self'?' (blocked by shield)':' (you used a shield)')
+     :'')).join(charged?'\n':' / ');
+}
 function drawCenter(){
   clearTimeout(centerTimer);centerTimer=null;
   const el=$('battle-center'),now=performance.now();
@@ -1385,11 +1397,21 @@ function drawCenter(){
   if(current?.status==='battle'&&!stale&&!document.hidden){
     const left=nextTickAt-(pausedAt??now);
     if(openingPending&&nextTickAt>0&&left>0){cue='countdown';value=String(Math.ceil(left/1000));}
-    else if(pausedAt===null){
-      if(centerGoUntil>now){cue='go';value='GO';until=centerGoUntil;}
-      else if(centerMove?.until>now&&document.querySelector('[data-show="lastmove"]').checked){
-        cue='move';until=centerMove.until;
-        value=centerMove.entries.map(e=>t(e.actor==='self'?'自分：':'相手：',e.actor==='self'?'You: ':'Opponent: ')+move(e.move_id)).join(' / ');
+    else if(pausedAt===null&&!swipeSession){
+      // An incoming attack may intentionally have no publicly known move ID.
+      // Follow the currently offered shield prompt, not a queued input.
+      const choosingShield=localPrompt(current.observation)==='shield';
+      const justSettled=choosingShield&&centerMove?.charged&&centerMove.revision===current.revision&&centerMove.until>now;
+      if(justSettled){
+        cue='charged';until=centerMove.until;value=centerAttackText(centerMove.entries,true);
+      }else if(choosingShield){
+        cue='incoming';value=t('相手がスペシャル技！','Incoming charged attack!');
+      }else if(centerGoUntil>now){cue='go';value='GO';until=centerGoUntil;}
+      else if(centerMove?.until>now){
+        if(centerMove.charged||document.querySelector('[data-show="lastmove"]').checked){
+          cue=centerMove.charged?'charged':'move';until=centerMove.until;
+          value=centerAttackText(centerMove.entries,centerMove.charged);
+        }
       }
     }
   }
@@ -1399,14 +1421,23 @@ function drawCenter(){
   el.dataset.cue=cue;el.hidden=!value;
   if(until>now)centerTimer=setTimeout(drawCenter,Math.ceil(until-now));
 }
-function showCenterMoves(fresh){
-  const had=centerChargeSeq;
-  const charged=fresh.filter(e=>e.move_id&&['charge_announced','charged','charge'].includes(e.kind)&&e.seq!==had);
-  if(charged.length){
-    centerChargeSeq=charged.at(-1).seq;centerMove={entries:charged.slice(-1),until:performance.now()+800};
-  }else if(!(centerMove?.until>performance.now()&&centerMove.entries.some(e=>e.kind!=='fast'))){
+function showCenterMoves(fresh,{recovered=false}={}){
+  if(recovered){centerMove=null;drawCenter();return;}
+  const now=performance.now(),had=centerChargeSeq??0;
+  const confirmed=fresh.filter(e=>e.move_id&&['self','opponent'].includes(e.actor)&&
+    ['charged','charge'].includes(e.kind)&&e.seq>had);
+  if(confirmed.length){
+    const entries=['self','opponent'].map(who=>confirmed.reduce((found,e)=>
+      e.actor===who&&(!found||e.seq>found.seq)?e:found,null)).filter(Boolean);
+    centerChargeSeq=Math.max(...entries.map(e=>e.seq));
+    // A CMP turn can settle our charged move and request our shield in the
+    // same response. Keep the just-confirmed name briefly; the shield
+    // controls and prompt are already live, with no CPU move ID.
+    const hold=localPrompt(current.observation)==='shield'?CHARGED_BEFORE_SHIELD_MS:CHARGED_CAPTION_MS;
+    centerMove={entries,charged:true,revision:current.revision,until:now+hold};
+  }else if(!(centerMove?.charged&&centerMove.until>now)){
     const fast=['self','opponent'].map(who=>fresh.findLast(e=>e.actor===who&&e.kind==='fast'&&e.move_id)).filter(Boolean);
-    if(fast.length)centerMove={entries:fast,until:performance.now()+410};
+    if(fast.length)centerMove={entries:fast,charged:false,until:now+410};
   }
   drawCenter();
 }
@@ -1550,7 +1581,8 @@ function updateFighters(view,active,seen){
   }
   const fresh=view.recent_events.filter(e=>Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&
     (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
-  showCenterMoves(fresh);
+  const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
+  showCenterMoves(recovered?[]:fresh,{recovered});
   for(const event of fresh){
    const key=snapshot.battle+':'+openingAudioCycle+':'+event.seq;
    if(!['self','opponent'].includes(event.actor))continue;
@@ -1563,7 +1595,6 @@ function updateFighters(view,active,seen){
     if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
   const identityChanged=snapshot.ownKey!==previous.ownKey||snapshot.enemyKey!==previous.enemyKey;
   if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
-  const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
   const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
   if(recovered)clearBattleHitLabels();
   else drawBattleHitLabels(fresh,snapshot.turn,{self:active.species,opponent:view.opponent.active_species},[
@@ -1758,7 +1789,7 @@ function beginChargeSwipe(action,view){
   pointer:null,last:null,frames:[],hits:new Set(),raf:null,timer:null,circles:Array.from({length:SWIPE_TARGET_COUNT},()=>{
    const el=document.createElement('span');el.className='swipe-target';el.hidden=true;return el;
   })};
- swipeSession=svp;board.dataset.profile=profile;board.dataset.hitCount='0';
+ swipeSession=svp;drawCenter();board.dataset.profile=profile;board.dataset.hitCount='0';
  const trait=swipeTraits[profile];board.style.setProperty('--swipe-color',Array.isArray(trait)?trait[0]:trait);
  board.hidden=false;board.dataset.inactive='true';$('battle').dataset.swiping='true';
  layer.replaceChildren(...svp.circles);
@@ -1858,7 +1889,8 @@ function beginOpening(){
 }
 function drawPrompt(){
   const area=$('prompt');
-  area.textContent=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  const deadline=promptKind?t('残り ','Time left ')+Math.max(0,Math.ceil((promptUntil-(pausedAt??performance.now()))/1000))+t(' 秒',' s'):'';
+  area.textContent=(promptKind==='shield'?t('相手がスペシャル技！ · ','Incoming charged attack! · '):'')+deadline;
   drawCenter();
 }
 function scheduleBattle(){
