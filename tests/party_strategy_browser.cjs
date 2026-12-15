@@ -349,11 +349,22 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.textContent('#partyState'),'未保存の変更あり（右上の「パーティ」から保存）');
  }
- // Candidate build uses the same refinement and can explicitly opt out.
+ // This legacy candidate build uses a hypothetical CSV pool, not the owned
+ // ledger. The default owned path has a separate authenticated browser test.
  await page.click('[data-tab=compose]');
+ await page.selectOption('#partyBuildSource','theory');
  await page.evaluate(text=>{const el=document.getElementById('pool');el.value=text;
   el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));},csv+'\nprimeape,COUNTER,ICE_PUNCH,CLOSE_COMBAT');
+ const fixedCard=page.locator('#members details').first();
+ if(!await fixedCard.evaluate(el=>el.open))await fixedCard.locator('summary').first().click();
+ await fixedCard.locator('[data-field=locked]').check();
+ const fullSlots=await page.evaluate(()=>({members:getMon(),locks:locks()}));
+ assert(fullSlots.locks.includes(0));
  await launch('#build');await done();
+ assert.equal(lastStart.build_source,'theory');
+ assert(lastStart.candidate_pool.some(row=>row.species==='primeape'));
+ assert.deepEqual(await page.evaluate(()=>latest.search.filled_slots),[]);
+ assert.deepEqual(await page.evaluate(()=>({members:getMon(),locks:locks()})),fullSlots);
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
  assert(await page.locator('#weakResult .completion-card').count()<=3);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
