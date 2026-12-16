@@ -140,6 +140,63 @@ class VertexAdminReviewTests(fixtures.VertexRuntimeTests):
         self.vertex.assert_called_once()
         self.developer.assert_not_called()
 
+    def test_paid_cap_has_no_clock_expiry_but_requires_existing_ledger_and_consent(self):
+        from pathlib import Path
+        from pvpoke_tournament_budget import Ledger
+        cap=1_600_000
+        grant=dict(mode=gateway.PAID_CAP_MODE,project_id="approved-project",
+                   service_account=self.identity,operator_approved_total_microusd=cap)
+        policy={"prices":deepcopy(self.policy["prices"]),"caps":[cap]*4}
+        policy["prices"]["gemini-4-hydrogen"]["output_tokens"]=3000
+        envkey=gateway.VERTEX_REVIEW_GRANT
+        pkey="PVP_TOURNAMENT_AI_VERIFIED_POLICY"
+        for invalid in ({**grant,"operator_approved_total_microusd":cap+1},
+                        {**grant,"operator_approved_total_microusd":True},
+                        {**grant,"exclusive_eligible_credit_allocation_verified":True}):
+            with patch.dict(os.environ,{envkey:json.dumps(invalid),pkey:json.dumps(policy)}):
+                self.assertEqual(self._post(self.body)[1]["error"],"vertex_review_not_configured")
+        with patch.dict(os.environ,{envkey:json.dumps(grant),pkey:json.dumps(policy)}):
+            class NotStopped:
+                def blocked(self): return False
+            verified=gateway._parse_policy(os.environ,NotStopped())
+            self.assertTrue(verified.no_time_limit)
+            self.assertEqual(verified.validate(int(time.time())+365*24*3600).lifetime_cap,cap)
+            with patch.dict(os.environ,{pkey:json.dumps({**policy,"caps":[cap+1]*4})}):
+                self.assertEqual(self._post(self.body)[1]["error"],"budget_unavailable")
+            self.assertEqual(self._post(self.body,Authorization="")[0],401)
+            self.assertEqual(self._post(self.body)[1]["error"],"budget_unavailable")
+            path=Path(self.storage)/"tournament_ai_budget.sqlite3"
+            path.touch()
+            self.assertEqual(self._post(self.body)[1]["error"],"budget_unavailable")
+            Ledger(path)
+            self.assertEqual(self._post({**self.body,"consent":False})[0],400)
+            status,result=self._post(self.body)
+            self.assertEqual((status,result["status"]),(200,"complete"),result)
+            self.assertEqual(self._post({"operation":"stop"})[1]["status"],"stopped")
+            self.assertEqual(self._post({**self.body,"request_id":"4"*32})[0],503)
+        self.vertex.assert_called_once()
+        self.developer.assert_not_called()
+
+    def test_paid_cap_preserves_historical_pending_usage_across_months_and_owners(self):
+        from pathlib import Path
+        from pvpoke_tournament_budget import Ledger
+        path=Path(self.storage)/"tournament_ai_budget.sqlite3"
+        ledger=Ledger(path)
+        old=int(time.time())-100*24*3600
+        ledger.start("old-owner","old-request","old-fp",old,owner_slots=1,global_slots=1,minute=(3,2))
+        ledger.reserve("old-owner","old-request",0,old,100_000,(4_000_000,4_000_000,4_000_000,4_000_000))
+        ledger.close("old-owner","old-request")
+        cap=1_600_000
+        grant=dict(mode=gateway.PAID_CAP_MODE,project_id="approved-project",
+                   service_account=self.identity,operator_approved_total_microusd=cap)
+        policy={"prices":deepcopy(self.policy["prices"]),"caps":[cap]*4}
+        policy["prices"]["gemini-4-hydrogen"]["output_tokens"]=3000
+        with patch.dict(os.environ,{gateway.VERTEX_REVIEW_GRANT:json.dumps(grant),
+                        "PVP_TOURNAMENT_AI_VERIFIED_POLICY":json.dumps(policy)}):
+            status,result=self._post(self.body)
+            self.assertEqual((status,result["reason"]),(200,"budget_limit"),result)
+        self.vertex.assert_not_called()
+
     def test_hypotheses_accepts_only_existing_approved_native_case(self):
         policy=self.fixture.case()
         fixed={"own_a":policy["candidates"][0]["members"],"own_b":policy["candidates"][1]["members"],

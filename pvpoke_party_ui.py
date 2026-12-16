@@ -2939,7 +2939,7 @@ function setupTournamentVertexReview(){
  if(privateOpponent)privateOpponent.oninput=()=>{clear();message.textContent='履歴用の相手を変えたため、送信内容を確認し直してください。';};
  run.onclick=async()=>{
   if(run.disabled||!draft||!consent.checked)return;
-  const {report,stamp,approved}=draft;
+  const {report,stamp,approved,alias}=draft;
   clear();output.textContent='';
   if(!unchanged(stamp,approved,report)){message.textContent='内容が変わりました。送信していません。';return;}
   busy=true;sync();message.textContent='同意されたデータを1回送信しています。';
