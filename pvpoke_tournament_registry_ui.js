@@ -9,7 +9,7 @@ function setupTournamentRegistry(){
  const record=$('tourRecords'),pickBox=$('tourPicks'),csv=$('tourCsvText'),csvKind=$('tourCsvKind'),commitCsv=$('tourSaveCsv');
  let opponents=[],sets=[],unassigned=[],rosterDraft=[],editOpponent=null,seriesVersion=0,approvedCsv=null,registered=null;
  let busy=false,lead=null,bench=[],role='lead';
- const request=(operation,args={})=>api('tournament-analysis',{operation,...args});
+ const request=(operation,args={},credential=key)=>api('tournament-analysis',{operation,...args},credential);
  const opponent=()=>opponents.find(x=>x.id===who.value);
  const roster=()=>opponent()?.rosters?.find(x=>x.id===rosterSelect.value);
  const selectedSeries=()=>sets.find(s=>s.id===seriesSelect.value);
@@ -27,6 +27,23 @@ function setupTournamentRegistry(){
  const updateScope=()=>{record.hidden=!roster();};
  const cpPreview=node('ul');cpPreview.id='tourCsvCpPreview';cpPreview.hidden=true;
  $('tourCsvStatus').after(cpPreview);
+ const reconnect=node('div');reconnect.id='tourCsvReconnect';reconnect.hidden=true;
+ const reconnectLabel=node('label','大会CSVの接続キー');reconnectLabel.htmlFor='tourCsvKey';
+ const reconnectKey=node('input');reconnectKey.id='tourCsvKey';reconnectKey.type='password';reconnectKey.autocomplete='off';
+ const reconnectHelp=node('p','普段の接続キーを入力し、「内容を確認」を押してください。CSVはそのまま残ります。');
+ reconnectHelp.id='tourCsvConnectHint';reconnectKey.setAttribute('aria-describedby',reconnectHelp.id);
+ reconnect.append(reconnectLabel,reconnectKey,reconnectHelp);
+ $('tourCsvStatus').before(reconnect);
+ let csvNeedsKey=false;
+ function promptCsvReconnect(){
+  csvNeedsKey=true;reconnect.hidden=false;
+  reconnectKey.value='';reconnectKey.focus();
+ }
+ const clearCsvReconnect=()=>{reconnectKey.value='';reconnect.hidden=true;csvNeedsKey=false;};
+ if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('pagehide',clearCsvReconnect);
+ if(typeof MutationObserver==='function'&&$('workspace')){
+  new MutationObserver(()=>{if($('workspace').hidden)clearCsvReconnect();}).observe($('workspace'),{attributes:true,attributeFilter:['hidden']});
+ }
  const invalidateCsv=()=>{approvedCsv=null;commitCsv.hidden=true;cpPreview.replaceChildren();cpPreview.hidden=true;};
  function clearRegistered(){
   const alias=$('tournamentPrivateOpponent');
@@ -298,8 +315,14 @@ function setupTournamentRegistry(){
   if(!preview&&approvedCsv!==stamp)return;
   if(preview)invalidateCsv();
   if(item.kind==='games'&&!item.args.roster_id){showCsvErrors([{message:'先に登録済みの相手と編成を選択してください。'}]);return;}
+  const entered=reconnectKey.value.trim();
+  const credential=entered||(!csvNeedsKey?key:'');
+  if(!credential){invalidateCsv();$('tourCsvStatus').textContent='大会CSVには接続キーが必要です。';promptCsvReconnect();return;}
+  reconnectKey.value='';
   try{
-   const result=await request(item.kind==='games-multi'?'import-games':'import-'+item.kind,{...item.args,preview});
+   const result=await request(item.kind==='games-multi'?'import-games':'import-'+item.kind,{...item.args,preview},credential);
+   if(entered)key=credential;
+   clearCsvReconnect();
    if(stamp!==JSON.stringify(csvRequest()))return;
    if(showCsvErrors(result.errors)){invalidateCsv();return;}
    if(preview){
@@ -316,12 +339,26 @@ function setupTournamentRegistry(){
    }else{
     invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';
     const saved=Array.isArray(result.saved)?result.saved.at(-1):null;
-    if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
-    else if(item.kind==='games-multi')await chooseRoster();
-    else await chooseRoster(result.series_id||saved?.series_id);
+    try{
+     if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
+     else if(item.kind==='games-multi')await chooseRoster();
+     else await chooseRoster(result.series_id||saved?.series_id);
+    }catch{
+     $('tourCsvStatus').textContent='CSVを登録しました。一覧を更新できなかったため、再登録せず「登録済みの相手を読み込む」でご確認ください。';
+    }
    }
-  }catch(e){showCsvErrors([{message:e?.message||'CSVを登録できませんでした。入力は残っています。'}]);}
+  }catch(e){
+   if(stamp!==JSON.stringify(csvRequest()))return;
+   if(e?.status===401){
+    invalidateCsv();
+    $('tourCsvStatus').textContent='入力は残っています。接続後に「内容を確認」からやり直せます。';
+    showCsvErrors([{message:'大会分析の接続キーを確認できません。（HTTP 401）'}]);
+    promptCsvReconnect();return;
+   }
+   showCsvErrors([{message:e?.message||'CSVを登録できませんでした。入力は残っています。'}]);
+  }
  }
+ reconnectKey.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('tourPreviewCsv').click();}};
  $('tourPreviewCsv').onclick=()=>work(()=>sendCsv(true));
  $('tourSaveCsv').onclick=()=>work(()=>sendCsv(false));
 }

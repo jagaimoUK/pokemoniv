@@ -63,6 +63,12 @@ finally:
   assert.equal(replay.exercise_id,'banked-charge-v1');
   assert.equal(replay.tactical_source,'synthetic_fixed');
   assert.deepEqual(calls[1],{tactical_problem:'banked-charge-v1'});
+  // End the actual visible fixed exercise before the independent native match;
+  // in-flight animations/automatic waits must never race the next HTTP step.
+  const closed=page.waitForResponse(r=>r.url()===origin+prefix+'close');
+  await page.locator('#close').tap(); assert.equal((await closed).status(),200);
+  await page.waitForFunction(()=>current===null);
+
   // Native standard Quick result through the same authorized browser route.
   // The app's render hook consumes the actual response, not a mock outcome.
   async function post(operation,data){
