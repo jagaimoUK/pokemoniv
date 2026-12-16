@@ -1,5 +1,6 @@
 let tournamentRegistryUseRoster=()=>false;
 let getTournamentRegisteredInput=()=>null;
+let launchTournamentRehearsalRoster=async()=>false;
 function setupTournamentRegistry(){
  const root=$('tournamentRegistry');
  if(!root||typeof root.querySelector!=='function')return;
@@ -241,6 +242,25 @@ function setupTournamentRegistry(){
   $('tournamentExport')?.querySelector('details')?.setAttribute('open','');
  }
  getTournamentRegisteredInput=()=>registered;
+ launchTournamentRehearsalRoster=async(task,current)=>{
+  if(busy||!current())return false;
+  const stamp=r=>JSON.stringify(r?.slots?.map(s=>[s.species,s.fast||null,s.charged1||null,s.charged2||null]));
+  const response=await request('list-opponents');
+  if(!current())return false;
+  const selected=response.opponents?.find(p=>p.id===task.opponent_id);
+  const version=selected?.rosters?.find(r=>r.id===task.roster_id);
+  if(!version||stamp(version)!==stamp({slots:task.opponent_members}))
+   throw Error('登録済み編成が一致しません。大会の記録を読み直してください。');
+  opponents=response.opponents;
+  await updateOpponents(selected.id,version.id);
+  if(!current()||opponent()?.id!==selected.id||roster()?.id!==version.id||stamp(roster())!==stamp(version))return false;
+  applyRegistered();
+  if(registered?.identity!==version.id)return false;
+  registered.rehearsalStillCurrent=current;
+  const opened=openRegisteredSelectionPractice(registered);
+  if(opened)$('practicePick').scrollIntoView({block:'start'});
+  return opened;
+ };
  function setBusy(flag){busy=flag;root.setAttribute('aria-busy',String(flag));for(const id of ['tourLoad','tourSaveRoster','tourSaveGame','tourPreviewCsv','tourSaveCsv'])$(id).disabled=flag;}
  async function work(f){if(busy)return;setBusy(true);try{await f();}finally{setBusy(false);}}
  load.onclick=()=>work(async()=>{try{notice.textContent='読み込み中…';const n=await refreshOpponents();notice.textContent=n?n+'人の相手を読み込みました。':'登録済みの相手はいません。';}catch(e){showError(notice,e,'相手を読み込めませんでした。');}});
