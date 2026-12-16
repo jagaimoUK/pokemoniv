@@ -13,11 +13,17 @@ from threading import Lock
 from pvpoke_tournament_ai import API_SCHEMA, DEFAULT, MODEL_IDS, THINKING, AnalysisService, Policy, Rate, _owner
 from pvpoke_tournament_budget import Denied, Ledger
 from pvpoke_tournament_gemini_sdk import sdk_session
+from pvpoke_tournament_vertex_sdk import metadata_vertex_session, valid_runtime_identity
 from pvpoke_tournament_snapshots import TournamentSnapshots
 
 PATH = "/app-api/tournament-analysis"
 BODY_LIMIT = 24000
 SETTINGS = "pokemoniv-tournament-ai-settings-v1"
+VERTEX_GRANT = "PVP_TOURNAMENT_AI_VERTEX_SMOKE"
+DEVELOPER_GRANT = "PVP_TOURNAMENT_AI_FREE_SMOKE"
+PROVIDER = "PVP_TOURNAMENT_AI_PROVIDER"
+VERTEX_PROJECT = "PVP_TOURNAMENT_AI_VERTEX_PROJECT"
+VERTEX_IDENTITY = "PVP_TOURNAMENT_AI_VERTEX_IDENTITY"
 
 
 class Preferences:
@@ -106,12 +112,29 @@ def _exact(value, keys):
 
 
 
+def provider_mode(env):
+    mode=env.get(PROVIDER,"developer")
+    if mode == "vertex":
+        if env.get(DEVELOPER_GRANT) or env.get("PVP_TOURNAMENT_GEMINI_KEY"):
+            raise Denied("conflicting_provider_configuration",503)
+    elif mode != "developer" or any(env.get(key) for key in (VERTEX_GRANT,VERTEX_PROJECT,VERTEX_IDENTITY)):
+        raise Denied("invalid_provider_configuration",503)
+    return mode
+
+
 def release_admission(env):
     """An operator attestation is not independently verified billing evidence."""
+    mode=provider_mode(env)
+    grant=VERTEX_GRANT if mode=="vertex" else DEVELOPER_GRANT
+    grant_mode="vertex-synthetic-hydrogen-v1" if mode=="vertex" else "synthetic-hydrogen-v1"
     try:
-        value=json.loads(env["PVP_TOURNAMENT_AI_FREE_SMOKE"],object_pairs_hook=_record,parse_constant=_bad)
-        _exact(value,("mode","project_id","confirmed_until","payload_sha256"))
-        if (value["mode"]!="synthetic-hydrogen-v1"
+        value=json.loads(env[grant],object_pairs_hook=_record,parse_constant=_bad)
+        fields=("mode","project_id","confirmed_until","payload_sha256")
+        _exact(value,fields+("service_account",) if mode=="vertex" else fields)
+        if (value["mode"]!=grant_mode
+                or (mode=="vertex" and (value["project_id"]!=env.get(VERTEX_PROJECT)
+                    or value["service_account"]!=env.get(VERTEX_IDENTITY)
+                    or not valid_runtime_identity(value["project_id"],value["service_account"])))
                 or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])
                 or type(value["confirmed_until"]) is not int
                 or not 0<value["confirmed_until"]-int(time.time())<=3600
@@ -119,7 +142,7 @@ def release_admission(env):
             raise ValueError()
         return value
     except (KeyError,TypeError,ValueError,Denied,RecursionError):
-        raise Denied("free_smoke_not_configured",503) from None
+        raise Denied("vertex_smoke_not_configured" if mode=="vertex" else "free_smoke_not_configured",503) from None
 
 
 def release_payload(env,args):
@@ -154,12 +177,21 @@ def synthetic_browser_payload(env,args):
     return body
 
 
-def synthetic_menu_available(env):
+def configured_provider(env):
     if (env.get("PVP_TOURNAMENT_AI_ENABLED")!="1" or
-            env.get("PVP_TOURNAMENT_AI_PROVIDER_ENABLED")!="1" or
-            not env.get("PVP_TOURNAMENT_GEMINI_KEY") or not release_sdk_available()):
-        return False
+            env.get("PVP_TOURNAMENT_AI_PROVIDER_ENABLED")!="1"):
+        raise Denied("disabled",503)
+    mode=provider_mode(env)
+    if mode=="developer" and not env.get("PVP_TOURNAMENT_GEMINI_KEY"):
+        raise Denied("disabled",503)
+    return mode
+
+
+def synthetic_menu_available(env):
     try:
+        configured_provider(env)
+        if not release_sdk_available():
+            return False
         synthetic_browser_payload(env,{"operation":"run-synthetic","request_id":"0"*32,"consent":True})
     except (Denied,ValueError,RecursionError):
         return False
@@ -282,13 +314,10 @@ def live_gateway(backend,*,storage,environment=os.environ):
     """Explicitly approved server opt-in only. No default SDK install or calls."""
     from pvpoke_team_battle import API_PATH, CONTINUITY_OPERATION, SCOPE_HEADER
     from hashlib import sha256
-    if (environment.get("PVP_TOURNAMENT_AI_ENABLED")!="1" or
-            environment.get("PVP_TOURNAMENT_AI_PROVIDER_ENABLED")!="1" or
-            not environment.get("PVP_TOURNAMENT_GEMINI_KEY")):
-        raise Denied("disabled",503)
+    mode=configured_provider(environment)
     if not isinstance(storage,Path) or not storage.is_absolute() or not storage.is_dir():
         raise Denied("budget_unavailable",503)
-    release_admission(environment)
+    pinned_grant=release_admission(environment)
     if not release_sdk_available():
         raise Denied("provider_sdk_unavailable",503)
     prefs=Preferences(storage/"tournament_ai_preferences.sqlite3")
@@ -304,13 +333,30 @@ def live_gateway(backend,*,storage,environment=os.environ):
                 headers={"X-PvPoke-Token":key,SCOPE_HEADER:scope},timeout=16)
         except Exception:
             raise Denied("case_unavailable",422) from None
+    def unchanged_grant():
+        active_grant=release_admission(environment)
+        if configured_provider(environment)!=mode or active_grant!=pinned_grant:
+            raise Denied("provider_configuration_changed",503)
+        return active_grant
+
+    def active_policy():
+        unchanged_grant()
+        return _parse_policy(environment,prefs)
+
+    def session():
+        grant=unchanged_grant()
+        if mode=="vertex":
+            return metadata_vertex_session(trusted_enable=True,project=grant["project_id"],
+                                          service_account=grant["service_account"])
+        return sdk_session(trusted_enable=True,api_key=environment.get("PVP_TOURNAMENT_GEMINI_KEY"))
+
     service=AnalysisService(ledger=Ledger(storage/"tournament_ai_budget.sqlite3"),
-        policy=lambda:_parse_policy(environment,prefs),
-        vendor_factory=lambda:sdk_session(trusted_enable=True,api_key=environment.get("PVP_TOURNAMENT_GEMINI_KEY")),
+        policy=active_policy,
+        vendor_factory=session,
         compare=compare)
     def claim_smoke(args):
         release_payload(environment,args)
-        grant=release_admission(environment)
+        grant=unchanged_grant()
         prefs.claim_smoke(grant["project_id"],grant["payload_sha256"])
     return Gateway(prefs=prefs,snapshots=TournamentSnapshots(),service=service,before_run=claim_smoke,
                    catalog=lambda:backend._request("/api/catalog",timeout=8))

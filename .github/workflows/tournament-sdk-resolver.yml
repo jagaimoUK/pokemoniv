@@ -7,6 +7,10 @@ on:
       - tools/ci/tournament_sdk_lock.py
       - pvpoke_tournament_gemini_sdk.py
       - pvpoke_tournament_vertex_sdk.py
+      - pvpoke_tournament_gateway.py
+      - requirements.lock
+      - requirements-vertex-runtime.lock
+      - tests/test_tournament_vertex_runtime.py
       - tests/test_tournament_vertex_sdk.py
       - tests/test_tournament_gemini_transport.py
 
@@ -75,6 +79,29 @@ jobs:
               raise SystemExit(1)
           PY
             ' ci-offline "$scratch" 2>&1 | tee "$scratch/evidence/sdk-offline-test.txt"
+      - name: Verify combined runtime lock and authenticated HTTP with no external network
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/tournament-sdk"
+          mkdir -p "$scratch/runtime-wheelhouse"
+          python -m pip --isolated download --only-binary=:all: --require-hashes \
+            --index-url https://pypi.org/simple --timeout 20 --retries 2 \
+            -r requirements.lock -r requirements-vertex-runtime.lock -d "$scratch/runtime-wheelhouse"
+          python -m venv "$scratch/runtime-venv"
+          sudo unshare --net /usr/bin/bash -euo pipefail -c '
+            ip link set lo up
+            exec setpriv --reuid "$1" --regid "$2" --clear-groups \
+              /usr/bin/env -i HOME="$3" PATH=/usr/bin:/bin PIP_CONFIG_FILE=/dev/null \
+              /usr/bin/bash -euo pipefail -c "$4" ci-runtime "$5"
+          ' ci-net "$(id -u)" "$(id -g)" "$HOME" '
+            scratch=$1
+            py="$scratch/runtime-venv/bin/python"
+            "$py" -m pip --isolated install --disable-pip-version-check --no-index --only-binary=:all: \
+              --find-links "$scratch/runtime-wheelhouse" --require-hashes -r requirements.lock -r requirements-vertex-runtime.lock
+            "$py" -m pip --disable-pip-version-check check
+            "$py" -m unittest discover -s tests -p "test_tournament*.py"
+          ' "$scratch" 2>&1 | tee "$scratch/evidence/runtime-offline-test.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
