@@ -367,6 +367,21 @@ document.querySelectorAll('[data-tab]').forEach(x=>x.onclick=()=>tab(x.dataset.t
 async function api(path,body={}){
  const h={'Content-Type':'application/json'};if(key)h.Authorization='Bearer '+key;
  const r=await fetch('/app-api/'+path,{method:'POST',headers:h,body:JSON.stringify(body),credentials:'same-origin'});
+ if(path==='tournament-analysis'){
+  let data=null;
+  try{data=await r.json();}catch{}
+  const isObject=data!==null&&typeof data==='object'&&!Array.isArray(data);
+  const status=r.status,detail='（HTTP '+status+'）';
+  let message;
+  if(status===401||status===403)message='大会分析の認証を確認できません。入力をコピーしてから、厳選アプリに入り直してください。'+detail;
+  else if(status===429)message='短時間に操作が集中しました。CSVは残っています。1分ほど待ってから「内容を確認」を押してください。'+detail;
+  else if(status===413)message='CSVが大きすぎます。少ない行に分けて取り込んでください。'+detail;
+  else if(status>=500)message='大会分析サーバーに接続できません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
+  else if(!r.ok)message=(isObject&&typeof data.error==='string'?data.error:'大会分析の入力を確認してください。'+detail);
+  else if(!isObject||typeof data.error==='string')message='大会分析の応答形式が正しくありません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
+  if(message)throw Object.assign(Error(message),{status});
+  return data;
+ }
  const data=await r.json().catch(()=>({error:'サーバー応答を読み取れません'}));if(!r.ok)throw Object.assign(Error(data.error||'HTTP '+r.status),{status:r.status});return data;
 }
 /*PARTY_INPUT*/

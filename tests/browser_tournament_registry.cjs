@@ -65,7 +65,11 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
      const n=games.length+1;
      games.push({game:n,lead:data.lead,bench:data.bench,outcome:data.outcome});
      reply={game:n,series_id:'synthetic-series'};
-    }else if(data.operation==='import-rosters')reply=data.csv==='broken'?{errors:[{row:2,message:'6体を指定してください。'}]}:{errors:[],entries:[{name:'見本CSV',slots:[{...rows[0],cp:1498}]}],saved:[]};
+    }else if(data.operation==='import-rosters'){
+     const statuses={'expired':401,'limited':429,'proxy':502,'html-ok':200,'too-large':413};
+     if(statuses[data.csv])return route.fulfill({status:statuses[data.csv],contentType:'text/html',body:data.csv==='html-ok'||data.csv==='proxy'?'<html>Proxy or login</html>':''});
+     reply=data.csv==='broken'?{errors:[{row:2,message:'6体を指定してください。'}]}:{errors:[],entries:[{name:'見本CSV',slots:[{...rows[0],cp:1498}]}],saved:[]};
+    }
     else if(data.operation==='list-history')reply={entries:[],has_more:false};
     else throw Error('Unexpected '+data.operation);
     return route.fulfill({json:reply});
@@ -103,6 +107,13 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourPreviewCsv').tap();await page.locator('#tourCsvError li').waitFor();
    assert.match(await page.locator('#tourCsvError').textContent(),/2行目/);
    assert.equal(await page.locator('#tourCsvText').inputValue(),'broken');
+   for(const [input,label] of [['expired','HTTP 401'],['limited','HTTP 429'],['proxy','HTTP 502'],['html-ok','HTTP 200'],['too-large','HTTP 413']]){
+    await page.locator('#tourCsvText').fill(input);
+    await page.locator('#tourPreviewCsv').tap();
+    await page.waitForFunction(l=>document.getElementById('tourCsvError').textContent.includes(l),label);
+    assert.equal(await page.locator('#tourCsvText').inputValue(),input);
+    assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
+   }
    await page.locator('#tourCsvText').fill('valid');await page.locator('#tourPreviewCsv').tap();
    await page.locator('#tourSaveCsv:not([hidden])').waitFor();
    assert.match(await page.locator('#tourCsvCpPreview').textContent(),/CP 1498/);
