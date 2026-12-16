@@ -18,6 +18,15 @@ COPY --from=node-runtime /usr/local/LICENSE /app/vendor/node/LICENSE
 WORKDIR /app
 COPY requirements.lock /app/requirements.lock
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
+# The SDK is only installed in an explicitly requested Vertex build. Runtime
+# activation is separately guarded; installing wheels cannot activate it.
+ARG PVP_INSTALL_VERTEX_SDK=0
+COPY requirements-vertex-runtime.lock /app/requirements-vertex-runtime.lock
+RUN case "$PVP_INSTALL_VERTEX_SDK" in \
+      0) ;; \
+      1) test "$(uname -m)" = x86_64 && pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock -r requirements-vertex-runtime.lock && pip check ;; \
+      *) exit 1 ;; \
+    esac
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
 COPY practice/fast-count/battle-count.mjs practice/fast-count/battle-sound.mjs practice/fast-count/fast-hit-visual.mjs /app/practice/fast-count/
