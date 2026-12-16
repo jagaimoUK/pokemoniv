@@ -14,7 +14,7 @@ from pvpoke_tournament_ai import _owner
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 
-OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games"})
+OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games", "rehearsal-events", "rehearsal-read"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -563,6 +563,11 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op in ("rehearsal-events", "rehearsal-read"):
+                from pvpoke_tournament_rehearsal import list_events, read_event
+                fields = () if op == "rehearsal-events" else ("event_id",)
+                _keys(args, fields)
+                return list_events(self, actor) if not fields else read_event(self, actor, args["event_id"])
             return self._request(owner,args,op)
         except Invalid as exc:
             return {"errors":[{"row":exc.row,"message":str(exc)}]}
