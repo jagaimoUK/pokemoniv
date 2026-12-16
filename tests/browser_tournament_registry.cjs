@@ -39,7 +39,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
    const wire=[],errors=[],games=[];let bulkSaved=false;
-   const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows}]}];
+   const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows.map((r,i)=>i===0?{...r,cp:1497}:r)}]}];
    const realError=[];
    page.on('pageerror',e=>realError.push(e.message));
    await page.route('**/*',async route=>{
@@ -57,7 +57,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
      reply={errors:[],counts:{valid:1,invalid:0,unassigned:1},saved:bulkSaved?[{unassigned:true}]:[]};
     }
     else if(data.operation==='save-roster'){
-     assert.equal(data.slots.length,6);assert.equal(data.slots[0].charged2,null);
+     assert.equal(data.slots.length,6);assert.equal(data.slots[0].charged2,null);assert.equal(data.slots[0].cp,'1498');
      saved.push({id:'synthetic-b',name:data.name,rosters:[{id:'synthetic-r2',slots:data.slots}]});
      reply={opponent_id:'synthetic-b',roster_id:'synthetic-r2'};
     }else if(data.operation==='save-game'){
@@ -65,7 +65,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
      const n=games.length+1;
      games.push({game:n,lead:data.lead,bench:data.bench,outcome:data.outcome});
      reply={game:n,series_id:'synthetic-series'};
-    }else if(data.operation==='import-rosters')reply=data.csv==='broken'?{errors:[{row:2,message:'6体を指定してください。'}]}:{errors:[],saved:[]};
+    }else if(data.operation==='import-rosters')reply=data.csv==='broken'?{errors:[{row:2,message:'6体を指定してください。'}]}:{errors:[],entries:[{name:'見本CSV',slots:[{...rows[0],cp:1498}]}],saved:[]};
     else if(data.operation==='list-history')reply={entries:[],has_more:false};
     else throw Error('Unexpected '+data.operation);
     return route.fulfill({json:reply});
@@ -78,6 +78,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourOpponent').selectOption('synthetic-a');
    await page.waitForFunction(()=>!document.getElementById('tourSaveGame').disabled);
    assert.equal(await page.locator('#tourPicks button').count(),6);
+   assert.match(await page.locator('#tourRosterSummary').textContent(),/CP 1497/);
    const first=page.locator('#tourPicks button[data-slot="0"]'),second=page.locator('#tourPicks button[data-slot="1"]'),third=page.locator('#tourPicks button[data-slot="2"]');
    assert((await first.boundingBox()).height>=44);
    await first.tap();await second.tap();await third.tap();
@@ -104,8 +105,10 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    assert.equal(await page.locator('#tourCsvText').inputValue(),'broken');
    await page.locator('#tourCsvText').fill('valid');await page.locator('#tourPreviewCsv').tap();
    await page.locator('#tourSaveCsv:not([hidden])').waitFor();
+   assert.match(await page.locator('#tourCsvCpPreview').textContent(),/CP 1498/);
    await page.locator('#tourCsvText').fill('changed');
    assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
+   assert.equal(await page.locator('#tourCsvCpPreview').isVisible(),false);
    await page.locator('#tourCsvKind').selectOption('games-multi');
    await page.locator('#tourCsvText').fill('相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本選手,?,?,?,クレセリア,ヌオー,負け');
    await page.locator('#tourPreviewCsv').tap();
@@ -124,6 +127,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     await input.fill(rows[i].species);await input.press('Enter');
    }
    await page.locator('#tourMove0_0').selectOption(rows[0].fast);
+   await page.locator('#tourCp0').fill('1498');
    await page.locator('#tourSaveRoster').tap();
    await page.waitForFunction(()=>document.querySelector('#tourOpponent option[value=synthetic-b]'));
    assert.match(await page.locator('#tourOpponent option[value=synthetic-a]').textContent(),/同名 1/);

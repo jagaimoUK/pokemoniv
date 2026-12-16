@@ -16,6 +16,7 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games"})
 FIELDS = ("species", "fast", "charged1", "charged2")
+SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
 MAX_UNASSIGNED = 192
 ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -60,6 +61,18 @@ def _index(rows, fields):
     return result
 
 
+def _observed_cp(value):
+    # Optional observation only, not a basis for guessing IVs or simulated level.
+    if value is None or (type(value) is str and norm(value) in ("", "?", "不明")):
+        return None
+    if type(value) is str:
+        match = re.fullmatch(r"(?:cp\s*:?\s*)?([0-9]{1,5})", norm(value))
+        value = int(match[1]) if match else None
+    if type(value) is not int or not 10 <= value <= 99999:
+        raise Invalid("CPは10〜99999の整数、または空欄・不明で入力してください")
+    return value
+
+
 class RosterCatalog:
     def __init__(self, catalog):
         if type(catalog) is not dict or catalog.get("ready") is not True or type(catalog.get("species")) is not dict:
@@ -74,7 +87,7 @@ class RosterCatalog:
         return _aliases(raw, "ポケモン", self.index)
 
     def slot(self, value):
-        if type(value) is not dict or not {"species"} <= value.keys() <= set(FIELDS):
+        if type(value) is not dict or not {"species"} <= value.keys() <= set(SLOT_FIELDS):
             raise Invalid("ポケモンの枠を確認してください")
         species = self.resolve_species(value["species"])
         if species is None:
@@ -89,6 +102,9 @@ class RosterCatalog:
                 raw, "通常技" if field == "fast" else "ゲージ技", _index(table, ("name", "name_ja", "ja", "english", "japanese", "moveName")))
         if result["charged1"] is not None and result["charged1"] == result["charged2"]:
             raise Invalid("同じゲージ技が重複しています")
+        cp = _observed_cp(value.get("cp"))
+        if cp is not None:
+            result["cp"] = cp
         return result
 
     def roster(self, slots):
@@ -157,11 +173,11 @@ def parse_rosters(raw, catalog):
             if len(row) != 7:
                 raise Invalid("相手名とポケモン6体の計7列を入力してください")
             slots = []
-            for cell in row[1:]:
+            for i, cell in enumerate(row[1:], 1):
                 parts = cell.split("|")
-                if len(parts) > 4:
-                    raise Invalid("各ポケモンは 種名|通常技|ゲージ技1|ゲージ技2 です")
-                slots.append(dict(zip(FIELDS, (p.strip() for p in parts))))
+                if len(parts) > len(SLOT_FIELDS):
+                    raise Invalid(f"{i}枠目：種名|通常技|ゲージ技1|ゲージ技2|CP（末尾CPは任意）で入力してください")
+                slots.append(dict(zip(SLOT_FIELDS, (p.strip() for p in parts))))
             output.append({"name": _name(row[0]), "slots": catalog.roster(slots)})
         except Invalid as exc:
             errors.append({"row": lineno, "message": str(exc)})
