@@ -85,5 +85,9 @@ class SDKTransportTests(unittest.TestCase):
         self.assertEqual(bearer,"Bearer "+token)
         self.assertIsNone(key)
         config=data["generationConfig"]
-        self.assertEqual(config["thinkingConfig"]["thinkingLevel"],"MEDIUM")
+        # The SDK's backend-specific mapping permits protobuf JSON field
+        # spellings. Still require one explicit MEDIUM value, never a default.
+        thinking=config["thinkingConfig"]
+        levels=[thinking[k] for k in ("thinkingLevel","thinking_level") if k in thinking]
+        self.assertEqual(levels,["MEDIUM"],f"thinking keys: {sorted(thinking)}")
         self.assertEqual(config["maxOutputTokens"],2048)
