@@ -39,6 +39,14 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("private",wire)
         self.assertNotIn("source_pages",wire)
 
+    def test_separate_explicit_form_never_falls_back_to_base(self):
+        groups=parse("相手: Test\n1. キュウコン | アローラ | ? | Weather Ball | ?\n"
+                     "2. Clefable | not a form | ChArM | ? | ?\n3. Clefable | 通常 | ChArM | ? | ?")
+        g=groups[0]
+        self.assertEqual(g.slots[0],("ninetales_alolan",None,"WEATHER_BALL_ICE",None))
+        self.assertIsNone(g.slots[1])
+        self.assertEqual(g.slots[2],("clefable","CHARM",None,None))
+
     def test_partial_inputs_do_not_invent_rows_or_moves(self):
         groups=parse("相手: Tester\n1. キュウコン\n2. Clefable | Weather Ball | マジカルフレイム"
                      " | マジカルフレイム\n3. Clefable\n3. Clefable")
@@ -73,6 +81,13 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(DocumentIntakeError,"needs_image_ocr"):
             checked_pages(b"%PDF-test","application/pdf",
                           run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"\f"))
+
+    def test_output_bound_and_overall_deadline(self):
+        with self.assertRaisesRegex(DocumentIntakeError,"document_text_limit"):
+            checked_pages(b"%PDF-test","application/pdf",
+                          run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"x"*(128*1024+1)))
+        with self.assertRaisesRegex(DocumentIntakeError,"document_time_limit"):
+            checked_pages(b"%PDF-test","application/pdf",_deadline=0)
 
     def test_scanned_page_count_is_not_silently_truncated(self):
         def run(args, **kwargs):

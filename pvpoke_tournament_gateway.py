@@ -351,6 +351,21 @@ class Gateway:
         if op=="cancel":
             _exact(args,("operation","request_id"))
             return self.service.cancel(actor,args["request_id"])
+        from pvpoke_tournament_document_vertex import OPERATION, run_document_review
+        if op==OPERATION:
+            if not self.ordinary_review:
+                raise Denied("separate_review_grant_required",403)
+            self.service.choices(actor)
+            model,thinking=self.prefs.read(actor)
+            if not self.run_slot.acquire(blocking=False):
+                raise Denied("concurrent_limit",429)
+            try:
+                if self.before_run is not None:
+                    self.before_run(args)
+                return run_document_review(self.service,actor,args,_candidate_catalog(self.catalog()),
+                                           model=model,thinking=thinking)
+            finally:
+                self.run_slot.release()
         if op!=(REVIEW_OP if self.ordinary_review else "run"):
             raise Denied("invalid_input",400)
         _exact(args,("operation","report","request_id","action","consent","fixed_case"))
