@@ -37,7 +37,7 @@ jobs:
           (( layers > 0 && layers < 64 ))
           docker run --rm --network none --entrypoint /bin/sh "$tag" -ec '
             for pkg in passwd login.defs; do
-              v=$(dpkg-query -W -f='${Version}' "$pkg")
+              v=$(dpkg-query -W "$pkg" | cut -f2)
               dpkg --compare-versions "$v" ge "1:4.17.5-0+deb13u1"
               dpkg-query -W "$pkg"
             done
