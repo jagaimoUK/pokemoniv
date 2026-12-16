@@ -1544,6 +1544,10 @@ function renderSaveSelection(result,parent){
  const partyHint=node('p','',details,'note');
  partyHint.hidden=true;partyHint.setAttribute?.('aria-live','polite');
  let hintGeneration=0;
+ // This notice belongs to the saved version, not to edited, unsaved candidates.
+ for(const {id,goal} of fields)for(const field of [id,goal])field.oninput=()=>{
+  ++hintGeneration;partyHint.hidden=true;
+ };
  function checkPartyHint(revision,generation){
   if(!Number.isSafeInteger(revision)||revision<1)return;
   api('missing-analysis',{action:'selection_party_hint',species_id:species,revision}).then(value=>{
