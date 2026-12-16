@@ -20,6 +20,8 @@ PATH = "/app-api/tournament-analysis"
 BODY_LIMIT = 24000
 SETTINGS = "pokemoniv-tournament-ai-settings-v1"
 VERTEX_GRANT = "PVP_TOURNAMENT_AI_VERTEX_SMOKE"
+VERTEX_REVIEW_GRANT = "PVP_TOURNAMENT_AI_VERTEX_REVIEW"
+REVIEW_OP = "run-vertex-review"
 DEVELOPER_GRANT = "PVP_TOURNAMENT_AI_FREE_SMOKE"
 PROVIDER = "PVP_TOURNAMENT_AI_PROVIDER"
 VERTEX_PROJECT = "PVP_TOURNAMENT_AI_VERTEX_PROJECT"
@@ -115,9 +117,11 @@ def _exact(value, keys):
 def provider_mode(env):
     mode=env.get(PROVIDER,"developer")
     if mode == "vertex":
-        if env.get(DEVELOPER_GRANT) or env.get("PVP_TOURNAMENT_GEMINI_KEY"):
+        if (env.get(DEVELOPER_GRANT) or env.get("PVP_TOURNAMENT_GEMINI_KEY")
+                or (env.get(VERTEX_REVIEW_GRANT) and any(env.get(k) for k in
+                    (VERTEX_GRANT, "PVP_TOURNAMENT_AI_SYNTHETIC_PAYLOAD")))):
             raise Denied("conflicting_provider_configuration",503)
-    elif mode != "developer" or any(env.get(key) for key in (VERTEX_GRANT,VERTEX_PROJECT,VERTEX_IDENTITY)):
+    elif mode != "developer" or any(env.get(key) for key in (VERTEX_GRANT,VERTEX_REVIEW_GRANT,VERTEX_PROJECT,VERTEX_IDENTITY)):
         raise Denied("invalid_provider_configuration",503)
     return mode
 
@@ -145,8 +149,34 @@ def release_admission(env):
         raise Denied("vertex_smoke_not_configured" if mode=="vertex" else "free_smoke_not_configured",503) from None
 
 
+def runtime_admission(env):
+    """Separate, explicit grants; ordinary review can never reuse a smoke grant."""
+    if provider_mode(env)!="vertex" or not env.get(VERTEX_REVIEW_GRANT):
+        return False,release_admission(env)
+    try:
+        value=json.loads(env[VERTEX_REVIEW_GRANT],object_pairs_hook=_record,parse_constant=_bad)
+        _exact(value,("mode","project_id","service_account","confirmed_until"))
+        if (value["mode"]!="vertex-admin-review-v1"
+                or value["project_id"]!=env.get(VERTEX_PROJECT)
+                or value["service_account"]!=env.get(VERTEX_IDENTITY)
+                or not valid_runtime_identity(value["project_id"],value["service_account"])
+                or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])
+                or type(value["confirmed_until"]) is not int
+                or not 0<value["confirmed_until"]-int(time.time())<=3600):
+            raise ValueError()
+        return True,value
+    except (TypeError,ValueError,Denied,RecursionError):
+        raise Denied("vertex_review_not_configured",503) from None
+
+
 def release_payload(env,args):
-    release=release_admission(env)
+    ordinary,release=runtime_admission(env)
+    if ordinary:
+        if args.get("operation") in ("run","run-synthetic"):
+            raise Denied("separate_review_grant_required",403)
+        return
+    if args.get("operation")==REVIEW_OP:
+        raise Denied("separate_review_grant_required",403)
     if args.get("operation")=="run":
         payload={k:args[k] for k in ("report","action","fixed_case") if k in args}
         raw=json.dumps(payload,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode("ascii")
@@ -163,6 +193,8 @@ def release_sdk_available():
 
 def synthetic_browser_payload(env,args):
     """Browser sends consent and request ID, never reports, roster, or history."""
+    if runtime_admission(env)[0]:
+        raise Denied("synthetic_smoke_not_available",403)
     _exact(args,("operation","request_id","consent"))
     if args["consent"] is not True or type(args["request_id"]) is not str or not re.fullmatch(r"[a-f0-9]{32}",args["request_id"]):
         raise Denied("invalid_input",400)
@@ -198,11 +230,18 @@ def synthetic_menu_available(env):
     return True
 
 
+def vertex_review_menu_available(env):
+    try:
+        return configured_provider(env)=="vertex" and runtime_admission(env)[0] and release_sdk_available()
+    except (Denied,ValueError,RecursionError):
+        return False
+
+
 def _parse_policy(env,prefs):
     # Emergency stop is local/durable, and policy is reloaded before each round.
     if env.get("PVP_TOURNAMENT_AI_ENABLED")!="1" or prefs.blocked():
         return Policy()
-    release_admission(env)
+    ordinary,_=runtime_admission(env)
     try:
         x=json.loads(env["PVP_TOURNAMENT_AI_VERIFIED_POLICY"],object_pairs_hook=_record,parse_constant=_bad)
         _exact(x,("confirmed_until","prices","caps"))
@@ -218,6 +257,9 @@ def _parse_policy(env,prefs):
             rates[name]=Rate(**{**item,"thinking":tuple(item["thinking"])})
         hydrogen=rates.get("gemini-4-hydrogen")
         if hydrogen is None or "medium" not in hydrogen.thinking:
+            raise ValueError()
+        if ordinary and (hydrogen.input_microusd_per_million<1_500_000
+                         or hydrogen.output_microusd_per_million<7_500_000):
             raise ValueError()
         from dataclasses import replace
         return Policy(True,x["confirmed_until"],{"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]))
@@ -259,10 +301,11 @@ def _cases(request,catalog):
 
 
 class Gateway:
-    def __init__(self,*,prefs,snapshots,service,catalog,before_run=None):
+    def __init__(self,*,prefs,snapshots,service,catalog,before_run=None,ordinary_review=False):
         self.prefs,self.snapshots,self.service,self.catalog=prefs,snapshots,service,catalog
         self.run_slot=Lock()
         self.before_run=before_run
+        self.ordinary_review=ordinary_review
 
     def request(self,actor,args):
         _owner(actor)
@@ -281,7 +324,7 @@ class Gateway:
         if op=="cancel":
             _exact(args,("operation","request_id"))
             return self.service.cancel(actor,args["request_id"])
-        if op!="run":
+        if op!=(REVIEW_OP if self.ordinary_review else "run"):
             raise Denied("invalid_input",400)
         _exact(args,("operation","report","request_id","action","consent","fixed_case"))
         if args["consent"] is not True or args["action"] not in ("commentary","hypotheses"):
@@ -317,7 +360,7 @@ def live_gateway(backend,*,storage,environment=os.environ):
     mode=configured_provider(environment)
     if not isinstance(storage,Path) or not storage.is_absolute() or not storage.is_dir():
         raise Denied("budget_unavailable",503)
-    pinned_grant=release_admission(environment)
+    ordinary,pinned_grant=runtime_admission(environment)
     if not release_sdk_available():
         raise Denied("provider_sdk_unavailable",503)
     prefs=Preferences(storage/"tournament_ai_preferences.sqlite3")
@@ -334,8 +377,9 @@ def live_gateway(backend,*,storage,environment=os.environ):
         except Exception:
             raise Denied("case_unavailable",422) from None
     def unchanged_grant():
-        active_grant=release_admission(environment)
-        if configured_provider(environment)!=mode or active_grant!=pinned_grant:
+        active_ordinary,active_grant=runtime_admission(environment)
+        if (configured_provider(environment)!=mode or active_ordinary!=ordinary
+                or active_grant!=pinned_grant):
             raise Denied("provider_configuration_changed",503)
         return active_grant
 
@@ -354,9 +398,10 @@ def live_gateway(backend,*,storage,environment=os.environ):
         policy=active_policy,
         vendor_factory=session,
         compare=compare)
-    def claim_smoke(args):
+    def admit_run(args):
         release_payload(environment,args)
         grant=unchanged_grant()
-        prefs.claim_smoke(grant["project_id"],grant["payload_sha256"])
-    return Gateway(prefs=prefs,snapshots=TournamentSnapshots(),service=service,before_run=claim_smoke,
+        if not ordinary:
+            prefs.claim_smoke(grant["project_id"],grant["payload_sha256"])
+    return Gateway(prefs=prefs,snapshots=TournamentSnapshots(),service=service,before_run=admit_run,ordinary_review=ordinary,
                    catalog=lambda:backend._request("/api/catalog",timeout=8))

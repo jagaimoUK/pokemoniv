@@ -175,7 +175,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <div id="tournamentOutput" hidden>
 <label for="tournamentExportPreview">AIへの依頼文・JSON・CSV</label><textarea id="tournamentExportPreview" readonly rows="5"></textarea>
 <div class="tools"><button id="tournamentCopy" type="button">依頼文・JSON・CSVをコピー</button><button id="tournamentSaveJSON" type="button">JSONを保存</button><button id="tournamentSaveCSV" type="button">CSVを保存</button></div>
-</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section></div>
+</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section><!--TOURNAMENT_VERTEX_REVIEW--></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -1934,7 +1934,7 @@ $('load').onclick=async()=>{try{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
-  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview'))return;
   inputRevision++;$('partyCurrentTable').hidden=true;
   $('ownedBuildResult').replaceChildren();
   megaFormOverrides={};
@@ -2777,7 +2777,7 @@ function setupTournamentExport(){
  new MutationObserver(()=>{if(tournamentPacket)clearTournamentOutput();}).observe($('members'),{childList:true});
  for(const kind of ['input','change']){
   panel.addEventListener(kind,event=>{event.stopPropagation();clearTournamentOutput();});
-  $('workspace').addEventListener(kind,event=>{if(!panel.contains(event.target)&&tournamentPacket)clearTournamentOutput();});
+  $('workspace').addEventListener(kind,event=>{if(!panel.contains(event.target)&&!event.target.closest('#tournamentVertexReview')&&tournamentPacket)clearTournamentOutput();});
  }
  $('tournamentBuildExport').onclick=()=>{
   clearTournamentOutput();
@@ -2840,6 +2840,63 @@ function setupTournamentSyntheticSmoke(){
  };
 }
 setupTournamentSyntheticSmoke();
+function setupTournamentVertexReview(){
+ const panel=$('tournamentVertexReview');
+ if(!panel)return;
+ const prepare=$('tournamentVertexPrepare'),controls=$('tournamentVertexControls'), consent=$('tournamentVertexConsent'),
+   preview=$('tournamentVertexPreview'),run=$('tournamentVertexRun'),message=$('tournamentVertexStatus'),
+   output=$('tournamentVertexResult');
+ let draft=null,busy=false;
+ const inputs=()=>{const input=tournamentInput();return {...input,staticReview:null,dynamicReview:null};};
+ const sync=()=>{prepare.disabled=busy;run.disabled=busy||!draft||!consent.checked;};
+ const clear=()=>{draft=null;consent.checked=false;preview.value='';controls.hidden=true;sync();};
+ const unchanged=stamp=>{try{return stamp===tournamentStamp(inputs());}catch{return false;}};
+ prepare.onclick=async()=>{
+  if(busy)return;
+  output.textContent='';clear();busy=true;sync();
+  try{
+   const input=inputs(),stamp=tournamentStamp(input);
+   const report=TournamentExport.buildTournamentExport(input,catalog,resolvePartyName);
+   const settings=await api('tournament-analysis',{operation:'get-settings'});
+   if(settings?.model!=='gemini-4-hydrogen'||settings.thinking!=='medium'||
+      settings?.choices?.['gemini-4-hydrogen']?.includes('medium')!==true)
+    throw Error('管理者設定でVertexを利用できません。');
+   if(!unchanged(stamp))throw Error('内容が変わりました。送信前に作り直してください。');
+   draft={report,stamp};preview.value=JSON.stringify(report,null,2);controls.hidden=false;
+   message.textContent='ここまでは分析データを外部に送っていません。';
+  }catch(e){message.textContent=e.message||'Vertexは利用できません。手動出力をお使いください。';}
+  finally{busy=false;sync();}
+ };
+ consent.onchange=sync;
+ run.onclick=async()=>{
+  if(run.disabled||!draft||!consent.checked)return;
+  const {report,stamp}=draft;
+  clear();output.textContent='';
+  if(!unchanged(stamp)){message.textContent='内容が変わりました。送信していません。';return;}
+  busy=true;sync();message.textContent='同意されたデータを1回送信しています。';
+  try{
+   const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+   const result=await api('tournament-analysis',{operation:'run-vertex-review',action:'commentary',fixed_case:null,
+     request_id:requestId,consent:true,report});
+   if(!unchanged(stamp)){message.textContent='条件が変わったため、送信済みの古い結果は表示しません。';return;}
+   if(result?.status!=='complete'||!result.analysis){
+    message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';return;
+   }
+   message.textContent='観測から得た仮説です。実際の選出確率・勝率ではありません。';
+   const analysis=result.analysis,names={lead_pressure:'初手への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
+   const refs=ids=>Array.isArray(ids)&&ids.length?ids.join('・'):'なし';
+   const lines=['参照した観測：'+refs(analysis.observations)];
+   for(const h of (analysis.hypotheses||[])){
+    lines.push((names[h.kind]||'仮説')+'（'+(h.confidence==='limited'?'限定的な根拠':'未確認')+'）');
+    lines.push('根拠：'+refs(h.evidence)+' ／ 反例：'+refs(h.counterexamples));
+   }
+   output.textContent=lines.join('\n');
+  }catch{message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';}
+  finally{busy=false;sync();}
+ };
+ sync();
+}
+setupTournamentVertexReview();
 /*STRATEGY_UI*/
 </script></body></html>'''
 

@@ -740,6 +740,18 @@ class Handler(BaseHTTPRequestHandler):
                     '合成データをGeminiに送信することに同意</label>'
                     '<button id="tournamentSyntheticExecute" type="button" disabled>合成試験を実行</button></div>'
                     '<p id="tournamentSyntheticStatus" role="status"></p></details>')
+            if tournament_gateway.vertex_review_menu_available(os.environ):
+                page=page.replace('<!--TOURNAMENT_VERTEX_REVIEW-->',
+                    '<section id="tournamentVertexReview"><details><summary>Vertex AIで大会相手を分析（管理者のみ）</summary>'
+                    '<p>Hydrogen / Medium。氏名・リンク・動画は送らず、編成と許諾済み観測のみを送ります。</p>'
+                    '<button id="tournamentVertexPrepare" type="button">送信内容と管理者権限を確認</button>'
+                    '<div id="tournamentVertexControls" hidden>'
+                    '<label for="tournamentVertexPreview">Vertexに送る正規化データ</label>'
+                    '<textarea id="tournamentVertexPreview" rows="5" readonly></textarea>'
+                    '<label><input id="tournamentVertexConsent" type="checkbox">この内容をVertex AIに送ることに同意</label>'
+                    '<button id="tournamentVertexRun" type="button" disabled>この内容で分析する</button></div>'
+                    '<p id="tournamentVertexStatus" role="status"></p>'
+                    '<pre id="tournamentVertexResult" class="note" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details></section>')
             if not (link and tactical_history.history_enabled()):
                 start, end = '<!--SAVED_PRACTICE_NAV_START-->', '<!--SAVED_PRACTICE_NAV_END-->'
                 before, found, rest = page.partition(start)

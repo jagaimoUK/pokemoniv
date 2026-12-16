@@ -21,6 +21,8 @@ on:
       - "pvpoke_tournament_export.js"
       - "tests/test_tournament_export.cjs"
       - "tests/browser_tournament_export.cjs"
+      - "tests/browser_tournament_vertex_admin_review.cjs"
+      - "pvpoke_tournament_gateway.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
@@ -79,6 +81,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_admin_review.cjs
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs
