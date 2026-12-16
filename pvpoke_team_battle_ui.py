@@ -263,11 +263,11 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .scenario-card h3{margin:0}.scenario-card ol{padding-left:1.45em}
 .scenario-card li{margin-bottom:.3rem}.scenario-metrics{color:#c3f1df;font-weight:700}
 #scenario-output p{font-size:.92rem}#scenario-review{margin-top:7px}
-#switch-clock-lesson{box-sizing:border-box;width:min(30rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
+#farm-lesson,#switch-clock-lesson{box-sizing:border-box;width:min(30rem,calc(100% - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px}
 #switch-clock-lesson h2{margin-top:0}
-#switch-clock-actions{display:flex;flex-wrap:wrap;gap:8px}
-#switch-clock-actions button{min-height:44px}
-#switch-clock-actions button[hidden]{display:none}
+#farm-actions,#switch-clock-actions{display:flex;flex-wrap:wrap;gap:8px}
+#farm-actions button,#switch-clock-actions button{min-height:44px}
+#farm-actions button[hidden],#switch-clock-actions button[hidden]{display:none}
 </style></head><body><main id="practice-shell">
 <nav><a href="/app/party">← パーティ作成</a></nav>
 <header class="practice-head"><h1 id="practice-title">練習対戦</h1><span id="settings-home"><button type="button" id="settings-open" aria-haspopup="dialog" aria-controls="practice-settings">⚙ 設定</button></span></header>
@@ -377,6 +377,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
 <!--SWITCH_CLOCK_START-->
+<!--FARM_PRACTICE_START-->
 <details class="subbox" id="practice-history" hidden>
 <summary id="history-title">保存済みの対戦局面</summary>
 <p id="saved-practice-note" hidden>以前にこのアプリで練習して保存した局面です。今回の選出比較とは別です。選ぶだけでは始まらず、再現を押した時に版と局面を確認します。</p>
@@ -2923,6 +2924,89 @@ function wireSwitchClockLesson(){
   dialog.addEventListener('cancel',event=>{event.preventDefault();leave();});
 }
 wireSwitchClockLesson();
+
+function wireFarmLesson(){
+  const open=$('farm-start'), dialog=$('farm-lesson');
+  if(!open||!dialog)return;
+  const controls={fast:$('farm-fast'),charge_0:$('farm-charge'),wait:$('farm-wait')};
+  const retry=$('farm-retry'),close=$('farm-close'),status=$('farm-status');
+  let lease=null,state=null,pending=false,error='',chosen=false;
+  const problem='farm-or-spend-v1';
+
+  function report(){
+    const result=state?.exercise_result,v=state?.observation;
+    if(error)return error;
+    if(!v)return t('固定局面を確認しています…','Checking the fixed position…');
+    if(result?.status==='farm_or_spend_compared'){
+      const line=x=>t('HP ','HP ')+x.hp+t('、ゲージ ','; energy ')+x.energy+t('、撃てる技 ','; charged moves ready ')+x.available_charges;
+      return t('次はブラッキー。通常技：','Umbreon entered. Fast moves: ')+line(result.farm)+
+             t('。即撃ち：','; immediate charge: ')+line(result.spend)+'.';
+    }
+    if(result)return t('この操作は比較できません。同じ局面からやり直せます。','This sequence cannot be compared. Start the same position again.');
+    const lead=v.own.team[v.own.active_slot];
+    return (v.opponent.active_species==='wigglytuff'?t('プクリン','Wigglytuff'):v.opponent.active_species)+t('に対して HP ','; HP ')+lead.hp+t('、ゲージ ','; energy ')+lead.energy_points;
+  }
+
+  function paint(){
+    const v=state?.observation,r=state?.exercise_result;
+    status.textContent=report();
+    const allowed=!error&&!r&&v?(chosen?(v.legal_actions.includes('fast')?['fast']:['wait']):['fast','charge_0']):[];
+    for(const [key,button] of Object.entries(controls)){
+      button.hidden=!allowed.includes(key)||!v?.legal_actions.includes(key);
+      button.disabled=pending||button.hidden;
+    }
+    retry.hidden=!error&&!r;
+    retry.disabled=pending;
+    close.disabled=pending;
+  }
+
+  async function release(){
+    if(lease){
+      try{await api(route+'close',{battle_id:lease});}
+      catch(e){if(e.status!==404)throw e;}
+    }
+    lease=null;state=null;
+  }
+  async function fresh(){
+    await release();
+    chosen=false;
+    const next=await api(route+'start',{tactical_problem:problem});
+    if(next?.exercise_id!==problem||next.mode!=='fixed_tactical_lesson'||
+       typeof next.battle_id!=='string'||!(/^[A-Za-z0-9_-]{32}$/).test(next.battle_id))throw Error('Unknown lesson');
+    lease=next.battle_id;
+    if(next.revision!==0||next.status!=='battle'||next.observation?.turn!==71||next.exercise_result)throw Error('Unknown opening');
+    state=next;
+  }
+  async function act(fn){
+    if(pending)return;
+    pending=true;error='';paint();
+    try{await fn();}
+    catch{error=t('練習の状態を確認できません。同じ局面からやり直せます。','The lesson state could not be verified. Restart the same position.');}
+    finally{
+      pending=false;paint();
+      if(dialog.open)[...Object.values(controls),retry,close].find(button=>!button.hidden&&!button.disabled)?.focus();
+    }
+  }
+  open.addEventListener('click',()=>{
+    if(busy||['battle','select_three'].includes(current?.status)||dialog.open)return;
+    dialog.showModal();void act(fresh);
+  });
+  for(const [action,button] of Object.entries(controls))button.addEventListener('click',()=>{
+    if(button.hidden||button.disabled||!state||!dialog.open)return;
+    void act(async()=>{
+      const {battle_id,revision}=state;
+      const next=await api(route+'step',{battle_id,revision,action});
+      if(next?.battle_id!==battle_id||next.exercise_id!==problem||next.revision!==revision+1||next.status!=='battle')throw Error('Unknown step');
+      chosen=true;state=next;
+    });
+  });
+  retry.addEventListener('click',()=>{if(dialog.open&&!retry.hidden)void act(fresh);});
+  const leave=()=>{void act(async()=>{await release();dialog.close();});};
+  close.addEventListener('click',leave);
+  dialog.addEventListener('cancel',event=>{event.preventDefault();leave();});
+}
+wireFarmLesson();
+
 $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
 }));
