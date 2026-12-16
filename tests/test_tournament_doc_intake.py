@@ -56,6 +56,35 @@ class IntakeTests(unittest.TestCase):
         self.assertIn((1,"unrecognized_species_or_form"),g.uncertain)
         self.assertIn((2,"duplicate_charged_move"),g.uncertain)
 
+    def test_observed_cp_is_kept_by_slot_without_altering_forms_moves_or_vendor(self):
+        g,=parse("Opponent: Stock layout\n"
+                 "1. CP 1489 Clefable | ChArM | マジカルフレイム\n"
+                 "2. キュウコン | アローラ | CP : 1498 | ? | Weather Ball | ?\n"
+                 "3. Clefable(CP1499) | ChArM | マジカルフレイム\n"
+                 "4. Clefable | ChArM | マジカルフレイム | ? | 1500\n"
+                 "5. Clefable | CP:14O9 | ChArM | マジカルフレイム\n"
+                 "6. CP 1490 | Clefable | ChArM | マジカルフレイム | CP1491")
+        self.assertEqual(g.observed_cps,(1489,1498,1499,1500,None,None))
+        self.assertEqual(g.slots[1],("ninetales_alolan",None,"WEATHER_BALL_ICE",None))
+        self.assertEqual(g.slots[0],("clefable","CHARM","MYSTICAL_FIRE",None))
+        self.assertEqual(g.slots[0],g.slots[3])
+        self.assertEqual(g.slots[0],g.slots[4])
+        self.assertEqual(g.slots[0],g.slots[5])
+        self.assertIn((5,"unrecognized_cp"),g.uncertain)
+        self.assertIn((6,"conflicting_cp"),g.uncertain)
+        payload=vendor_candidates((g,),known_species={"clefable","ninetales_alolan"},legal_move=legal)
+        self.assertEqual(payload["opponents"][0]["slots"][0],["clefable","CHARM","MYSTICAL_FIRE",None])
+        self.assertNotIn("1489",json.dumps(payload))
+
+    def test_missing_cp_stays_unknown_and_duplicated_slot_loses_cp(self):
+        g,=parse("Opponent: Stock layout\n"
+                 "1. Clefable | ChArM\n2. Clefable | CP 1499\n2. Clefable | CP 1498\n"
+                 "3. Clefable | CP 100000 | ChArM\n4. Clefable  CP  1488  ChArM")
+        self.assertEqual(g.observed_cps,(None,None,None,1488,None,None))
+        self.assertIsNone(g.slots[1])
+        self.assertIn((3,"unrecognized_cp"),g.uncertain)
+        self.assertNotIn((1,"unrecognized_cp"),g.uncertain)
+
     def test_invalid_candidate_cannot_bypass_using_forged_draft(self):
         opts={"known_species":{"clefable"}, "legal_move":legal}
         for slot in [("clefable","BOGUS_MOVE",None,None),("personal_text",None,None,None)]:
