@@ -175,7 +175,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <div id="tournamentOutput" hidden>
 <label for="tournamentExportPreview">AIへの依頼文・JSON・CSV</label><textarea id="tournamentExportPreview" readonly rows="5"></textarea>
 <div class="tools"><button id="tournamentCopy" type="button">依頼文・JSON・CSVをコピー</button><button id="tournamentSaveJSON" type="button">JSONを保存</button><button id="tournamentSaveCSV" type="button">CSVを保存</button></div>
-</div></details></section></div>
+</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -2807,6 +2807,39 @@ function setupTournamentExport(){
  }
 }
 setupTournamentExport();
+function setupTournamentSyntheticSmoke(){
+ const panel=$('tournamentSyntheticSmoke');
+ if(!panel)return;
+ const output=$('tournamentSyntheticStatus'), opts=$('tournamentSyntheticControls');
+ const consent=$('tournamentSyntheticConsent'), run=$('tournamentSyntheticExecute'), check=$('tournamentSyntheticCheck');
+ let ready=false,busy=false,consumed=false;
+ const sync=()=>{run.disabled=!ready||busy||consumed||!consent.checked;};
+ const unavailable='Gemini試験を利用できません。上の手動出力はそのまま使えます。';
+ check.onclick=async()=>{
+  if(busy)return;
+  busy=true;ready=false;opts.hidden=true;consent.checked=false;sync();
+  try {
+   const result=await api('tournament-analysis',{operation:'get-settings'});
+   ready=result?.choices?.['gemini-4-hydrogen']?.includes('medium')===true &&
+     result.model==='gemini-4-hydrogen' && result.thinking==='medium';
+   opts.hidden=!ready;
+   output.textContent=ready?'管理者・試験条件を確認しました。':unavailable;
+  } catch {output.textContent=unavailable;}
+  finally {busy=false;sync();}
+ };
+ consent.onchange=sync;
+ run.onclick=async()=>{
+  if(run.disabled||!consent.checked)return;
+  busy=true;consumed=true;sync();
+  try {
+   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+   const reply=await api('tournament-analysis',{operation:'run-synthetic',request_id:id,consent:true});
+   output.textContent=reply?.status==='complete'?'合成試験が完了しました。':'合成試験の完了を確認できませんでした。手動出力は引き続き利用できます。';
+  } catch {output.textContent=unavailable;}
+  finally {busy=false;consent.checked=false;sync();}
+ };
+}
+setupTournamentSyntheticSmoke();
 /*STRATEGY_UI*/
 </script></body></html>'''
 

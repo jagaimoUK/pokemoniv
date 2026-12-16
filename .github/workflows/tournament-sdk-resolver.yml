@@ -1,0 +1,81 @@
+name: Tournament SDK dependency proof (isolated)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/tournament-sdk-resolver.yml
+      - tools/ci/tournament_sdk_lock.py
+      - pvpoke_tournament_gemini_sdk.py
+      - tests/test_tournament_gemini_transport.py
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-wheel-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PIP_CONFIG_FILE: /dev/null
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Resolve official SDK wheel and its CI-platform dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/tournament-sdk"
+          mkdir -p "$scratch"/{wheelhouse,evidence}
+          printf '%s\n' 'google-genai==3.9.0 --hash=sha256:d5366ff26f7849b3c3eaa65b3f2bc9ae8c0c81fee23ed4c1d1dc9e3e5cb9fae9' > "$scratch/sdk-pin"
+          python -m pip --isolated download --only-binary=:all: --no-deps --require-hashes \
+            --index-url https://pypi.org/simple --timeout 20 --retries 2 \
+            -r "$scratch/sdk-pin" -d "$scratch/wheelhouse"
+          # Resolve no conflicting version of a package already pinned by the application.
+          sed -nE 's/^([A-Za-z0-9_.-]+)(\[[^]]+\])?(==[^ ]*).*/\1\3/p' requirements.lock > "$scratch/runtime-constraints.txt"
+          test -s "$scratch/runtime-constraints.txt"
+          cp "$scratch/runtime-constraints.txt" "$scratch/evidence/runtime-constraints.txt"
+          python -m pip --isolated download --only-binary=:all: \
+            -c "$scratch/runtime-constraints.txt" --index-url https://pypi.org/simple --timeout 20 --retries 2 \
+            "$scratch"/wheelhouse/google_genai-3.9.0-*.whl -d "$scratch/wheelhouse"
+          python tools/ci/tournament_sdk_lock.py "$scratch/wheelhouse" "$scratch/evidence"
+          python -m venv "$scratch/venv"
+      - name: Install with hashes offline; exercise SDK with mocked responses
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/tournament-sdk"
+          # Real network isolation, not merely mock convention. Clear inherited
+          # environment, including any provider credentials, before test code.
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" \
+            /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin PIP_CONFIG_FILE=/dev/null \
+            /usr/bin/bash -euo pipefail -c '
+              scratch=$1
+              py="$scratch/venv/bin/python"
+              "$py" -m pip --isolated install --disable-pip-version-check --no-index \
+                --only-binary=:all: --find-links "$scratch/wheelhouse" --require-hashes \
+                -r "$scratch/evidence/sdk-ci.lock"
+              "$py" -m pip --disable-pip-version-check check
+              "$py" - <<'"'"'PY'"'"'
+          import importlib.metadata
+          import unittest
+          from google import genai
+          import httpx2
+          assert importlib.metadata.version("google-genai") == "3.9.0"
+          suite = unittest.defaultTestLoader.discover("tests", "test_tournament_gemini_transport.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun < 1 or result.skipped:
+              raise SystemExit(1)
+          PY
+            ' ci-offline "$scratch" 2>&1 | tee "$scratch/evidence/sdk-offline-test.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: tournament-sdk-ci-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/tournament-sdk/evidence/
+          if-no-files-found: warn
+          retention-days: 7
