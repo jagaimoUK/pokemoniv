@@ -473,6 +473,11 @@ function showReplacements(r){
  }
  addLine(root,'案は診断結果であり、自動保存しません。反映後は再分析し、必要ならパーティを保存してください。');
 }
+// Calculation rows intentionally omit editor locks; restore them before rebuilding cards.
+function renderSwapPreservingLocks(rows){
+ const fixed=new Set(locks());
+ renderMon(rows.map((row,slot)=>({...row,locked:fixed.has(slot)})));
+}
 function applyRecommendedSwap(result,item){
  if(activeJob||lastReportRevision!==inputRevision){status('分析後に入力が変わっています。入れ替え候補を再計算してください。');return}
  const rows=getMon(),old=result.labels[item.out],next=result.labels[item.in];
@@ -481,7 +486,7 @@ function applyRecommendedSwap(result,item){
  }
  rows[item.slot]={species:next.species,fast:next.moves[0],charged1:next.moves[1],charged2:next.moves[2],
   atk:next.ivs[0],def:next.ivs[1],hp:next.ivs[2],level_override:next.level,...(next.mega_level!=null?{mega_level:next.mega_level}:{}),...(next.charged3?{charged3:next.charged3}:{})};
- renderMon(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
+ renderSwapPreservingLocks(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','入れ替えを反映しました。以下の数値は変更前のものです。再分析してください。'));
  $('partyState').textContent='未保存の変更あり（右上の「パーティ」から保存）';
  status(name(old.species)+'を'+name(next.species)+'に入れ替えました。まだ保存していません。');
@@ -1603,6 +1608,7 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
    const table=node('table'),caption=node('caption','同条件で比較（固定シナリオ）'),head=node('thead'),body=node('tbody'), header=node('tr');
    for(const text of ['相手（仮）','A','B','比較']){const cell=node('th',text);cell.scope='col';header.append(cell);}
    head.append(header);table.append(caption,head,body);
+   const danger=node('ul');
    for(const foe of cases){
     const tr=node('tr'),h=node('th',foe.id+' '+labelTrio(foe.members));h.scope='row';tr.append(h);
     const rows=candidates.map(x=>checked.get(x.id+'/'+foe.id));
@@ -1624,13 +1630,31 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
     }
     const rank={opponent_ko_win:0,simultaneous_ko:1,self_ko_win:2};
     const both=rows.every(row=>row.status==='completed');
+    if(both&&rows.every(row=>['self_ko_win','opponent_ko_win'].includes(row.outcome))&&
+        rows.some(row=>row.outcome==='opponent_ko_win')){
+     const winner=rows.findIndex(row=>row.outcome==='self_ko_win');
+     const subject=foe.id+'：'+labelTrio(foe.members)+'。';
+     if(winner<0)danger.append(node('li',subject+'この試算ではA・Bともに敗北。対処は未確認です。'));
+     else{
+      const win=candidates[winner], loss=candidates[1-winner];
+      danger.append(node('li',subject+loss.id+'は敗北。試算で勝った順番は'+win.id+'：'+labelTrio(win.members)+
+       '。表の「練習：'+win.id+'/'+foe.id+'」から試せます。'));
+     }
+    }
     const delta=both?rank[rows[1].outcome]-rank[rows[0].outcome]:null;
     tr.append(node('td',delta===null?'判定なし':delta===0?'この条件では同じ':
      (delta>0?'この条件ではBが上。Bの先発から練習':'この条件ではAが上。Aの先発から練習')));
     body.append(tr);
    }
    const tableShell=node('div',null,'continuity-table');tableShell.tabIndex=0;tableShell.setAttribute('role','region');
-   tableShell.setAttribute('aria-label','同じ相手で比較した表');tableShell.append(table);result.append(tableShell);
+   tableShell.setAttribute('aria-label','同じ相手で比較した表');tableShell.append(table);
+   if(danger.childElementCount){
+    const warning=node('section');warning.setAttribute('aria-label','警戒する相手順と対処');
+    warning.append(node('h4','警戒する相手順と対処'),
+     node('p','両案がKO決着した固定CPU試算のみ。静的相性や実戦勝率ではなく、練習候補です。'),danger);
+    result.append(warning);
+   }
+   result.append(tableShell);
    addLine(result,'この表では交代受け・起点作り・あえて倒される手の優劣は比較しません。練習は表示した編成と順番で通常GLの最初からです。同じ乱数や途中の局面は再現しません。');
   }catch(error){if(still(version,captured))note.textContent=error.message;}
   finally{running=false;run.disabled=false;}
@@ -2214,8 +2238,8 @@ function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
    return;
   }
   const cur=getMon();
-  cur[cmp.slot]={...res.replacement,locked:Boolean(cur[cmp.slot]?.locked)};
-  renderMon(cur);refreshManualSwapControls();inputRevision++;
+  cur[cmp.slot]={...res.replacement};
+  renderSwapPreservingLocks(cur);refreshManualSwapControls();inputRevision++;
   latest=null;lastReportRevision=-1;
   for(const id of ['swapAdvice','weakResult','selectionResult','strategyResult','manualSwapResult','result']){
    $(id).replaceChildren();
