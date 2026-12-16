@@ -369,7 +369,7 @@ class Gateway:
         try:
             catalog=_candidate_catalog(self.catalog())
             cases=_cases(args["fixed_case"],catalog)
-            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases)
+            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases,catalog=catalog)
             snap=self.snapshots.take(actor,refs["snapshot_id"],refs["input_digest"])
             if self.before_run is not None:
                 self.before_run(args)

@@ -13,6 +13,8 @@ import time
 from pvpoke_tournament_budget import Denied
 
 REPORT_SCHEMA = "pokemoniv-tournament-analysis-v1"
+REPORT_SCHEMA_REGISTERED = "pokemoniv-tournament-analysis-v2"
+REPORT_SCHEMAS = (REPORT_SCHEMA, REPORT_SCHEMA_REGISTERED)
 API_SCHEMA = "pokemoniv-tournament-ai-v1"
 MODEL_IDS = ("gemini-4-hydrogen","gemini-4-neon")
 THINKING = ("low","medium","high")
@@ -220,7 +222,7 @@ def _known_snapshot(snapshot,owner,expected):
     if not callable(snapshot.current) or not _atom(snapshot.version,REDACT_TOKEN):
         raise Denied("stale_input",409)
     value=snapshot.report
-    if type(value) is not dict or value.get("schema")!=REPORT_SCHEMA:
+    if type(value) is not dict or value.get("schema") not in REPORT_SCHEMAS:
         raise Denied("invalid_input",400)
     try:
         encoded=_body(value)
@@ -289,8 +291,12 @@ def _own_rating(v,opponent=False):
 
 
 def _report_safe(report):
-    """V1 typed allowlist for vendor privacy, not proof of browser provenance."""
-    if not _dict_keys(report,"schema","scope","rosters","observations","analysis"):
+    """Typed allowlist for vendor privacy, not proof of browser provenance."""
+    if type(report) is not dict or report.get("schema") not in REPORT_SCHEMAS:
+        return False
+    registered=report["schema"]==REPORT_SCHEMA_REGISTERED
+    extra=("opponent_moves",) if registered else ()
+    if not _dict_keys(report,"schema","scope","rosters","observations","analysis",*extra):
         return False
     scope,rosters,o,a=(report[key] for key in ("scope","rosters","observations","analysis"))
     if not _dict_keys(scope,"rules","meta","source") or scope["source"]!="manual_pre_tournament_review":
@@ -310,10 +316,21 @@ def _report_safe(report):
             or not _dict_keys(o,"matches","sample","frequencies","co_picks","bo3_changes")
             or not _dict_keys(a,"static","dynamic")):
         return False
+    if registered:
+        move_id=re.compile(r"[A-Z0-9_]{1,100}\Z")
+        def move_row(entry):
+            return _dict_keys(entry,"fast","charged1","charged2") and all(
+                _nullable(value,lambda x:_atom(x,move_id)) for value in entry.values()) and (
+                entry["charged1"] is None or entry["charged1"]!=entry["charged2"])
+        moves=report["opponent_moves"]
+        if (not _list(moves,6,move_row) or len(moves)!=6 or
+                any(sid is None and any(row.values()) for sid,row in zip(rosters["opponent"],moves))):
+            return False
     count=lambda n:_num(n,0,64)
     series=re.compile(r"S[0-9]{2}\Z")
     def match(m):
-        return (_dict_keys(m,"id","series","game","lead","bench") and _atom(m["id"],MATCH_ID)
+        return (_dict_keys(m,"id","series","game","lead","bench",*(("outcome",) if registered else ()))
+                and (not registered or m["outcome"] in (None,"win","loss","draw")) and _atom(m["id"],MATCH_ID)
                 and _nullable(m["series"],lambda x:_atom(x,series))
                 and _nullable(m["game"],lambda x:_num(x,1,3)) and _nullable(m["lead"],_species)
                 and _list(m["bench"],2,lambda x:_nullable(x,_species)) and len(m["bench"])==2)
@@ -387,12 +404,16 @@ def _native_input(payload,report):
         raise Denied("case_unavailable",422)
     for rows,side in ((own,"own"),(foe,"opponent")):
         known={v for v in report["rosters"][side] if v is not None}
+        registered_moves = dict(zip(report["rosters"]["opponent"],report["opponent_moves"])) if side=="opponent" and report["schema"]==REPORT_SCHEMA_REGISTERED else {}
         for row in rows:
             roster=row["members"]
             if any(set(card)!={"species","fast","charged1","charged2","atk","def","hp","level_override"}
                     or type(card["species"]) is not str or card["species"] not in known
                     or not all(_num(card[key],0,15) for key in ("atk","def","hp"))
                     or (card["level_override"] is not None and type(card["level_override"]) not in (int,float)) for card in roster):
+                raise Denied("case_unavailable",422)
+            if any(move is not None and card[slot]!=move for card in roster
+                   for slot,move in registered_moves.get(card["species"],{}).items()):
                 raise Denied("case_unavailable",422)
             if len({card["species"] for card in roster})!=3:
                 raise Denied("case_unavailable",422)

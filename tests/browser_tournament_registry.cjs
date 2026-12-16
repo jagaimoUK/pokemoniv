@@ -1,0 +1,125 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const {chromium}=require('playwright');
+const fs=require('node:fs');
+const path=require('node:path');
+// Real Party HTML, browser login and catalog; registry requests intercepted so no provider is configured.
+const code=`
+import importlib.util,os,runpy,sys
+candidate=os.environ.get("TOURNAMENT_UI_CANDIDATE")
+if candidate:
+ sys.path.insert(0,os.getcwd())
+ spec=importlib.util.spec_from_file_location("pvpoke_party_ui",os.path.join(candidate,"pvpoke_party_ui.py"))
+ m=importlib.util.module_from_spec(spec)
+ sys.modules[spec.name]=m
+ import pathlib
+ orig=pathlib.Path.read_text
+ def read(self,*args,**kw):
+  if str(self).startswith(candidate) and not self.exists():return orig(pathlib.Path.cwd()/self.name,*args,**kw)
+  return orig(self,*args,**kw)
+ pathlib.Path.read_text=read
+ spec.loader.exec_module(m)
+ pathlib.Path.read_text=orig
+runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
+`;
+(async()=>{
+ const fixture=spawn('python',['-B','-c',code],{env:{PATH:process.env.PATH,HOME:process.env.HOME,TOURNAMENT_UI_CANDIDATE:process.env.TOURNAMENT_UI_CANDIDATE||''},stdio:['ignore','pipe','pipe']});
+ let browser,err='';
+ try{
+  fixture.stderr.on('data',s=>err+=s);
+  const conf=await new Promise((resolve,reject)=>{
+   let b='';fixture.stdout.on('data',x=>{b+=x;const i=b.indexOf('\n');if(i>=0)resolve(JSON.parse(b.slice(0,i)));});
+   fixture.on('exit',c=>reject(Error('fixture '+c+' '+err)));
+  });
+  const gm=JSON.parse(fs.readFileSync(path.join('tests','fixtures','strategy_gamemaster.json'))).pokemon;
+  const rows=gm.slice(0,6).map(m=>({species:m.speciesId,fast:m.fastMoves[0],charged1:m.chargedMoves[0],charged2:null}));
+  for(const width of [320,390]){
+   browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
+   const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
+   const page=await context.newPage();
+   const wire=[],errors=[],games=[];
+   const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows}]}];
+   const realError=[];
+   page.on('pageerror',e=>realError.push(e.message));
+   await page.route('**/*',async route=>{
+    const req=route.request(),url=req.url();
+    if(!url.startsWith(conf.url+'/')){errors.push(url);return route.abort();}
+    if(!url.endsWith('/app-api/tournament-analysis'))return route.continue();
+    assert(req.headers().authorization?.startsWith('Bearer '));
+    const data=req.postDataJSON();wire.push(data);
+    let reply;
+    if(data.operation==='list-opponents')reply={opponents:saved};
+    else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[]};
+    else if(data.operation==='save-roster'){
+     assert.equal(data.slots.length,6);assert.equal(data.slots[0].charged2,null);
+     saved.push({id:'synthetic-b',name:data.name,rosters:[{id:'synthetic-r2',slots:data.slots}]});
+     reply={opponent_id:'synthetic-b',roster_id:'synthetic-r2'};
+    }else if(data.operation==='save-game'){
+     assert.equal(data.roster_id,'synthetic-r1');
+     const n=games.length+1;
+     games.push({game:n,lead:data.lead,bench:data.bench,outcome:data.outcome});
+     reply={game:n,series_id:'synthetic-series'};
+    }else if(data.operation==='import-rosters')reply=data.csv==='broken'?{errors:[{row:2,message:'6体を指定してください。'}]}:{errors:[],saved:[]};
+    else if(data.operation==='list-history')reply={entries:[],has_more:false};
+    else throw Error('Unexpected '+data.operation);
+    return route.fulfill({json:reply});
+   });
+   await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').tap();
+   await page.waitForSelector('#workspace:not([hidden])');
+   await page.locator('[data-tab=selection]').tap();
+   await page.locator('#tourLoad').tap();
+   await page.waitForFunction(()=>document.querySelector('#tourOpponent option[value=synthetic-a]'));
+   await page.locator('#tourOpponent').selectOption('synthetic-a');
+   await page.waitForFunction(()=>!document.getElementById('tourSaveGame').disabled);
+   assert.equal(await page.locator('#tourPicks button').count(),6);
+   const first=page.locator('#tourPicks button[data-slot="0"]'),second=page.locator('#tourPicks button[data-slot="1"]'),third=page.locator('#tourPicks button[data-slot="2"]');
+   assert((await first.boundingBox()).height>=44);
+   await first.tap();await second.tap();await third.tap();
+   await page.locator('#tourOutcomes input[value=win]').check();
+   await page.locator('#tourSaveGame').tap();
+   await page.waitForFunction(()=>document.getElementById('tourGameTitle').textContent==='第2試合');
+   assert.deepEqual(games[0],{game:1,lead:0,bench:[1,2],outcome:'win'});
+   await page.locator('#tourBench').tap();await second.tap();
+   await page.locator('#tourOutcomes input[value=win]').check();
+   await page.locator('#tourSaveGame').tap();
+   await page.locator('#tourClosedSeries:not([hidden])').waitFor();
+   assert.deepEqual(games[1],{game:2,lead:null,bench:[1,null],outcome:'win'});
+   assert.equal(await page.locator('#tourSaveGame').isVisible(),false);
+   await page.locator('#tourUseAnalysis').tap();
+   const data=await page.evaluate(()=>getTournamentRegisteredInput());
+   assert.deepEqual(data.outcomes,['win','win']);
+   assert.equal(data.opponent[0].fast,rows[0].fast);
+   assert.match(data.history,/1,2,\?,clodsire,\?/);
+   await page.locator('#tourClearAnalysis').tap();
+   assert.equal(await page.evaluate(()=>getTournamentRegisteredInput()),null);
+   await page.locator('#tourCsv summary').tap();await page.locator('#tourCsvText').fill('broken');
+   await page.locator('#tourPreviewCsv').tap();await page.locator('#tourCsvError li').waitFor();
+   assert.match(await page.locator('#tourCsvError').textContent(),/2行目/);
+   assert.equal(await page.locator('#tourCsvText').inputValue(),'broken');
+   await page.locator('#tourCsvText').fill('valid');await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourSaveCsv:not([hidden])').waitFor();
+   await page.locator('#tourCsvText').fill('changed');
+   assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
+   await page.locator('#tourAdd').tap();
+   await page.locator('#tourName').fill('見本選手');
+   for(let i=0;i<6;i++){
+    const input=page.locator('#tourSpecies'+i);
+    if(i)await page.locator('#tourSlots details').nth(i).locator('summary').tap();
+    await input.fill(rows[i].species);await input.press('Enter');
+   }
+   await page.locator('#tourMove0_0').selectOption(rows[0].fast);
+   await page.locator('#tourSaveRoster').tap();
+   await page.waitForFunction(()=>document.querySelector('#tourOpponent option[value=synthetic-b]'));
+   assert.match(await page.locator('#tourOpponent option[value=synthetic-a]').textContent(),/同名 1/);
+   assert.match(await page.locator('#tourOpponent option[value=synthetic-b]').textContent(),/同名 2/);
+   await page.locator('#tourHistoryLink').tap();
+   assert.equal(await page.locator('#tournamentAnalysisHistory details').evaluate(e=>e.open),true);
+   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   assert.deepEqual(realError,[]);assert.deepEqual(errors,[]);
+   assert.equal(wire.some(x=>x.operation==='run-vertex-review'),false);
+   console.log('Tournament registry actual Party touchscreen '+width+'px, opponent/BO3/CSV errors/results handoff: PASS');
+   await context.close();await browser.close();browser=null;
+  }
+ }finally{if(browser)await browser.close();fixture.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

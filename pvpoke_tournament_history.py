@@ -49,18 +49,26 @@ class TournamentHistory:
                 alias TEXT NOT NULL, opponent TEXT NOT NULL, sample INTEGER NOT NULL, result TEXT NOT NULL,
                 PRIMARY KEY(owner,id))""")
             db.execute("CREATE INDEX IF NOT EXISTS analyses_owner_time ON analyses(owner,created DESC,id DESC)")
+            db.execute("""CREATE TABLE IF NOT EXISTS tournament_analysis_links_v1(
+                owner TEXT NOT NULL,analysis TEXT NOT NULL,opponent_id TEXT NOT NULL,roster_id TEXT NOT NULL,
+                PRIMARY KEY(owner,analysis))""")
+            db.execute("CREATE INDEX IF NOT EXISTS tr_history_opponent ON tournament_analysis_links_v1(owner,opponent_id)")
             return db
         except Exception:
             db.close()
             raise
 
-    def save_completed(self, actor, request_id, report, result, *, private_alias=""):
+    def save_completed(self, actor, request_id, report, result, *, private_alias="", registry_link=None):
         owner, key = _owner(actor), _request_id(request_id)
         alias=validate_alias(private_alias)
+        if registry_link is not None:
+            if type(registry_link) is not tuple or len(registry_link)!=2:
+                raise Denied("invalid_history_request",400)
+            registry_link=tuple(_request_id(key) for key in registry_link)
         if type(result) is not dict or result.get("status") != "complete" or not _report_safe(report):
             raise Denied("invalid_history_result", 422)
         obs = report["observations"]
-        matches = [{k: row[k] for k in ("id", "series", "game", "lead", "bench") if k in row}
+        matches = [{k: row[k] for k in ("id", "series", "game", "lead", "bench", "outcome") if k in row}
                    for row in obs["matches"]]
         # Provider statements and server simulations stay distinguishable.
         calculations = []
@@ -75,6 +83,8 @@ class TournamentHistory:
         counts = {k: obs["sample"][k] for k in ("matches", "lead_known", "trio_known")}
         payload = dict(model="gemini-4-hydrogen", thinking="medium", opponent=opponents,
                        sample=counts, observations=matches, analysis=analysis, calculations=calculations)
+        if "opponent_moves" in report:
+            payload["opponent_moves"] = report["opponent_moves"]
         encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
         if len(encoded) > MAX_BYTES:
             raise Denied("history_result_too_large", 422)
@@ -85,37 +95,49 @@ class TournamentHistory:
                     db.execute("BEGIN IMMEDIATE")
                     existing = db.execute("SELECT alias,result FROM analyses WHERE owner=? AND id=?", (owner, key)).fetchone()
                     if existing:
-                        if existing!=(alias,encoded):
+                        link=db.execute("SELECT opponent_id,roster_id FROM tournament_analysis_links_v1 WHERE owner=? AND analysis=?", (owner,key)).fetchone()
+                        if existing!=(alias,encoded) or link!=registry_link:
                             raise Denied("history_conflict", 409)
                         return key
                     if db.execute("SELECT COUNT(*) FROM analyses WHERE owner=?", (owner,)).fetchone()[0] >= MAX_ROWS:
                         raise Denied("history_full", 409)
                     db.execute("INSERT INTO analyses VALUES(?,?,?,?,?,?,?)",
                                (owner, key, now, alias, json.dumps(opponents), counts["matches"], encoded))
+                    if registry_link is not None:
+                        db.execute("INSERT INTO tournament_analysis_links_v1 VALUES(?,?,?,?)",(owner,key,*registry_link))
         except (OSError, sqlite3.Error):
             raise Denied("history_unavailable", 503) from None
         return key
 
     @staticmethod
     def _summary(row):
-        return dict(id=row[0], created_at=datetime.fromtimestamp(row[1], timezone.utc).isoformat(),
+        result=dict(id=row[0], created_at=datetime.fromtimestamp(row[1], timezone.utc).isoformat(),
                     private_alias=row[2], opponent=json.loads(row[3]), observations=row[4])
+        if row[5] is not None:
+            result.update(opponent_id=row[5],roster_id=row[6])
+        return result
 
-    def list(self, actor, page, *, private_alias=None):
+    def list(self, actor, page, *, private_alias=None, opponent_id=None):
         owner = _owner(actor)
         if type(page) is not int or not 0 <= page <= MAX_ROWS // PAGE_SIZE:
             raise Denied("invalid_history_request", 400)
         alias=validate_alias(private_alias) if private_alias is not None else None
+        opponent=_request_id(opponent_id) if opponent_id is not None else None
         if not self.path.exists():
             return {"entries": [], "has_more": False}
         try:
             with closing(self._db()) as db:
-                stmt="SELECT id,created,alias,opponent,sample FROM analyses WHERE owner=?"
+                stmt="""SELECT a.id,a.created,a.alias,a.opponent,a.sample,l.opponent_id,l.roster_id
+                  FROM analyses a LEFT JOIN tournament_analysis_links_v1 l ON l.owner=a.owner AND l.analysis=a.id
+                  WHERE a.owner=?"""
                 params=(owner,)
                 if alias is not None:
-                    stmt+=" AND alias=?"
+                    stmt+=" AND a.alias=?"
                     params+=(alias,)
-                rows=db.execute(stmt+" ORDER BY created DESC,id DESC LIMIT ? OFFSET ?",
+                if opponent is not None:
+                    stmt+=" AND l.opponent_id=?"
+                    params+=(opponent,)
+                rows=db.execute(stmt+" ORDER BY a.created DESC,a.id DESC LIMIT ? OFFSET ?",
                                 params+(PAGE_SIZE+1,page*PAGE_SIZE)).fetchall()
             return {"entries": [self._summary(r) for r in rows[:PAGE_SIZE]], "has_more": len(rows)>PAGE_SIZE}
         except Denied:
@@ -129,11 +151,12 @@ class TournamentHistory:
             raise Denied("history_not_found", 404)
         try:
             with closing(self._db()) as db:
-                row = db.execute("SELECT id,created,alias,opponent,sample,result FROM analyses WHERE owner=? AND id=?",
-                                 (owner, key)).fetchone()
+                row = db.execute("""SELECT a.id,a.created,a.alias,a.opponent,a.sample,l.opponent_id,l.roster_id,a.result
+                    FROM analyses a LEFT JOIN tournament_analysis_links_v1 l ON l.owner=a.owner AND l.analysis=a.id
+                    WHERE a.owner=? AND a.id=?""", (owner,key)).fetchone()
             if row is None:
                 raise Denied("history_not_found", 404)
-            return {**self._summary(row), "analysis_record": json.loads(row[5])}
+            return {**self._summary(row), "analysis_record": json.loads(row[7])}
         except Denied:
             raise
         except (OSError, sqlite3.Error, ValueError):

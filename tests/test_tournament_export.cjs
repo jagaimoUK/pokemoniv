@@ -91,3 +91,17 @@ test('one deterministic bundle exposes JSON, CSV and prompt with reporting count
  assert(!f.combined.includes('secret'));
  assert.deepEqual(formatTournamentExport(report({staticReview:staticReview(),dynamicReview:dynamicReview()})),f);
 });
+test('registered v2 input exports legal moves and outcomes, not local identifiers',()=>{
+ const cards=opponent.map((p,i)=>i===0?{...p,charged1:'DRILL_PECK',local_roster_id:'do-not-send'}:p);
+ const r=report({opponent:cards,outcomes:['loss','win',null,'draw'],privateAlias:'private-person'});
+ assert.equal(r.schema,'pokemoniv-tournament-analysis-v2');
+ assert.deepEqual(r.opponent_moves[0],{fast:null,charged1:'DRILL_PECK',charged2:null});
+ assert.deepEqual(r.observations.matches.map(x=>x.outcome),['loss','win',null,'draw']);
+ const f=formatTournamentExport(r);
+ assert(f.csv.includes('outcome_own_view')&&f.csv.includes('slot_1_charged1'));
+ assert(!f.combined.includes('do-not-send')&&!f.combined.includes('private-person'));
+ assert.throws(()=>report({opponent:cards,outcomes:['loss']}),/勝敗/);
+ assert.throws(()=>report({opponent:[{...cards[0],charged1:'PROHIBITED'},...cards.slice(1)],
+   outcomes:['loss','win',null,'draw']}),/技を確認/);
+ assert.equal(report().schema,SCHEMA);
+});

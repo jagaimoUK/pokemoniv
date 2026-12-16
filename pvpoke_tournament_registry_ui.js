@@ -1,0 +1,299 @@
+let tournamentRegistryUseRoster=()=>false;
+let getTournamentRegisteredInput=()=>null;
+function setupTournamentRegistry(){
+ const root=$('tournamentRegistry');
+ if(!root||typeof root.querySelector!=='function')return;
+ const load=$('tourLoad'),who=$('tourOpponent'),rosterSelect=$('tourRoster'),seriesSelect=$('tourSeries');
+ const editor=$('tourEditor'),slotsEl=$('tourSlots'),name=$('tourName'),notice=$('tourNotice');
+ const rosterError=$('tourRosterError'),gameError=$('tourGameError'),csvError=$('tourCsvError');
+ const record=$('tourRecords'),pickBox=$('tourPicks'),csv=$('tourCsvText'),csvKind=$('tourCsvKind'),commitCsv=$('tourSaveCsv');
+ let opponents=[],sets=[],rosterDraft=[],editOpponent=null,seriesVersion=0,approvedCsv=null,registered=null;
+ let busy=false,lead=null,bench=[],role='lead';
+ const request=(operation,args={})=>api('tournament-analysis',{operation,...args});
+ const opponent=()=>opponents.find(x=>x.id===who.value);
+ const roster=()=>opponent()?.rosters?.find(x=>x.id===rosterSelect.value);
+ const selectedSeries=()=>sets.find(s=>s.id===seriesSelect.value);
+ const stringId=v=>(typeof v==='string'?v:'');
+ const slotSpecies=r=>r?.species||'';
+ const opt=(text,value)=>new Option(text,value);
+ const showError=(target,e,fallback)=>{target.textContent=e?.message||fallback;};
+ const display=(sid)=>sid?partyDisplay(sid):'不明';
+ const field=(el,value)=>el.value=String(value??'');
+ const seriesIsClosed=series=>{
+  const games=series?.games||[];
+  return games.length>=3||['win','loss'].some(kind=>games.filter(x=>x.outcome===kind).length>=2);
+ };
+ const nextGame=()=>Array.from({length:3},(_,i)=>i+1).find(n=>!(selectedSeries()?.games||[]).some(g=>g.game===n));
+ const updateScope=()=>{record.hidden=!roster();};
+ const invalidateCsv=()=>{approvedCsv=null;commitCsv.hidden=true;};
+ function clearRegistered(){
+  const alias=$('tournamentPrivateOpponent');
+  if(registered&&alias?.value===registered.privateAlias){alias.value='';alias.dispatchEvent(new Event('input',{bubbles:true}));}
+  registered=null;$('tourClearAnalysis').hidden=true;
+  $('tourLegacyHistory').hidden=false;
+  $('tourAnalysisSource').textContent='';
+  if(typeof clearTournamentOutput==='function')clearTournamentOutput();
+ }
+ function updateSeriesOptions(preferred){
+  seriesSelect.replaceChildren(opt('新しいセット',''));
+  sets.forEach((s,i)=>seriesSelect.append(opt('セット '+(i+1)+'（'+(s.games?.length||0)+'試合）',stringId(s.id))));
+  if(preferred&&sets.some(s=>s.id===preferred))seriesSelect.value=preferred;
+ }
+ function updateOpponents(preferred,preferredRoster){
+  who.replaceChildren(opt('選択してください',''));
+  const totals=new Map(),seen=new Map();
+  opponents.forEach(p=>totals.set(p.name,(totals.get(p.name)||0)+1));
+  opponents.forEach(p=>{
+   const n=(seen.get(p.name)||0)+1;seen.set(p.name,n);
+   who.append(opt(p.name+(totals.get(p.name)>1?'（同名 '+n+'）':''),p.id));
+  });
+  if(opponents.some(x=>x.id===preferred))who.value=preferred;
+  return chooseOpponent(preferredRoster);
+ }
+ async function refreshOpponents(preferred=who.value,preferredRoster=rosterSelect.value){
+  const result=await request('list-opponents');
+  opponents=Array.isArray(result.opponents)?result.opponents:[];
+  await updateOpponents(preferred,preferredRoster);
+  return opponents.length;
+ }
+ async function chooseOpponent(preferred){
+  const items=opponent()?.rosters||[];
+  rosterSelect.replaceChildren();items.forEach((r,i)=>rosterSelect.append(opt('編成 '+(i+1),r.id)));
+  if(items.some(r=>r.id===preferred))rosterSelect.value=preferred;
+  else if(items.length)rosterSelect.value=items[0].id;
+  return chooseRoster();
+ }
+ async function chooseRoster(preferredSeries=''){
+  const id=roster()?.id, version=++seriesVersion;
+  sets=[];resetPicks();invalidateCsv();clearRegistered();updateScope();updateSeriesOptions('');paintGame();
+  if(!id)return;
+  $('tourUseAnalysis').disabled=true;$('tourSaveGame').disabled=true;
+  try{
+   const result=await request('list-series',{roster_id:id});
+   if(version!==seriesVersion||roster()?.id!==id)return;
+   sets=Array.isArray(result.series)?result.series:[];
+   updateSeriesOptions(preferredSeries||sets.filter(s=>!seriesIsClosed(s)).at(-1)?.id);
+   paintGame();$('tourUseAnalysis').disabled=false;$('tourSaveGame').disabled=false;
+  }catch(e){if(version===seriesVersion)showError(notice,e,'試合の記録を読み込めませんでした。相手を読み込み直してください。');}
+ }
+ function resetPicks(){lead=null;bench=[];role='lead';$('tourOutcomeUnknown').checked=true;}
+ function paintGame(){
+  const chosen=roster()?.slots||[], games=(selectedSeries()?.games||[]).slice().sort((a,b)=>a.game-b.game);
+  $('tourRosterSummary').replaceChildren(...chosen.map(slot=>{
+   const known=[slot.fast,slot.charged1,slot.charged2].map(m=>m?partyMoveLabel(m):'不明');
+   return node('li',display(slot.species)+'：'+known.join(' / '));
+  }));
+  const done=seriesIsClosed(selectedSeries());
+  $('tourMatchEditor').hidden=done;$('tourClosedSeries').hidden=!done;
+  $('tourGameTitle').textContent='第'+(nextGame()||3)+'試合';
+  const outcomes={win:'勝ち',loss:'負け',draw:'引き分け'};
+  const caption=i=>Number.isInteger(i)?display(slotSpecies(chosen[i])):'不明';
+  $('tourPastGames').textContent=games.map(g=>'第'+g.game+'試合：'+caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')+'（'+(outcomes[g.outcome]||'勝敗不明')+'）').join('　');
+  $('tourLead').setAttribute('aria-pressed',String(role==='lead'));
+  $('tourBench').setAttribute('aria-pressed',String(role==='bench'));
+  pickBox.replaceChildren();
+  chosen.forEach((c,i)=>{
+   const selected=lead===i?'先発':bench.includes(i)?'控え':'';
+   const label=display(slotSpecies(c)), b=node('button',label+(selected?'（'+selected+'）':''));
+   b.type='button';b.dataset.slot=String(i);b.setAttribute('aria-pressed',String(!!selected));
+   b.onclick=()=>{
+    if(role==='lead'){
+     bench=bench.filter(n=>n!==i);
+     lead=i;role='bench';
+    }else if(lead===i){
+     showError(gameError,null,'先発に選んだポケモンは控えにできません。');return;
+    }else if(bench.includes(i))bench=bench.filter(n=>n!==i);
+    else if(bench.length<2)bench.push(i);
+    else {showError(gameError,null,'控えは2体までです。変更するには選んだ控えをもう一度タップしてください。');return;}
+    gameError.textContent='';paintGame();pickBox.querySelector('[data-slot="'+i+'"]')?.focus();
+   };
+   pickBox.append(b);
+  });
+  $('tourPicksStatus').textContent='先発：'+caption(lead)+' ／ 控え：'+[bench[0],bench[1]].map(caption).join('・');
+ }
+ function makeSlot(i){
+  const model=rosterDraft[i];
+  const card=node('details');card.open=i===0;
+  const title=node('summary',(i+1)+'枠：'+(model.species?display(model.species):'ポケモンを選ぶ'));
+  const label=node('label','ポケモン名（'+(i+1)+'枠）'),input=node('input'),suggestions=node('div',null,'tour-controls');
+  input.autocomplete='off';input.id='tourSpecies'+i;input.value=model.species?display(model.species):'';label.htmlFor=input.id;label.append(input);
+  card.append(title,label,suggestions);
+  const warning=node('p',null,'tour-error');warning.id='tourSpeciesError'+i;warning.setAttribute('role','alert');input.setAttribute('aria-describedby',warning.id);card.append(warning);
+  const moves=['fast','charged1','charged2'].map((k,j)=>{
+   const l=node('label',['通常技','ゲージ技1','ゲージ技2'][j]),s=node('select');s.id='tourMove'+i+'_'+j;l.htmlFor=s.id;l.append(s);card.append(l);
+   s.onchange=()=>{model[k]=s.value||null;renderMoves();};return [k,s];
+  });
+  function renderMoves(){
+   const p=catalog[model.species];
+   for(const [k,s] of moves){
+    s.replaceChildren(opt('不明',''));
+    const allowed=k==='fast'?p?.fastMoves:p?.chargedMoves;
+    for(const m of allowed||[]){
+     const o=opt(partyMoveLabel(m),m);
+     o.disabled=k!=='fast'&&m===model[k==='charged1'?'charged2':'charged1'];
+     s.append(o);
+    }
+    s.value=model[k]||'';s.disabled=!p;
+   }
+  }
+  function pick(id){
+   if(!catalog[id])return;
+   if(model.species!==id){model.species=id;model.fast=null;model.charged1=null;model.charged2=null;}
+   input.value=display(id);title.textContent=(i+1)+'枠：'+display(id);suggestions.replaceChildren();renderMoves();warning.textContent='';input.removeAttribute('aria-invalid');
+  }
+  let composing=false;
+  input.oncompositionstart=()=>{composing=true;};
+  input.oncompositionend=()=>{composing=false;input.oninput();};
+  input.oninput=()=>{
+   if(composing)return;
+   suggestions.replaceChildren();
+   partySearch(input.value).slice(0,6).forEach(({id,p})=>{
+    const b=node('button',display(id)+' / '+(p.name||id));b.type='button';b.onclick=()=>{pick(id);input.focus();};suggestions.append(b);
+   });
+  };
+  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();try{pick(resolvePartyName(input.value));}catch(err){showError(warning,err,'候補からポケモンを選んでください。');input.setAttribute('aria-invalid','true');}}};
+  model.commit=()=>{
+   if(model.species&&input.value===display(model.species))return true;
+   try{const id=resolvePartyName(input.value);if(!id)throw Error('ポケモン名を入力してください。');pick(id);return true;}
+   catch(e){showError(warning,e,'候補からポケモンを選んでください。');input.setAttribute('aria-invalid','true');card.open=true;input.focus();return false;}
+  };
+  renderMoves();
+  return card;
+ }
+ function openEditor(p=null,reuse=[],label=''){
+  editOpponent=p?.id||null;
+  $('tourEditorTitle').textContent=p?'新しい編成を保存':'相手の6体を登録';
+  field(name,p?.name||label);name.disabled=!!p;
+  rosterError.textContent='';
+  rosterDraft=Array.from({length:6},(_,i)=>{
+   const r=reuse[i]||{};
+   return {species:r.species||'',fast:r.fast||null,charged1:r.charged1||null,charged2:r.charged2||null};
+  });
+  slotsEl.replaceChildren(...rosterDraft.map((_,i)=>makeSlot(i)));
+  editor.hidden=false;
+  if(name.disabled)$('tourSpecies0').focus();else name.focus();
+ }
+ tournamentRegistryUseRoster=(items,alias='')=>{
+  if(!Array.isArray(items)||items.length>6||busy)return false;
+  openEditor(null,items,alias);return true;
+ };
+ function applyRegistered(){
+  const r=roster(),p=opponent();if(!r||!p)return;
+  // Keep whole BO3 sets, newest first when the existing 64-game export cap applies.
+  const total=sets.reduce((n,s)=>n+(s.games?.length||0),0);
+  const selected=[];
+  let count=0;
+  for(const s of sets.slice().reverse()){
+   const size=s.games?.length||0;
+   if(!size)continue;
+   if(count+size>64)break;
+   selected.unshift(s);count+=size;
+  }
+  const data=selected.flatMap((s,j)=>(s.games||[]).slice().sort((a,b)=>a.game-b.game).map(g=>({s:j+1,g})));
+  const ids=r.slots.map(slotSpecies);
+  const lookup=i=>i!=null&&Number.isInteger(i)?ids[i]||'?':'?';
+  registered={
+   opponent:r.slots.map(s=>({species:s.species,fast:s.fast||null,charged1:s.charged1||null,charged2:s.charged2||null})),
+   history:data.map(({s,g})=>[s,g.game,lookup(g.lead),lookup(g.bench?.[0]),lookup(g.bench?.[1])].join(',')).join('\n'),
+   outcomes:data.map(({g})=>g.outcome||null),privateAlias:p.name,identity:r.id,
+  };
+  if(typeof clearTournamentOutput==='function')clearTournamentOutput();
+  const alias=$('tournamentPrivateOpponent');
+  if(alias){field(alias,p.name);alias.dispatchEvent(new Event('input',{bubbles:true}));}
+  $('tourLegacyHistory').hidden=true;
+  $('tourAnalysisSource').textContent=p.name+'の編成と '+data.length+' 試合を分析に使用します。'+
+   (total>data.length?' 最新のセットから選択し、対象外の '+(total-data.length)+' 試合は記録に残ります。':'');
+  $('tourClearAnalysis').hidden=false;
+  $('tournamentExport')?.querySelector('details')?.setAttribute('open','');
+ }
+ getTournamentRegisteredInput=()=>registered;
+ function setBusy(flag){busy=flag;root.setAttribute('aria-busy',String(flag));for(const id of ['tourLoad','tourSaveRoster','tourSaveGame','tourPreviewCsv','tourSaveCsv'])$(id).disabled=flag;}
+ async function work(f){if(busy)return;setBusy(true);try{await f();}finally{setBusy(false);}}
+ load.onclick=()=>work(async()=>{try{notice.textContent='読み込み中…';const n=await refreshOpponents();notice.textContent=n?n+'人の相手を読み込みました。':'登録済みの相手はいません。';}catch(e){showError(notice,e,'相手を読み込めませんでした。');}});
+ who.onchange=()=>{void chooseOpponent();};
+ rosterSelect.onchange=()=>{void chooseRoster();};
+ seriesSelect.onchange=()=>{resetPicks();invalidateCsv();gameError.textContent='';paintGame();};
+ $('tourAdd').onclick=()=>openEditor();
+ $('tourNewVersion').onclick=()=>openEditor(opponent(),roster()?.slots||[]);
+ $('tourCancelRoster').onclick=()=>{editor.hidden=true;};
+ $('tourSaveRoster').onclick=()=>work(async()=>{
+  rosterError.textContent='';
+  const raw=name.value.trim();
+  if(!raw){showError(rosterError,null,'相手識別名を入力してください。');name.focus();return;}
+  if(!rosterDraft.every(m=>m.commit()))return;
+  try{
+   const result=await request('save-roster',{name:raw,opponent_id:editOpponent,slots:rosterDraft.map(({species,fast,charged1,charged2})=>({species,fast,charged1,charged2}))});
+   editor.hidden=true;await refreshOpponents(result.opponent_id,result.roster_id);notice.textContent='相手の編成を保存しました。';
+  }catch(e){showError(rosterError,e,'編成を保存できませんでした。入力は残っています。');}
+ });
+ $('tourLead').onclick=()=>{role='lead';paintGame();};
+ $('tourBench').onclick=()=>{role='bench';paintGame();};
+ $('tourClearLead').onclick=()=>{lead=null;role='bench';paintGame();};
+ $('tourSaveGame').onclick=()=>work(async()=>{
+  const target=roster()?.id;if(!target||seriesIsClosed(selectedSeries())||!nextGame())return;
+  const checked=root.querySelector('input[name=tourOutcome]:checked');
+  gameError.textContent='';
+  try{
+   const result=await request('save-game',{roster_id:target,series_id:seriesSelect.value||null,game:nextGame(),lead,bench:[bench[0]??null,bench[1]??null],outcome:checked?.value||null});
+   if(roster()?.id!==target)return;
+   await chooseRoster(result.series_id);notice.textContent='第'+result.game+'試合を保存しました。';
+  }catch(e){showError(gameError,e,'試合を保存できませんでした。選出と勝敗は残っています。');}
+ });
+ $('tourUseAnalysis').onclick=applyRegistered;
+ $('tourClearAnalysis').onclick=clearRegistered;
+ const examples={
+  rosters:'相手名,ポケモン1,ポケモン2,ポケモン3,ポケモン4,ポケモン5,ポケモン6\nサンプル,ヌオー|マッドショット|アクアテール|ストーンエッジ,マリルリ,エアームド,ブラッキー,プクリン,オニドリル',
+  games:'先発,控え1,控え2,勝敗\nヌオー,マリルリ,エアームド,勝ち\n?,マリルリ,ブラッキー,負け',
+ };
+ function showExample(){
+  invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
+  $('tourCsvExample').textContent=examples[csvKind.value];
+  $('tourCsvHint').textContent=csvKind.value==='rosters'
+   ?'1行に相手名と6体。技が分かる枠は「種名|通常技|ゲージ技1|ゲージ技2」。種名だけでも登録できます。'
+   :'1行1試合。相手は上で選択してください。不明は「?」、勝敗は自分視点です。既存の5列形式も使えます。';
+ }
+ for(const [id,target] of [['tourManualLink','tournamentExport'],['tourVertexLink','tournamentVertexReview'],['tourHistoryLink','tournamentAnalysisHistory']]){
+  const link=$(id), panel=$(target);if(!panel)continue;
+  link.hidden=false;link.onclick=()=>{panel.querySelector('details')?.setAttribute('open','');};
+ }
+ showExample();csvKind.onchange=showExample;csv.oninput=()=>{invalidateCsv();csvError.textContent='';csv.removeAttribute('aria-invalid');$('tourCsvStatus').textContent='';};
+ $('tourCopyExample').onclick=async()=>{
+  try{await navigator.clipboard.writeText(examples[csvKind.value]);$('tourCsvStatus').textContent='入力例をコピーしました。';}
+  catch{$('tourCsvStatus').textContent='入力例からテキストを選択してコピーしてください。';}
+ };
+ function csvRequest(){
+  const kind=csvKind.value, shared={csv:csv.value};
+  return {kind,args:kind==='games'?{...shared,roster_id:roster()?.id||null,series_id:null}:shared};
+ }
+ function showCsvErrors(errors){
+  csvError.replaceChildren();
+  if(!Array.isArray(errors)||!errors.length){csv.removeAttribute('aria-invalid');return false;}
+  csv.setAttribute('aria-invalid','true');
+  csvError.append(node('p','次の行を修正して、もう一度内容を確認してください。'));
+  const list=node('ul');errors.forEach(e=>list.append(node('li',(e.row!=null?e.row+'行目：':'')+(e.message||'項目を確認してください。'))));csvError.append(list);
+  csv.focus();return true;
+ }
+ async function sendCsv(preview){
+  const item=csvRequest(), stamp=JSON.stringify(item);
+  if(!preview&&approvedCsv!==stamp)return;
+  if(preview)invalidateCsv();
+  if(item.kind==='games'&&!item.args.roster_id){showCsvErrors([{message:'先に登録済みの相手と編成を選択してください。'}]);return;}
+  try{
+   const result=await request('import-'+item.kind,{...item.args,preview});
+   if(stamp!==JSON.stringify(csvRequest()))return;
+   if(showCsvErrors(result.errors)){invalidateCsv();return;}
+   if(preview){
+    approvedCsv=stamp;commitCsv.hidden=false;
+    $('tourCsvStatus').textContent='入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
+   }else{
+    invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';
+    const saved=Array.isArray(result.saved)?result.saved.at(-1):null;
+    if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
+    else await chooseRoster(result.series_id||saved?.series_id);
+   }
+  }catch(e){showCsvErrors([{message:e?.message||'CSVを登録できませんでした。入力は残っています。'}]);}
+ }
+ $('tourPreviewCsv').onclick=()=>work(()=>sendCsv(true));
+ $('tourSaveCsv').onclick=()=>work(()=>sendCsv(false));
+}
+setupTournamentRegistry();

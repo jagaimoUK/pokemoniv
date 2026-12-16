@@ -197,3 +197,6 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 ## 大会相手分析のAPI不要版
 
 - 現行の配布範囲は [大会相手分析：API不要の出力](docs/tournament-opponent-export-manual.md)。Geminiへの実送信、キー、課金、公開時の権限変更は別の承認が必要。保護対象のPR #123はDraftのまま。
+
+## 大会相手の登録・BO3記録と分析
+- [大会対戦相手の登録・分析](docs/tournament-opponent-intake.md)：登録・CSV/タップ記録・匿名文書取り込み・スマホ検証。対象は `release/ce-tournament-intake-20261216` から通常リリース手順で統合する範囲。保護対象PR #123はDraftを維持。

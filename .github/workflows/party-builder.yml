@@ -23,6 +23,9 @@ on:
       - "tests/browser_tournament_export.cjs"
       - "tests/browser_tournament_vertex_admin_review.cjs"
       - "tests/browser_tournament_vertex_hypotheses.cjs"
+      - "pvpoke_tournament_registry*"
+      - "tests/test_tournament_registry.py"
+      - "tests/browser_tournament_registry.cjs"
       - "pvpoke_tournament_gateway.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
       - "tests/party_strategy_fixture_server.py"
@@ -56,6 +59,7 @@ jobs:
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
+          python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
       - name: Verify embedded Party UI JavaScript syntax
         run: |
           python -c 'import pvpoke_party_ui as p; from pathlib import Path; Path("/tmp/party-ui.js").write_text(p.HTML.split("<script>",1)[1].split("</script>",1)[0])'
@@ -84,6 +88,7 @@ jobs:
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_admin_review.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_hypotheses.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registry.cjs
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs
