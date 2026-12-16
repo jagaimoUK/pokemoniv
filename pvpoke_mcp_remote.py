@@ -56,6 +56,7 @@ import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tournament_gateway as tournament_gateway
+from pvpoke_tournament_history import TournamentHistory, validate_alias
 from pvpoke_tournament_ai import server_actor as tournament_actor
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
@@ -748,6 +749,8 @@ class Handler(BaseHTTPRequestHandler):
                     '<p>通常GL・標準CPUの比較を「同じ相手でA/Bの対戦を比較」で先に実行してください。'
                     '有効にすると、許可した1件を再計算し、要約を渡す追加のAI通信が発生する場合があります。'
                     '未計算は勝敗に含めません。</p>'
+                    '<label for="tournamentPrivateOpponent">履歴用の相手識別名（任意・Vertexには送りません）</label>'
+                    '<input id="tournamentPrivateOpponent" type="text" maxlength="40" autocomplete="off">'
                     '<button id="tournamentVertexPrepare" type="button">送信内容と管理者権限を確認</button>'
                     '<div id="tournamentVertexControls" hidden>'
                     '<label for="tournamentVertexPreview">Vertexに送る正規化データ</label>'
@@ -1198,23 +1201,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(415, {"error":"content_type"})
         if not self.rate_allowed("tournament-ai-entry", 18, 60):
             return
-        if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
-            return self.respond(503, {"error":"disabled","manual_available":True})
         try:
             size=int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= tournament_gateway.BODY_LIMIT:
                 return self.respond(413, {"error":"invalid_input","manual_available":True})
             args=tournament_gateway.decode(self.read_body(size))
-            if args.get("operation")=="run-synthetic":
+            operation=args.get("operation")
+            private_alias=validate_alias(args.pop("private_opponent_alias","")) if operation==tournament_gateway.REVIEW_OP else ""
+            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
+            actor=tournament_actor(private_root_key=True)
+            # Saved results use the existing owner gate but never activate the
+            # provider, require a grant, or read/modify the budget ledger.
+            if operation in ("list-history","read-history"):
+                expected={"operation","page"} if operation=="list-history" else {"operation","id"}
+                if set(args)!=expected and not (operation=="list-history" and set(args)==expected|{"private_alias"}):
+                    return self.respond(400,{"error":"invalid_history_request"})
+                history=TournamentHistory(storage)
+                result=history.list(actor,args["page"],private_alias=args.get("private_alias")) if operation=="list-history" else history.read(actor,args["id"])
+                return self.respond(200,result)
+            if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
+                return self.respond(503, {"error":"disabled","manual_available":True})
+            if operation=="run-synthetic":
                 args=tournament_gateway.synthetic_browser_payload(os.environ,args)
             tournament_gateway.release_payload(os.environ,args)
             if _TOURNAMENT_GATEWAY is None:
                 with _TOURNAMENT_GATEWAY_LOCK:
                     if _TOURNAMENT_GATEWAY is None:
-                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,
-                            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR","")))
-            actor=tournament_actor(private_root_key=True)
-            return self.respond(200,_TOURNAMENT_GATEWAY.request(actor,args))
+                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,storage=storage)
+            result=_TOURNAMENT_GATEWAY.request(actor,args)
+            if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
+                try:
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias)
+                    result={**result,"history_saved":True}
+                except (TournamentDenied,KeyError,ValueError,TypeError):
+                    # Do not lose a valid paid result or cause a paid retry.
+                    result={**result,"history_saved":False}
+            return self.respond(200,result)
         except TournamentDenied as exc:
             return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
         except (ValueError,TimeoutError):
