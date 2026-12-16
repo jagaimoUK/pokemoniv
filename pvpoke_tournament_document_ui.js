@@ -174,7 +174,7 @@
   const localName=typeof raw?.name==='string'?raw.name.normalize('NFC').trim():'';
   const name=Array.from(localName).length<=40&&!/[\p{C}@]|:\/\//u.test(localName)?localName:'';
   const pages=Array.isArray(raw?.pages)?[...new Set(raw.pages.filter(p=>Number.isInteger(p)&&p>0&&p<=100))].slice(0,20):[];
-  const issueLabels={unrecognized_cp:'CPを確認できませんでした。',conflicting_cp:'CPの記載が一致しません。'};
+  const issueLabels={unrecognized_cp:'CPを確認できませんでした。',conflicting_cp:'CPの記載が一致しません。',ambiguous_cp_column:'先頭の数字がCPか確認できないため空欄にしました。'};
   const issues=Array.isArray(raw?.issues)?raw.issues.flatMap(i=>{
    if(typeof i==='string')return [i.slice(0,140)];
    if(!i||!Number.isInteger(i.slot)||i.slot<1||i.slot>maxSlots||!Object.hasOwn(issueLabels,i.reason))return [];

@@ -208,15 +208,17 @@ def _strip_observed_cp(cells):
             else:
                 rest.append(cell)
         i += 1
-    # Same bare numeric final CP column as CSV, with or without an explicit
-    # form column. A numeric initial column is CP only when another cell
-    # follows, rather than a row number or standalone unrecognized species.
-    if len(rest)>=2 and _CP_NUMERIC.fullmatch(rest[0]):
-        values.append(rest.pop(0))
+    # A leading number may be a Pokédex index, not CP. Keep the remaining
+    # cells but do not use that number as evidence for the observation.
+    ambiguous_leading=len(rest)>=2 and _CP_NUMERIC.fullmatch(rest[0]) is not None
+    if ambiguous_leading:
+        rest.pop(0)
+    # Final numeric column in the complete legacy roster layout, optionally
+    # with an explicit form column, matches the existing CSV CP position.
     if len(rest) in (5,6) and _CP_NUMERIC.fullmatch(rest[-1]):
         values.append(rest.pop())
     if not values:
-        return rest,None,None
+        return rest,None,"ambiguous_cp_column" if ambiguous_leading else None
     numbers = [int(v) for v in values if re.fullmatch(r"[0-9]{1,5}",v)]
     if len(numbers)!=len(values) or any(not 10<=v<=99999 for v in numbers):
         return rest,None,"unrecognized_cp"

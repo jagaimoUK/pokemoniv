@@ -85,6 +85,15 @@ class IntakeTests(unittest.TestCase):
         self.assertIn((3,"unrecognized_cp"),g.uncertain)
         self.assertNotIn((1,"unrecognized_cp"),g.uncertain)
 
+    def test_leading_unlabeled_number_is_not_cp_and_does_not_shift_moves(self):
+        group,=parse("Opponent: Stock layout\n"
+                     "1. 184 | Clefable | ChArM | マジカルフレイム | ?\n"
+                     "2. 184 | Clefable | ChArM | マジカルフレイム | ? | CP 1499\n"
+                     "3. Clefable | 通常 | ChArM | マジカルフレイム | ?")
+        self.assertEqual(group.slots[:3],(("clefable","CHARM","MYSTICAL_FIRE",None),)*3)
+        self.assertEqual(group.observed_cps[:3],(None,1499,None))
+        self.assertEqual(group.uncertain,((1,"ambiguous_cp_column"),))
+
     def test_invalid_candidate_cannot_bypass_using_forged_draft(self):
         opts={"known_species":{"clefable"}, "legal_move":legal}
         for slot in [("clefable","BOGUS_MOVE",None,None),("personal_text",None,None,None)]:
