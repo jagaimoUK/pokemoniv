@@ -25,7 +25,9 @@ const token=process.env.Q11_TEST_TOKEN, base=process.env.Q11_TEST_ORIGIN;
    const api=async(path,payload)=>{
     const resp=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-PvPoke-Token':t},body:JSON.stringify(payload)});
     if(!resp.ok)throw Error('HTTP '+resp.status+' '+(await resp.json()).error);
-    return await resp.json();
+    const value=await resp.json();
+    if(payload.action==='selection_party_hint')window.q11ParsedHintRevision=value.revision;
+    return value;
    };
    eval(source+'\nrenderSaveSelection(f.result, root);');
   },{f:fixture,t:token,source:render});
@@ -35,14 +37,15 @@ const token=process.env.Q11_TEST_TOKEN, base=process.env.Q11_TEST_ORIGIN;
   const link=page.getByRole('link',{name:'パーティで比較する'});
   const goal=page.getByText('育成目標（任意）',{exact:true}).locator('input');
   const isAction=(r,a)=>r.url()===base+'/api/missing-analysis'&&JSON.parse(r.request().postData()).action===a;
-  let armed=false,release,queued;
+  let armed=false,release,queued,holdNext=true;
   await page.route('**/api/missing-analysis',async route=>{
    const req=route.request(), body=JSON.parse(req.postData());
    if(body.action==='selection_save'&&armed){
     const invalid={...body,request_id:''};
     return route.continue({postData:JSON.stringify(invalid)});
    }
-   if(body.action==='selection_party_hint'&&!queued){
+   if(body.action==='selection_party_hint'&&holdNext){
+    holdNext=false;
     const response=await route.fetch();
     await new Promise(resolve=>{release=resolve;queued=true;});
     return route.fulfill({response});
@@ -60,14 +63,34 @@ const token=process.env.Q11_TEST_TOKEN, base=process.env.Q11_TEST_ORIGIN;
   assert.equal(await page.getByText(/確認済みの個体が1体/).count(),1);
   const hintReply=page.waitForResponse(r=>isAction(r,'selection_party_hint'));release();
   await hintReply;assert.equal(await link.count(),1);
+  // Playwright fill dispatches an input event in the actual DOM.
+  const pendingGoal='held synthetic selection '+width;
+  await goal.fill(pendingGoal);
+  assert.equal(await link.count(),0,'an unsaved edit must hide the shown hint immediately');
+  queued=false;holdNext=true;
+  const third=page.waitForResponse(r=>isAction(r,'selection_save'));await save.click();
+  const heldSave=await third;assert.equal(heldSave.status(),200);
+  const {revision:heldRevision}=await heldSave.json();
+  for(let i=0;!queued&&i<40;i++)await new Promise(r=>setTimeout(r,50));
+  assert.ok(queued);
+  await goal.fill('aborted unsaved edit '+width);
+  await goal.fill(pendingGoal);
+  release();
+  await page.waitForFunction(rev=>window.q11ParsedHintRevision===rev,heldRevision);
+  assert.equal(await link.count(),0,'a parsed late same-save hint must stay hidden after edit and revert');
+  assert.equal(await goal.inputValue(),pendingGoal);
+  assert.equal(network.filter(row=>row[0]==='selection_save').length,3,'edits must not save');
+  await goal.fill('fresh explicit save '+width);
+  const fourth=page.waitForResponse(r=>isAction(r,'selection_save'));await save.click();
+  assert.equal((await fourth).status(),200);await link.waitFor();
   armed=true;await goal.fill('reject synthetic selection '+width);
   const failed=page.waitForResponse(r=>isAction(r,'selection_save'));await save.click();
   assert.equal((await failed).status(),400);
   await page.getByText(/HTTP 400/).waitFor();
   assert.equal(await link.count(),0);
-  assert.deepEqual(network.map(row=>row.slice(0,2)).sort(),[['selection_save',200],['selection_save',200],['selection_save',400],['selection_party_hint',200],['selection_party_hint',200]].sort());
+  assert.deepEqual(network.map(row=>row.slice(0,2)).sort(),[...Array(4).fill(['selection_save',200]),['selection_save',400],...Array(4).fill(['selection_party_hint',200])].sort());
   assert.deepEqual(errors,[]);
-  console.log(width+'px: authenticated successful saves, verified count/link, stale hint, rejected save');
+  console.log(width+'px: authenticated successful saves, verified count/link, stale hint, immediate edit hide, delayed edit/revert, fresh Save, rejected save');
  }finally{await browser.close()}
  }
 })().catch(e=>{console.error(e);process.exitCode=1});
