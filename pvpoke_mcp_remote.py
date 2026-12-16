@@ -1217,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
             raw=self.read_body(size)
             catalog=backend._request("/api/catalog",timeout=8)
             return self.respond(200,tournament_documents.preview_document(raw,mime,catalog))
+        except backend.BridgeError:
+            return self.respond(503,{"error":"catalog_unavailable","manual_available":True})
         except tournament_documents.DocumentIntakeError as exc:
             return self.respond(422,{"error":str(exc),"manual_available":True})
         except TournamentDenied as exc:

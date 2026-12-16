@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import io
 import re
 import shutil
+import tempfile
+import time
 import subprocess
 import unicodedata
 
@@ -72,27 +74,46 @@ def _image_dimensions(data, mime):
     raise DocumentIntakeError("image_unreadable")
 
 
-def _local_output(cmd, data, run, *, timeout=10):
-    if run is subprocess.run:
-        limiter=shutil.which("prlimit")
-        if not limiter:
-            raise DocumentIntakeError("local_reader_unavailable")
-        cmd=[limiter,"--as=805306368","--cpu=9","--core=0","--nofile=48","--",*cmd]
+def _local_output(cmd, data, run, *, deadline, timeout=10, limit=MAX_TEXT):
+    remaining=min(timeout,deadline-time.monotonic())
+    if remaining<=0:
+        raise DocumentIntakeError("document_time_limit")
     try:
-        result = run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                     timeout=timeout, check=False)
+        if run is subprocess.run:
+            limiter=shutil.which("prlimit")
+            if not limiter:
+                raise DocumentIntakeError("local_reader_unavailable")
+            # A nameless RAM-backed output file + child file size limit
+            # prevent a malformed parser result accumulating in Python memory.
+            args=[limiter,"--as=805306368","--cpu=9","--core=0","--nofile=48",
+                  "--fsize="+str(limit+1),"--",*cmd]
+            with tempfile.TemporaryFile(dir="/dev/shm") as out:
+                result=run(args,input=data,stdout=out,stderr=subprocess.DEVNULL,timeout=remaining,check=False)
+                if out.tell()>limit:
+                    raise DocumentIntakeError("document_text_limit" if limit==MAX_TEXT else "image_dimensions")
+                out.seek(0)
+                value=out.read(limit+1)
+        else:
+            result=run(cmd,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                       timeout=remaining,check=False)
+            value=result.stdout
     except FileNotFoundError:
         raise DocumentIntakeError("local_reader_unavailable") from None
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise DocumentIntakeError("document_time_limit") from None
+    except OSError:
         raise DocumentIntakeError("local_read_failed") from None
-    if result.returncode or type(result.stdout) is not bytes:
+    if result.returncode or type(value) is not bytes:
         raise DocumentIntakeError("local_read_failed")
-    return result.stdout
+    if len(value)>limit:
+        raise DocumentIntakeError("document_text_limit" if limit==MAX_TEXT else "image_dimensions")
+    return value
 
 
 def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
-                  scanned_pdf=False):
+                  scanned_pdf=False, _deadline=None):
     """Extract locally; no network or shell. Unsupported OCR fails visibly."""
+    deadline=time.monotonic()+42 if _deadline is None else _deadline
     if type(raw) is not bytes or not raw or len(raw) > MAX_DOCUMENT:
         raise DocumentIntakeError("document_size")
     if mime == "application/pdf" and raw.startswith(b"%PDF-"):
@@ -119,7 +140,7 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
         cmd = ["tesseract", "stdin", "stdout", "-l", image_languages, "--psm", "6"]
     else:
         raise DocumentIntakeError("document_format")
-    output = _local_output(cmd, raw, run)
+    output = _local_output(cmd, raw, run, deadline=deadline)
     if len(output) > MAX_TEXT:
         raise DocumentIntakeError("document_text_limit")
     try:
@@ -138,9 +159,9 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
         for number in blanks:
             raster = _local_output(["pdftoppm", "-f", str(number), "-l", str(number),
                                     "-singlefile", "-scale-to", "1600", "-png", "-"],
-                                   raw, run, timeout=8)
+                                   raw, run, deadline=deadline, timeout=8, limit=MAX_DOCUMENT)
             try:
-                rendered = checked_pages(raster, "image/png", run=run, image_languages=image_languages)
+                rendered = checked_pages(raster, "image/png", run=run, image_languages=image_languages, _deadline=deadline)
             except DocumentIntakeError as exc:
                 if str(exc) != "needs_image_ocr":
                     raise

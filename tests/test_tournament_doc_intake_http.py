@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
+from pvpoke_bridge_core import BridgeError
 from test_tournament_gateway import remote
 from pvpoke_tournament_doc_intake import document_available
 from test_tournament_registry import CAT
@@ -42,6 +43,7 @@ class DocumentIntakeHTTP(TestCase):
         self.enterContext(patch.multiple(remote,API_KEY=self.key,APP_ORIGIN=self.origin))
         self.enterContext(patch.object(remote.Handler,"rate_allowed",return_value=True))
         self.backend=self.enterContext(patch.object(remote,"backend"))
+        self.backend.BridgeError=BridgeError
         self.backend._request.return_value=CAT
         self.gateway=self.enterContext(patch.object(remote,"_TOURNAMENT_GATEWAY"))
         self.server=ThreadingHTTPServer(("127.0.0.1",0),remote.Handler)
@@ -77,6 +79,13 @@ class DocumentIntakeHTTP(TestCase):
             self.assertEqual(self.request(b"test",**{"Content-Type":"text/plain"})[0],415)
             self.assertEqual(self.request(b"")[0],413)
         self.backend.assert_not_called()
+
+    def test_catalog_connection_failure_has_fixed_private_response(self):
+        self.backend._request.side_effect=BridgeError("private internal detail")
+        with patch.object(remote.tournament_documents,"document_available",return_value=True):
+            status,result=self.request(synthetic_pdf())
+        self.assertEqual((status,result),(503,{"error":"catalog_unavailable","manual_available":True}))
+        self.gateway.assert_not_called()
 
     def test_actual_pdf_to_private_drafts_and_canonical_projection(self):
         if not document_available():

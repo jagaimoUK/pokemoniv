@@ -34,7 +34,7 @@
  paidHint.setAttribute('aria-live','off');
 
  const schema='pokemoniv-tournament-document-candidates-v1', resultSchema='pokemoniv-tournament-document-review-v1';
- const filesMax=4, bytesMax=8*1024*1024, maxSlots=6, maxOpponents=24;
+ const filesMax=4, bytesMax=5*1024*1024, maxSlots=6, maxOpponents=24;
  const knownTypes=new Map([['pdf','application/pdf'],['png','image/png'],['jpg','image/jpeg'],['jpeg','image/jpeg']]);
  const moveFields=['fast','charged1','charged2'];
  const captions=['通常技','ゲージ技1','ゲージ技2'];
@@ -197,7 +197,7 @@
     if(stamp!==epoch)break;
     const n=i+1, extension=source.name.toLowerCase().split('.').at(-1), mime=knownTypes.get(extension);
     if(!mime||(source.type&&source.type!==mime)){failures.push('資料 '+n+'：'+normalizedError('document_type'));continue;}
-    if(!source.size||source.size>bytesMax){failures.push('資料 '+n+'：空の資料、または8 MiBを超えています。');continue;}
+    if(!source.size||source.size>bytesMax){failures.push('資料 '+n+'：空の資料、または5 MiBを超えています。');continue;}
     try{
      const result=await localExtraction(source,mime,pending.signal);
      if(stamp!==epoch)break;

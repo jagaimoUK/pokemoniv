@@ -74,6 +74,13 @@ class IntakeTests(unittest.TestCase):
             checked_pages(b"%PDF-test","application/pdf",
                           run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"\f"))
 
+    def test_output_bound_and_overall_deadline(self):
+        with self.assertRaisesRegex(DocumentIntakeError,"document_text_limit"):
+            checked_pages(b"%PDF-test","application/pdf",
+                          run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"x"*(128*1024+1)))
+        with self.assertRaisesRegex(DocumentIntakeError,"document_time_limit"):
+            checked_pages(b"%PDF-test","application/pdf",_deadline=0)
+
     def test_scanned_page_count_is_not_silently_truncated(self):
         def run(args, **kwargs):
             self.assertEqual(args[0], "pdftotext")
