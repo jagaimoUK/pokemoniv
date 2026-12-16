@@ -18,6 +18,9 @@ on:
       - "pvpoke_deliberate_wait_sample.cjs"
       - "tests/test_team_battle_http.py"
       - "tests/browser_party_opponent_contrast.cjs"
+      - "pvpoke_tournament_export.js"
+      - "tests/test_tournament_export.cjs"
+      - "tests/browser_tournament_export.cjs"
       - "tests/browser_party_selected_swap_continuity.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
@@ -48,6 +51,7 @@ jobs:
           node --check pvpoke_battle_policy.js
           node --check pvpoke_deliberate_wait_sample.cjs
           node tests/test_party_input.cjs
+          node tests/test_tournament_export.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
       - name: Verify embedded Party UI JavaScript syntax
         run: |
@@ -74,6 +78,7 @@ jobs:
       - name: Paired lineups and same-tab Quick Battle handoff with real Native worker
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs
