@@ -221,12 +221,13 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
    <p id="tourGameError" class="tour-error" role="alert"></p>
   </div>
   <p id="tourClosedSeries" hidden>このセットは終了しています。追加する場合は「新しいセット」を選択してください。</p>
+  <details id="tourUnassigned" hidden><summary>セット・試合番号が不明な記録</summary><ul id="tourUnassignedRows"></ul></details>
   <button type="button" id="tourUseAnalysis">この相手と記録を分析に使う</button>
   <button type="button" id="tourClearAnalysis" hidden>登録済みデータの利用を解除</button>
   <p id="tourAnalysisSource" role="status"></p>
  </div>
  <details id="tourCsv"><summary>一括入力：CSV（任意）</summary>
-  <label for="tourCsvKind">登録する内容<select id="tourCsvKind"><option value="rosters">相手と6体</option><option value="games">選択中の相手の試合</option></select></label>
+  <label for="tourCsvKind">登録する内容<select id="tourCsvKind"><option value="rosters">相手と6体</option><option value="games">選択中の相手の試合</option><option value="games-multi">複数相手の試合</option></select></label>
   <label for="tourCsvText">CSVを貼り付け</label>
   <p id="tourCsvHint"></p><pre id="tourCsvExample"></pre>
   <textarea id="tourCsvText" aria-describedby="tourCsvHint tourCsvError" maxlength="64000" autocomplete="off"></textarea>

@@ -7,7 +7,7 @@ function setupTournamentRegistry(){
  const editor=$('tourEditor'),slotsEl=$('tourSlots'),name=$('tourName'),notice=$('tourNotice');
  const rosterError=$('tourRosterError'),gameError=$('tourGameError'),csvError=$('tourCsvError');
  const record=$('tourRecords'),pickBox=$('tourPicks'),csv=$('tourCsvText'),csvKind=$('tourCsvKind'),commitCsv=$('tourSaveCsv');
- let opponents=[],sets=[],rosterDraft=[],editOpponent=null,seriesVersion=0,approvedCsv=null,registered=null;
+ let opponents=[],sets=[],unassigned=[],rosterDraft=[],editOpponent=null,seriesVersion=0,approvedCsv=null,registered=null;
  let busy=false,lead=null,bench=[],role='lead';
  const request=(operation,args={})=>api('tournament-analysis',{operation,...args});
  const opponent=()=>opponents.find(x=>x.id===who.value);
@@ -65,13 +65,14 @@ function setupTournamentRegistry(){
  }
  async function chooseRoster(preferredSeries=''){
   const id=roster()?.id, version=++seriesVersion;
-  sets=[];resetPicks();invalidateCsv();clearRegistered();updateScope();updateSeriesOptions('');paintGame();
+  sets=[];unassigned=[];resetPicks();invalidateCsv();clearRegistered();updateScope();updateSeriesOptions('');paintGame();
   if(!id)return;
   $('tourUseAnalysis').disabled=true;$('tourSaveGame').disabled=true;
   try{
    const result=await request('list-series',{roster_id:id});
    if(version!==seriesVersion||roster()?.id!==id)return;
    sets=Array.isArray(result.series)?result.series:[];
+   unassigned=Array.isArray(result.unassigned)?result.unassigned:[];
    updateSeriesOptions(preferredSeries||sets.filter(s=>!seriesIsClosed(s)).at(-1)?.id);
    paintGame();$('tourUseAnalysis').disabled=false;$('tourSaveGame').disabled=false;
   }catch(e){if(version===seriesVersion)showError(notice,e,'試合の記録を読み込めませんでした。相手を読み込み直してください。');}
@@ -89,6 +90,8 @@ function setupTournamentRegistry(){
   const outcomes={win:'勝ち',loss:'負け',draw:'引き分け'};
   const caption=i=>Number.isInteger(i)?display(slotSpecies(chosen[i])):'不明';
   $('tourPastGames').textContent=games.map(g=>'第'+g.game+'試合：'+caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')+'（'+(outcomes[g.outcome]||'勝敗不明')+'）').join('　');
+  $('tourUnassigned').hidden=!unassigned.length;
+  $('tourUnassignedRows').replaceChildren(...unassigned.slice(-64).map(g=>node('li',caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')+'（'+(outcomes[g.outcome]||'勝敗不明')+'）')));
   $('tourLead').setAttribute('aria-pressed',String(role==='lead'));
   $('tourBench').setAttribute('aria-pressed',String(role==='bench'));
   pickBox.replaceChildren();
@@ -180,7 +183,7 @@ function setupTournamentRegistry(){
  function applyRegistered(){
   const r=roster(),p=opponent();if(!r||!p)return;
   // Keep whole BO3 sets, newest first when the existing 64-game export cap applies.
-  const total=sets.reduce((n,s)=>n+(s.games?.length||0),0);
+  const total=sets.reduce((n,s)=>n+(s.games?.length||0),0)+unassigned.length;
   const selected=[];
   let count=0;
   for(const s of sets.slice().reverse()){
@@ -190,6 +193,7 @@ function setupTournamentRegistry(){
    selected.unshift(s);count+=size;
   }
   const data=selected.flatMap((s,j)=>(s.games||[]).slice().sort((a,b)=>a.game-b.game).map(g=>({s:j+1,g})));
+  if(count<64)data.push(...unassigned.slice(-(64-count)).map(g=>({s:'?',g:{...g,game:'?'}})));
   const ids=r.slots.map(slotSpecies);
   const lookup=i=>i!=null&&Number.isInteger(i)?ids[i]||'?':'?';
   registered={
@@ -244,12 +248,14 @@ function setupTournamentRegistry(){
  const examples={
   rosters:'相手名,ポケモン1,ポケモン2,ポケモン3,ポケモン4,ポケモン5,ポケモン6\nサンプル,ヌオー|マッドショット|アクアテール|ストーンエッジ,マリルリ,エアームド,ブラッキー,プクリン,オニドリル',
   games:'先発,控え1,控え2,勝敗\nヌオー,マリルリ,エアームド,勝ち\n?,マリルリ,ブラッキー,負け',
+  'games-multi':'相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本A,1,1,ヌオー,マリルリ,エアームド,勝ち\n見本B,?, ?,?,マリルリ,ブラッキー,負け',
  };
  function showExample(){
   invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
   $('tourCsvExample').textContent=examples[csvKind.value];
   $('tourCsvHint').textContent=csvKind.value==='rosters'
    ?'1行に相手名と6体。技が分かる枠は「種名|通常技|ゲージ技1|ゲージ技2」。種名だけでも登録できます。'
+   :csvKind.value==='games-multi'?'複数の登録済み相手をまとめて入力。相手が同名、または編成が複数なら、相手と編成を選んで1人ずつ登録してください。番号不明の試合も記録に残ります。'
    :'1行1試合。相手は上で選択してください。不明は「?」、勝敗は自分視点です。既存の5列形式も使えます。';
  }
  for(const [id,target] of [['tourManualLink','tournamentExport'],['tourVertexLink','tournamentVertexReview'],['tourHistoryLink','tournamentAnalysisHistory']]){
@@ -279,16 +285,18 @@ function setupTournamentRegistry(){
   if(preview)invalidateCsv();
   if(item.kind==='games'&&!item.args.roster_id){showCsvErrors([{message:'先に登録済みの相手と編成を選択してください。'}]);return;}
   try{
-   const result=await request('import-'+item.kind,{...item.args,preview});
+   const result=await request(item.kind==='games-multi'?'import-games':'import-'+item.kind,{...item.args,preview});
    if(stamp!==JSON.stringify(csvRequest()))return;
    if(showCsvErrors(result.errors)){invalidateCsv();return;}
    if(preview){
     approvedCsv=stamp;commitCsv.hidden=false;
-    $('tourCsvStatus').textContent='入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
+    $('tourCsvStatus').textContent=result.counts?result.counts.valid+'試合を確認。セット・試合番号が不明：'+result.counts.unassigned+'件。':
+     '入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
    }else{
     invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';
     const saved=Array.isArray(result.saved)?result.saved.at(-1):null;
     if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
+    else if(item.kind==='games-multi')await chooseRoster();
     else await chooseRoster(result.series_id||saved?.series_id);
    }
   }catch(e){showCsvErrors([{message:e?.message||'CSVを登録できませんでした。入力は残っています。'}]);}

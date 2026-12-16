@@ -89,6 +89,56 @@ class RegistryStore(TestCase):
         self.assertTrue(self.call("import-games",roster_id=rid,csv="azumarill,invalid,?,勝ち",preview=False)["errors"])
         self.assertEqual(self.call("list-series",roster_id=rid)["series"],series)
 
+    def test_bulk_rejects_same_name_without_roster_then_keeps_people_and_events_distinct(self):
+        one=self.call("save-roster",name="相手",slots=SLOTS)
+        two=self.call("save-roster",name="相手",slots=SLOTS)
+        ambig="相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n相手,1,1,azumarill,registeel,?,勝ち"
+        result=self.call("import-games",csv=ambig,preview=False)
+        self.assertEqual(result["counts"],{"valid":0,"invalid":1,"unassigned":0})
+        self.assertEqual(result["errors"][0]["row"],2)
+        self.assertEqual(self.call("list-series",roster_id=one["roster_id"])["series"],[])
+        header="相手名,編成ID,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗"
+        def line(row,event,outcome):
+            return "相手,"+row["roster_id"]+","+event+",1,1,azumarill,registeel,?,"+outcome
+        raw="\n".join([header,line(one,"sample_A","勝ち"),line(two,"sample_A","負け"),line(one,"sample_B","引分")])
+        preview=self.call("import-games",csv=raw,preview=True)
+        self.assertEqual(preview["counts"]["valid"],3)
+        self.assertEqual(self.call("list-series",roster_id=one["roster_id"])["series"],[])
+        result=self.call("import-games",csv=raw,preview=False)
+        self.assertEqual(self.call("import-games",csv=raw,preview=False),result)
+        one_sets=self.call("list-series",roster_id=one["roster_id"])["series"]
+        two_sets=self.call("list-series",roster_id=two["roster_id"])["series"]
+        self.assertEqual([x["games"][0]["outcome"] for x in one_sets],["win","draw"])
+        self.assertEqual(two_sets[0]["games"][0]["outcome"],"loss")
+        known=result["saved"][0]["series_id"]
+        foreign="roster_id,series_id,game,lead,bench1,bench2\n"+two["roster_id"]+","+known+",2,azumarill,?,?"
+        bad=self.call("import-games",csv=foreign,preview=False)
+        self.assertEqual(bad["errors"][0]["row"],2)
+        self.assertEqual(self.call("list-series",roster_id=two["roster_id"])["series"],two_sets)
+
+    def test_bulk_keeps_unknown_rows_without_making_fake_sets_and_refuses_mixed_invalid_batch(self):
+        one=self.call("save-roster",name="相手A",slots=SLOTS)
+        updated=deepcopy(SLOTS); updated[0]["charged1"]="ICE_BEAM"
+        second=self.call("save-roster",name="相手A",slots=updated,opponent_id=one["opponent_id"])
+        header="相手名,編成ID,セット番号,試合番号,先発,控え1,控え2,勝敗"
+        rows=[header,
+              "相手A,"+one["roster_id"]+",?,?,?,registeel,?,引分",
+              "相手A,"+one["roster_id"]+",?,?,?,registeel,?,引分",
+              "相手A,"+one["roster_id"]+",2,?,azumarill,?, ?,負け",
+              "相手A,"+second["roster_id"]+",2,3,azumarill,registeel,?,勝ち"]
+        raw="\n".join(rows)
+        invalid=self.call("import-games",csv=raw+"\n相手A,,2,1,azumarill,?, ?,勝ち",preview=False)
+        self.assertEqual(invalid["counts"],{"valid":4,"invalid":1,"unassigned":3})
+        self.assertEqual(self.call("list-series",roster_id=one["roster_id"]),{"series":[]})
+        result=self.call("import-games",csv=raw,preview=False)
+        self.assertEqual(self.call("import-games",csv=raw,preview=False),result)
+        old=self.call("list-series",roster_id=one["roster_id"])
+        self.assertEqual(old["series"],[])
+        self.assertEqual([r["series"] for r in old["unassigned"]],[None,None,2])
+        self.assertEqual([r["game"] for r in old["unassigned"]],[None,None,None])
+        self.assertEqual([r["outcome"] for r in old["unassigned"]],["draw","draw","loss"])
+        self.assertEqual(self.call("list-series",roster_id=second["roster_id"])["series"][0]["games"][0]["game"],3)
+
 
 class RegistryHTTP(review.VertexAdminReviewTests):
     def setUp(self):

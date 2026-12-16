@@ -38,7 +38,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const wire=[],errors=[],games=[];
+   const wire=[],errors=[],games=[];let bulkSaved=false;
    const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows}]}];
    const realError=[];
    page.on('pageerror',e=>realError.push(e.message));
@@ -50,7 +50,12 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     const data=req.postDataJSON();wire.push(data);
     let reply;
     if(data.operation==='list-opponents')reply={opponents:saved};
-    else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[]};
+    else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[],unassigned:bulkSaved?[{lead:null,bench:[2,3],outcome:'loss'}]:[]};
+    else if(data.operation==='import-games'){
+     assert.equal(data.roster_id,undefined);
+     if(!data.preview)bulkSaved=true;
+     reply={errors:[],counts:{valid:1,invalid:0,unassigned:1},saved:bulkSaved?[{unassigned:true}]:[]};
+    }
     else if(data.operation==='save-roster'){
      assert.equal(data.slots.length,6);assert.equal(data.slots[0].charged2,null);
      saved.push({id:'synthetic-b',name:data.name,rosters:[{id:'synthetic-r2',slots:data.slots}]});
@@ -101,6 +106,16 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourSaveCsv:not([hidden])').waitFor();
    await page.locator('#tourCsvText').fill('changed');
    assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
+   await page.locator('#tourCsvKind').selectOption('games-multi');
+   await page.locator('#tourCsvText').fill('相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本選手,?,?,?,クレセリア,ヌオー,負け');
+   await page.locator('#tourPreviewCsv').tap();
+   await page.waitForFunction(()=>document.getElementById('tourCsvStatus').textContent.includes('不明：1件'));
+   await page.locator('#tourSaveCsv').tap();
+   await page.locator('#tourUnassigned:not([hidden])').waitFor();
+   await page.locator('#tourUseAnalysis').tap();
+   const afterBulk=await page.evaluate(()=>getTournamentRegisteredInput());
+   assert.deepEqual(afterBulk.outcomes,['win','win','loss']);
+   assert.match(afterBulk.history,/\?,\?,\?,/);
    await page.locator('#tourAdd').tap();
    await page.locator('#tourName').fill('見本選手');
    for(let i=0;i<6;i++){
