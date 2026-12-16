@@ -103,6 +103,8 @@ function ids(rows){return rows.map(r=>r.species)}
   assert.equal(await table.locator("tbody tr").count(),2);
   assert.match(await details.getByRole("status").textContent(),new RegExp(native.counts.completed+"件計算済み・"+native.counts.uncomputed+"件未計算"));
   const outcome={self_ko_win:"勝ち",opponent_ko_win:"負け",simultaneous_ko:"同時KO"};
+  const rank={opponent_ko_win:0,simultaneous_ko:1,self_ko_win:2};
+  assert.notDeepEqual(ids(paired[0].cases[0].members),ids(paired[0].cases[1].members));
   for(const [i,id] of ["X","Y"].entries()){
    const tr=table.locator("tbody tr").nth(i);
    for(const [j,arm] of ["A","B"].entries()){
@@ -111,7 +113,18 @@ function ids(rows){return rows.map(r=>r.species)}
     assert.match(await cell.textContent(),new RegExp(row.status==="completed"?outcome[row.outcome]:"未計算"));
    }
    const matched=native.rows.filter(r=>r.case_id===id);
-   if(matched.some(r=>r.status==="uncomputed"))assert.equal(await tr.locator("td").last().textContent(),"判定なし");
+   assert.equal(await tr.getByRole("rowheader").count(),1);
+   const delta=matched.every(r=>r.status==="completed")?
+     rank[matched[1].outcome]-rank[matched[0].outcome]:null;
+   const wording=await tr.locator("td").last().textContent();
+   if(delta===null)assert.equal(wording,"判定なし");
+   else if(delta===0)assert.equal(wording,"この条件では同じ");
+   else{
+    const winner=delta>0?"B":"A";
+    assert.equal(wording,"この条件では"+winner+"が上。"+winner+"の先発から練習");
+    assert.equal(await tr.getByRole("button",{name:"練習："+winner+"/"+id,exact:true}).count(),1);
+   }
+   assert.doesNotMatch(wording,/実戦勝率|選出率|確率/);
   }
   assert(native.counts.completed>0,"At least one genuine calculated row");
   const firstResource=table.getByText(/^最初のKO前→後（自分）：/).first();
@@ -182,8 +195,8 @@ function ids(rows){return rows.map(r=>r.species)}
   assert.deepEqual(primary.payload.opponent_members,paired[0].cases[0].members);
   const routed=async(mode)=>{
    const out=page.locator("#practiceReview").getByText("同じ相手でA/Bの対戦を比較",{exact:true});
-   await out.click();
    const section=out.locator("..");
+   if(!await section.evaluate(el=>el.open))await out.click();
    const press=section.getByRole("button",{name:"同じ条件で比較",exact:true});
    let entered,release,err;
    const requested=new Promise(ok=>{entered=ok}), defer=new Promise(ok=>{release=ok});
@@ -195,6 +208,12 @@ function ids(rows){return rows.map(r=>r.species)}
      const json=await actual.json();
      entered();
      await defer;
+     if(["win","doubleLoss","draw","reverseWin"].includes(mode)){
+      const outcomes={win:["opponent_ko_win","self_ko_win"],doubleLoss:["opponent_ko_win","opponent_ko_win"],
+       draw:["opponent_ko_win","simultaneous_ko"],reverseWin:["self_ko_win","opponent_ko_win"]}[mode];
+      json.rows=json.rows.map((row,i)=>({...row,status:"completed",outcome:outcomes[i]}));
+      json.counts={requested:2,completed:2,uncomputed:0};
+     }
      if(mode==="unknown"){
       json.rows[1]={candidate_id:"B",case_id:"X",status:"uncomputed",reason:"timeout"};
       json.counts={requested:2,completed:json.rows[0].status==="completed"?1:0,uncomputed:json.rows[0].status==="completed"?1:2};
@@ -211,13 +230,37 @@ function ids(rows){return rows.map(r=>r.species)}
      await section.getByText("条件が変わったため、前の結果は表示しません。",{exact:true}).waitFor();
      assert.equal(await section.getByRole("table").count(),0);
     }else{
-     await section.getByText("判定なし",{exact:true}).waitFor();
-     assert.match(await section.getByRole("table").locator("tbody tr").first().locator("td").nth(1).textContent(),/未計算/);
+     const matrix=section.getByRole("table",{name:"同条件で比較（固定シナリオ）"});
+     await matrix.waitFor();
+     const danger=section.getByRole("region",{name:"警戒する相手順と対処"});
+     if(mode==="unknown"){
+      await section.getByText("判定なし",{exact:true}).waitFor();
+      assert.match(await matrix.locator("tbody tr").first().locator("td").nth(1).textContent(),/未計算/);
+     }
+     if(mode==="unknown"||mode==="draw")assert.equal(await danger.count(),0);
+     else{
+      await danger.waitFor();
+      const line=await danger.getByRole("listitem").textContent();
+      assert.match(line,/^X：.+ → .+ → .+。/);
+      const opponent=await matrix.getByRole("rowheader").textContent();
+      assert(line.startsWith("X："+opponent.slice(2)+"。"));
+      if(mode==="doubleLoss")assert.match(line,/A・Bともに敗北。対処は未確認/);
+      else{
+       const winner=mode==="win"?"B":"A", loser=mode==="win"?"A":"B";
+       assert.match(line,new RegExp(loser+"は敗北。試算で勝った順番は"+winner+"：.+ → .+ → .+。"));
+       assert.equal(await matrix.getByRole("button",{name:"練習："+winner+"/X",exact:true}).count(),1);
+      }
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+     }
     }
    }finally{release();await page.unroute(matcher,interceptor);}
   };
   await reviewed(320);await routed("stale");
   await reviewed(390);await routed("unknown");
+  for(const [i,mode] of ["win","doubleLoss","draw","reverseWin"].entries()){
+   await page.setViewportSize({width:i%2?390:320,height:844});
+   await routed(mode);
+  }
   await reviewed(390);
   await page.locator("[data-tab=compose]").click();
   const rules=page.locator("#partyRuleset");
