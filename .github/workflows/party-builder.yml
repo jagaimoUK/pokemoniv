@@ -26,6 +26,10 @@ on:
       - "pvpoke_tournament_registry*"
       - "tests/test_tournament_registry.py"
       - "tests/browser_tournament_registry.cjs"
+      - "pvpoke_tournament_rehearsal*.py"
+      - "pvpoke_tournament_rehearsal_ui.js"
+      - "tests/test_tournament_rehearsal.py"
+      - "tests/browser_tournament_rehearsal.cjs"
       - "pvpoke_tournament_doc*"
       - "tests/test_tournament_doc*.py"
       - "tests/browser_tournament_document_ui.cjs"
@@ -64,6 +68,7 @@ jobs:
           node tests/test_tournament_export.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
+          python -m unittest discover -s tests -p 'test_tournament_rehearsal.py' -v
           python -m unittest discover -s tests -p 'test_tournament_doc*.py' -v
       - name: Verify embedded Party UI JavaScript syntax
         run: |
@@ -96,6 +101,7 @@ jobs:
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registry.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_document_ui.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registered_selection.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_rehearsal.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e REQUIRE_LOCAL_OCR=1 --entrypoint python pokemoniv-party-ci -m unittest discover -s tests -p test_tournament_doc_intake_http.py
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
