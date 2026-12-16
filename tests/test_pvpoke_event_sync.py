@@ -146,6 +146,37 @@ FILES = {
             sync.updated_snapshot("COMMIT = 0", "2" * 40, {"gamemaster.json": "c" * 64,
                                                             "Pokemon.js": "d" * 64})
 
+    def test_explicit_pin_rejects_mismatched_metadata_before_fetching_or_writing(self):
+        wanted = "a" * 40
+        wrong = "b" * 40
+        metadata = json.dumps({
+            "sha": wrong, "commit": {"message": "Different valid revision"}
+        }).encode()
+        fetch = MagicMock(side_effect=[metadata, RuntimeError("unexpected raw request")])
+        real_candidate = sync.candidate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = Path(tmp) / "snapshot.py"
+            rec = Path(tmp) / "moves.json"
+            old_snap = f"COMMIT = '{wanted}'\n".encode()
+            old_rec = b'{"moves": {}}\n'
+            snap.write_bytes(old_snap)
+            rec.write_bytes(old_rec)
+            with patch.object(sync, "SNAPSHOT", snap), \
+                 patch.object(sync, "RECOMMENDATIONS", rec), \
+                 patch.object(sync, "candidate", side_effect=lambda now, **kw:
+                              real_candidate(now, fetch=fetch, **kw)), \
+                 patch("builtins.print") as mock_print:
+                self.assertEqual(sync.main(["--force", "--apply", "--commit", wanted]), 1)
+
+            report = json.loads(mock_print.call_args[0][0])
+            self.assertEqual(report["failure_stage"], "upstream_fetch_or_validate")
+            self.assertIn("does not match requested pin", report["error"])
+            self.assertTrue(report["previous_preserved"])
+            self.assertEqual(snap.read_bytes(), old_snap)
+            self.assertEqual(rec.read_bytes(), old_rec)
+            fetch.assert_called_once_with(sync.PVP_COMMIT_API.format(commit=wanted))
+
     def test_failed_sync_surfaces_diagnostics_and_preserves_old_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -363,6 +363,8 @@ def candidate(now: datetime, *, fetch=download, target_commit: str | None = None
     commit = commit_meta["sha"]
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid upstream commit")
+    if target_commit is not None and commit != target_commit:
+        raise ValueError("Upstream commit does not match requested pin")
     commit_date = (commit_meta.get("commit", {}).get("committer", {}).get("date")
                    or commit_meta.get("commit", {}).get("author", {}).get("date")
                    or now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
