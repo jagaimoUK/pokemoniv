@@ -1,0 +1,2 @@
+# Optional tournament analysis only; not part of the default application image.
+google-genai==3.9.0

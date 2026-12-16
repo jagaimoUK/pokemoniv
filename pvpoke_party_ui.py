@@ -175,7 +175,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <div id="tournamentOutput" hidden>
 <label for="tournamentExportPreview">AIへの依頼文・JSON・CSV</label><textarea id="tournamentExportPreview" readonly rows="5"></textarea>
 <div class="tools"><button id="tournamentCopy" type="button">依頼文・JSON・CSVをコピー</button><button id="tournamentSaveJSON" type="button">JSONを保存</button><button id="tournamentSaveCSV" type="button">CSVを保存</button></div>
-</div></details></section></div>
+</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section><!--TOURNAMENT_VERTEX_REVIEW--></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -1587,6 +1587,7 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
   const sent={quick_three:true,ruleset_id:'cp1500-lv50-v1',policy:policy.value,candidates,cases};
   const version=revision, captured=inputs();
   running=true;run.disabled=true;note.textContent='同じ条件で比較しています。';
+  tournamentHypothesis=null;
   try{
    const check=fromSaved?()=>readSavedContinuityPair(aRef,storedB,handoff):null;
    const ownRef=check?await check():null;
@@ -1596,6 +1597,8 @@ function showContinuityComparison(panel,initial,handoff,launchBase){
    if(!still(version,captured)){if(panel.contains(cap))note.textContent='条件が変わったため、前の結果は表示しません。';return;}
    const checked=verifyContinuityReply(reply,sent);
    if(!checked)throw Error('比較条件を確認できなかったため結果を表示しません。');
+   if(!fromSaved&&sent.cases.length===1&&sent.policy==='native-standard-both-v1')
+    rememberTournamentHypothesis(sent,checked,()=>still(version,captured));
    note.textContent=PAIR_POLICY_LABELS[sent.policy]+' / '+reply.counts.completed+'件計算済み・'+reply.counts.uncomputed+'件未計算';
    const table=node('table'),caption=node('caption','同条件で比較（固定シナリオ）'),head=node('thead'),body=node('tbody'), header=node('tr');
    for(const text of ['相手（仮）','A','B','比較']){const cell=node('th',text);cell.scope='col';header.append(cell);}
@@ -1934,7 +1937,7 @@ $('load').onclick=async()=>{try{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
-  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview'))return;
   inputRevision++;$('partyCurrentTable').hidden=true;
   $('ownedBuildResult').replaceChildren();
   megaFormOverrides={};
@@ -2739,6 +2742,33 @@ $('runMegaImportance')?.addEventListener('click',()=>executeMegaImportance());
 setup().then(()=>refreshManualSwapControls()).catch(()=>{status('ログインが必要です。接続キーを入力してください。')});
 /*TOURNAMENT_EXPORT*/
 let tournamentReview=null,tournamentContrast=null,tournamentPacket=null;
+let tournamentHypothesis=null;
+function rememberTournamentHypothesis(request,checked,still){
+ // One result scoped to the exact same local A/B inputs. No historic or
+ // anonymous results, other policies, saved-party B, or additional cases.
+ if(!$('tournamentVertexReview')||!(checked instanceof Map)||
+    checked.size!==2||!checked.has('A/X')||!checked.has('B/X')||
+    ![checked.get('A/X'),checked.get('B/X')].some(r=>r.status==='completed'))return;
+ function project(rows){
+  if(!Array.isArray(rows)||rows.length!==3)return null;
+  return rows.every(row=>SELECT_PRACTICE_FIELDS.slice(0,4).every(k=>typeof row[k]==='string'&&row[k])&&
+   ['atk','def','hp'].every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=15)&&
+   (row.level_override==null||(Number.isInteger(row.level_override*2)&&row.level_override>=1&&row.level_override<=50)))
+   ? rows.map(row=>Object.fromEntries(SELECT_PRACTICE_FIELDS.map(k=>[k,row[k]??null]))) :null;
+ }
+ const own_a=project(request.candidates[0].members),own_b=project(request.candidates[1].members),
+   opponent=project(request.cases[0].members);
+ if(!own_a||!own_b||!opponent)return;
+ tournamentHypothesis={case:{own_a,own_b,opponent},still};
+}
+function currentTournamentHypothesis(report){
+ const h=tournamentHypothesis;
+ if(!h||!h.still()||report.scope.rules.kind!=='cp1500-lv50'||
+    report.scope.rules.max_megas_in_three!==0||report.scope.rules.max_megas_in_six!==0)return null;
+ if(!h.case.own_a.concat(h.case.own_b).every(r=>report.rosters.own.includes(r.species))||
+    !h.case.opponent.every(r=>report.rosters.opponent.includes(r.species)))return null;
+ return h;
+}
 function clearTournamentOutput(){
  tournamentPacket=null;$('tournamentExportPreview').value='';$('tournamentOutput').hidden=true;
  $('tournamentExportStatus').textContent='';
@@ -2777,7 +2807,7 @@ function setupTournamentExport(){
  new MutationObserver(()=>{if(tournamentPacket)clearTournamentOutput();}).observe($('members'),{childList:true});
  for(const kind of ['input','change']){
   panel.addEventListener(kind,event=>{event.stopPropagation();clearTournamentOutput();});
-  $('workspace').addEventListener(kind,event=>{if(!panel.contains(event.target)&&tournamentPacket)clearTournamentOutput();});
+  $('workspace').addEventListener(kind,event=>{if(!panel.contains(event.target)&&!event.target.closest('#tournamentVertexReview')&&tournamentPacket)clearTournamentOutput();});
  }
  $('tournamentBuildExport').onclick=()=>{
   clearTournamentOutput();
@@ -2807,6 +2837,109 @@ function setupTournamentExport(){
  }
 }
 setupTournamentExport();
+function setupTournamentSyntheticSmoke(){
+ const panel=$('tournamentSyntheticSmoke');
+ if(!panel)return;
+ const output=$('tournamentSyntheticStatus'), opts=$('tournamentSyntheticControls');
+ const consent=$('tournamentSyntheticConsent'), run=$('tournamentSyntheticExecute'), check=$('tournamentSyntheticCheck');
+ let ready=false,busy=false,consumed=false;
+ const sync=()=>{run.disabled=!ready||busy||consumed||!consent.checked;};
+ const unavailable='Gemini試験を利用できません。上の手動出力はそのまま使えます。';
+ check.onclick=async()=>{
+  if(busy)return;
+  busy=true;ready=false;opts.hidden=true;consent.checked=false;sync();
+  try {
+   const result=await api('tournament-analysis',{operation:'get-settings'});
+   ready=result?.choices?.['gemini-4-hydrogen']?.includes('medium')===true &&
+     result.model==='gemini-4-hydrogen' && result.thinking==='medium';
+   opts.hidden=!ready;
+   output.textContent=ready?'管理者・試験条件を確認しました。':unavailable;
+  } catch {output.textContent=unavailable;}
+  finally {busy=false;sync();}
+ };
+ consent.onchange=sync;
+ run.onclick=async()=>{
+  if(run.disabled||!consent.checked)return;
+  busy=true;consumed=true;sync();
+  try {
+   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+   const reply=await api('tournament-analysis',{operation:'run-synthetic',request_id:id,consent:true});
+   output.textContent=reply?.status==='complete'?'合成試験が完了しました。':'合成試験の完了を確認できませんでした。手動出力は引き続き利用できます。';
+  } catch {output.textContent=unavailable;}
+  finally {busy=false;consent.checked=false;sync();}
+ };
+}
+setupTournamentSyntheticSmoke();
+function setupTournamentVertexReview(){
+ const panel=$('tournamentVertexReview');
+ if(!panel)return;
+ const prepare=$('tournamentVertexPrepare'),controls=$('tournamentVertexControls'), consent=$('tournamentVertexConsent'),
+   preview=$('tournamentVertexPreview'),run=$('tournamentVertexRun'),message=$('tournamentVertexStatus'),
+   output=$('tournamentVertexResult'),useCase=$('tournamentVertexHypotheses');
+ let draft=null,busy=false;
+ const inputs=()=>{const input=tournamentInput();return {...input,staticReview:null,dynamicReview:null};};
+ const sync=()=>{prepare.disabled=busy;run.disabled=busy||!draft||!consent.checked;};
+ const clear=()=>{draft=null;consent.checked=false;preview.value='';controls.hidden=true;sync();};
+ const unchanged=(stamp,approved,report)=>{try{return stamp===tournamentStamp(inputs())&&
+   (useCase.checked?(approved!==null&&currentTournamentHypothesis(report)===approved):approved===null);}catch{return false;}};
+ useCase.onchange=()=>{clear();output.textContent='';message.textContent='送信する範囲を確認し直してください。';};
+ prepare.onclick=async()=>{
+  if(busy)return;
+  output.textContent='';clear();busy=true;sync();
+  try{
+   const input=inputs(),stamp=tournamentStamp(input);
+   const report=TournamentExport.buildTournamentExport(input,catalog,resolvePartyName);
+   const approved=useCase.checked?currentTournamentHypothesis(report):null;
+   if(useCase.checked&&!approved)throw Error('先に現在の通常GL・標準CPUのA/B対Xだけを比較してください。');
+   const settings=await api('tournament-analysis',{operation:'get-settings'});
+   if(settings?.model!=='gemini-4-hydrogen'||settings.thinking!=='medium'||
+      settings?.choices?.['gemini-4-hydrogen']?.includes('medium')!==true)
+    throw Error('管理者設定でVertexを利用できません。');
+   if(!unchanged(stamp,approved,report))throw Error('内容が変わりました。送信前に作り直してください。');
+   draft={report,stamp,approved};
+   preview.value=JSON.stringify(approved?{観測データ:report,追加比較_サーバー内のみ:approved.case}:report,null,2);
+   controls.hidden=false;
+   message.textContent='ここまでは分析データを外部に送っていません。';
+  }catch(e){message.textContent=e.message||'Vertexは利用できません。手動出力をお使いください。';}
+  finally{busy=false;sync();}
+ };
+ consent.onchange=sync;
+ run.onclick=async()=>{
+  if(run.disabled||!draft||!consent.checked)return;
+  const {report,stamp,approved}=draft;
+  clear();output.textContent='';
+  if(!unchanged(stamp,approved,report)){message.textContent='内容が変わりました。送信していません。';return;}
+  busy=true;sync();message.textContent='同意されたデータを1回送信しています。';
+  try{
+   const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+   const result=await api('tournament-analysis',{operation:'run-vertex-review',
+     action:approved?'hypotheses':'commentary',fixed_case:approved?.case??null,
+     request_id:requestId,consent:true,report});
+   if(!unchanged(stamp,approved,report)){message.textContent='条件が変わったため、送信済みの古い結果は表示しません。';return;}
+   if(result?.status!=='complete'||!result.analysis){
+    message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';return;
+   }
+   message.textContent='観測から得た仮説です。実際の選出確率・勝率ではありません。';
+   const analysis=result.analysis,names={lead_pressure:'初手への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
+   const refs=ids=>Array.isArray(ids)&&ids.length?ids.join('・'):'なし';
+   const lines=['参照した観測：'+refs(analysis.observations)];
+   for(const h of (analysis.hypotheses||[])){
+    lines.push((names[h.kind]||'仮説')+'（'+(h.confidence==='limited'?'限定的な根拠':'未確認')+'）');
+    lines.push('根拠：'+refs(h.evidence)+' ／ 反例：'+refs(h.counterexamples));
+   }
+   const labels={self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'同時KO'};
+   if(approved)for(const item of (result.calculations||[])){
+    lines.push(item.result.id+'：通常GL・同じ相手Xの固定試算');
+    for(const row of item.result.rows)
+     lines.push(row.candidate_id+'：'+(row.status==='completed'?(labels[row.outcome]||'未判定'):'未計算'));
+   }
+   output.textContent=lines.join('\n');
+  }catch{message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';}
+  finally{busy=false;sync();}
+ };
+ sync();
+}
+setupTournamentVertexReview();
 /*STRATEGY_UI*/
 </script></body></html>'''
 

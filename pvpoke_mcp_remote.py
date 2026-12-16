@@ -55,6 +55,12 @@ import pvpoke_browser_migration as browser_migration
 import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
+import pvpoke_tournament_gateway as tournament_gateway
+from pvpoke_tournament_ai import server_actor as tournament_actor
+from pvpoke_tournament_budget import Denied as TournamentDenied
+
+_TOURNAMENT_GATEWAY = None
+_TOURNAMENT_GATEWAY_LOCK = threading.Lock()
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -724,6 +730,32 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
+            if tournament_gateway.synthetic_menu_available(os.environ):
+                page=page.replace('<!--TOURNAMENT_SYNTHETIC_SMOKE-->',
+                    '<details id="tournamentSyntheticSmoke"><summary>Gemini 合成試験（管理者のみ）</summary>'
+                    '<p>Hydrogen / Medium。実際の履歴・編成は読み取りません。'
+                    'サーバーで承認した合成試験だけを送信します。</p>'
+                    '<button id="tournamentSyntheticCheck" type="button">管理者権限を確認</button>'
+                    '<div id="tournamentSyntheticControls" hidden><label><input id="tournamentSyntheticConsent" type="checkbox">'
+                    '合成データをGeminiに送信することに同意</label>'
+                    '<button id="tournamentSyntheticExecute" type="button" disabled>合成試験を実行</button></div>'
+                    '<p id="tournamentSyntheticStatus" role="status"></p></details>')
+            if tournament_gateway.vertex_review_menu_available(os.environ):
+                page=page.replace('<!--TOURNAMENT_VERTEX_REVIEW-->',
+                    '<section id="tournamentVertexReview"><details><summary>Vertex AIで大会相手を分析（管理者のみ）</summary>'
+                    '<p>Hydrogen / Medium。氏名・リンク・動画は送らず、編成と許諾済み観測のみを送ります。</p>'
+                    '<label><input id="tournamentVertexHypotheses" type="checkbox">確認済みのA/B・相手Xで追加比較を1件許可</label>'
+                    '<p>通常GL・標準CPUの比較を「同じ相手でA/Bの対戦を比較」で先に実行してください。'
+                    '有効にすると、許可した1件を再計算し、要約を渡す追加のAI通信が発生する場合があります。'
+                    '未計算は勝敗に含めません。</p>'
+                    '<button id="tournamentVertexPrepare" type="button">送信内容と管理者権限を確認</button>'
+                    '<div id="tournamentVertexControls" hidden>'
+                    '<label for="tournamentVertexPreview">Vertexに送る正規化データ</label>'
+                    '<textarea id="tournamentVertexPreview" rows="5" readonly></textarea>'
+                    '<label><input id="tournamentVertexConsent" type="checkbox">この内容をVertex AIに送ることに同意</label>'
+                    '<button id="tournamentVertexRun" type="button" disabled>この内容で分析する</button></div>'
+                    '<p id="tournamentVertexStatus" role="status"></p>'
+                    '<pre id="tournamentVertexResult" class="note" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details></section>')
             if not (link and tactical_history.history_enabled()):
                 start, end = '<!--SAVED_PRACTICE_NAV_START-->', '<!--SAVED_PRACTICE_NAV_END-->'
                 before, found, rest = page.partition(start)
@@ -1155,6 +1187,42 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.respond(405, {'error': 'POST /mcp for MCP requests'})
 
+    def tournament_analysis_request(self, token):
+        """Exact same-origin, private application-root bearer only. No cookie escalation."""
+        global _TOURNAMENT_GATEWAY
+        if not API_KEY or not safe_equal(token, "Bearer " + API_KEY):
+            return self.unauthorized()
+        if self.headers.get_all("Origin", []) != [APP_ORIGIN]:
+            return self.respond(403, {"error":"origin_not_allowed"})
+        if self.headers.get("Content-Type", "").split(";",1)[0].strip().lower() != "application/json":
+            return self.respond(415, {"error":"content_type"})
+        if not self.rate_allowed("tournament-ai-entry", 18, 60):
+            return
+        if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
+            return self.respond(503, {"error":"disabled","manual_available":True})
+        try:
+            size=int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= tournament_gateway.BODY_LIMIT:
+                return self.respond(413, {"error":"invalid_input","manual_available":True})
+            args=tournament_gateway.decode(self.read_body(size))
+            if args.get("operation")=="run-synthetic":
+                args=tournament_gateway.synthetic_browser_payload(os.environ,args)
+            tournament_gateway.release_payload(os.environ,args)
+            if _TOURNAMENT_GATEWAY is None:
+                with _TOURNAMENT_GATEWAY_LOCK:
+                    if _TOURNAMENT_GATEWAY is None:
+                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,
+                            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR","")))
+            actor=tournament_actor(private_root_key=True)
+            return self.respond(200,_TOURNAMENT_GATEWAY.request(actor,args))
+        except TournamentDenied as exc:
+            return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
+        except (ValueError,TimeoutError):
+            return self.respond(400,{"error":"invalid_input","manual_available":True})
+        except Exception:
+            return self.respond(503,{"error":"analysis_unavailable","manual_available":True})
+
+
     def do_POST(self):
         # Framing check first with zero budget cost
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
@@ -1187,6 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
                 BACKUP_SLOTS.release()
 
         token = self.headers.get('Authorization', '')
+        if self.path == tournament_gateway.PATH:
+            return self.tournament_analysis_request(token)
         if self.path == READER_SYNC_PATH:
             if not self.rate_allowed('reader-sync-entry', 180, 60):
                 return
