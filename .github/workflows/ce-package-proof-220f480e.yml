@@ -1,0 +1,68 @@
+name: CE package proof (isolated)
+on:
+  push:
+    branches: [ops/ce-package-220f480e]
+    paths: [.github/workflows/ce-package-proof-220f480e.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ce-package-proof-220f480e
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'jagaimoUK/pokemoniv' && github.ref == 'refs/heads/ops/ce-package-220f480e'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 220f480ed5ef07d952e6678fedcbefc31f74feac
+          persist-credentials: false
+      - name: Build exact main with the official Dockerfile
+        env:
+          EXPECTED: 220f480ed5ef07d952e6678fedcbefc31f74feac
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$(git hash-object Dockerfile)" == 4e2c4b27b1f30c8ddbe90737cf2f8689e447a308 ]]
+          [[ "$(git hash-object pvpoke_party_ui.py)" == 892a09de1148ff8118bfc4501540b6d67c1b6733 ]]
+          df -h /
+          docker build --target production --build-arg PVP_INSTALL_VERTEX_SDK=1 \
+            --label "org.opencontainers.image.revision=$EXPECTED" -t pokemoniv-web:qa-319-220f480e-clean .
+      - name: Launch and verify packaged files without network
+        run: |
+          set -euo pipefail
+          tag=pokemoniv-web:qa-319-220f480e-clean
+          layers=$(docker image inspect "$tag" --format '{{len .RootFS.Layers}}')
+          (( layers > 0 && layers < 64 ))
+          docker run --rm --network none --entrypoint /bin/sh "$tag" -ec '
+            for pkg in passwd login.defs; do
+              v=$(dpkg-query -W -f='${Version}' "$pkg")
+              dpkg --compare-versions "$v" ge "1:4.17.5-0+deb13u1"
+              dpkg-query -W "$pkg"
+            done
+            python -m pip check
+            python -c "from google import genai; import pvpoke_tournament_gateway, pvpoke_party_ui"
+          '
+      - name: Save only the reviewed app image and its manifest
+        env:
+          SOURCE: 220f480ed5ef07d952e6678fedcbefc31f74feac
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 artifact
+          tag=pokemoniv-web:qa-319-220f480e-clean
+          docker save "$tag" | gzip -1 -n > artifact/pokemoniv-web.tar.gz
+          gzip -t artifact/pokemoniv-web.tar.gz
+          cd artifact
+          sha256sum pokemoniv-web.tar.gz > SHA256SUMS.txt
+          printf 'source=%s\n%s\narchive_bytes=%s\n' "$SOURCE" \
+            "$(docker image inspect "$tag" --format 'image={{.Id}} bytes={{.Size}} layers={{len .RootFS.Layers}}')" \
+            "$(stat -c %s pokemoniv-web.tar.gz)" > BUILD.txt
+          cat BUILD.txt SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ce-package-220f480e
+          path: artifact/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
