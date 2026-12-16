@@ -114,6 +114,7 @@ class Policy:
     owner_slots: int = 1
     minute: tuple = (3,2)
     seconds: int = 45
+    lifetime_cap: int | None = None
 
     def validate(self,now):
         if self.enabled is not True:
@@ -125,6 +126,8 @@ class Policy:
                 or any(type(n) is not int or not 0<n<=1_000_000_000 for n in self.caps)
                 or self.caps[1]>self.caps[0] or self.caps[3]>self.caps[2]
                 or self.caps[0]>self.caps[2] or self.caps[1]>self.caps[3]
+                or (self.lifetime_cap is not None and
+                    (type(self.lifetime_cap) is not int or not 0<self.lifetime_cap<=1_000_000_000))
                 or type(self.global_slots) is not int or type(self.owner_slots) is not int
                 or not 1<=self.owner_slots<=self.global_slots<=4
                 or type(self.minute) is not tuple or len(self.minute)!=2
@@ -496,7 +499,8 @@ class AnalysisService:
                 active()
                 # Cost and cancellation are checked inside the same transaction
                 # before each attempted call, including every tool follow-up.
-                self.ledger.reserve(owner,request_id,i,int(self.wall()),rate.reservation,policy.caps)
+                self.ledger.reserve(owner,request_id,i,int(self.wall()),rate.reservation,policy.caps,
+                                    lifetime_cap=policy.lifetime_cap)
                 self.ledger.ensure_active(owner,request_id)
                 allow=(action=="hypotheses" and i<MAX_TOOL_CALLS and callable(self.compare) and bool(set(legal)-used))
                 try:

@@ -155,17 +155,30 @@ def runtime_admission(env):
         return False,release_admission(env)
     try:
         value=json.loads(env[VERTEX_REVIEW_GRANT],object_pairs_hook=_record,parse_constant=_bad)
-        _exact(value,("mode","project_id","service_account","confirmed_until"))
-        if (value["mode"]!="vertex-admin-review-v1"
-                or value["project_id"]!=env.get(VERTEX_PROJECT)
+        common=("mode","project_id","service_account")
+        if value.get("mode")=="vertex-admin-review-allocated-v2":
+            _exact(value,common+("existing_credit_allocation_microusd","existing_credit_expires_at",
+                                "exclusive_eligible_credit_allocation_verified"))
+            allocation=value["existing_credit_allocation_microusd"]
+            expiry=value["existing_credit_expires_at"]
+            # This operator attestation is not a live Cloud Billing balance.
+            if (value["exclusive_eligible_credit_allocation_verified"] is not True
+                    or type(allocation) is not int or not 0<allocation<=1_000_000_000
+                    or type(expiry) is not int or expiry<=int(time.time())):
+                raise ValueError()
+        else:
+            _exact(value,common+("confirmed_until",))
+            if (value["mode"]!="vertex-admin-review-v1"
+                    or type(value["confirmed_until"]) is not int
+                    or not 0<value["confirmed_until"]-int(time.time())<=3600):
+                raise ValueError()
+        if (value["project_id"]!=env.get(VERTEX_PROJECT)
                 or value["service_account"]!=env.get(VERTEX_IDENTITY)
                 or not valid_runtime_identity(value["project_id"],value["service_account"])
-                or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])
-                or type(value["confirmed_until"]) is not int
-                or not 0<value["confirmed_until"]-int(time.time())<=3600):
+                or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])):
             raise ValueError()
         return True,value
-    except (TypeError,ValueError,Denied,RecursionError):
+    except (AttributeError,TypeError,ValueError,Denied,RecursionError):
         raise Denied("vertex_review_not_configured",503) from None
 
 
@@ -241,7 +254,7 @@ def _parse_policy(env,prefs):
     # Emergency stop is local/durable, and policy is reloaded before each round.
     if env.get("PVP_TOURNAMENT_AI_ENABLED")!="1" or prefs.blocked():
         return Policy()
-    ordinary,_=runtime_admission(env)
+    ordinary,grant=runtime_admission(env)
     try:
         x=json.loads(env["PVP_TOURNAMENT_AI_VERIFIED_POLICY"],object_pairs_hook=_record,parse_constant=_bad)
         _exact(x,("confirmed_until","prices","caps"))
@@ -262,7 +275,8 @@ def _parse_policy(env,prefs):
                          or hydrogen.output_microusd_per_million<7_500_000):
             raise ValueError()
         from dataclasses import replace
-        return Policy(True,x["confirmed_until"],{"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]))
+        return Policy(True,x["confirmed_until"],{"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]),
+                      lifetime_cap=grant.get("existing_credit_allocation_microusd") if ordinary else None)
     except (KeyError,TypeError,ValueError,Denied,RecursionError):
         raise Denied("budget_unavailable",503) from None
 
@@ -394,7 +408,9 @@ def live_gateway(backend,*,storage,environment=os.environ):
                                           service_account=grant["service_account"])
         return sdk_session(trusted_enable=True,api_key=environment.get("PVP_TOURNAMENT_GEMINI_KEY"))
 
-    service=AnalysisService(ledger=Ledger(storage/"tournament_ai_budget.sqlite3"),
+    budget_path=storage/"tournament_ai_budget.sqlite3"
+    service=AnalysisService(ledger=Ledger(budget_path, require_existing=
+        ordinary and "existing_credit_allocation_microusd" in pinned_grant),
         policy=active_policy,
         vendor_factory=session,
         compare=compare)
