@@ -118,6 +118,22 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 @media(max-width:550px){main{padding:12px 10px 124px}section{padding:12px}.mon{padding:8px}.fields{grid-template-columns:1fr}}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.secondary{background:#233d38;border-color:#67887d}.note{font-size:13px;color:#b6cac4}[hidden]{display:none!important}
 /*SHARED_META_EDITOR_CSS*/
+
+#tournamentRegistry .tour-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:8px 0}
+#tournamentRegistry .tour-controls>*{min-width:0;max-width:100%}
+#tournamentRegistry .tour-controls label>select{display:block;width:100%}
+#tournamentRegistry button,#tournamentRegistry select,#tournamentRegistry summary{min-height:44px;touch-action:manipulation}
+#tournamentRegistry button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:1px;font-weight:bold}
+#tournamentRegistry .tour-slots,#tournamentRegistry .tour-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+#tournamentRegistry .tour-slots details,#tournamentRegistry #tourRecords,#tournamentRegistry #tourEditor{border:1px solid #657487;padding:8px;border-radius:6px;min-width:0}
+#tournamentRegistry summary,#tournamentRegistry button,#tournamentRegistry p,#tournamentRegistry label{overflow-wrap:anywhere}
+#tournamentRegistry .tour-slots input,#tournamentRegistry .tour-slots select,#tournamentRegistry #tourName{width:100%;max-width:100%;box-sizing:border-box}
+#tournamentRegistry .tour-slots label{display:block;margin:4px 0}
+#tournamentRegistry .tour-slots details[open]{grid-column:1/-1}
+#tournamentRegistry .tour-error{border-left:4px solid #de4949;padding-left:8px}
+#tournamentRegistry .tour-error:empty{display:none}
+#tournamentRegistry #tourCsvExample{white-space:pre-wrap;overflow-wrap:anywhere}
+#tournamentRegistry [hidden]{display:none!important}
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>見せ合い6体・選出3体</h1><button id="partyLibraryOpen" type="button" aria-controls="partyLibrary" aria-haspopup="dialog" hidden>パーティ</button></div><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
@@ -158,16 +174,79 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <section id="megaImportanceSection"><h2>メガシンカの重要性指数（通常 / シャドウ / メガ比較）</h2><p>パーティ内のメガ候補について、通常・シャドウとの単体差（固有の勝ち筋）と、パーティ全体の補完率・深刻度への貢献を0〜100の指数で表します。</p><div class="tools"><button id="runMegaImportance" type="button">メガ重要性を比較する</button></div><div id="megaImportanceResult">「メガ重要性を比較する」を押すと比較結果を表示します。</div></section>
 <section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠を選び、同種族の別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
 <section><h2>弱点・補完</h2><div id="swapAdvice"></div><div id="weakResult">分析後に表示します。</div></section></div>
-<div id="selection" hidden><section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div>
+<div id="selection" hidden><section id="tournamentRegistry" aria-labelledby="tournamentRegistryTitle">
+ <h2 id="tournamentRegistryTitle">大会相手と試合を記録</h2>
+ <div class="tour-controls">
+  <label for="tourOpponent">登録済みの相手<select id="tourOpponent"><option value="">選択してください</option></select></label>
+  <button type="button" id="tourLoad">登録済みの相手を読み込む</button>
+  <button type="button" id="tourAdd">新しい相手を登録</button>
+ </div>
+ <p id="tourNotice" role="status"></p>
+ <nav class="tour-controls" aria-label="大会分析の機能">
+  <a href="#tournamentExport" id="tourManualLink">APIなしで分析</a>
+  <a href="#tournamentVertexReview" id="tourVertexLink" hidden>Vertexで分析</a>
+  <a href="#tournamentAnalysisHistory" id="tourHistoryLink">分析履歴を開く</a>
+ </nav>
+ <div id="tourEditor" hidden>
+  <h3 id="tourEditorTitle">相手の6体を登録</h3>
+  <label for="tourName">相手識別名<input id="tourName" maxlength="40" autocomplete="off"></label>
+  <p>ポケモン名は日本語・英語どちらでも入力できます。技が分からない場合は「不明」のまま保存できます。</p>
+  <div id="tourSlots" class="tour-slots"></div>
+  <div class="tour-controls"><button type="button" id="tourSaveRoster">6体を保存</button><button type="button" id="tourCancelRoster">閉じる</button></div>
+  <p id="tourRosterError" class="tour-error" role="alert"></p>
+ </div>
+ <div id="tourRecords" hidden>
+  <div class="tour-controls">
+   <label for="tourRoster">登録パーティ<select id="tourRoster"></select></label>
+   <button type="button" id="tourNewVersion">この相手の編成を追加</button>
+   <label for="tourSeries">試合を記録するセット<select id="tourSeries"></select></label>
+  </div>
+  <details><summary>登録した6体と技を見る</summary><ol id="tourRosterSummary"></ol></details>
+  <p id="tourPastGames" role="status"></p>
+  <div id="tourMatchEditor">
+   <h3 id="tourGameTitle">第1試合</h3>
+   <div class="tour-controls" id="tourRoles" role="group" aria-label="記録する枠">
+    <button type="button" id="tourLead">先発</button><button type="button" id="tourBench">控え（順不同）</button>
+    <button type="button" id="tourClearLead">先発を不明にする</button>
+   </div>
+   <div class="tour-buttons" id="tourPicks" role="group" aria-label="登録した6体から選択"></div>
+   <p id="tourPicksStatus" aria-live="polite"></p>
+   <fieldset><legend>自分の勝敗（任意）</legend><div class="tour-controls" id="tourOutcomes">
+    <label><input type="radio" name="tourOutcome" value="win"> 勝ち</label>
+    <label><input type="radio" name="tourOutcome" value="loss"> 負け</label>
+    <label><input type="radio" name="tourOutcome" value="draw"> 引き分け</label>
+    <label><input type="radio" name="tourOutcome" value="" id="tourOutcomeUnknown" checked> 不明</label>
+   </div></fieldset>
+   <button type="button" id="tourSaveGame">この試合を保存</button>
+   <p id="tourGameError" class="tour-error" role="alert"></p>
+  </div>
+  <p id="tourClosedSeries" hidden>このセットは終了しています。追加する場合は「新しいセット」を選択してください。</p>
+  <details id="tourUnassigned" hidden><summary>セット・試合番号が不明な記録</summary><ul id="tourUnassignedRows"></ul></details>
+  <button type="button" id="tourUseAnalysis">この相手と記録を分析に使う</button>
+  <button type="button" id="tourClearAnalysis" hidden>登録済みデータの利用を解除</button>
+  <p id="tourAnalysisSource" role="status"></p>
+ </div>
+ <details id="tourCsv"><summary>一括入力：CSV（任意）</summary>
+  <label for="tourCsvKind">登録する内容<select id="tourCsvKind"><option value="rosters">相手と6体</option><option value="games">選択中の相手の試合</option><option value="games-multi">複数相手の試合</option></select></label>
+  <label for="tourCsvText">CSVを貼り付け</label>
+  <p id="tourCsvHint"></p><pre id="tourCsvExample"></pre>
+  <textarea id="tourCsvText" aria-describedby="tourCsvHint tourCsvError" maxlength="64000" autocomplete="off"></textarea>
+  <div class="tour-controls"><button type="button" id="tourCopyExample">例をコピー</button>
+  <button type="button" id="tourPreviewCsv">内容を確認</button><button type="button" id="tourSaveCsv" hidden>確認した内容を登録</button></div>
+  <div id="tourCsvError" class="tour-error" role="alert"></div><p id="tourCsvStatus" role="status"></p>
+ </details>
+</section>
+<section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div>
 <p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div>
 <!--SAVED_PRACTICE_NAV_START--><aside id="savedPracticeFromParty" class="note">
 <p><a id="savedPracticePartyLink" href="/app/team-battle#saved-practice-positions">保存した対戦局面から練習</a><br>この選出比較とは別です。以前の練習で保存した自分の局面を開けます。</p>
 </aside><!--SAVED_PRACTICE_NAV_END--></section>
+
 <section id="tournamentExport"><details><summary>大会相手の分析データを出力（API不要）</summary>
 <p>「構築」の自分6体と、この画面で指定した相手の公開登録6体を使います。不明は空欄のまま。「対戦なしで選出を練習」で同じ相手への3体を確定すると、計算結果も別枠で付けます。</p>
-<label for="tournamentHistory">許諾済みの対戦履歴（任意・1行1試合・最大64試合）</label>
+<div id="tourLegacyHistory"><label for="tournamentHistory">許諾済みの対戦履歴（任意・1行1試合・最大64試合）</label>
 <p id="tournamentHistoryHelp">セット番号,試合番号,先発,控え,控え。分からない欄は「?」。控えの順番は無視します。例：1,1,ヌオー,マリルリ,?</p>
-<textarea id="tournamentHistory" maxlength="12000" aria-describedby="tournamentHistoryHelp" autocomplete="off" placeholder="1,1,ヌオー,マリルリ,?"></textarea>
+<textarea id="tournamentHistory" maxlength="12000" aria-describedby="tournamentHistoryHelp" autocomplete="off" ></textarea></div>
 <label><input id="tournamentHistoryPermitted" type="checkbox"> 履歴は分析に使う許諾を得た記録だけを入力しました</label>
 <p>大会前の準備・大会後の復習用です。名前・試合リンク・動画は不要ですが、出力には編成と観測内容が含まれます。元の記録は変更せず、ここから外部AIには送りません。</p>
 <div class="tools"><button id="tournamentBuildExport" type="button">匿名の出力を作る</button></div>
@@ -1967,7 +2046,7 @@ $('load').onclick=async()=>{try{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
-  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview,#tournamentRegistry'))return;
   inputRevision++;$('partyCurrentTable').hidden=true;
   $('ownedBuildResult').replaceChildren();
   megaFormOverrides={};
@@ -2811,21 +2890,23 @@ function rememberTournamentDynamic(result,still){
  tournamentContrast={result,still};clearTournamentOutput();
 }
 function tournamentInput(){
- const own=getMon(),opponent=partyRosterRows('enemy'),settings=partyRulePayload();
+ const registered=typeof getTournamentRegisteredInput==='function'?getTournamentRegisteredInput():null;
+ const own=getMon(),opponent=registered?.opponent??partyRosterRows('enemy'),settings=partyRulePayload();
  const signature=rows=>JSON.stringify(rows.map(r=>SELECT_PRACTICE_FIELDS.map(k=>r?.[k]??null)));
  const h=tournamentReview?.handoff;
  // Random draws are separate from the user's public registered six; do not
  // attach their calculation to a different explicit opponent roster.
  const same=h?.inputsStillMatch()&&signature(h.request.members)===signature(own)&&
    signature(h.request.opponents)===signature(opponent);
- return {own,opponent,rules:settings,metaId:$('meta').value,history:$('tournamentHistory').value,
+ return {own,opponent,rules:settings,metaId:$('meta').value,history:registered?.history??$('tournamentHistory').value,
+   ...(registered?{outcomes:registered.outcomes,registeredRoster:registered.identity}:{}),
    historyPermitted:$('tournamentHistoryPermitted').checked,
    staticReview:same?tournamentReview.result:null,
    dynamicReview:same&&tournamentContrast?.still()?tournamentContrast.result:null};
 }
 function tournamentStamp(input){
  return JSON.stringify([inputRevision,input.own,input.opponent,input.rules,input.metaId,input.history,
-   input.historyPermitted,!!input.staticReview,input.dynamicReview?.status??null]);
+   input.historyPermitted,input.outcomes??null,input.registeredRoster??null,!!input.staticReview,input.dynamicReview?.status??null]);
 }
 function currentTournamentPacket(){
  try{if(tournamentPacket&&tournamentPacket.stamp===tournamentStamp(tournamentInput()))return tournamentPacket.output;}catch{}
@@ -2928,7 +3009,7 @@ function setupTournamentVertexReview(){
       settings?.choices?.['gemini-4-hydrogen']?.includes('medium')!==true)
     throw Error('管理者設定でVertexを利用できません。');
    if(!unchanged(stamp,approved,report))throw Error('内容が変わりました。送信前に作り直してください。');
-   draft={report,stamp,approved,alias};
+   draft={report,stamp,approved,alias,rosterId:input.registeredRoster};
    preview.value=JSON.stringify(approved?{観測データ:report,追加比較_サーバー内のみ:approved.case}:report,null,2);
    controls.hidden=false;
    message.textContent='ここまでは分析データを外部に送っていません。';
@@ -2939,7 +3020,7 @@ function setupTournamentVertexReview(){
  if(privateOpponent)privateOpponent.oninput=()=>{clear();message.textContent='履歴用の相手を変えたため、送信内容を確認し直してください。';};
  run.onclick=async()=>{
   if(run.disabled||!draft||!consent.checked)return;
-  const {report,stamp,approved,alias}=draft;
+  const {report,stamp,approved,alias,rosterId}=draft;
   clear();output.textContent='';
   if(!unchanged(stamp,approved,report)){message.textContent='内容が変わりました。送信していません。';return;}
   busy=true;sync();message.textContent='同意されたデータを1回送信しています。';
@@ -2947,7 +3028,8 @@ function setupTournamentVertexReview(){
    const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
    const result=await api('tournament-analysis',{operation:'run-vertex-review',
      action:approved?'hypotheses':'commentary',fixed_case:approved?.case??null,
-     request_id:requestId,consent:true,report,private_opponent_alias:alias});
+     request_id:requestId,consent:true,report,private_opponent_alias:alias,
+     ...(rosterId?{private_roster_id:rosterId}:{})});
    if(!unchanged(stamp,approved,report)){message.textContent='条件が変わったため、送信済みの古い結果は表示しません。';return;}
    if(result?.status!=='complete'||!result.analysis){
     message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';return;
@@ -3007,20 +3089,21 @@ function setupTournamentSavedHistory(){
   const stamp=++op;loading=true;load.disabled=true;prev.disabled=true;next.disabled=true;
   message.textContent='履歴を読み込んでいます。';detail.textContent='';
   try{
-   const data=await api('tournament-analysis',{operation:'list-history',page:index,...(selected===null?{}:{private_alias:selected})});
+   const data=await api('tournament-analysis',{operation:'list-history',page:index,...(selected||{})});
    if(stamp!==op)return;
    page=index;filter=selected;list.replaceChildren();
    const groups=new Map();
    for(const item of data.entries){
     const label=item.private_alias||'相手未指定';
-    if(!groups.has(label)){
+    const group=item.opponent_id?'opponent:'+item.opponent_id:'alias:'+label;
+    if(!groups.has(group)){
      const li=node('li'),nested=node('ul');
      const choice=node('button',label+' の履歴に絞る');choice.type='button';
-     choice.onclick=()=>refresh(0,item.private_alias||'');
-     li.append(choice,nested);list.append(li);groups.set(label,nested);
+     choice.onclick=()=>refresh(0,item.opponent_id?{opponent_id:item.opponent_id}:{private_alias:item.private_alias||''});
+     li.append(choice,nested);list.append(li);groups.set(group,nested);
     }
     const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+roster(item.opponent)+'｜観測 '+item.observations+'試合');
-    b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(label).append(li);
+    b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(group).append(li);
    }
    prev.hidden=page===0;next.hidden=!data.has_more;
    message.textContent=data.entries.length?'日時と相手の編成を選ぶと結果を表示できます。':'保存された分析はまだありません。';
@@ -3030,6 +3113,7 @@ function setupTournamentSavedHistory(){
  load.onclick=()=>refresh(0,null);prev.onclick=()=>refresh(page-1);next.onclick=()=>refresh(page+1);
 }
 setupTournamentSavedHistory();
+/*TOURNAMENT_REGISTRY*/
 /*STRATEGY_UI*/
 </script></body></html>'''
 
@@ -3043,3 +3127,5 @@ HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_st
 HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_input.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_EXPORT*/', Path(__file__).with_name('pvpoke_tournament_export.js').read_text(encoding='utf-8'))
+
+HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', Path(__file__).with_name('pvpoke_tournament_registry_ui.js').read_text(encoding='utf-8'))

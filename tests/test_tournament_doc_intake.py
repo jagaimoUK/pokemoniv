@@ -1,0 +1,99 @@
+import io
+import json
+from types import SimpleNamespace
+import unittest
+
+from pvpoke_tournament_doc_intake import (
+    checked_pages, roster_drafts, vendor_candidates, DocumentIntakeError,
+    LocalOpponent,
+)
+
+def species(name):
+    return {"ピクシー": "clefable", "Clefable": "clefable",
+            "キュウコン（アローラ）": "ninetales_alolan",
+            "キュウコン(アローラ)": "ninetales_alolan"}.get(name)
+
+def move(name):
+    return {"ChArM": "CHARM", "マジカルフレイム": "MYSTICAL_FIRE",
+            "Weather Ball": "WEATHER_BALL_ICE"}.get(name)
+
+def legal(mon, value, fast):
+    return (mon, value, fast) in {
+        ("clefable", "CHARM", True), ("clefable", "MYSTICAL_FIRE", False),
+        ("ninetales_alolan", "WEATHER_BALL_ICE", False),
+    }
+
+def parse(*pages):
+    return roster_drafts(pages, species_lookup=species, move_lookup=move, legal_move=legal)
+
+class IntakeTests(unittest.TestCase):
+    def test_multiple_pages_and_same_name_distinct(self):
+        groups = parse("相手名：private example hidden\n1. ピクシー | ChArM | マジカルフレイム",
+                       "2. キュウコン（アローラ） || Weather Ball\n"
+                       "Opponent: private example hidden\n1. Clefable\n"
+                       "Own roster:\n2. Clefable")
+        self.assertEqual([g.source_pages for g in groups], [(1,2),(2,)])
+        self.assertEqual(groups[0].slots[1], ("ninetales_alolan",None,"WEATHER_BALL_ICE",None))
+        self.assertIsNone(groups[1].slots[1])
+        wire = json.dumps(vendor_candidates(groups, known_species={"clefable","ninetales_alolan"}, legal_move=legal))
+        self.assertNotIn("private",wire)
+        self.assertNotIn("source_pages",wire)
+
+    def test_partial_inputs_do_not_invent_rows_or_moves(self):
+        groups=parse("相手: Tester\n1. キュウコン\n2. Clefable | Weather Ball | マジカルフレイム"
+                     " | マジカルフレイム\n3. Clefable\n3. Clefable")
+        g=groups[0]
+        self.assertEqual(g.slots[:4], (None,("clefable",None,"MYSTICAL_FIRE",None),None,None))
+        self.assertIn((3,"duplicate_slot"),g.uncertain)
+        self.assertIn((1,"unrecognized_species_or_form"),g.uncertain)
+        self.assertIn((2,"duplicate_charged_move"),g.uncertain)
+
+    def test_invalid_candidate_cannot_bypass_using_forged_draft(self):
+        opts={"known_species":{"clefable"}, "legal_move":legal}
+        for slot in [("clefable","BOGUS_MOVE",None,None),("personal_text",None,None,None)]:
+            forged=LocalOpponent("never sent",(slot,None,None,None,None,None),(1,),())
+            with self.assertRaises(DocumentIntakeError):
+                vendor_candidates((forged,),**opts)
+
+    def test_no_opponent_boundary_does_not_guess(self):
+        with self.assertRaisesRegex(DocumentIntakeError,"opponent_layout_unrecognized"):
+            parse("自分: A\n1. Clefable")
+
+    def test_pdf_extractor_uses_stdin_and_bounds(self):
+        def run(args, **kwargs):
+            self.assertEqual(args[0], "pdftotext")
+            self.assertEqual(args[-2:], ["-", "-"])
+            self.assertEqual(kwargs["input"], b"%PDF-test")
+            self.assertNotIn("shell", kwargs)
+            return SimpleNamespace(returncode=0, stdout=b"first\fsecond\f")
+        self.assertEqual(checked_pages(b"%PDF-test","application/pdf",run=run), ["first","second"])
+        with self.assertRaisesRegex(DocumentIntakeError,"document_page_limit"):
+            checked_pages(b"%PDF-test","application/pdf",
+                          run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"x\f"*13))
+        with self.assertRaisesRegex(DocumentIntakeError,"needs_image_ocr"):
+            checked_pages(b"%PDF-test","application/pdf",
+                          run=lambda *_,**__:SimpleNamespace(returncode=0,stdout=b"\f"))
+
+    def test_scanned_page_count_is_not_silently_truncated(self):
+        def run(args, **kwargs):
+            self.assertEqual(args[0], "pdftotext")
+            return SimpleNamespace(returncode=0, stdout=b"\f"*5)
+        with self.assertRaisesRegex(DocumentIntakeError, "local_ocr_page_limit"):
+            checked_pages(b"%PDF-test", "application/pdf", run=run, scanned_pdf=True)
+
+    def test_images_remove_metadata_before_ocr(self):
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest("Pillow unavailable")
+        source=io.BytesIO()
+        meta=PngImagePlugin.PngInfo(); meta.add_text("author", "private author")
+        Image.new("RGB",(30,40)).save(source,format="PNG",pnginfo=meta)
+        def run(args, **kwargs):
+            self.assertEqual(args[0],"tesseract")
+            self.assertNotIn(b"private author",kwargs["input"])
+            return SimpleNamespace(returncode=0, stdout=b"Opponent: Placeholder")
+        self.assertEqual(checked_pages(source.getvalue(),"image/png",run=run),["Opponent: Placeholder"])
+
+if __name__ == "__main__":
+    unittest.main()

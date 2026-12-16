@@ -57,6 +57,7 @@ import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tournament_gateway as tournament_gateway
 from pvpoke_tournament_history import TournamentHistory, validate_alias
+from pvpoke_tournament_registry import OPERATIONS as TOURNAMENT_REGISTRY_OPS, TournamentRegistry
 from pvpoke_tournament_ai import server_actor as tournament_actor
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
@@ -1208,22 +1209,30 @@ class Handler(BaseHTTPRequestHandler):
             args=tournament_gateway.decode(self.read_body(size))
             operation=args.get("operation")
             private_alias=validate_alias(args.pop("private_opponent_alias","")) if operation==tournament_gateway.REVIEW_OP else ""
+            private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None
+            history_link=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
             # Saved results use the existing owner gate but never activate the
             # provider, require a grant, or read/modify the budget ledger.
             if operation in ("list-history","read-history"):
                 expected={"operation","page"} if operation=="list-history" else {"operation","id"}
-                if set(args)!=expected and not (operation=="list-history" and set(args)==expected|{"private_alias"}):
+                if set(args)!=expected and not (operation=="list-history" and
+                        set(args) in (expected|{"private_alias"},expected|{"opponent_id"})):
                     return self.respond(400,{"error":"invalid_history_request"})
                 history=TournamentHistory(storage)
-                result=history.list(actor,args["page"],private_alias=args.get("private_alias")) if operation=="list-history" else history.read(actor,args["id"])
+                result=history.list(actor,args["page"],private_alias=args.get("private_alias"),opponent_id=args.get("opponent_id")) if operation=="list-history" else history.read(actor,args["id"])
                 return self.respond(200,result)
+            if type(operation) is str and operation in TOURNAMENT_REGISTRY_OPS:
+                registry=TournamentRegistry(storage,lambda:backend._request("/api/catalog",timeout=8))
+                return self.respond(200,registry.request(actor,args))
             if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
                 return self.respond(503, {"error":"disabled","manual_available":True})
             if operation=="run-synthetic":
                 args=tournament_gateway.synthetic_browser_payload(os.environ,args)
             tournament_gateway.release_payload(os.environ,args)
+            if private_roster is not None:
+                private_alias,history_link=TournamentRegistry(storage,None).link_report(actor,private_roster,args.get("report"))
             if _TOURNAMENT_GATEWAY is None:
                 with _TOURNAMENT_GATEWAY_LOCK:
                     if _TOURNAMENT_GATEWAY is None:
@@ -1231,7 +1240,7 @@ class Handler(BaseHTTPRequestHandler):
             result=_TOURNAMENT_GATEWAY.request(actor,args)
             if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
                 try:
-                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias)
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link)
                     result={**result,"history_saved":True}
                 except (TournamentDenied,KeyError,ValueError,TypeError):
                     # Do not lose a valid paid result or cause a paid retry.
