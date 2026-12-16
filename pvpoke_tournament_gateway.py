@@ -22,6 +22,8 @@ SETTINGS = "pokemoniv-tournament-ai-settings-v1"
 VERTEX_GRANT = "PVP_TOURNAMENT_AI_VERTEX_SMOKE"
 VERTEX_REVIEW_GRANT = "PVP_TOURNAMENT_AI_VERTEX_REVIEW"
 REVIEW_OP = "run-vertex-review"
+PAID_CAP_MODE = "vertex-admin-review-paid-cap-v3"
+MAX_APPROVED_PAID_CAP_MICROUSD = 1_600_000
 DEVELOPER_GRANT = "PVP_TOURNAMENT_AI_FREE_SMOKE"
 PROVIDER = "PVP_TOURNAMENT_AI_PROVIDER"
 VERTEX_PROJECT = "PVP_TOURNAMENT_AI_VERTEX_PROJECT"
@@ -166,6 +168,11 @@ def runtime_admission(env):
                     or type(allocation) is not int or not 0<allocation<=1_000_000_000
                     or type(expiry) is not int or expiry<=int(time.time())):
                 raise ValueError()
+        elif value.get("mode")==PAID_CAP_MODE:
+            _exact(value,common+("operator_approved_total_microusd",))
+            cap=value["operator_approved_total_microusd"]
+            if type(cap) is not int or not 0<cap<=MAX_APPROVED_PAID_CAP_MICROUSD:
+                raise ValueError()
         else:
             _exact(value,common+("confirmed_until",))
             if (value["mode"]!="vertex-admin-review-v1"
@@ -257,7 +264,8 @@ def _parse_policy(env,prefs):
     ordinary,grant=runtime_admission(env)
     try:
         x=json.loads(env["PVP_TOURNAMENT_AI_VERIFIED_POLICY"],object_pairs_hook=_record,parse_constant=_bad)
-        _exact(x,("confirmed_until","prices","caps"))
+        paid=ordinary and grant.get("mode")==PAID_CAP_MODE
+        _exact(x,("prices","caps") if paid else ("confirmed_until","prices","caps"))
         if type(x["prices"]) is not dict or type(x["caps"]) is not list:
             raise ValueError()
         rates={}
@@ -275,8 +283,13 @@ def _parse_policy(env,prefs):
                          or hydrogen.output_microusd_per_million<7_500_000):
             raise ValueError()
         from dataclasses import replace
-        return Policy(True,x["confirmed_until"],{"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]),
-                      lifetime_cap=grant.get("existing_credit_allocation_microusd") if ordinary else None)
+        cap=(grant["operator_approved_total_microusd"] if paid else
+             grant.get("existing_credit_allocation_microusd") if ordinary else None)
+        if paid and (any(type(n) is not int or n>cap for n in x["caps"]) or hydrogen.reservation>cap):
+            raise ValueError()
+        return Policy(True,0 if paid else x["confirmed_until"],
+                      {"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]),
+                      lifetime_cap=cap,no_time_limit=paid)
     except (KeyError,TypeError,ValueError,Denied,RecursionError):
         raise Denied("budget_unavailable",503) from None
 
@@ -410,7 +423,8 @@ def live_gateway(backend,*,storage,environment=os.environ):
 
     budget_path=storage/"tournament_ai_budget.sqlite3"
     service=AnalysisService(ledger=Ledger(budget_path, require_existing=
-        ordinary and "existing_credit_allocation_microusd" in pinned_grant),
+        ordinary and ("existing_credit_allocation_microusd" in pinned_grant
+                      or pinned_grant.get("mode")==PAID_CAP_MODE)),
         policy=active_policy,
         vendor_factory=session,
         compare=compare)
