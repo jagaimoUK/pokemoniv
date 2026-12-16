@@ -218,6 +218,51 @@ def load_catalog():
                             'error': 'ゲームデータの読み込みに失敗しました。再試行してください'})
 
 
+
+def _selection_party_hint(payload):
+    """One read-only lookup, only on the existing authenticated workspace route."""
+    from pvpoke_party_selection_hint import latest_selection_hints
+
+    if (set(payload) != {'action', 'species_id', 'revision'}
+            or type(payload['revision']) is not int or not 1 <= payload['revision'] < (1 << 63)
+            or type(payload['species_id']) is not str or not 1 <= len(payload['species_id']) <= 80):
+        raise ValueError('Invalid saved selection reference')
+    try:
+        with LOCK:
+            if not CATALOG.get('ready'):
+                return {'status': 'evidence_unavailable'}
+            catalog = dict(CATALOG.get('species', {}))
+            cpms = tuple(CATALOG.get('cpms', ()))
+        if payload['species_id'] not in catalog:
+            return {'status': 'unsupported_context'}
+        # Use verified local assets only. The optional check never fetches
+        # game data, warms a cache, or waits for a battle calculation.
+        files = snapshot_metadata()['files']
+        master = engine.DATA / 'gamemaster.json'
+        cpm = engine.DATA / 'Pokemon.js'
+        import hashlib
+        if (hashlib.sha256(cpm.read_bytes()).hexdigest() != files['Pokemon.js']['sha256']):
+            return {'status': 'evidence_unavailable'}
+        raw = master.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != files['gamemaster.json']['sha256']:
+            return {'status': 'evidence_unavailable'}
+        species = {row['speciesId']: row for row in json.loads(raw)['pokemon']}
+        presets_now = {row['id']: row['sha256'] for row in meta_presets.listing(WORK)['items']
+                       if row.get('available') is not False and row.get('sha256')}
+        value = latest_selection_hints(
+            store=BattleStore.from_volume(), party_path=PARTY.path,
+            species_id=payload['species_id'], selection_revision=payload['revision'],
+            current_context=_active_selection_context(), current_presets=presets_now,
+            catalog=catalog, species=species, cpms=cpms, engine=engine,
+        )
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, BattleStoreError):
+        return {'status': 'evidence_unavailable'}
+    if value['status'] != 'overlap_only':
+        return {'status': value['status']}
+    return {'status': 'overlap_only', 'affected_count': len(value['affected_parties']),
+            'confirmed_candidates': value['confirmed_candidates'], 'revision': value['selection_revision']}
+
+
 def _active_selection_context():
     from pvpoke_battle_service import _json_hash
     from pvpoke_calculation_version import DISGUISE_MODEL
@@ -1075,6 +1120,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(503, {'error': 'Individual storage unavailable'})
                     except ValueError as exc:
                         return self.respond(400, {'error': str(exc)})
+                if path == MISSING_API_PATH and payload.get('action') == 'selection_party_hint':
+                    return self.respond(200, _selection_party_hint(payload))
                 if path == MISSING_API_PATH and payload.get('action') in SELECTION_ACTIONS:
                     try:
                         with LOCK:

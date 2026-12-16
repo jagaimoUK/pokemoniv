@@ -66,6 +66,7 @@ jobs:
           node --check pvpoke_deliberate_wait_sample.cjs
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
+          node --test tests/test_party_selection_hint_ui.cjs
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
           python -m unittest discover -s tests -p 'test_tournament_rehearsal.py' -v
