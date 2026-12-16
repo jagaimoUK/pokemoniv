@@ -6,6 +6,8 @@ on:
       - .github/workflows/tournament-sdk-resolver.yml
       - tools/ci/tournament_sdk_lock.py
       - pvpoke_tournament_gemini_sdk.py
+      - pvpoke_tournament_vertex_sdk.py
+      - tests/test_tournament_vertex_sdk.py
       - tests/test_tournament_gemini_transport.py
 
 permissions:
@@ -67,8 +69,9 @@ jobs:
           import httpx2
           assert importlib.metadata.version("google-genai") == "3.9.0"
           suite = unittest.defaultTestLoader.discover("tests", "test_tournament_gemini_transport.py")
+          suite.addTests(unittest.defaultTestLoader.discover("tests", "test_tournament_vertex_sdk.py"))
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun < 1 or result.skipped:
+          if not result.wasSuccessful() or result.testsRun != 6 or result.skipped:
               raise SystemExit(1)
           PY
             ' ci-offline "$scratch" 2>&1 | tee "$scratch/evidence/sdk-offline-test.txt"

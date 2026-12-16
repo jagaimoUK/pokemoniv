@@ -47,3 +47,43 @@ class SDKTransportTests(unittest.TestCase):
             self.assertEqual(final["analysis"]["observations"],["M001"])
             self.assertEqual(final["usage"]["input_tokens"],12)
         self.assertEqual(len(sent),2)
+
+    def test_vertex_pinned_sdk_project_route_and_adc_no_network(self):
+        from unittest.mock import patch
+        from google.oauth2.credentials import Credentials
+        from pvpoke_tournament_vertex_sdk import vertex_session
+
+        project="synthetic-vertex-ci"
+        token="offline-synthetic-bearer"
+        requests=[]
+        def intercept(req):
+            requests.append((req.url.host, req.url.path, req.headers.get("authorization"),
+                             req.headers.get("x-goog-api-key"), json.loads(req.content)))
+            return httpx2.Response(200,json={
+                "candidates":[{"content":{"role":"model","parts":[{"text":
+                    '{"observations":["M001"],"calculation_facts":[],"hypotheses":[]}'}]},
+                    "finishReason":"STOP"}],
+                "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":7,
+                    "thoughtsTokenCount":3,"totalTokenCount":22}})
+        real=genai.Client
+        with httpx2.Client(transport=httpx2.MockTransport(intercept),trust_env=False) as fake:
+            def with_mock(**kwargs):
+                kwargs["http_options"].httpx_client=fake
+                return real(**kwargs)
+            with patch.object(genai,"Client",side_effect=with_mock):
+                session=vertex_session(trusted_enable=True,project=project,
+                    credentials=Credentials(token=token,quota_project_id=project))
+                result=session.generate(model="gemini-4-hydrogen",thinking="medium",
+                    output_tokens=2048,timeout_seconds=20.0,report={"matches":[{"id":"M001"}]},
+                    history=(),allow_functions=False,case_ids=())
+        self.assertEqual(result["analysis"]["observations"],["M001"])
+        self.assertEqual(len(requests),1)
+        host,path,bearer,key,data=requests[0]
+        self.assertEqual(host,"aiplatform.googleapis.com")
+        self.assertEqual(path,"/v1beta1/projects/"+project+
+            "/locations/global/publishers/google/models/gemini-4-hydrogen:generateContent")
+        self.assertEqual(bearer,"Bearer "+token)
+        self.assertIsNone(key)
+        config=data["generationConfig"]
+        self.assertEqual(config["thinkingConfig"]["thinkingLevel"],"MEDIUM")
+        self.assertEqual(config["maxOutputTokens"],2048)
