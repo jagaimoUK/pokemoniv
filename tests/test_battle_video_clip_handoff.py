@@ -47,6 +47,36 @@ class ReviewClipHandoffTests(unittest.TestCase):
         self.assertEqual(result["clips"][0]["source"],"audio_amplitude_candidate")
         self.assertEqual(result["clips"][0]["witness_interval_us"],[1200000,1200000])
 
+    def test_measured_hp_window_survives_overlapping_unclassified_cues(self):
+        pts=list(range(0,4_000_000,40_000))
+        features=report(pts,{1_200_000,1_800_000})
+        flag={"kind":"hp_change","interval_us":[1_590_000,1_610_000]}
+        no_label=review_clips({**features,"bar_alignment":{"changes":[flag]}})
+        self.assertEqual(no_label["clips"][0]["source"],"visual_delta_candidate")
+        self.assertFalse(any(c["source"]=="hp_change" for c in no_label["clips"]))
+        measured=review_clips(features,[flag],limit=1)
+        self.assertEqual((measured["clips"][0]["source"],measured["clips"][0]["witness_interval_us"]),
+                         ("hp_change",[1590000,1610000]))
+        self.assertEqual(measured["clips"][0]["window_us"],[1190000,2010000])
+        self.assertIsNone(measured["clips"][0]["actor"])
+        self.assertIsNone(measured["clips"][0]["move_onset_us"])
+        self.assertFalse(measured["clips"][0]["replay_eligible"])
+        # Same calculated bounds still keep the explicitly measured provenance.
+        same_point=review_clips(features,[{"kind":"hp_change","interval_us":[1200000,1200000]}])
+        self.assertEqual(same_point["clips"][0]["source"],"hp_change")
+
+    def test_hp_priority_does_not_override_switch_or_attribution_ambiguity(self):
+        pts=range(0,4_000_000,40_000)
+        features=report(pts,{1_200_000,2_800_000})
+        hp={"kind":"hp_change","interval_us":[1_590_000,1_610_000]}
+        result=review_clips(features,[hp,{"kind":"switch","interval_us":[1_600_000,1_650_000]}])
+        self.assertGreater(result["counts"]["blocked_transition_or_gap"],0)
+        self.assertFalse(any(c["source"]=="hp_change" for c in result["clips"]))
+        candidate=review_clips(features,[hp,{"kind":"ambiguous_contributors","interval_us":[1_590_000,1_610_000]}])
+        self.assertTrue(all(c["actor"] is None and c["move_onset_us"] is None and not c["replay_eligible"]
+                            for c in candidate["clips"]))
+        self.assertEqual(candidate["clips"][0]["source"],"hp_change")
+
     def test_hard_cap_and_strict_flag_shape(self):
         pts=range(0,20_000_000,40_000)
         features=report(pts,{i*1_000_000 for i in range(1,19)})

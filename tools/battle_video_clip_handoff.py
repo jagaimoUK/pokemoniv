@@ -92,7 +92,7 @@ def review_clips(features, flags=(), *, limit=MAX_CLIPS):
         barrier_starts.append(a)
         max_ends.append(max(max_ends[-1],b) if max_ends else b)
     seen, eligible, blocked, too_long = set(), [], 0, 0
-    unique = sorted(set(cues))
+    unique = sorted(set(cues), key=lambda row: (row[2]!="hp_change", row))
     for a,b,reason in unique:
         if b-a > 700_000 or a < start or b > stop or start==stop:
             too_long += 1
@@ -105,17 +105,23 @@ def review_clips(features, flags=(), *, limit=MAX_CLIPS):
         if (low,high) not in seen:
             seen.add((low,high))
             eligible.append((low,high,a,b,reason))
-    clips, suppressed, capped = [], 0, 0
-    for low,high,a,b,reason in eligible:
-        if clips and low <= clips[-1]["window_us"][1]:
+    # An explicitly measured HP-display interval supplied via flags wins
+    # over unclassified image/audio changes that would otherwise mask it.
+    # Raw feature coincidence/bar alignment must never create this flag.
+    # The exact range, transition gates and per-video cap are unchanged.
+    selected, suppressed, capped = [], 0, 0
+    for low,high,a,b,reason in sorted(eligible, key=lambda row: (row[4]!="hp_change", row)):
+        if any(low <= earlier[1] and earlier[0] <= high for earlier in selected):
             suppressed += 1
             continue
-        if len(clips) < limit:
-            clips.append({"id":f"C{len(clips)+1:02}", "window_us":[low,high],
-                "witness_interval_us":[a,b], "source":reason, "certainty":"review_candidate_only",
-                "actor":None, "move_onset_us":None, "replay_eligible":False})
+        if len(selected)<limit:
+            selected.append((low,high,a,b,reason))
         else:
             capped += 1
+    clips=[{"id":f"C{i:02}", "window_us":[low,high],
+        "witness_interval_us":[a,b], "source":reason, "certainty":"review_candidate_only",
+        "actor":None, "move_onset_us":None, "replay_eligible":False}
+        for i,(low,high,a,b,reason) in enumerate(sorted(selected),1)]
     return _result("candidates_only", len(unique), blocked, too_long, suppressed, clips, len(eligible), capped)
 
 
