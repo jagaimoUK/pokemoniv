@@ -56,6 +56,7 @@ import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tournament_gateway as tournament_gateway
+import pvpoke_tournament_doc_intake as tournament_documents
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 from pvpoke_tournament_registry import OPERATIONS as TOURNAMENT_REGISTRY_OPS, TournamentRegistry
 from pvpoke_tournament_ai import server_actor as tournament_actor
@@ -63,6 +64,7 @@ from pvpoke_tournament_budget import Denied as TournamentDenied
 
 _TOURNAMENT_GATEWAY = None
 _TOURNAMENT_GATEWAY_LOCK = threading.Lock()
+_TOURNAMENT_DOCUMENT_SLOT = threading.BoundedSemaphore(1)
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -1191,6 +1193,39 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.respond(405, {'error': 'POST /mcp for MCP requests'})
 
+    def tournament_document_request(self,token):
+        if not API_KEY or not safe_equal(token,"Bearer "+API_KEY):
+            return self.unauthorized()
+        if self.headers.get_all("Origin",[]) != [APP_ORIGIN]:
+            return self.respond(403,{"error":"origin_not_allowed"})
+        if not self.rate_allowed("tournament-document-local-entry",8,60):
+            return
+        if not tournament_documents.document_available():
+            return self.respond(503,{"error":"local_reader_unavailable","manual_available":True})
+        mime=self.headers.get("Content-Type","").strip().lower()
+        if mime not in ("application/pdf","image/png","image/jpeg"):
+            return self.respond(415,{"error":"document_format","manual_available":True})
+        try:
+            size=int(self.headers["Content-Length"])
+        except (TypeError,ValueError):
+            return self.respond(400,{"error":"invalid_input"})
+        if not 0<size<=tournament_documents.MAX_DOCUMENT:
+            return self.respond(413,{"error":"document_size","manual_available":True})
+        if not _TOURNAMENT_DOCUMENT_SLOT.acquire(blocking=False):
+            return self.respond(503,{"error":"document_busy","manual_available":True})
+        try:
+            raw=self.read_body(size)
+            catalog=backend._request("/api/catalog",timeout=8)
+            return self.respond(200,tournament_documents.preview_document(raw,mime,catalog))
+        except tournament_documents.DocumentIntakeError as exc:
+            return self.respond(422,{"error":str(exc),"manual_available":True})
+        except TournamentDenied as exc:
+            return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
+        except (OSError,ValueError,TimeoutError):
+            return self.respond(503,{"error":"local_read_failed","manual_available":True})
+        finally:
+            _TOURNAMENT_DOCUMENT_SLOT.release()
+
     def tournament_analysis_request(self, token):
         """Exact same-origin, private application-root bearer only. No cookie escalation."""
         global _TOURNAMENT_GATEWAY
@@ -1286,6 +1321,8 @@ class Handler(BaseHTTPRequestHandler):
                 BACKUP_SLOTS.release()
 
         token = self.headers.get('Authorization', '')
+        if self.path == tournament_documents.PATH:
+            return self.tournament_document_request(token)
         if self.path == tournament_gateway.PATH:
             return self.tournament_analysis_request(token)
         if self.path == READER_SYNC_PATH:

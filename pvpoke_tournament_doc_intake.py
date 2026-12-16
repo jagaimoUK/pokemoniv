@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import io
 import re
+import shutil
 import subprocess
 import unicodedata
 
@@ -32,7 +33,51 @@ def _normalized(value):
     return unicodedata.normalize("NFKC", value).strip()
 
 
-def _local_output(cmd, data, run, *, timeout=14):
+def _ocr_spacing(value):
+    # Common Japanese OCR inserts spaces *inside* a name; no fuzzy matching
+    # and no English word joining. The catalog still has to resolve uniquely.
+    return re.sub(r"(?<=[ぁ-ゖァ-ヺ一-龯ー])\s+(?=[ぁ-ゖァ-ヺ一-龯ー])","",value)
+
+
+
+def document_available():
+    return all(shutil.which(cmd) for cmd in ("pdftotext","pdftoppm","tesseract","prlimit"))
+
+
+def _image_dimensions(data, mime):
+    if mime == "image/png":
+        if len(data)<24 or data[12:16]!=b"IHDR":
+            raise DocumentIntakeError("image_unreadable")
+        return int.from_bytes(data[16:20],"big"),int.from_bytes(data[20:24],"big")
+    cursor=2
+    while cursor+4<=len(data):
+        if data[cursor]!=255:
+            break
+        while cursor<len(data) and data[cursor]==255:
+            cursor+=1
+        if cursor+3>len(data):
+            break
+        marker=data[cursor]
+        cursor+=1
+        size=int.from_bytes(data[cursor:cursor+2],"big")
+        if size<2 or cursor+size>len(data):
+            break
+        if marker in (192,193,194,195,197,198,199,201,202,203,205,206,207):
+            if size<8:
+                break
+            return int.from_bytes(data[cursor+5:cursor+7],"big"),int.from_bytes(data[cursor+3:cursor+5],"big")
+        if marker in (217,218):
+            break
+        cursor+=size
+    raise DocumentIntakeError("image_unreadable")
+
+
+def _local_output(cmd, data, run, *, timeout=10):
+    if run is subprocess.run:
+        limiter=shutil.which("prlimit")
+        if not limiter:
+            raise DocumentIntakeError("local_reader_unavailable")
+        cmd=[limiter,"--as=805306368","--cpu=9","--core=0","--nofile=48","--",*cmd]
     try:
         result = run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                      timeout=timeout, check=False)
@@ -54,19 +99,23 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
         cmd = ["pdftotext", "-layout", "-enc", "UTF-8", "-l", str(MAX_PAGES + 1), "-", "-"]
     elif ((mime == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n"))
           or (mime == "image/jpeg" and raw.startswith(b"\xff\xd8\xff"))):
+        w,h=_image_dimensions(raw,mime)
+        if w < 16 or h < 16 or w > 5000 or h > 5000 or w * h > 12_000_000:
+            raise DocumentIntakeError("image_dimensions")
+        # Pillow is optional: when absent, bytes still reach the local, bounded
+        # OCR process only; no source bytes ever enter the returned projection.
         try:
             from PIL import Image
-            image = Image.open(io.BytesIO(raw))
-            w, h = image.size
-            if w < 16 or h < 16 or w > 5000 or h > 5000 or w * h > 12_000_000:
-                raise DocumentIntakeError("image_dimensions")
-            clean = io.BytesIO()
-            image.convert("RGB").save(clean, format="PNG")
-            raw = clean.getvalue()
-        except DocumentIntakeError:
-            raise
-        except Exception:
-            raise DocumentIntakeError("image_unreadable") from None
+        except ImportError:
+            pass
+        else:
+            try:
+                image = Image.open(io.BytesIO(raw))
+                clean = io.BytesIO()
+                image.convert("RGB").save(clean, format="PNG")
+                raw = clean.getvalue()
+            except Exception:
+                raise DocumentIntakeError("image_unreadable") from None
         cmd = ["tesseract", "stdin", "stdout", "-l", image_languages, "--psm", "6"]
     else:
         raise DocumentIntakeError("document_format")
@@ -104,7 +153,7 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
     return pages
 
 
-def roster_drafts(pages, *, species_lookup, move_lookup, legal_move):
+def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_move=None):
     """Read explicitly marked opponent and six rows; no heading/side guessing."""
     if type(pages) not in (tuple, list) or not pages or len(pages) > MAX_PAGES:
         raise DocumentIntakeError("document_page_limit")
@@ -116,6 +165,9 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move):
         for raw in page.splitlines():
             line = _normalized(raw)
             header = _HEADER.fullmatch(line)
+            if header is None and ":" in line:
+                title,value=line.split(":",1)
+                header=_HEADER.fullmatch(_ocr_spacing(title)+":"+value)
             if header:
                 group = {"name": header[1], "rows": {}, "pages": set(), "notes": set()}
                 groups.append(group)
@@ -134,11 +186,13 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move):
                 group["rows"][idx] = None
                 continue
             cells = [_normalized(x) for x in line[row.end():].split("|")]
+            if len(cells)==1:
+                cells=[_normalized(x) for x in re.split(r" {2,}|\t",cells[0])]
             if not 1 <= len(cells) <= 4:
                 group["notes"].add((idx, "unrecognized_slot"))
                 group["rows"][idx] = None
                 continue
-            pokemon = species_lookup(cells[0])
+            pokemon = species_lookup(cells[0]) or species_lookup(_ocr_spacing(cells[0]))
             if type(pokemon) is not str or not _ID.fullmatch(pokemon):
                 group["notes"].add((idx, "unrecognized_species_or_form"))
                 group["rows"][idx] = None
@@ -148,7 +202,10 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move):
                 key = cells[index] if index < len(cells) else ""
                 move = None
                 if key.casefold() not in _NULL:
-                    move = move_lookup(key)
+                    move = resolve_move(pokemon,key,index==1) if resolve_move else move_lookup(key)
+                    if move is None and _ocr_spacing(key)!=key:
+                        clean=_ocr_spacing(key)
+                        move=resolve_move(pokemon,clean,index==1) if resolve_move else move_lookup(clean)
                     if (type(move) is not str or not _MOVE.fullmatch(move)
                             or not legal_move(pokemon, move, index == 1)):
                         group["notes"].add((idx, "unrecognized_move_" + str(index)))
@@ -191,3 +248,37 @@ def vendor_candidates(drafts, *, known_species, legal_move):
         raise DocumentIntakeError("document_candidates_empty")
     return {"schema": "pokemoniv-tournament-document-candidates-v1", "opponents": result}
 
+
+PATH="/app-api/tournament-documents"
+
+
+def preview_document(raw,mime,catalog,*,read=checked_pages):
+    """Return local editable drafts and a physically separate vendor projection."""
+    from pvpoke_tournament_registry import Invalid,RosterCatalog
+    catalog=RosterCatalog(catalog)
+    def species(raw):
+        try:
+            return catalog.resolve_species(raw)
+        except Invalid:
+            return None
+    def resolve(mon,raw,fast):
+        field="fast" if fast else "charged1"
+        try:
+            return catalog.slot({"species":mon,field:raw})[field]
+        except Invalid:
+            return None
+    def legal(mon,move,fast):
+        item=catalog.species.get(mon,{})
+        return move in item.get("fastMoves" if fast else "chargedMoves",())
+    pages=read(raw,mime,scanned_pdf=True)
+    drafts=roster_drafts(pages,species_lookup=species,move_lookup=None,legal_move=legal,resolve_move=resolve)
+    try:
+        candidates=vendor_candidates(drafts,known_species=catalog.species,legal_move=legal)
+    except DocumentIntakeError as exc:
+        if str(exc)!="document_candidates_empty":
+            raise
+        candidates=None
+    return {"drafts":[{"name":d.label,
+            "slots":[dict(zip(("species","fast","charged1","charged2"),slot)) if slot else None for slot in d.slots],
+            "pages":list(d.source_pages),"issues":[{"slot":i,"reason":reason} for i,reason in d.uncertain]}
+            for d in drafts], "candidates":candidates}
