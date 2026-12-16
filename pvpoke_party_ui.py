@@ -223,6 +223,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
   <p id="tourClosedSeries" hidden>このセットは終了しています。追加する場合は「新しいセット」を選択してください。</p>
   <details id="tourUnassigned" hidden><summary>セット・試合番号が不明な記録</summary><ul id="tourUnassignedRows"></ul></details>
   <button type="button" id="tourUseAnalysis">この相手と記録を分析に使う</button>
+  <button type="button" id="tourPracticeRegistered" hidden>この登録6体で選出を練習</button>
   <button type="button" id="tourClearAnalysis" hidden>登録済みデータの利用を解除</button>
   <p id="tourAnalysisSource" role="status"></p>
  </div>
@@ -1251,7 +1252,7 @@ function restorePartyRules(ruleset,megaRules){
  toggleCustomMegaRules();
 }
 $('partyRuleset')?.addEventListener('change',()=>{inputRevision++;toggleCustomMegaRules();});
-function partyCalculationRequest(mode,findSwaps=false,autoComplete=false){
+function partyCalculationRequest(mode,findSwaps=false,autoComplete=false,selectionOpponents=null){
  const members=getMon(),lockedSlots=locks();
  const hasVacancy=members.some(p=>!p.species&&!p.raw_name);
  if(mode==='analyze'&&hasVacancy){mode='build';findSwaps=false;autoComplete=false;}
@@ -1273,21 +1274,23 @@ function partyCalculationRequest(mode,findSwaps=false,autoComplete=false){
   request.completion_heatmap=true;
   const enemy=partyRosterRows('enemy');if(enemy.length===6)request.opponents=enemy;
  }
- if(mode==='select')request.opponents=partyRosterRows('enemy');
+ if(mode==='select')request.opponents=selectionOpponents??partyRosterRows('enemy');
  if(mode==='strategy'){request.opponents=partyRosterRows('strategyEnemy');request.strategy=getStrategy()}
  if(mode!=='strategy'){request.opponent_uncertainty=$('opponentUncertainty').checked;
   if(request.opponent_uncertainty)request.opponent_hypotheses=partyRosterRows('hypotheses');}
  return request;
 }
 let startPending=false,cancelRequestedJob=null;
-async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null){
+async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null){
  await flushMetaWeights();
  function getRequest(){
   if(mode==='practice_draw'){
    const members=getMon();validatePartyAnalysisMembers(members);
    return {mode,members,opponent_mode:$('practiceOpponentMode').value,...partyRulePayload()};
   }
-  const request=partyCalculationRequest(mode,findSwaps,autoComplete);
+  // Only the explicit registered-roster action bypasses the independent enemy draft.
+  const exactRegistered=registeredSource?registeredSelectionOpponents(registeredSource):null;
+  const request=partyCalculationRequest(mode,findSwaps,autoComplete,exactRegistered);
   if(practiceSlots)request.practice_slots=practiceSlots;
   if(practiceOpponents)request.opponents=practiceOpponents;
   return request;
@@ -1307,10 +1310,10 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  dockUpdate({progress:s.progress,etaSeconds:s.eta_seconds,message:s.message||'対面を計算しています'});}
  activeJob=null;$('cancel').disabled=true;$('analyze').disabled=false;
 }
-async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null){
+async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null){
  if(startPending||activeJob)return;
  startPending=true;$('analyze').disabled=true;
- try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents)}
+ try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource)}
  catch(e){status(e.message);if(calcDockState.running)dockFinish(false,'計算エラー',e.message);}
  finally{startPending=false;activeJob=null;cancelRequestedJob=null;$('cancel').disabled=true;$('analyze').disabled=false;}
 }
@@ -1327,14 +1330,33 @@ $('practiceOpen').onclick=()=>{
  if($('practiceOpponentMode').value!=='manual'){wrap('practice_draw');return;}
  openSelectionPractice(partyRosterRows('enemy'));
 };
-function openSelectionPractice(opponents,band=null,drawn=false){
+function registeredSelectionOpponents(source){
+ if(!source||typeof getTournamentRegisteredInput!=='function'||source!==getTournamentRegisteredInput())
+  throw Error('分析に使う登録編成が変わりました。この相手で選出練習を開き直してください。');
+ const rows=source.opponent;
+ if(!Array.isArray(rows)||rows.length!==6)throw Error('登録済みの相手が6体揃っていません。');
+ const incomplete=rows.flatMap((r,i)=>{
+  const p=catalog[r.species], charges=new Set(p?.chargedMoves||[]);
+  const charged=charges.has(r.charged1)&&((!r.charged2&&charges.size===1)||(charges.has(r.charged2)&&r.charged2!==r.charged1));
+  return p?.fastMoves?.includes(r.fast)&&charged?[]:[(i+1)+'枠目 '+partyDisplay(r.species)];
+ });
+ if(incomplete.length)throw Error(incomplete.join('、')+' の技構成が未確定です。編成を追加・修正するか、APIなしの分析を利用してください。');
+ return rows;
+}
+function openRegisteredSelectionPractice(source){
+ if(activeJob||startPending)return false;
+ const opponents=registeredSelectionOpponents(source);
+ return openSelectionPractice(opponents,null,false,source);
+}
+function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=null){
  try {
   if(!Array.isArray(opponents)||opponents.length!==6)throw Error('相手6体を入力してください');
-  const initial=JSON.stringify(partyCalculationRequest('select'));
+  const selectionInputs=()=>partyCalculationRequest('select',false,false,registeredSource?registeredSelectionOpponents(registeredSource):null);
+  const initial=JSON.stringify(selectionInputs());
   const initialRevision=inputRevision, members=getMon(), picked=[];
   $('practiceReview').replaceChildren();$('selectionResult').replaceChildren();
   const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','選出練習（対戦なし）'));
-  pane.append(node('p','相手：'+opponents.map(row=>partyDisplay(row.species)).join(' ／ ')));
+  pane.append(node('p',(registeredSource?'登録した相手：':'相手：')+opponents.map(row=>partyDisplay(row.species)).join(' ／ ')));
   if(drawn)pane.append(node('p',({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム'));
   if(band)pane.append(node('p','見せ合い6体の相性目安です。先発・交代で結果は変わります。'));
   const summary=node('p'), controls=node('div',null,'tools'), submit=node('button','選出を確定して振り返る');
@@ -1353,14 +1375,14 @@ function openSelectionPractice(opponents,band=null,drawn=false){
   submit.onclick=async()=>{
    if(activeJob||startPending||picked.length!==3||submit.disabled)return;
    try{
-    if(initialRevision!==inputRevision||initial!==JSON.stringify(partyCalculationRequest('select')))throw Error('編成が変更されました。選出練習を開き直してください。');
+    if(initialRevision!==inputRevision||initial!==JSON.stringify(selectionInputs()))throw Error('編成が変更されました。選出練習を開き直してください。');
     submit.disabled=true;[...controls.children].forEach(x=>x.disabled=true);
-    await wrap('select',false,false,[...picked],drawn?opponents:null);
+    await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource);
    }catch(e){status(e.message);}
    finally{refresh();}
   };
-  pane.append(summary,controls,submit);refresh();
- }catch(e){status(e.message);}
+  pane.append(summary,controls,submit);refresh();return true;
+ }catch(e){status(e.message);return false;}
 }
 function selectPracticeGroups(patterns){
  const grouped=new Map(), value=row=>Number.isFinite(row.own_relative_floor)?row.own_relative_floor:null;

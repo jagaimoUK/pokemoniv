@@ -29,7 +29,7 @@ function setupTournamentRegistry(){
  function clearRegistered(){
   const alias=$('tournamentPrivateOpponent');
   if(registered&&alias?.value===registered.privateAlias){alias.value='';alias.dispatchEvent(new Event('input',{bubbles:true}));}
-  registered=null;$('tourClearAnalysis').hidden=true;
+  registered=null;$('tourClearAnalysis').hidden=true;$('tourPracticeRegistered').hidden=true;
   $('tourLegacyHistory').hidden=false;
   $('tourAnalysisSource').textContent='';
   if(typeof clearTournamentOutput==='function')clearTournamentOutput();
@@ -207,7 +207,7 @@ function setupTournamentRegistry(){
   $('tourLegacyHistory').hidden=true;
   $('tourAnalysisSource').textContent=p.name+'の編成と '+data.length+' 試合を分析に使用します。'+
    (total>data.length?' 最新のセットから選択し、対象外の '+(total-data.length)+' 試合は記録に残ります。':'');
-  $('tourClearAnalysis').hidden=false;
+  $('tourClearAnalysis').hidden=false;$('tourPracticeRegistered').hidden=false;
   $('tournamentExport')?.querySelector('details')?.setAttribute('open','');
  }
  getTournamentRegisteredInput=()=>registered;
@@ -245,6 +245,11 @@ function setupTournamentRegistry(){
  });
  $('tourUseAnalysis').onclick=applyRegistered;
  $('tourClearAnalysis').onclick=clearRegistered;
+ $('tourPracticeRegistered').onclick=()=>{
+  try{
+   if(openRegisteredSelectionPractice(registered))$('practicePick').scrollIntoView({block:'start'});
+  }catch(e){showError(notice,e,'登録した6体で選出練習を開けませんでした。');}
+ };
  const examples={
   rosters:'相手名,ポケモン1,ポケモン2,ポケモン3,ポケモン4,ポケモン5,ポケモン6\nサンプル,ヌオー|マッドショット|アクアテール|ストーンエッジ,マリルリ,エアームド,ブラッキー,プクリン,オニドリル',
   games:'先発,控え1,控え2,勝敗\nヌオー,マリルリ,エアームド,勝ち\n?,マリルリ,ブラッキー,負け',
