@@ -115,11 +115,14 @@ class Policy:
     minute: tuple = (3,2)
     seconds: int = 45
     lifetime_cap: int | None = None
+    no_time_limit: bool = False
 
     def validate(self,now):
         if self.enabled is not True:
             raise Denied("disabled",503)
-        if (type(self.confirmed_until) is not int or self.confirmed_until<=now
+        if (type(self.no_time_limit) is not bool or type(self.confirmed_until) is not int
+                or (self.no_time_limit and (self.confirmed_until!=0 or self.lifetime_cap is None))
+                or (not self.no_time_limit and self.confirmed_until<=now)
                 or type(self.prices) is not dict or not self.prices
                 or any(k not in MODEL_IDS or not isinstance(v,Rate) for k,v in self.prices.items())
                 or type(self.caps) is not tuple or len(self.caps)!=4
