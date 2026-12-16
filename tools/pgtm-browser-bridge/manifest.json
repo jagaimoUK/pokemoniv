@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "厳選アプリ PGTM対戦結果取込",
+  "version": "0.1.0",
+  "description": "現在開いているPGTMの表示から確定した自分の試合だけを、厳選アプリの確認欄に渡します。",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "minimum_chrome_version": "114"
+}

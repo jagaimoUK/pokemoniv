@@ -1,0 +1,89 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const {chromium}=require('playwright');
+const {capturePgtmVisible}=require('../tools/pgtm-browser-bridge/capture');
+const manifest=require('../tools/pgtm-browser-bridge/manifest.json');
+const oracle='https://www.pg-tournament-manager.com',
+ tournament='bb000000-0000-4000-8000-000000000001',
+ match='bb000000-0000-4000-8000-000000000002',
+ second='bb000000-0000-4000-8000-000000000003',
+ season='/ja/tournaments/'+tournament,
+ self='SyntheticSelf', opposite='SyntheticRival';
+const code=`
+import importlib.util,os,runpy,sys
+candidate=os.environ.get("PGTM_UI_CANDIDATE")
+if candidate:
+ sys.path.insert(0,os.getcwd())
+ spec=importlib.util.spec_from_file_location("pvpoke_party_ui",os.path.join(candidate,"pvpoke_party_ui.py"))
+ m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m
+ import pathlib
+ orig=pathlib.Path.read_text
+ def read(self,*args,**kw):
+  if str(self).startswith(candidate) and not self.exists():return orig(pathlib.Path.cwd()/self.name,*args,**kw)
+  return orig(self,*args,**kw)
+ pathlib.Path.read_text=read;spec.loader.exec_module(m);pathlib.Path.read_text=orig
+runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
+`;
+const game=(n,win)=>'<div data-slot="card"><div data-slot="card-header"><h3 data-slot="card-title">ゲーム '+n+'</h3><span data-slot="badge">確定</span><span data-slot="badge">勝者: '+win+'</span></div></div>';
+const fixture=(url)=>{
+ if(url.endsWith('/bracket'))return '<main><table><tbody><tr><th>'+self+'X</th><td><a href="'+season+'/matches/'+second+'">○2-0</a></td></tr><tr><th>'+self+'</th><td><a href="'+season+'/matches/'+match+'">○2-0</a></td><td><a hidden href="'+season+'/matches/'+second+'">○2-0</a></td><td><a href="https://other.invalid'+season+'/matches/'+match+'">別</a></td></tr></tbody></table></main>';
+ return '<main><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">'+self+' vs '+opposite+'</h2><span data-slot="badge">BO3</span><span data-slot="badge">R7 · テーブル1</span><span data-slot="badge">確定済み</span></header></div><div data-slot="card-content">パーティ・選出情報はプレイヤーとスタッフのみ閲覧可能です</div><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">ゲーム履歴</h2></header>'+game(1,self)+game(2,self)+'</div></main>';
+};
+(async()=>{
+ assert.deepEqual(manifest.permissions,['activeTab','scripting','storage']);assert(!manifest.host_permissions&&!manifest.content_scripts&&!manifest.externally_connectable);
+ const server=spawn('python',['-B','-c',code],{env:process.env,stdio:['ignore','pipe','pipe']});
+ let browser,stderr='';
+ try{
+  server.stderr.on('data',s=>stderr+=s);
+  const conf=await new Promise((resolve,reject)=>{
+   let b='';server.stdout.on('data',x=>{b+=x;const i=b.indexOf('\n');if(i>=0)resolve(JSON.parse(b.slice(0,i)));});
+   server.on('exit',c=>reject(Error('fixture '+c+' '+stderr)));
+  });
+  for(const width of [320,390]){
+   browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
+   const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
+   const page=await context.newPage();
+   const external=[],requests=[],errors=[];
+   page.on('pageerror',e=>errors.push(e.message));
+   await page.route('**/*',route=>{
+    const u=route.request().url();
+    if(u.startsWith(conf.url+'/')){if(u.endsWith('/app-api/tournament-analysis'))requests.push(route.request().postDataJSON());return route.continue();}
+    if(u.startsWith(oracle+season))return route.fulfill({body:'<!doctype html><html lang="ja"><meta charset="utf-8">'+fixture(u),contentType:'text/html'});
+    external.push(u);return route.abort();
+   });
+   await page.goto(oracle+season+'/bracket');
+   assert.deepEqual(await page.evaluate(capturePgtmVisible,self),{kind:'bracket',tournament,links:[season+'/matches/'+match]});
+   assert((await page.evaluate(capturePgtmVisible,'Synthetic')).error);
+   await page.goto(oracle+season+'/matches/'+match);
+   assert((await page.evaluate(capturePgtmVisible,'SyntheticUnknown')).error);
+   const record=await page.evaluate(capturePgtmVisible,self);
+   assert.deepEqual(record,{kind:'match',name:self,tournament,match,opponent:opposite,series:7,games:[{game:1,outcome:'win'},{game:2,outcome:'win'}],restricted:true});
+   await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').tap();
+   await page.waitForSelector('#workspace:not([hidden])');await page.locator('[data-tab=selection]').tap();
+   await page.locator('#tourPgtm summary').tap();await page.locator('#tourPgtmSelf').fill(self);
+   await page.locator('#tourPgtmUrl').fill('https://untrusted.invalid/ja/tournaments/'+tournament);
+   assert.equal(await page.locator('#tourPgtmOpen').isVisible(),false);
+   await page.locator('#tourPgtmUrl').fill(oracle+season+'/bracket');
+   assert.equal(await page.locator('#tourPgtmOpen').getAttribute('href'),oracle+season+'/bracket');
+   const push=payload=>page.evaluate(data=>{document.getElementById('tourPgtm').dispatchEvent(new CustomEvent('pokemoniv:pgtm-preview',{detail:JSON.stringify(data)}));},payload);
+   await push({name:self,tournament,expires:Date.now()+60000,matches:[{...record,name:'Incorrect'}]});
+   assert.equal(await page.locator('#tourPgtmStage').isVisible(),false);
+   await push({name:self,tournament,expires:Date.now()-1000,matches:[record]});
+   assert.equal(await page.locator('#tourPgtmStage').isVisible(),false);
+   await push({name:self,tournament,expires:Date.now()+60000,matches:[record]});
+   assert.match(await page.locator('#tourPgtmRows').innerText(),/SyntheticRival.+R7.+第1試合 勝ち/);
+   const csv=page.locator('#tourCsvText');
+   const details=page.locator('#tourCsv');
+   if(!await details.evaluate(e=>e.open))await details.locator('summary').tap();
+   await csv.fill('未保存の手入力');
+   await page.locator('#tourPgtmStage').tap();assert.equal(await csv.inputValue(),'未保存の手入力');
+   await csv.fill('');await page.locator('#tourPgtmStage').tap();
+   assert.equal(await page.locator('#tourCsvKind').inputValue(),'games-multi');
+   assert.equal(await csv.inputValue(),['相手名,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗',opposite+','+tournament+',7,1,?,?,?,勝ち',opposite+','+tournament+',7,2,?,?,?,勝ち'].join('\n'));
+   assert.deepEqual(requests,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+   console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
+   await context.close();await browser.close();browser=null;
+  }
+ }finally{if(browser)await browser.close();server.kill();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

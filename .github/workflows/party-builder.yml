@@ -30,6 +30,9 @@ on:
       - "tests/test_tournament_doc*.py"
       - "tests/browser_tournament_document_ui.cjs"
       - "tests/browser_tournament_registered_selection.cjs"
+      - "pvpoke_tournament_pgtm_ui.js"
+      - "tools/pgtm-browser-bridge/**"
+      - "tests/browser_tournament_pgtm_bridge.cjs"
       - "pvpoke_tournament_gateway.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
       - "tests/party_strategy_fixture_server.py"
@@ -96,6 +99,7 @@ jobs:
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registry.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_document_ui.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registered_selection.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_pgtm_bridge.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e REQUIRE_LOCAL_OCR=1 --entrypoint python pokemoniv-party-ci -m unittest discover -s tests -p test_tournament_doc_intake_http.py
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
