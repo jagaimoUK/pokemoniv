@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),{spawn}=require('node:child_process'),{chromium}=require('playwright');
 (async()=>{
  const server=spawn('python',['tests/party_strategy_fixture_server.py'],{
-  env:{...process.env,PVP_TEAM_BATTLE_ENABLED:'1',PVP_TOURNAMENT_AI_ENABLED:'1',PVP_TOURNAMENT_AI_PROVIDER_ENABLED:'1',PVP_TOURNAMENT_GEMINI_KEY:'synthetic-key-must-not-be-read'},stdio:['ignore','pipe','pipe']});
+  env:{...process.env,PVP_TEAM_BATTLE_ENABLED:'1',PVP_TOURNAMENT_AI_ENABLED:'1',PVP_TOURNAMENT_AI_PROVIDER_ENABLED:'1',PVP_TOURNAMENT_GEMINI_KEY:'synthetic-key-must-not-be-read',PVP_TOURNAMENT_AI_FREE_SMOKE:''},stdio:['ignore','pipe','pipe']});
  let browser,stderr='';
  try{
   server.stderr.on('data',chunk=>stderr+=chunk);
@@ -82,9 +82,19 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),{spawn}=require
   assert.equal(errors.length,0,errors.join('\n'));
   assert.equal(wire.slice(prior).filter(r=>r.method()==='POST').length,0);
 
+  // The stacked provider branch registers the route. Keep all manual-mode
+  // guarantees and assert both the anonymous and paid/legacy-flag boundaries.
   assert.equal(await page.locator('#tournamentManager').count(),0);
-  const absent=await page.request.post(conf.url+'/app-api/tournament-analysis',{data:{operation:'settings'}});
-  assert.equal(absent.status(),404);
+  assert.equal(await page.locator('#tournamentSyntheticSmoke').count(),0);
+  const endpoint=conf.url+'/app-api/tournament-analysis';
+  const rejected=await page.request.post(endpoint,{data:{operation:'get-settings'}});
+  assert.equal(rejected.status(),401);
+  const unavailable=await page.request.post(endpoint,{
+   headers:{Origin:conf.url,Authorization:'Bearer '+conf.key},
+   data:{operation:'get-settings'}
+  });
+  assert.equal(unavailable.status(),503);
+  assert.deepEqual(await unavailable.json(),{error:'free_smoke_not_configured',manual_available:true});
   console.log('Manual tournament browser checks passed');
  }finally{if(browser)await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
