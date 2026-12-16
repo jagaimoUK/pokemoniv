@@ -25,7 +25,9 @@ function setupTournamentRegistry(){
  };
  const nextGame=()=>Array.from({length:3},(_,i)=>i+1).find(n=>!(selectedSeries()?.games||[]).some(g=>g.game===n));
  const updateScope=()=>{record.hidden=!roster();};
- const invalidateCsv=()=>{approvedCsv=null;commitCsv.hidden=true;};
+ const cpPreview=node('ul');cpPreview.id='tourCsvCpPreview';cpPreview.hidden=true;
+ $('tourCsvStatus').after(cpPreview);
+ const invalidateCsv=()=>{approvedCsv=null;commitCsv.hidden=true;cpPreview.replaceChildren();cpPreview.hidden=true;};
  function clearRegistered(){
   const alias=$('tournamentPrivateOpponent');
   if(registered&&alias?.value===registered.privateAlias){alias.value='';alias.dispatchEvent(new Event('input',{bubbles:true}));}
@@ -82,7 +84,7 @@ function setupTournamentRegistry(){
   const chosen=roster()?.slots||[], games=(selectedSeries()?.games||[]).slice().sort((a,b)=>a.game-b.game);
   $('tourRosterSummary').replaceChildren(...chosen.map(slot=>{
    const known=[slot.fast,slot.charged1,slot.charged2].map(m=>m?partyMoveLabel(m):'不明');
-   return node('li',display(slot.species)+'：'+known.join(' / '));
+   return node('li',display(slot.species)+(Number.isInteger(slot.cp)?'（CP '+slot.cp+'）':'')+'：'+known.join(' / '));
   }));
   const done=seriesIsClosed(selectedSeries());
   $('tourMatchEditor').hidden=done;$('tourClosedSeries').hidden=!done;
@@ -126,6 +128,10 @@ function setupTournamentRegistry(){
    const l=node('label',['通常技','ゲージ技1','ゲージ技2'][j]),s=node('select');s.id='tourMove'+i+'_'+j;l.htmlFor=s.id;l.append(s);card.append(l);
    s.onchange=()=>{model[k]=s.value||null;renderMoves();};return [k,s];
   });
+  const cpLabel=node('label','CP（任意）'),cpInput=node('input');
+  cpInput.id='tourCp'+i;cpInput.inputMode='numeric';cpInput.maxLength=16;
+  cpLabel.htmlFor=cpInput.id;cpLabel.append(cpInput);card.append(cpLabel);
+  field(cpInput,model.cp);cpInput.oninput=()=>{model.cp=cpInput.value;};
   function renderMoves(){
    const p=catalog[model.species];
    for(const [k,s] of moves){
@@ -141,7 +147,10 @@ function setupTournamentRegistry(){
   }
   function pick(id){
    if(!catalog[id])return;
-   if(model.species!==id){model.species=id;model.fast=null;model.charged1=null;model.charged2=null;}
+   if(model.species!==id){
+    if(model.species){model.cp=null;field(cpInput,'');}
+    model.species=id;model.fast=null;model.charged1=null;model.charged2=null;
+   }
    input.value=display(id);title.textContent=(i+1)+'枠：'+display(id);suggestions.replaceChildren();renderMoves();warning.textContent='';input.removeAttribute('aria-invalid');
   }
   let composing=false;
@@ -170,7 +179,7 @@ function setupTournamentRegistry(){
   rosterError.textContent='';
   rosterDraft=Array.from({length:6},(_,i)=>{
    const r=reuse[i]||{};
-   return {species:r.species||'',fast:r.fast||null,charged1:r.charged1||null,charged2:r.charged2||null};
+   return {species:r.species||'',fast:r.fast||null,charged1:r.charged1||null,charged2:r.charged2||null,cp:r.cp??null};
   });
   slotsEl.replaceChildren(...rosterDraft.map((_,i)=>makeSlot(i)));
   editor.hidden=false;
@@ -226,7 +235,7 @@ function setupTournamentRegistry(){
   if(!raw){showError(rosterError,null,'相手識別名を入力してください。');name.focus();return;}
   if(!rosterDraft.every(m=>m.commit()))return;
   try{
-   const result=await request('save-roster',{name:raw,opponent_id:editOpponent,slots:rosterDraft.map(({species,fast,charged1,charged2})=>({species,fast,charged1,charged2}))});
+   const result=await request('save-roster',{name:raw,opponent_id:editOpponent,slots:rosterDraft.map(({species,fast,charged1,charged2,cp})=>({species,fast,charged1,charged2,...(cp==null||String(cp).trim()===''?{}:{cp})}))});
    editor.hidden=true;await refreshOpponents(result.opponent_id,result.roster_id);notice.textContent='相手の編成を保存しました。';
   }catch(e){showError(rosterError,e,'編成を保存できませんでした。入力は残っています。');}
  });
@@ -251,7 +260,7 @@ function setupTournamentRegistry(){
   }catch(e){showError(notice,e,'登録した6体で選出練習を開けませんでした。');}
  };
  const examples={
-  rosters:'相手名,ポケモン1,ポケモン2,ポケモン3,ポケモン4,ポケモン5,ポケモン6\nサンプル,ヌオー|マッドショット|アクアテール|ストーンエッジ,マリルリ,エアームド,ブラッキー,プクリン,オニドリル',
+  rosters:'相手名,ポケモン1,ポケモン2,ポケモン3,ポケモン4,ポケモン5,ポケモン6\nサンプル,ヌオー|マッドショット|アクアテール|ストーンエッジ|1498,マリルリ||||1500,エアームド,ブラッキー,プクリン,オニドリル',
   games:'先発,控え1,控え2,勝敗\nヌオー,マリルリ,エアームド,勝ち\n?,マリルリ,ブラッキー,負け',
   'games-multi':'相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本A,1,1,ヌオー,マリルリ,エアームド,勝ち\n見本B,?, ?,?,マリルリ,ブラッキー,負け',
  };
@@ -259,7 +268,7 @@ function setupTournamentRegistry(){
   invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
   $('tourCsvExample').textContent=examples[csvKind.value];
   $('tourCsvHint').textContent=csvKind.value==='rosters'
-   ?'1行に相手名と6体。技が分かる枠は「種名|通常技|ゲージ技1|ゲージ技2」。種名だけでも登録できます。'
+   ?'1行に相手名と6体。「種名|通常技|ゲージ技1|ゲージ技2|CP」。末尾のCPは任意。CPだけ分かる場合は「マリルリ||||1500」、種名だけでも登録できます。'
    :csvKind.value==='games-multi'?'複数の登録済み相手をまとめて入力。相手が同名、または編成が複数なら、相手と編成を選んで1人ずつ登録してください。番号不明の試合も記録に残ります。'
    :'1行1試合。相手は上で選択してください。不明は「?」、勝敗は自分視点です。既存の5列形式も使えます。';
  }
@@ -295,6 +304,13 @@ function setupTournamentRegistry(){
    if(showCsvErrors(result.errors)){invalidateCsv();return;}
    if(preview){
     approvedCsv=stamp;commitCsv.hidden=false;
+    if(item.kind==='rosters'&&Array.isArray(result.entries)){
+     const labels=result.entries.flatMap(r=>{
+      const values=(r.slots||[]).filter(s=>Number.isInteger(s.cp)).map(s=>display(s.species)+'：CP '+s.cp);
+      return values.length?[node('li',r.name+'：'+values.join('、'))]:[];
+     });
+     cpPreview.replaceChildren(...labels);cpPreview.hidden=!labels.length;
+    }
     $('tourCsvStatus').textContent=result.counts?result.counts.valid+'試合を確認。セット・試合番号が不明：'+result.counts.unassigned+'件。':
      '入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
    }else{

@@ -65,6 +65,33 @@ class RegistryStore(TestCase):
         self.assertEqual(self.call("import-rosters",csv=unavailable,preview=False)["errors"][0]["row"],1)
         self.assertEqual(len(self.call("list-opponents")["opponents"]),2)
 
+    def test_csv_optional_cp_preview_persistence_and_old_row_compatibility(self):
+        raw=PARTY.replace("じゃれつく", "じゃれつく||ＣＰ１５００").replace("registeel", "registeel||||10")
+        preview=self.call("import-rosters",csv=raw,preview=True)
+        expected=deepcopy(SLOTS); expected[0]["cp"]=1500; expected[1]["cp"]=10
+        self.assertEqual(preview,{"entries":[{"name":"練習相手,A","slots":expected}],"errors":[]})
+        self.assertEqual(self.call("list-opponents"),{"opponents":[]})
+        saved=self.call("import-rosters",csv=raw,preview=False)["saved"][0]
+        self.store=TournamentRegistry(self.path,lambda:CAT)
+        self.assertEqual(self.call("list-opponents")["opponents"][0]["rosters"][0]["slots"],expected)
+        self.assertEqual(self.call("save-roster",name="練習相手,A",slots=expected,opponent_id=saved["opponent_id"]),saved)
+        for marker in ("", "?", "不明"):
+            unknown=PARTY.replace("registeel","registeel||||"+marker)
+            self.assertEqual(self.call("import-rosters",csv=unknown,preview=True)["entries"][0]["slots"],SLOTS)
+
+    def test_csv_invalid_cp_reports_slot_and_does_not_partially_store(self):
+        for bad in ("9","100000","1500.0","-2","abc","1498|junk"):
+            with self.subTest(cp=bad):
+                raw=PARTY+"\n"+PARTY.replace("registeel","registeel||||"+bad)
+                result=self.call("import-rosters",csv=raw,preview=False)
+                self.assertEqual(result["errors"][0]["row"],2)
+                self.assertIn("2枠目",result["errors"][0]["message"])
+                self.assertEqual(self.call("list-opponents"),{"opponents":[]})
+        for bad in (True,[],14.5):
+            slots=deepcopy(SLOTS);slots[0]["cp"]=bad
+            result=self.call("save-roster",name="相手",slots=slots)
+            self.assertIn("1枠目",result["errors"][0]["message"])
+
     def test_bo3_partial_choices_immutable_conflict_and_no_forced_third(self):
         rid = self.call("save-roster",name="相手A",slots=SLOTS)["roster_id"]
         pending = self.call("save-game",roster_id=rid,lead=None,bench=[3,None],outcome=None)
@@ -154,8 +181,23 @@ class RegistryHTTP(review.VertexAdminReviewTests):
             self.assertEqual(len(self._post({"operation":"list-opponents"})[1]["opponents"]),1)
         self.vertex.assert_not_called()
 
+    def test_authenticated_roster_csv_cp_preview_and_save(self):
+        raw=PARTY.replace("registeel","registeel||||1498")
+        body={"operation":"import-rosters","csv":raw,"preview":True}
+        self.assertEqual(self._post(body,Authorization="")[0],401)
+        code,preview=self._post(body)
+        self.assertEqual((code,preview["entries"][0]["slots"][1]["cp"]),(200,1498))
+        self.assertEqual(self._post({"operation":"list-opponents"})[1]["opponents"],[])
+        code,saved=self._post({**body,"preview":False})
+        self.assertEqual(code,200)
+        record=self._post({"operation":"list-opponents"})[1]["opponents"][0]["rosters"][0]
+        self.assertEqual(record["id"],saved["saved"][0]["roster_id"])
+        self.assertEqual(record["slots"][1]["cp"],1498)
+        self.vertex.assert_not_called()
+
     def test_registered_v2_provider_receives_moves_and_outcomes_not_local_ids(self):
-        one=self._post({"operation":"save-roster","name":"非公開相手X","slots":SLOTS})[1]
+        slots=deepcopy(SLOTS);slots[0]["cp"]=1497
+        one=self._post({"operation":"save-roster","name":"非公開相手X","slots":slots})[1]
         two=self._post({"operation":"save-roster","name":"非公開相手X","slots":SLOTS})[1]
         report=deepcopy(self.body["report"])
         report["schema"]=REPORT_SCHEMA_REGISTERED
@@ -171,6 +213,7 @@ class RegistryHTTP(review.VertexAdminReviewTests):
         content=str(self.fixture.queries)
         for secret in [one["opponent_id"],one["roster_id"],"非公開相手X"]:
             self.assertNotIn(secret,content)
+        self.assertNotIn("1497",content)
         self.assertIn("PLAY_ROUGH",content)
         self.assertIn("win",content)
         first=self._post({"operation":"list-history","page":0,"opponent_id":one["opponent_id"]})[1]
