@@ -87,7 +87,7 @@ class VertexRuntimeTests(ExistingGateway):
         self.vertex.assert_not_called()
 
     def test_vertex_transport_error_never_retries_or_falls_back(self):
-        self.fixture.fail=True
+        self.fixture.vendor_should_timeout=True
         code,result=self._post(self.body)
         self.assertEqual((code,result["reason"]),(200,"vendor_unavailable"),result)
         self.assertEqual(len(self.fixture.queries),1)

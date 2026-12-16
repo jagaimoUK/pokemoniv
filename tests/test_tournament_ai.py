@@ -38,7 +38,7 @@ class TournamentTests(unittest.TestCase):
         self.proposals=[]
         self.compute=[]
         self.factory=0
-        self.fail=False
+        self.vendor_should_timeout=False
         self.hook=None
 
     def snapshot(self,**kwargs):
@@ -67,7 +67,7 @@ class TournamentTests(unittest.TestCase):
         self.queries.append(kwargs)
         if self.hook:
             self.hook(len(self.queries))
-        if self.fail:
+        if self.vendor_should_timeout:
             raise TimeoutError("synthetic secret credential")
         if self.proposals:
             return self.proposals.pop(0)
@@ -226,11 +226,11 @@ class TournamentTests(unittest.TestCase):
         self.assertEqual((result["reason"],len(self.compute),len(self.queries)),("tool_duplicate",1,2))
 
     def test_ambiguous_timeout_and_missing_usage_retain_worst_case(self):
-        self.fail=True
+        self.vendor_should_timeout=True
         result=self.service().run(self.owner,self.body(),self.snapshot())
         self.assertEqual(result["reason"],"vendor_unavailable")
         self.assertNotIn("secret",json.dumps(result))
-        self.fail=False
+        self.vendor_should_timeout=False
         self.proposals=[dict(usage=None,calls=[],analysis=self.analysis())]
         result=self.service().run(self.owner,self.body(2,action="hypotheses"),self.snapshot())
         self.assertEqual(result["reason"],"usage_unavailable")

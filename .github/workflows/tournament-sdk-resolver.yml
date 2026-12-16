@@ -20,7 +20,7 @@ permissions:
 jobs:
   sdk-wheel-proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     env:
       PIP_CONFIG_FILE: /dev/null
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
@@ -31,6 +31,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Resolve official SDK wheel and its CI-platform dependencies
         shell: bash
         run: |
@@ -89,19 +92,40 @@ jobs:
             --index-url https://pypi.org/simple --timeout 20 --retries 2 \
             -r requirements.lock -r requirements-vertex-runtime.lock -d "$scratch/runtime-wheelhouse"
           python -m venv "$scratch/runtime-venv"
+          node_dir=$(dirname "$(command -v node)")
+          test -x "$node_dir/node"
           sudo unshare --net /usr/bin/bash -euo pipefail -c '
             ip link set lo up
             exec setpriv --reuid "$1" --regid "$2" --clear-groups \
-              /usr/bin/env -i HOME="$3" PATH=/usr/bin:/bin PIP_CONFIG_FILE=/dev/null \
-              /usr/bin/bash -euo pipefail -c "$4" ci-runtime "$5"
-          ' ci-net "$(id -u)" "$(id -g)" "$HOME" '
+              /usr/bin/env -i HOME="$3" PATH="$4:/usr/bin:/bin" PIP_CONFIG_FILE=/dev/null \
+              /usr/bin/bash -euo pipefail -c "$5" ci-runtime "$6"
+          ' ci-net "$(id -u)" "$(id -g)" "$HOME" "$node_dir" '
             scratch=$1
             py="$scratch/runtime-venv/bin/python"
             "$py" -m pip --isolated install --disable-pip-version-check --no-index --only-binary=:all: \
               --find-links "$scratch/runtime-wheelhouse" --require-hashes -r requirements.lock -r requirements-vertex-runtime.lock
             "$py" -m pip --disable-pip-version-check check
+            node --version
             "$py" -m unittest discover -s tests -p "test_tournament*.py"
           ' "$scratch" 2>&1 | tee "$scratch/evidence/runtime-offline-test.txt"
+      - name: Build the optional image with no provider access at runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --target production --build-arg PVP_INSTALL_VERTEX_SDK=1 -t tournament-vertex-ci .
+          docker run --rm --network none --read-only --entrypoint python tournament-vertex-ci -c '
+          import importlib.metadata
+          from pvpoke_tournament_gateway import synthetic_menu_available
+          from pvpoke_tournament_vertex_sdk import vertex_session, ProviderFailure
+          assert importlib.metadata.version("google-genai") == "3.9.0"
+          assert not synthetic_menu_available({})
+          try:
+              vertex_session()
+          except ProviderFailure:
+              pass
+          else:
+              raise AssertionError("Vertex unexpectedly enabled")
+          '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
