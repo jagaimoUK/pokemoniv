@@ -39,6 +39,14 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn("private",wire)
         self.assertNotIn("source_pages",wire)
 
+    def test_separate_explicit_form_never_falls_back_to_base(self):
+        groups=parse("相手: Test\n1. キュウコン | アローラ | ? | Weather Ball | ?\n"
+                     "2. Clefable | not a form | ChArM | ? | ?\n3. Clefable | 通常 | ChArM | ? | ?")
+        g=groups[0]
+        self.assertEqual(g.slots[0],("ninetales_alolan",None,"WEATHER_BALL_ICE",None))
+        self.assertIsNone(g.slots[1])
+        self.assertEqual(g.slots[2],("clefable","CHARM",None,None))
+
     def test_partial_inputs_do_not_invent_rows_or_moves(self):
         groups=parse("相手: Tester\n1. キュウコン\n2. Clefable | Weather Ball | マジカルフレイム"
                      " | マジカルフレイム\n3. Clefable\n3. Clefable")

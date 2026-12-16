@@ -209,11 +209,24 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
             cells = [_normalized(x) for x in line[row.end():].split("|")]
             if len(cells)==1:
                 cells=[_normalized(x) for x in re.split(r" {2,}|\t",cells[0])]
-            if not 1 <= len(cells) <= 4:
+            if not 1 <= len(cells) <= 5:
                 group["notes"].add((idx, "unrecognized_slot"))
                 group["rows"][idx] = None
                 continue
-            pokemon = species_lookup(cells[0]) or species_lookup(_ocr_spacing(cells[0]))
+            if len(cells)==5:
+                name,form,*moves=cells
+                if form.casefold() in ("通常","ふつう","normal","standard","base"):
+                    pokemon=species_lookup(name) or species_lookup(_ocr_spacing(name))
+                else:
+                    name,form=_ocr_spacing(name),_ocr_spacing(form)
+                    # Explicit but unknown form never falls back to the base.
+                    lookups={species_lookup(k) for k in (f"{name}({form})",
+                        f"{name}（{form}）",f"{name} {form}",f"{name}_{form}")}
+                    lookups.discard(None)
+                    pokemon=next(iter(lookups)) if len(lookups)==1 else None
+                cells=[name,*moves]
+            else:
+                pokemon = species_lookup(cells[0]) or species_lookup(_ocr_spacing(cells[0]))
             if type(pokemon) is not str or not _ID.fullmatch(pokemon):
                 group["notes"].add((idx, "unrecognized_species_or_form"))
                 group["rows"][idx] = None
