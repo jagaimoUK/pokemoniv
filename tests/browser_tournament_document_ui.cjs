@@ -35,9 +35,9 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    const page=await context.newPage();
    const reads=[],sends=[],external=[],jsErrors=[];let denied=0;
    page.on('pageerror',e=>jsErrors.push(e.message));
-   const a={species:'azumarill',fast:'BUBBLE',charged1:null,charged2:null};
+   const a={species:'azumarill',fast:'BUBBLE',charged1:null,charged2:null,cp:1489};
    const sk={species:'skarmory',fast:'AIR_SLASH',charged1:null,charged2:null};
-   const mk=(name,slot,pages)=>({name,slots:[slot,null,null,null,null,null],pages,issues:['未確認の枠があります。']});
+   const mk=(name,slot,pages)=>({name,slots:[slot,null,null,null,null,null],pages,issues:[{slot:2,reason:'unrecognized_cp'},{slot:3,reason:'conflicting_cp'}]});
    const pending=(drafts)=>({drafts,candidates:{schema:'pokemoniv-tournament-document-candidates-v1',
     untrusted_text:'DO NOT SEND THIS KEY',opponents:drafts.map((x,i)=>({opponent:i+1,slots:x.slots.map(y=>y?[y.species,y.fast,y.charged1,y.charged2]:null),name:x.name}))}});
    await page.route('**/*',async route=>{
@@ -93,7 +93,11 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    assert.deepEqual(reads,[{mime:'application/pdf',body:pdf.toString('base64')},{mime:'image/png',body:image.toString('base64')}]);
    await page.locator('#tourDocsDrafts details').first().locator('summary').tap();
    assert.match(await page.locator('#tourDocsDrafts details').first().textContent(),/認識 1\/6体/);
+   assert.match(await page.locator('#tourDocsDrafts details').first().textContent(),/CP 1489/);
+   assert.match(await page.locator('#tourDocsDrafts details').first().textContent(),/2枠目：CPを確認できませんでした/);
+   assert.match(await page.locator('#tourDocsDrafts details').first().textContent(),/3枠目：CPの記載が一致しません/);
    await page.locator('#tourDocsDrafts button[data-draft="1"]').tap();
+   assert.equal(await page.locator('#tourCp0').inputValue(),'1489');
    assert.equal(await page.locator('#tourName').inputValue(),'資料の相手A');
    await page.locator('#tourDocsDrafts details').nth(1).locator('summary').tap();
    await page.locator('#tourDocsDrafts button[data-draft="2"]').tap();
@@ -103,6 +107,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourCancelRoster').tap();
    await page.locator('#tourDocsVertex summary').tap();
    assert.equal(await page.locator('#tourDocsReview').isDisabled(),true);
+   assert.doesNotMatch(await page.locator('#tourDocsCandidates').textContent(),/1489/);
    await page.locator('#tourDocsConsent').check();
    await page.locator('#tourDocsReview').tap();
    await page.waitForFunction(()=>document.getElementById('tourDocsVertexStatus').textContent.includes('1枠'));

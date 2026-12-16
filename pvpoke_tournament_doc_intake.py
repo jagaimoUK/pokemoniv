@@ -17,6 +17,12 @@ _MOVE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 _HEADER = re.compile(r"^(?:相手名|相手|opponent(?: name)?)\s*:\s*(.{1,80})$", re.I)
 _NUMBER = re.compile(r"^\s*([1-6])[.)．、]\s*")
 _NULL = {"", "?", "-", "不明", "unknown"}
+_CP_TOKEN = r"(?:CP|C[ \t]+P)\s*:?\s*"
+_CP_ONLY = re.compile(r"^"+_CP_TOKEN+r"([^\s()]*)$", re.I)
+_CP_PREFIX = re.compile(r"^"+_CP_TOKEN+r"([^\s()]+)\s+(.+)$", re.I)
+_CP_SUFFIX = re.compile(r"^(.+?)(?:\s*\("+_CP_TOKEN+r"([^\s()]*)\)|\s+"
+                        +_CP_TOKEN+r"([^\s()]*))$", re.I)
+_CP_NUMERIC = re.compile(r"[0-9]+\Z")
 
 
 class DocumentIntakeError(ValueError):
@@ -29,6 +35,7 @@ class LocalOpponent:
     slots: tuple
     source_pages: tuple
     uncertain: tuple
+    observed_cps: tuple = ()
 
 
 def _normalized(value):
@@ -174,6 +181,52 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
     return pages
 
 
+def _strip_observed_cp(cells):
+    """Separate the observed CP column without shifting move/form positions."""
+    rest, values = [], []
+    i = 0
+    while i < len(cells):
+        cell = cells[i]
+        # A fixed-layout PDF may put CP and its number in separate columns.
+        hit = _CP_ONLY.fullmatch(cell)
+        # "CP" could also be the prefix of an unrelated token; only allow a
+        # delimiter, a numeric value, or a marked unknown/misread OCR number.
+        if hit and (hit[1] == "" or re.fullmatch(r"(?i)C\s*P(?:[\s:]|\d|[?\-]).*",cell)):
+            value = hit[1]
+            if not value and i+1 < len(cells) and re.fullmatch(r"[0-9OoIl?\-]+|不明|unknown", cells[i+1], re.I):
+                i += 1
+                value = cells[i]
+            values.append(value)
+        else:
+            prefix, suffix = _CP_PREFIX.fullmatch(cell), _CP_SUFFIX.fullmatch(cell)
+            if prefix and re.match(r"(?i)C\s*P(?:[\s:]|\d|[?\-])",cell):
+                values.append(prefix[1])
+                rest.append(prefix[2])
+            elif suffix and re.search(r"(?i)\bC\s*P(?:[\s:]|\d|[?\-]|\)|$)",cell):
+                values.append(suffix[2] if suffix[2] is not None else suffix[3])
+                rest.append(suffix[1].strip())
+            else:
+                rest.append(cell)
+        i += 1
+    # A leading number may be a Pokédex index, not CP. Keep the remaining
+    # cells but do not use that number as evidence for the observation.
+    ambiguous_leading=len(rest)>=2 and _CP_NUMERIC.fullmatch(rest[0]) is not None
+    if ambiguous_leading:
+        rest.pop(0)
+    # Final numeric column in the complete legacy roster layout, optionally
+    # with an explicit form column, matches the existing CSV CP position.
+    if len(rest) in (5,6) and _CP_NUMERIC.fullmatch(rest[-1]):
+        values.append(rest.pop())
+    if not values:
+        return rest,None,"ambiguous_cp_column" if ambiguous_leading else None
+    numbers = [int(v) for v in values if re.fullmatch(r"[0-9]{1,5}",v)]
+    if len(numbers)!=len(values) or any(not 10<=v<=99999 for v in numbers):
+        return rest,None,"unrecognized_cp"
+    if len(set(numbers))!=1:
+        return rest,None,"conflicting_cp"
+    return rest,numbers[0],None
+
+
 def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_move=None):
     """Read explicitly marked opponent and six rows; no heading/side guessing."""
     if type(pages) not in (tuple, list) or not pages or len(pages) > MAX_PAGES:
@@ -190,7 +243,7 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
                 title,value=line.split(":",1)
                 header=_HEADER.fullmatch(_ocr_spacing(title)+":"+value)
             if header:
-                group = {"name": header[1], "rows": {}, "pages": set(), "notes": set()}
+                group = {"name": header[1], "rows": {}, "pages": set(), "notes": set(), "cp": {}}
                 groups.append(group)
                 if len(groups) > MAX_GROUPS:
                     raise DocumentIntakeError("document_opponent_limit")
@@ -205,10 +258,14 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
             if idx in group["rows"]:
                 group["notes"].add((idx, "duplicate_slot"))
                 group["rows"][idx] = None
+                group["cp"].pop(idx,None)
                 continue
             cells = [_normalized(x) for x in line[row.end():].split("|")]
             if len(cells)==1:
                 cells=[_normalized(x) for x in re.split(r" {2,}|\t",cells[0])]
+            cells,cp,cp_note=_strip_observed_cp(cells)
+            if cp_note:
+                group["notes"].add((idx,cp_note))
             if not 1 <= len(cells) <= 5:
                 group["notes"].add((idx, "unrecognized_slot"))
                 group["rows"][idx] = None
@@ -249,10 +306,13 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
                 fields[3] = None
                 group["notes"].add((idx, "duplicate_charged_move"))
             group["rows"][idx] = tuple(fields)
+            if cp is not None:
+                group["cp"][idx]=cp
     if not groups or not any(g["rows"] for g in groups):
         raise DocumentIntakeError("opponent_layout_unrecognized")
     return tuple(LocalOpponent(g["name"], tuple(g["rows"].get(i) for i in range(1, 7)),
-                               tuple(sorted(g["pages"])), tuple(sorted(g["notes"])))
+                               tuple(sorted(g["pages"])), tuple(sorted(g["notes"])),
+                               tuple(g["cp"].get(i) for i in range(1,7)))
                  for g in groups)
 
 
@@ -313,6 +373,8 @@ def preview_document(raw,mime,catalog,*,read=checked_pages):
             raise
         candidates=None
     return {"drafts":[{"name":d.label,
-            "slots":[dict(zip(("species","fast","charged1","charged2"),slot)) if slot else None for slot in d.slots],
+            "slots":[({**dict(zip(("species","fast","charged1","charged2"),slot)),
+                       **({"cp":d.observed_cps[i]} if d.observed_cps[i] is not None else {})} if slot else None)
+                     for i,slot in enumerate(d.slots)],
             "pages":list(d.source_pages),"issues":[{"slot":i,"reason":reason} for i,reason in d.uncertain]}
             for d in drafts], "candidates":candidates}

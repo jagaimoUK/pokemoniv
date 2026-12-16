@@ -53,6 +53,32 @@ class RegistryStore(TestCase):
         with self.assertRaises(Denied):
             self.store.request(self.other,{"operation":"list-series","roster_id":one["roster_id"]})
 
+    def test_pgtm_weather_ball_uses_only_selected_form_legal_variant(self):
+        catalog = deepcopy(CAT)
+        catalog["species"].update({
+            "ninetales_shadow": {"fastMoves": [], "chargedMoves": ["WEATHER_BALL_FIRE","ENERGY_BALL"]},
+            "ninetales_alolan_shadow": {"fastMoves": [], "chargedMoves": ["WEATHER_BALL_ICE","CHILLING_WATER"]},
+        })
+        catalog["moves"].update({
+            "WEATHER_BALL_FIRE":{"name":"Weather Ball (Fire)"},
+            "WEATHER_BALL_ICE":{"name":"Weather Ball (Ice)"},
+            "ENERGY_BALL":{"name":"Energy Ball","name_ja":"エナジーボール"},
+            "CHILLING_WATER":{"name":"Chilling Water","name_ja":"ひやみず"},
+        })
+        self.store = TournamentRegistry(self.path, lambda:catalog)
+        base = "検証相手,ninetales_shadow||ウェザーボール|エナジーボール|1496,ninetales_alolan_shadow||Weather Ball|ひやみず|1498,registeel,lanturn,skarmory,altaria"
+        preview = self.call("import-rosters",csv=base,preview=True)
+        self.assertEqual(preview["errors"],[])
+        self.assertEqual([(v["charged1"],v["cp"]) for v in preview["entries"][0]["slots"][:2]],
+                         [("WEATHER_BALL_FIRE",1496),("WEATHER_BALL_ICE",1498)])
+        typed = base.replace("ウェザーボール","ウェザーボール（ほのお）")
+        self.assertEqual(self.call("import-rosters",csv=typed,preview=True)["entries"],preview["entries"])
+        bad = base.replace("ウェザーボール","ウェザーボール（こおり）")
+        self.assertEqual(len(self.call("import-rosters",csv=bad,preview=False)["errors"]),1)
+        self.assertEqual(self.call("list-opponents"),{"opponents":[]})
+        catalog["species"]["ninetales_shadow"]["chargedMoves"].append("WEATHER_BALL_ICE")
+        self.assertEqual(len(self.call("import-rosters",csv=base,preview=True)["errors"]),1)
+
     def test_csv_quote_move_alias_legacy_and_row_errors(self):
         draft = self.call("import-rosters",csv=PARTY+'\n相手B,unknown',preview=True)
         self.assertEqual(draft["errors"][0]["row"],2)
