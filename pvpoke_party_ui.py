@@ -175,7 +175,13 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <div id="tournamentOutput" hidden>
 <label for="tournamentExportPreview">AIへの依頼文・JSON・CSV</label><textarea id="tournamentExportPreview" readonly rows="5"></textarea>
 <div class="tools"><button id="tournamentCopy" type="button">依頼文・JSON・CSVをコピー</button><button id="tournamentSaveJSON" type="button">JSONを保存</button><button id="tournamentSaveCSV" type="button">CSVを保存</button></div>
-</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section><!--TOURNAMENT_VERTEX_REVIEW--></div>
+</div></details><!--TOURNAMENT_SYNTHETIC_SMOKE--></section><!--TOURNAMENT_VERTEX_REVIEW--><section id="tournamentAnalysisHistory"><details><summary>相手分析の履歴（本人のみ）</summary>
+<p>保存された結果と観測を読み返せます。表示操作ではVertexへの送信・再計算は行いません。</p>
+<button type="button" id="tournamentHistoryLoad">履歴を表示</button>
+<p role="status" id="tournamentHistoryStatus"></p><ul id="tournamentHistoryEntries"></ul>
+<button type="button" id="tournamentHistoryPrev" hidden>前のページ</button>
+<button type="button" id="tournamentHistoryNext" hidden>次のページ</button>
+<pre id="tournamentHistoryDetail" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details></section></div>
 <div id="strategy" hidden>
 <section><h2>詳細戦略の結果</h2><div id="strategyResult" aria-live="polite">対象と条件を指定して計算してください。未計算はunknownです。</div></section>
 <section id="strategyConfig"><h2>比較する対面</h2><p>自分の6体は「構築」で指定。相手は名前から1体または6体を追加できます。通常技限定・受け後の仕事・シールド方針を一度に比較します。</p>
@@ -2898,7 +2904,7 @@ function setupTournamentVertexReview(){
  const panel=$('tournamentVertexReview');
  if(!panel)return;
  const prepare=$('tournamentVertexPrepare'),controls=$('tournamentVertexControls'), consent=$('tournamentVertexConsent'),
-   preview=$('tournamentVertexPreview'),run=$('tournamentVertexRun'),message=$('tournamentVertexStatus'),
+   preview=$('tournamentVertexPreview'),run=$('tournamentVertexRun'),message=$('tournamentVertexStatus'), privateOpponent=$('tournamentPrivateOpponent'),
    output=$('tournamentVertexResult'),useCase=$('tournamentVertexHypotheses');
  let draft=null,busy=false;
  const inputs=()=>{const input=tournamentInput();return {...input,staticReview:null,dynamicReview:null};};
@@ -2915,12 +2921,14 @@ function setupTournamentVertexReview(){
    const report=TournamentExport.buildTournamentExport(input,catalog,resolvePartyName);
    const approved=useCase.checked?currentTournamentHypothesis(report):null;
    if(useCase.checked&&!approved)throw Error('先に現在の通常GL・標準CPUのA/B対Xだけを比較してください。');
+   const alias=(privateOpponent?.value||'').trim().normalize('NFC');
+   if(Array.from(alias).length>40||/[\p{C}@]/u.test(alias)||alias.includes('://'))throw Error('履歴用の相手識別名を確認してください。');
    const settings=await api('tournament-analysis',{operation:'get-settings'});
    if(settings?.model!=='gemini-4-hydrogen'||settings.thinking!=='medium'||
       settings?.choices?.['gemini-4-hydrogen']?.includes('medium')!==true)
     throw Error('管理者設定でVertexを利用できません。');
    if(!unchanged(stamp,approved,report))throw Error('内容が変わりました。送信前に作り直してください。');
-   draft={report,stamp,approved};
+   draft={report,stamp,approved,alias};
    preview.value=JSON.stringify(approved?{観測データ:report,追加比較_サーバー内のみ:approved.case}:report,null,2);
    controls.hidden=false;
    message.textContent='ここまでは分析データを外部に送っていません。';
@@ -2928,6 +2936,7 @@ function setupTournamentVertexReview(){
   finally{busy=false;sync();}
  };
  consent.onchange=sync;
+ if(privateOpponent)privateOpponent.oninput=()=>{clear();message.textContent='履歴用の相手を変えたため、送信内容を確認し直してください。';};
  run.onclick=async()=>{
   if(run.disabled||!draft||!consent.checked)return;
   const {report,stamp,approved}=draft;
@@ -2938,12 +2947,13 @@ function setupTournamentVertexReview(){
    const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
    const result=await api('tournament-analysis',{operation:'run-vertex-review',
      action:approved?'hypotheses':'commentary',fixed_case:approved?.case??null,
-     request_id:requestId,consent:true,report});
+     request_id:requestId,consent:true,report,private_opponent_alias:alias});
    if(!unchanged(stamp,approved,report)){message.textContent='条件が変わったため、送信済みの古い結果は表示しません。';return;}
    if(result?.status!=='complete'||!result.analysis){
     message.textContent='分析の完了を確認できませんでした。手動出力は引き続き利用できます。';return;
    }
-   message.textContent='観測から得た仮説です。実際の選出確率・勝率ではありません。';
+   message.textContent='観測から得た仮説です。実際の選出確率・勝率ではありません。'+
+    (result.history_saved===true?' 履歴に保存しました。':result.history_saved===false?' 履歴に保存できなかったため、必要ならこの結果をコピーしてください。':'');
    const analysis=result.analysis,names={lead_pressure:'初手への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
    const refs=ids=>Array.isArray(ids)&&ids.length?ids.join('・'):'なし';
    const lines=['参照した観測：'+refs(analysis.observations)];
@@ -2964,6 +2974,62 @@ function setupTournamentVertexReview(){
  sync();
 }
 setupTournamentVertexReview();
+function setupTournamentSavedHistory(){
+ const load=$('tournamentHistoryLoad'),prev=$('tournamentHistoryPrev'),next=$('tournamentHistoryNext'),
+       list=$('tournamentHistoryEntries'),message=$('tournamentHistoryStatus'),detail=$('tournamentHistoryDetail');
+ if(!load)return;
+ let page=0,op=0,loading=false,filter=null;
+ const roster=ids=>ids?.length?ids.map(s=>partyDisplay(s)).join(' / '):'相手の6体の記録なし';
+ const jdate=value=>{const d=new Date(value);return Number.isNaN(d.valueOf())?'日時不明':d.toLocaleString('ja-JP');};
+ const ref=ids=>ids?.length?ids.join('・'):'なし';
+ const titles={lead_pressure:'初手への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
+ async function view(id){
+  if(loading)return;
+  const stamp=++op;detail.textContent='';
+  try{
+   const saved=await api('tournament-analysis',{operation:'read-history',id});
+   if(stamp!==op)return;
+   const h=saved.analysis_record, a=h.analysis;
+   const lines=[(saved.private_alias||'相手未指定')+' / '+jdate(saved.created_at)+' / '+h.model+' / '+h.thinking,roster(h.opponent),
+    '観測 '+h.sample.matches+'試合（先発 '+h.sample.lead_known+'、選出3体 '+h.sample.trio_known+'）',
+    '観測記録：'];
+   for(const m of h.observations)lines.push(m.id+'：'+(m.lead?partyDisplay(m.lead):'先発不明')+' / '+m.bench.map(x=>x?partyDisplay(x):'不明').join(' / '));
+   lines.push('AIの仮説（実際の選出確率・勝率ではありません）：');
+   for(const item of a.hypotheses)lines.push((titles[item.kind]||'仮説')+'／根拠 '+ref(item.evidence)+'／反例 '+ref(item.counterexamples));
+   lines.push('参照した観測：'+ref(a.observations));
+   const outcomes={self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'同時KO'};
+   for(const c of h.calculations)lines.push(c.id+'（固定条件の追加試算）：'+c.rows.map(row=>row.candidate_id+' '+(row.status==='completed'?(outcomes[row.outcome]||'未判定'):'未計算')).join(' / '));
+   detail.textContent=lines.join('\n');message.textContent='保存済みの分析を表示しています。';
+  }catch{if(stamp===op)message.textContent='この履歴を読み込めませんでした。';}
+ }
+ async function refresh(index,selected=filter){
+  if(loading)return;
+  const stamp=++op;loading=true;load.disabled=true;prev.disabled=true;next.disabled=true;
+  message.textContent='履歴を読み込んでいます。';detail.textContent='';
+  try{
+   const data=await api('tournament-analysis',{operation:'list-history',page:index,...(selected===null?{}:{private_alias:selected})});
+   if(stamp!==op)return;
+   page=index;filter=selected;list.replaceChildren();
+   const groups=new Map();
+   for(const item of data.entries){
+    const label=item.private_alias||'相手未指定';
+    if(!groups.has(label)){
+     const li=node('li'),nested=node('ul');
+     const choice=node('button',label+' の履歴に絞る');choice.type='button';
+     choice.onclick=()=>refresh(0,item.private_alias||'');
+     li.append(choice,nested);list.append(li);groups.set(label,nested);
+    }
+    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+roster(item.opponent)+'｜観測 '+item.observations+'試合');
+    b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(label).append(li);
+   }
+   prev.hidden=page===0;next.hidden=!data.has_more;
+   message.textContent=data.entries.length?'日時と相手の編成を選ぶと結果を表示できます。':'保存された分析はまだありません。';
+  }catch{list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}
+  finally{loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}
+ }
+ load.onclick=()=>refresh(0,null);prev.onclick=()=>refresh(page-1);next.onclick=()=>refresh(page+1);
+}
+setupTournamentSavedHistory();
 /*STRATEGY_UI*/
 </script></body></html>'''
 
