@@ -40,7 +40,7 @@ function setupTournamentRegistry(){
   reconnectKey.value='';reconnectKey.focus();
  }
  const clearCsvReconnect=()=>{reconnectKey.value='';reconnect.hidden=true;csvNeedsKey=false;};
- window.addEventListener('pagehide',clearCsvReconnect);
+ if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('pagehide',clearCsvReconnect);
  if(typeof MutationObserver==='function'&&$('workspace')){
   new MutationObserver(()=>{if($('workspace').hidden)clearCsvReconnect();}).observe($('workspace'),{attributes:true,attributeFilter:['hidden']});
  }
