@@ -744,6 +744,10 @@ class Handler(BaseHTTPRequestHandler):
                 page=page.replace('<!--TOURNAMENT_VERTEX_REVIEW-->',
                     '<section id="tournamentVertexReview"><details><summary>Vertex AIで大会相手を分析（管理者のみ）</summary>'
                     '<p>Hydrogen / Medium。氏名・リンク・動画は送らず、編成と許諾済み観測のみを送ります。</p>'
+                    '<label><input id="tournamentVertexHypotheses" type="checkbox">確認済みのA/B・相手Xで追加比較を1件許可</label>'
+                    '<p>通常GL・標準CPUの比較を「同じ相手でA/Bの対戦を比較」で先に実行してください。'
+                    '有効にすると、許可した1件を再計算し、要約を渡す追加のAI通信が発生する場合があります。'
+                    '未計算は勝敗に含めません。</p>'
                     '<button id="tournamentVertexPrepare" type="button">送信内容と管理者権限を確認</button>'
                     '<div id="tournamentVertexControls" hidden>'
                     '<label for="tournamentVertexPreview">Vertexに送る正規化データ</label>'
