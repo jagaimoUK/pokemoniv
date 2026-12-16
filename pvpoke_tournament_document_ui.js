@@ -85,6 +85,7 @@
   const data=catalog[input.species], r={species:input.species};
   for(const k of moveFields){const allowed=k==='fast'?data.fastMoves:data.chargedMoves;r[k]=allowed?.includes(input[k])?input[k]:null;}
   if(r.charged2&&r.charged1===r.charged2)r.charged2=null;
+  r.cp=Number.isInteger(input.cp)&&input.cp>=10&&input.cp<=99999?input.cp:null;
   return r;
  }
  function shapeCandidate(raw,drafts){
@@ -114,7 +115,7 @@
  function describe(row){
   if(!row)return 'ポケモン不明・技は未確定';
   const speciesName=partyDisplay(row.species), values=moveFields.map((k,i)=>captions[i]+'：'+(row[k]?partyMoveLabel(row[k]):'不明'));
-  return speciesName+' / '+values.join(' / ');
+  return speciesName+(Number.isInteger(row.cp)?' / CP '+row.cp:'')+' / '+values.join(' / ');
  }
  function paintDrafts(){
   list.replaceChildren();
@@ -173,7 +174,12 @@
   const localName=typeof raw?.name==='string'?raw.name.normalize('NFC').trim():'';
   const name=Array.from(localName).length<=40&&!/[\p{C}@]|:\/\//u.test(localName)?localName:'';
   const pages=Array.isArray(raw?.pages)?[...new Set(raw.pages.filter(p=>Number.isInteger(p)&&p>0&&p<=100))].slice(0,20):[];
-  const issues=Array.isArray(raw?.issues)?raw.issues.filter(i=>typeof i==='string').map(x=>x.slice(0,140)).slice(0,8):[];
+  const issueLabels={unrecognized_cp:'CPを確認できませんでした。',conflicting_cp:'CPの記載が一致しません。',ambiguous_cp_column:'先頭の数字がCPか確認できないため空欄にしました。'};
+  const issues=Array.isArray(raw?.issues)?raw.issues.flatMap(i=>{
+   if(typeof i==='string')return [i.slice(0,140)];
+   if(!i||!Number.isInteger(i.slot)||i.slot<1||i.slot>maxSlots||!Object.hasOwn(issueLabels,i.reason))return [];
+   return [i.slot+'枠目：'+issueLabels[i.reason]+' 必要なら編集画面で入力してください。'];
+  }).slice(0,8):[];
   if(!raw||!Array.isArray(raw.slots)||!raw.slots.length||raw.slots.length>maxSlots)return null;
   const slots=Array.from({length:maxSlots},(_,j)=>usableSlot(raw.slots[j]));
   return {name,slots,pages,issues,fileNumber,verified:null};
