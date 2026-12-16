@@ -33,7 +33,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const reads=[],sends=[],external=[],jsErrors=[];
+   const reads=[],sends=[],external=[],jsErrors=[];let denied=0;
    page.on('pageerror',e=>jsErrors.push(e.message));
    const a={species:'azumarill',fast:'BUBBLE',charged1:null,charged2:null};
    const sk={species:'skarmory',fast:'AIR_SLASH',charged1:null,charged2:null};
@@ -45,6 +45,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     if(!url.startsWith(conf.url+'/')){external.push(url);return route.abort();}
     if(url.endsWith('/app-api/tournament-documents')){
      const headers=req.headers();assert.match(headers.authorization,/^Bearer /);
+     if(headers.authorization!=='Bearer '+conf.key){denied++;return route.fulfill({status:401,body:''});}
      assert.equal(headers['content-disposition'],undefined);
      const body=req.postDataBuffer().toString('base64');
      reads.push({mime:headers['content-type'],body});
@@ -70,9 +71,25 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    const pdf=Buffer.from('%PDF-1.4 synthetic fixture');
    const image=Buffer.from('synthetic-image');
    await page.locator('#tourDocsFiles').setInputFiles([{name:'PRIVATE-FILE-A.pdf',mimeType:'application/pdf',buffer:pdf},{name:'PRIVATE-NAME-B.png',mimeType:'image/png',buffer:image}]);
+   // A valid remembered application session can open Party without a root key in memory.
+   await page.evaluate(()=>{key='';});
+   await page.locator('#tourDocsScan').tap();
+   await page.locator('#tourDocsReconnect:not([hidden])').waitFor();
+   assert.equal(reads.length,0);
+   assert.equal(denied,0);
+   assert.equal(await page.locator('#tourDocsFiles').evaluate(n=>n.files.length),2);
+   await page.locator('#tourDocsKey').fill('wrong-synthetic-key');
+   await page.locator('#tourDocsScan').tap();
+   await page.waitForFunction(()=>document.getElementById('tourDocsErrors').textContent.includes('接続キーを確認できません'));
+   assert.equal(denied,1);
+   assert.equal(await page.locator('#tourDocsFiles').evaluate(n=>n.files.length),2);
+   assert.equal(await page.locator('#tourDocsKey').inputValue(),'');
+   await page.locator('#tourDocsKey').fill(conf.key);
    await page.locator('#tourDocsScan').tap();
    await page.waitForFunction(()=>document.querySelectorAll('#tourDocsDrafts details').length===3);
    assert.equal(sends.length,0);
+   assert.equal(await page.locator('#tourDocsKey').inputValue(),'');
+   assert.equal(await page.locator('#tourDocsReconnect').isVisible(),false);
    assert.deepEqual(reads,[{mime:'application/pdf',body:pdf.toString('base64')},{mime:'image/png',body:image.toString('base64')}]);
    await page.locator('#tourDocsDrafts details').first().locator('summary').tap();
    assert.match(await page.locator('#tourDocsDrafts details').first().textContent(),/認識 1\/6体/);

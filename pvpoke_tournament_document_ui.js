@@ -12,6 +12,18 @@
  const actions=build('div',null,'tour-controls');
  const scan=build('button','資料を読み取る');scan.type='button';scan.id='tourDocsScan';
  const status=build('p');status.id='tourDocsStatus';status.setAttribute('role','status');
+ const reconnect=build('div');reconnect.id='tourDocsReconnect';reconnect.hidden=true;
+ const reconnectLabel=build('label','大会資料の接続キー');reconnectLabel.htmlFor='tourDocsKey';
+ const reconnectKey=build('input');reconnectKey.id='tourDocsKey';reconnectKey.type='password';reconnectKey.autocomplete='off';
+ reconnectKey.setAttribute('aria-describedby','tourDocsConnectHint');
+ const reconnectHint=build('p','アプリに接続するときと同じキーを入力して「資料を読み取る」を押してください。選択したファイルはそのままです。');
+ reconnectHint.id='tourDocsConnectHint';
+ reconnect.append(reconnectLabel,reconnectKey,reconnectHint);
+ let needsKey=false;
+ function promptReconnect(){
+  needsKey=true;reconnect.hidden=false;reconnectKey.value='';
+  status.textContent='PDF・画像の読み取りには接続キーが必要です。';
+ }
  const errors=build('div',null,'tour-error');errors.id='tourDocsErrors';errors.setAttribute('role','alert');
  file.setAttribute('aria-describedby',help.id='tourDocsHelp');
  const list=build('div');list.id='tourDocsDrafts';
@@ -29,7 +41,7 @@
  file.id='tourDocsFiles';section.setAttribute('aria-labelledby','tourDocsTitle');top.id='tourDocsTitle';
  actions.append(scan);paidControls.append(review);
  paid.append(paidSummary,reviewFileLabel,paidHint,candidateDisplay,consentLabel,paidControls,paidStatus);
- section.append(top,help,label,file,actions,status,errors,list,paid);
+ section.append(top,help,label,file,reconnect,actions,status,errors,list,paid);
  const csv=$('tourCsv');if(csv&&csv.parentNode===registry)registry.insertBefore(section,csv);else registry.append(section);
  paidHint.setAttribute('aria-live','off');
 
@@ -166,9 +178,8 @@
   const slots=Array.from({length:maxSlots},(_,j)=>usableSlot(raw.slots[j]));
   return {name,slots,pages,issues,fileNumber,verified:null};
  }
- async function localExtraction(source,mime,signal){
-  const h={'Content-Type':mime};
-  if(key)h.Authorization='Bearer '+key;
+ async function localExtraction(source,mime,signal,credential){
+  const h={'Content-Type':mime,'Authorization':'Bearer '+credential};
   // Same-origin backend only; do not include the filename as a multipart header.
   const response=await fetch('/app-api/tournament-documents',{method:'POST',headers:h,body:source,credentials:'same-origin',signal});
   const payload=await response.json().catch(()=>({}));
@@ -176,7 +187,8 @@
   return payload;
  }
  function localError(error){
-  if(error.status===401||error.status===403)return '本人の接続を確認できません。厳選アプリにログインし直してください。';
+  if(error.status===401)return '接続キーを確認できません。「大会資料の接続キー」欄からやり直してください。';
+  if(error.status===403)return '接続先を確認できません。正式なパーティ画面から開いてください。';
   if(error.status===404||error.status===501||error.status===503)return '資料の読み取りは現在使えません。手入力かCSVを使用してください。';
   if(error.status===413)return normalizedError('document_too_large');
   if(error.status===429)return '短時間に操作が重なりました。入力は残っています。';
@@ -188,6 +200,10 @@
   const sources=Array.from(file.files||[]);
   if(!sources.length)return;
   if(sources.length>filesMax){reportErrors(['同時に選べるのは '+filesMax+' 件までです。分けて選んでください。']);return;}
+  const entered=reconnectKey.value.trim();
+  const credential=entered||(!needsKey?key:'');
+  if(!credential){promptReconnect();reconnectKey.focus();return;}
+  reconnectKey.value='';
   clearAll();
   const stamp=epoch;controller=new AbortController();const pending=controller;
   localBusy=true;status.textContent='資料を読み取っています…';actionState();
@@ -199,8 +215,10 @@
     if(!mime||(source.type&&source.type!==mime)){failures.push('資料 '+n+'：'+normalizedError('document_type'));continue;}
     if(!source.size||source.size>bytesMax){failures.push('資料 '+n+'：空の資料、または5 MiBを超えています。');continue;}
     try{
-     const result=await localExtraction(source,mime,pending.signal);
+     const result=await localExtraction(source,mime,pending.signal,credential);
      if(stamp!==epoch)break;
+     if(entered)key=credential;
+     needsKey=false;reconnect.hidden=true;
      const sourceDrafts=Array.isArray(result.drafts)?result.drafts:[];
      if(sourceDrafts.length>maxOpponents){failures.push('資料 '+n+'：候補が多いため、ページを分割してください。');continue;}
      const parsed=sourceDrafts.map(d=>safeDraft(d,n));
@@ -209,16 +227,23 @@
      if(vetted)parsed.forEach((d,j)=>{d.verified=vetted[j];});
      if(entries.length+parsed.length>maxOpponents){failures.push('資料 '+n+'：この回に表示できる相手数を超えました。残りは分けて読み取ってください。');continue;}
      entries.push(...parsed);
-    }catch(error){if(stamp===epoch&&error.name!=='AbortError')failures.push('資料 '+n+'：'+localError(error));}
+    }catch(error){
+     if(stamp!==epoch||error.name==='AbortError')continue;
+     failures.push('資料 '+n+'：'+localError(error));
+     if(error.status===401){promptReconnect();break;}
+     if(error.status===403)break;
+    }
    }
    if(stamp!==epoch)return;
    reportErrors(failures);paintDrafts();rebuildPaid(true);
-   status.textContent=entries.length?entries.length+'件の候補を読み取りました。未保存です。':'候補を読み取れませんでした。手入力かCSVを使用できます。';
+   if(needsKey)reconnectKey.focus();
+   else status.textContent=entries.length?entries.length+'件の候補を読み取りました。未保存です。':'候補を読み取れませんでした。手入力かCSVを使用できます。';
   }finally{
    if(controller===pending){controller=null;localBusy=false;actionState();}
   }
  };
- const clearPrivate=()=>{file.value='';clearAll();};
+ reconnectKey.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();scan.click();}};
+ const clearPrivate=()=>{file.value='';reconnectKey.value='';needsKey=false;reconnect.hidden=true;clearAll();};
  reviewFile.onchange=()=>rebuildPaid();
  window.addEventListener('pagehide',clearPrivate);
  if(typeof MutationObserver==='function'&&$('workspace')){

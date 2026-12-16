@@ -48,6 +48,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     if(!url.endsWith('/app-api/tournament-analysis'))return route.continue();
     assert(req.headers().authorization?.startsWith('Bearer '));
     const data=req.postDataJSON();wire.push(data);
+    if(req.headers().authorization!=='Bearer '+conf.key)return route.fulfill({status:401,body:''});
     let reply;
     if(data.operation==='list-opponents')reply={opponents:saved};
     else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[],unassigned:bulkSaved?[{lead:null,bench:[2,3],outcome:'loss'}]:[]};
@@ -107,16 +108,31 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourPreviewCsv').tap();await page.locator('#tourCsvError li').waitFor();
    assert.match(await page.locator('#tourCsvError').textContent(),/2行目/);
    assert.equal(await page.locator('#tourCsvText').inputValue(),'broken');
+   await page.evaluate(()=>{key='';});
+   const requestsBeforeReconnect=wire.length;
+   await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourCsvReconnect:not([hidden])').waitFor();
+   assert.equal(wire.length,requestsBeforeReconnect);
+   assert.equal(await page.locator('#tourCsvText').inputValue(),'broken');
+   await page.locator('#tourCsvKey').fill('wrong-synthetic-key');
+   await page.locator('#tourPreviewCsv').tap();
+   await page.waitForFunction(()=>document.getElementById('tourCsvError').textContent.includes('HTTP 401'));
+   assert.equal(await page.locator('#tourCsvKey').inputValue(),'');
    for(const [input,label] of [['expired','HTTP 401'],['limited','HTTP 429'],['proxy','HTTP 502'],['html-ok','HTTP 200'],['too-large','HTTP 413']]){
     await page.locator('#tourCsvText').fill(input);
+    if(await page.locator('#tourCsvReconnect').isVisible())await page.locator('#tourCsvKey').fill(conf.key);
     await page.locator('#tourPreviewCsv').tap();
     await page.waitForFunction(l=>document.getElementById('tourCsvError').textContent.includes(l),label);
     assert.equal(await page.locator('#tourCsvText').inputValue(),input);
     assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
    }
-   await page.locator('#tourCsvText').fill('valid');await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourCsvText').fill('valid');
+   if(await page.locator('#tourCsvReconnect').isVisible())await page.locator('#tourCsvKey').fill(conf.key);
+   await page.locator('#tourPreviewCsv').tap();
    await page.locator('#tourSaveCsv:not([hidden])').waitFor();
    assert.match(await page.locator('#tourCsvCpPreview').textContent(),/CP 1498/);
+   assert.equal(await page.locator('#tourCsvKey').inputValue(),'');
+   assert.equal(await page.locator('#tourCsvReconnect').isVisible(),false);
    await page.locator('#tourCsvText').fill('changed');
    assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
    assert.equal(await page.locator('#tourCsvCpPreview').isVisible(),false);
