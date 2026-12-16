@@ -473,6 +473,11 @@ function showReplacements(r){
  }
  addLine(root,'案は診断結果であり、自動保存しません。反映後は再分析し、必要ならパーティを保存してください。');
 }
+// Calculation rows intentionally omit editor locks; restore them before rebuilding cards.
+function renderSwapPreservingLocks(rows){
+ const fixed=new Set(locks());
+ renderMon(rows.map((row,slot)=>({...row,locked:fixed.has(slot)})));
+}
 function applyRecommendedSwap(result,item){
  if(activeJob||lastReportRevision!==inputRevision){status('分析後に入力が変わっています。入れ替え候補を再計算してください。');return}
  const rows=getMon(),old=result.labels[item.out],next=result.labels[item.in];
@@ -481,7 +486,7 @@ function applyRecommendedSwap(result,item){
  }
  rows[item.slot]={species:next.species,fast:next.moves[0],charged1:next.moves[1],charged2:next.moves[2],
   atk:next.ivs[0],def:next.ivs[1],hp:next.ivs[2],level_override:next.level,...(next.mega_level!=null?{mega_level:next.mega_level}:{}),...(next.charged3?{charged3:next.charged3}:{})};
- renderMon(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
+ renderSwapPreservingLocks(rows);inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;strategyTargets();
  $('swapAdvice').replaceChildren(node('p','入れ替えを反映しました。以下の数値は変更前のものです。再分析してください。'));
  $('partyState').textContent='未保存の変更あり（右上の「パーティ」から保存）';
  status(name(old.species)+'を'+name(next.species)+'に入れ替えました。まだ保存していません。');
@@ -2214,8 +2219,8 @@ function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
    return;
   }
   const cur=getMon();
-  cur[cmp.slot]={...res.replacement,locked:Boolean(cur[cmp.slot]?.locked)};
-  renderMon(cur);refreshManualSwapControls();inputRevision++;
+  cur[cmp.slot]={...res.replacement};
+  renderSwapPreservingLocks(cur);refreshManualSwapControls();inputRevision++;
   latest=null;lastReportRevision=-1;
   for(const id of ['swapAdvice','weakResult','selectionResult','strategyResult','manualSwapResult','result']){
    $(id).replaceChildren();
