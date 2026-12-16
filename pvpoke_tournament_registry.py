@@ -73,6 +73,26 @@ def _observed_cp(value):
     return value
 
 
+_WEATHER_BALL_TYPES = {
+    "WEATHER_BALL_FIRE": "ほのお", "WEATHER_BALL_ICE": "こおり",
+    "WEATHER_BALL_WATER": "みず", "WEATHER_BALL_ROCK": "いわ",
+    "WEATHER_BALL_NORMAL": "ノーマル",
+}
+
+
+def _move_index(table, field):
+    index = _index(table, ("name", "name_ja", "ja", "english", "japanese", "moveName"))
+    if field != "fast":
+        # Some tournament rosters say only "ウェザーボール". Map only among the
+        # selected form's legal moves. _aliases rejects multiple candidates.
+        for identifier, japanese in _WEATHER_BALL_TYPES.items():
+            if identifier not in table:
+                continue
+            for label in ("ウェザーボール", "Weather Ball", f"ウェザーボール({japanese})"):
+                index[norm(label)].add(identifier)
+    return index
+
+
 class RosterCatalog:
     def __init__(self, catalog):
         if type(catalog) is not dict or catalog.get("ready") is not True or type(catalog.get("species")) is not dict:
@@ -99,7 +119,7 @@ class RosterCatalog:
             raw = value.get(field)
             table = {k: self.moves.get(k, {}) for k in legal}
             result[field] = raw if type(raw) is str and raw in table else _aliases(
-                raw, "通常技" if field == "fast" else "ゲージ技", _index(table, ("name", "name_ja", "ja", "english", "japanese", "moveName")))
+                raw, "通常技" if field == "fast" else "ゲージ技", _move_index(table, field))
         if result["charged1"] is not None and result["charged1"] == result["charged2"]:
             raise Invalid("同じゲージ技が重複しています")
         cp = _observed_cp(value.get("cp"))

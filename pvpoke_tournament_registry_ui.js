@@ -70,7 +70,11 @@ function setupTournamentRegistry(){
   return chooseOpponent(preferredRoster);
  }
  async function refreshOpponents(preferred=who.value,preferredRoster=rosterSelect.value){
+  const version=seriesVersion;
   const result=await request('list-opponents');
+  // A list reload may finish after the user has chosen another opponent or
+  // roster. Never restore the choice from before that newer interaction.
+  if(version!==seriesVersion){preferred=who.value;preferredRoster=rosterSelect.value;}
   opponents=Array.isArray(result.opponents)?result.opponents:[];
   await updateOpponents(preferred,preferredRoster);
   return opponents.length;

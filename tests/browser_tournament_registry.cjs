@@ -38,7 +38,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const wire=[],errors=[],games=[];let bulkSaved=false;
+   const wire=[],errors=[],games=[];let bulkSaved=false,holdList=null;
    const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows.map((r,i)=>i===0?{...r,cp:1497}:r)}]}];
    const realError=[];
    page.on('pageerror',e=>realError.push(e.message));
@@ -50,7 +50,10 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     const data=req.postDataJSON();wire.push(data);
     if(req.headers().authorization!=='Bearer '+conf.key)return route.fulfill({status:401,body:''});
     let reply;
-    if(data.operation==='list-opponents')reply={opponents:saved};
+    if(data.operation==='list-opponents'){
+     if(holdList)await holdList;
+     reply={opponents:saved};
+    }
     else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[],unassigned:bulkSaved?[{lead:null,bench:[2,3],outcome:'loss'}]:[]};
     else if(data.operation==='import-games'){
      assert.equal(data.roster_id,undefined);
@@ -159,6 +162,17 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.waitForFunction(()=>document.querySelector('#tourOpponent option[value=synthetic-b]'));
    assert.match(await page.locator('#tourOpponent option[value=synthetic-a]').textContent(),/同名 1/);
    assert.match(await page.locator('#tourOpponent option[value=synthetic-b]').textContent(),/同名 2/);
+   // A delayed list response must not override a newer selection among same-name opponents.
+   let releaseList;
+   holdList=new Promise(r=>{releaseList=r;});
+   const loading=page.waitForRequest(r=>r.url().endsWith('/app-api/tournament-analysis')&&r.postDataJSON()?.operation==='list-opponents');
+   await page.locator('#tourLoad').tap();await loading;
+   await page.locator('#tourOpponent').selectOption('synthetic-a');
+   await page.locator('#tourRoster option[value=synthetic-r1]').waitFor({state:'attached'});
+   releaseList();holdList=null;
+   await page.waitForFunction(()=>document.getElementById('tourNotice').textContent.includes('人の相手を読み込みました'));
+   assert.equal(await page.locator('#tourOpponent').inputValue(),'synthetic-a');
+   assert.equal(await page.locator('#tourRoster').inputValue(),'synthetic-r1');
    await page.locator('#tourHistoryLink').tap();
    assert.equal(await page.locator('#tournamentAnalysisHistory details').evaluate(e=>e.open),true);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
