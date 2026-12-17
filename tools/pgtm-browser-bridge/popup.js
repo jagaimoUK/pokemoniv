@@ -5,6 +5,15 @@ const tabs=chrome.tabs, session=chrome.storage.session;
 const exactPath=u=>u.origin===party&&u.pathname==='/app/party';
 let current=null, memory=null, running=false, bracket=null;
 const message=s=>{el('status').textContent=s;};
+function captureCoverage(matches){
+ const visible=matches.filter(m=>m.observed?.rosters?.length===2);
+ const picks=visible.filter(m=>m.observed.games?.some(g=>
+  m.games.some(row=>row.game===g.game)&&g.groups?.some(group=>group.cards?.length===3)));
+ if(!visible.length)return '確定した勝敗のみ。編成・選出を確認できる表示は取り込めませんでした。';
+ return visible.length+'対戦に編成の確認候補あり。'+
+   (picks.length?picks.length+'対戦に選出の確認候補あり（順序不明）。':'選出を確認できる表示はありません。')+
+   (visible.length<matches.length?'その他は確認できた勝敗のみ。':'');
+}
 function setControls(value){
  running=value;el('scan').disabled=value||!current||current.origin!==origin;
  el('bulk').disabled=value||!bracket;el('send').disabled=value||!current||!exactPath(current)||!memory?.matches?.length;
@@ -63,7 +72,7 @@ async function scan(){
   message(value.links.length+'対戦リンクを確認しました。下のボタンでこのタブを順に開き、見える結果だけ読み取れます。');
  }else{
   await remember(value);
-  message(memory.matches.length+'対戦を一時保管しました。'+(value.restricted?'編成・選出はPGTMの権限が必要です。':'この版は確定した勝敗だけを移します。'));
+  message(memory.matches.length+'対戦を一時保管しました。'+captureCoverage(memory.matches));
  }
 }
 // Bounded wait for the active tab to render the visible match card. The user
@@ -105,7 +114,7 @@ async function batch(){
   await remember(value);
  }
  bracket=null;el('bulk').hidden=true;
- message(memory.matches.length+'対戦を一時保管しました。厳選アプリへ戻り、拡張から確認画面に渡してください。');
+ message(memory.matches.length+'対戦を一時保管しました。'+captureCoverage(memory.matches)+'厳選アプリへ戻り、拡張から確認画面に渡してください。');
 }
 async function send(){
  if(!memory||memory.expires<=Date.now())throw Error('一時保管の期限が切れています。');
