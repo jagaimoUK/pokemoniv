@@ -67,9 +67,17 @@ class EventHTTP(validators.VertexAdminReviewTests):
         self.assertEqual(len(self.fixture.queries),1)
         self.assertEqual(self.fixture.queries[0]["report"],a["report"])
         self.assertEqual(self.fixture.queries[0]["allow_functions"],False)
-        external=json.dumps(self.fixture.queries)
-        for private in [EVENT,"1499",*NAMES,*[i for r in self.rosters for i in r.values()]]:
-            self.assertNotIn(private,external)
+        provider_call = self.fixture.queries[0]
+        # The transport deadline is a local monotonic-clock calculation, not prompt data.
+        # Its decimal digits can coincidentally contain an indexed CP such as 1499.
+        self.assertIsInstance(provider_call["timeout_seconds"], (float, int))
+        outbound = {key: value for key, value in provider_call.items() if key != "timeout_seconds"}
+        external = json.dumps(outbound)
+        for private in [EVENT, "1499", *NAMES, *[i for r in self.rosters for i in r.values()]]:
+            self.assertNotIn(private, external)
+        for roster in outbound["report"]["opponents"]:
+            for slot in roster["slots"]:
+                self.assertEqual(set(slot), {"species", "fast", "charged1", "charged2"})
         saved=self._post(dict(operation="list-history",page=0,event_id=EVENT))[1]["entries"]
         self.assertEqual(len(saved),1)
         old=self._post(dict(operation="read-history",id=saved[0]["id"]))[1]
