@@ -193,6 +193,110 @@ class RegistryStore(TestCase):
         self.assertEqual(self.call("list-series",roster_id=second["roster_id"])["series"][0]["games"][0]["game"],3)
 
 
+    def test_unordered_observations_roundtrip_without_guessing_roles(self):
+        one=self.call("save-roster",name="相手A",slots=[dict(slot,cp=1300+i) for i,slot in enumerate(SLOTS)])
+        rid=one["roster_id"]
+        header="opponent,roster_id,event,series,game,lead,bench1,bench2,outcome"
+        legacy=header+"\n相手A,"+rid+",demo,1,1,?,?,?,loss"
+        legacy_result=self.call("import-games",csv=legacy,preview=False)
+        before=self.call("list-series",roster_id=rid)
+        self.assertEqual(before["series"][0]["games"][0], dict(game=1,lead=None,bench=[None,None],outcome="loss"))
+        def query(picks):
+            return header+",observed1,observed2,observed3\n相手A,"+rid+",demo,1,1,?,?,?,loss,"+picks
+        imported=query("lanturn,マリルリ,チルタリス")
+        preview=self.call("import-games",csv=imported,preview=True)
+        self.assertEqual(preview["errors"],[])
+        self.assertEqual(preview["entries"][0]["observed_picks"],[0,2,4])
+        self.assertEqual(self.call("list-series",roster_id=rid),before)
+        result=self.call("import-games",csv=imported,preview=False)
+        self.assertEqual(result,legacy_result)
+        self.assertEqual(self.call("import-games",csv=query("altaria,lanturn,azumarill"),preview=False),result)
+        self.assertEqual(self.call("import-games",csv=legacy,preview=False),result)
+        after=self.call("list-series",roster_id=rid)["series"][0]["games"][0]
+        self.assertEqual(after,dict(before["series"][0]["games"][0],
+            observed_picks=[0,2,4], observed_source="imported_unordered_v1"))
+        self.assertEqual(self.call("list-opponents")["opponents"][0]["rosters"][0]["slots"][4]["cp"],1304)
+        obs=self.call("rehearsal-read",event_id="demo")
+        self.assertEqual((obs["sample"]["lead_known"],obs["sample"]["trio_known"],obs["unverified"]),(0,1,0))
+        row=obs["tasks"][0]
+        self.assertIsNone(row["opponent_lead"])
+        self.assertEqual(row["opponent_bench_unordered"],[None,None])
+        self.assertEqual(row["opponent_selected_unordered"],["azumarill","lanturn","altaria"])
+        self.assertEqual(row["dynamic_status"],"uncomputed")
+
+    def test_unordered_observations_fail_closed_on_scope_form_or_conflict(self):
+        one=self.call("save-roster",name="同名",slots=SLOTS)
+        second=self.call("save-roster",name="同名",slots=SLOTS)
+        header="opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
+        rid=one["roster_id"]
+        def query(roster=rid,name="同名",event="A",series="1",game="1",lead="?",outcome="loss",picks="skarmory,lanturn,altaria"):
+            return header+"\n"+",".join([name,roster,event,series,game,lead,"?","?",outcome,picks])
+        for bad in (query(roster=""),query(roster=second["roster_id"],name="別名"),query(event="?"),
+                    query(series="?"),query(game="?"),query(lead="skarmory"),
+                    query(picks="マリルリ,azumarill,altaria"),
+                    query(picks="?,lanturn,altaria"),query(picks="otherform,lanturn,altaria"),
+                    query().replace(",observed3","").rsplit(",",1)[0]):
+            self.assertTrue(self.call("import-games",csv=bad,preview=False)["errors"])
+        self.assertEqual(self.call("list-series",roster_id=rid),{"series":[]})
+        batch=query()+"\n"+query(game="2",picks="skarmory,invalid,altaria").split("\n")[-1]
+        self.assertTrue(self.call("import-games",csv=batch,preview=False)["errors"])
+        self.assertEqual(self.call("list-series",roster_id=rid),{"series":[]})
+        # A prior formal ordering stays authoritative, even when members agree.
+        formal="opponent,roster_id,event,series,game,lead,bench1,bench2,outcome\n同名,"+rid+",A,1,1,skarmory,lanturn,altaria,loss"
+        self.assertFalse(self.call("import-games",csv=formal,preview=False)["errors"])
+        self.assertTrue(self.call("import-games",csv=query(),preview=False)["errors"])
+        self.assertFalse(self.call("import-games",csv=query(event="B"),preview=False)["errors"])
+        self.assertTrue(self.call("import-games",csv=query(event="B",outcome="win"),preview=False)["errors"])
+        self.assertTrue(self.call("import-games",csv=query(event="B",picks="skarmory,registeel,altaria"),preview=False)["errors"])
+        self.assertTrue(self.store.request(self.other,dict(operation="import-games",csv=query(),preview=False))["errors"])
+        with self.assertRaises(Denied) as err:
+            self.store.request(self.other,dict(operation="list-series",roster_id=rid))
+        self.assertEqual(err.exception.status,404)
+        second_games=self.call("list-series",roster_id=second["roster_id"])
+        self.assertEqual(second_games,{"series":[]})
+        rows=self.call("list-series",roster_id=rid)["series"]
+        self.assertEqual(rows[0]["games"][0],dict(game=1,lead=3,bench=[2,4],outcome="loss"))
+        self.assertEqual(rows[1]["games"][0]["observed_picks"],[2,3,4])
+
+
+    def test_pgtm_match_provenance_bound_to_owner_event_roster_round(self):
+        chosen=self.call("save-roster",name="相手A",slots=SLOTS)["roster_id"]
+        other=self.call("save-roster",name="相手B",slots=SLOTS)["roster_id"]
+        event="aa000000-0000-4000-8000-000000000001"
+        first="bb000000-0000-4000-8000-000000000002"
+        second="cc000000-0000-4000-8000-000000000003"
+        header="opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3,source_match"
+        def draft(*,name="相手A",rid=chosen,event_id=event,round_no=1,game=1,match=first):
+            return header+"\n"+",".join([name,rid,event_id,str(round_no),str(game),"?", "?", "?", "loss",
+                       "skarmory","lanturn","altaria",match])
+        def load(raw,preview=False):
+            return self.call("import-games",csv=raw,preview=preview)
+        a=load(draft(),True)
+        self.assertFalse(a["errors"])
+        self.assertEqual(a["entries"][0]["source_match"],first)
+        self.assertEqual(self.call("list-series",roster_id=chosen),{"series":[]})
+        baseline=load(draft())
+        self.assertFalse(baseline["errors"])
+        self.assertEqual(load(draft(match=first.upper(),event_id=event.upper())),baseline)
+        self.assertTrue(load(draft(match=second))["errors"])
+        self.assertTrue(load(draft(match=second,game=2))["errors"])
+        self.assertTrue(load(draft(match=first,round_no=2))["errors"])
+        self.assertTrue(load(draft(match=first,name="相手B",rid=other))["errors"])
+        self.assertTrue(load(draft(match=first+"x",game=2))["errors"])
+        self.assertTrue(load(draft(match=first,event_id="legacy",game=2))["errors"])
+        self.assertTrue(self.store.request(self.other,dict(operation="import-games",csv=draft(),preview=False))["errors"])
+        again=self.call("list-series",roster_id=chosen)["series"][0]["games"]
+        self.assertEqual(len(again),1)
+        self.assertEqual((again[0]["lead"], again[0]["bench"],again[0]["source_match"]),(None,[None,None],first))
+        manual=header.replace(",observed1,observed2,observed3,source_match","")
+        manual+="\n"+",".join(["相手A",chosen,event,"3","1","skarmory","lanturn","altaria","loss"])
+        self.assertFalse(load(manual)["errors"])
+        self.assertTrue(load(draft(round_no=3,match=second))["errors"])
+        still=self.call("list-series",roster_id=chosen)["series"][1]["games"][0]
+        self.assertIsNotNone(still["lead"])
+        self.assertNotIn("source_match",still)
+
+
 class RegistryHTTP(review.VertexAdminReviewTests):
     def setUp(self):
         super().setUp()
@@ -219,6 +323,26 @@ class RegistryHTTP(review.VertexAdminReviewTests):
         record=self._post({"operation":"list-opponents"})[1]["opponents"][0]["rosters"][0]
         self.assertEqual(record["id"],saved["saved"][0]["roster_id"])
         self.assertEqual(record["slots"][1]["cp"],1498)
+        self.vertex.assert_not_called()
+
+    def test_authenticated_unordered_import_and_rehearsal_never_contact_vendor(self):
+        roster=self._post({"operation":"save-roster","name":"相手A","slots":SLOTS})[1]["roster_id"]
+        csv=("opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
+             +"\n相手A,"+roster+",verified_event,2,1,?,?,?,loss,チルタリス,registeel,マリルリ")
+        payload=dict(operation="import-games",csv=csv,preview=False)
+        with patch.dict(os.environ,{"PVP_TOURNAMENT_AI_ENABLED":"0"}):
+            self.assertEqual(self._post(payload,Authorization="")[0],401)
+            self.assertEqual(self._post(payload,Origin="https://elsewhere.invalid")[0],403)
+            code,answer=self._post(payload)
+            self.assertEqual((code,answer["errors"]),(200,[]))
+            self.assertEqual(self._post(payload)[1],answer)
+            code,record=self._post({"operation":"list-series","roster_id":roster})
+            self.assertEqual(code,200)
+            self.assertEqual(record["series"][0]["games"][0],dict(game=1,lead=None,bench=[None,None],outcome="loss",
+                observed_picks=[0,1,4],observed_source="imported_unordered_v1"))
+            code,guide=self._post({"operation":"rehearsal-read","event_id":"verified_event"})
+            self.assertEqual(code,200)
+            self.assertEqual((guide["sample"]["lead_known"],guide["sample"]["trio_known"]),(0,1))
         self.vertex.assert_not_called()
 
     def test_registered_v2_provider_receives_moves_and_outcomes_not_local_ids(self):

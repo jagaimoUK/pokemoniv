@@ -38,7 +38,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const wire=[],errors=[],games=[];let bulkSaved=false,holdList=null;
+   const wire=[],errors=[],games=[];let bulkSaved=false,holdList=null,seriesOverride=null;
    const saved=[{id:'synthetic-a',name:'見本選手',rosters:[{id:'synthetic-r1',slots:rows.map((r,i)=>i===0?{...r,cp:1497}:r)}]}];
    const realError=[];
    page.on('pageerror',e=>realError.push(e.message));
@@ -54,7 +54,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
      if(holdList)await holdList;
      reply={opponents:saved};
     }
-    else if(data.operation==='list-series')reply={series:games.length?[{id:'synthetic-series',games}]:[],unassigned:bulkSaved?[{lead:null,bench:[2,3],outcome:'loss'}]:[]};
+    else if(data.operation==='list-series')reply={series:seriesOverride??(games.length?[{id:'synthetic-series',games}]:[]),unassigned:bulkSaved?[{lead:null,bench:[2,3],outcome:'loss'}]:[]};
     else if(data.operation==='import-games'){
      assert.equal(data.roster_id,undefined);
      if(!data.preview)bulkSaved=true;
@@ -107,6 +107,44 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    assert.match(data.history,/1,2,\?,clodsire,\?/);
    await page.locator('#tourClearAnalysis').tap();
    assert.equal(await page.evaluate(()=>getTournamentRegisteredInput()),null);
+
+   // Membership is displayed only from a matching loaded roster and known
+   // evidence version. It does not change the existing AI/export input.
+   const priorText=await page.locator('#tourPastGames').textContent();
+   const observed={game:3,lead:null,bench:[null,null],outcome:'loss',
+     observed_picks:[0,2,4],observed_source:'imported_unordered_v1'};
+   seriesOverride=[{id:'synthetic-series',games:[
+     {...games[0],observed_picks:[0,2,4],observed_source:'imported_unordered_v1'}, games[1], observed,
+     {...observed,game:4,observed_source:'forged'},
+     {...observed,game:5,observed_picks:[0,2,6]},
+     {...observed,game:6,observed_picks:[0,2,2]},
+   ]}];
+   const refresh=async()=>{
+    const read=page.waitForResponse(r=>r.url().endsWith('/app-api/tournament-analysis')&&
+       r.request().postDataJSON()?.operation==='list-series');
+    await page.locator('#tourOpponent').dispatchEvent('change');await read;
+    await page.waitForFunction(()=>!document.getElementById('tourUseAnalysis').disabled);
+    await page.locator('#tourSeries').selectOption('synthetic-series');
+   };
+   await refresh();
+   const evidence=await page.locator('#tourPastGames').textContent();
+   assert(evidence.startsWith(priorText+'　'));
+   assert.equal(evidence.split('選出3体（順序不明）').length,2);
+   // Exact species labels must equal the currently loaded roster's pick buttons.
+   const displayed=await Promise.all([0,2,4].map(i=>page.locator('#tourPicks button[data-slot="'+i+'"]').textContent()));
+   assert(evidence.includes('選出3体（順序不明）：'+displayed.join('・')+'（負け）'));
+   assert(evidence.includes('第4試合：不明 / 不明・不明（負け）'));
+   assert(evidence.includes('第5試合：不明 / 不明・不明（負け）'));
+   assert(evidence.includes('第6試合：不明 / 不明・不明（負け）'));
+   // Restore a legitimate three-game server snapshot before analysis.
+   seriesOverride=[{id:'synthetic-series',games:[games[0],games[1],observed]}];
+   await refresh();await page.locator('#tourUseAnalysis').tap();
+   const unchanged=await page.evaluate(()=>getTournamentRegisteredInput());
+   assert.equal(unchanged.history.split('\n').at(-1),'1,3,?,?,?');
+   assert.equal(Object.hasOwn(unchanged,'observed_picks'),false);
+   await page.locator('#tourClearAnalysis').tap();
+   seriesOverride=null;await refresh();
+   assert.equal(await page.locator('#tourPastGames').textContent(),priorText);
    await page.locator('#tourCsv summary').tap();await page.locator('#tourCsvText').fill('broken');
    await page.locator('#tourPreviewCsv').tap();await page.locator('#tourCsvError li').waitFor();
    assert.match(await page.locator('#tourCsvError').textContent(),/2行目/);

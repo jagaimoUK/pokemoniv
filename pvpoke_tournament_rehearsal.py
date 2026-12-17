@@ -6,7 +6,7 @@ import sqlite3
 
 from pvpoke_tournament_ai import _owner
 from pvpoke_tournament_budget import Denied
-from pvpoke_tournament_registry import EVENT_ID, FIELDS, Invalid, RosterCatalog, _game
+from pvpoke_tournament_registry import EVENT_ID, FIELDS, Invalid, RosterCatalog, _stored_game
 
 MAX_EVENTS = 100
 MAX_GAMES = 4096
@@ -60,7 +60,8 @@ def _sample(games):
             "outcome_unknown": sum(r["outcome"] is None for r in games),
             "result_known": sum(r["outcome"] is not None for r in games),
             "lead_known": sum(r["lead"] is not None for r in games),
-            "trio_known": sum(r["lead"] is not None and None not in r["bench"] for r in games)}
+            "trio_known": sum("observed_picks" in r or
+                              (r["lead"] is not None and None not in r["bench"]) for r in games)}
 
 
 def _aggregate(catalog, rows):
@@ -77,9 +78,9 @@ def _aggregate(catalog, rows):
                 rosters[roster] = None
         try:
             record = json.loads(raw)
-            if rosters[roster] is None or type(record) is not dict or set(record) != {"lead","bench","outcome"}:
+            if rosters[roster] is None:
                 raise ValueError
-            checked = _game(record["lead"], record["bench"], record["outcome"])
+            checked = _stored_game(record)
         except (TypeError, ValueError, KeyError, AttributeError):
             discarded += 1
             continue
@@ -95,12 +96,12 @@ def _aggregate(catalog, rows):
         slots = rosters[roster]
         by_pattern = defaultdict(list)
         for game in group:
-            by_pattern[(game["lead"], tuple(game["bench"]))].append(game)
+            by_pattern[(game["lead"], tuple(game["bench"]), tuple(game.get("observed_picks", ())))].append(game)
         # Prefer a documented loss with a known lead, not the slot display order.
         losing = [k for k, records in by_pattern.items() if any(r["outcome"]=="loss" for r in records)]
         pattern = min(losing, key=lambda k: (k[0] is None,
           -sum(r["outcome"]=="loss" for r in by_pattern[k]), -sum(i is not None for i in k[1]),
-          tuple(6 if i is None else i for i in (k[0], *k[1]))))
+          -len(k[2]), tuple(6 if i is None else i for i in (k[0], *k[1])), k[2]))
         def species(i):
             return slots[i]["species"] if i is not None else None
         suggestion = {"source": "registered_observation_not_simulation", "opponent_id": opponent,
@@ -111,6 +112,8 @@ def _aggregate(catalog, rows):
                 (slot["charged2"] or len(set(catalog.species[slot["species"]].get("chargedMoves", ()))) == 1)
                 for slot in slots),
             "dynamic_status": "uncomputed", "dynamic_reason": "opponent_order_or_ivs_not_observed"}
+        if pattern[2]:
+            suggestion["opponent_selected_unordered"] = [species(i) for i in pattern[2]]
         tasks.append(suggestion)
         if len(tasks) == MAX_TASKS:
             break

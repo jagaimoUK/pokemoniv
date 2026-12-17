@@ -1,6 +1,7 @@
 let tournamentRegistryUseRoster=()=>false;
 let getTournamentRegisteredInput=()=>null;
 let launchTournamentRehearsalRoster=async()=>false;
+let resolvePgtmRegisteredRoster=async()=>null;
 function setupTournamentRegistry(){
  const root=$('tournamentRegistry');
  if(!root||typeof root.querySelector!=='function')return;
@@ -11,6 +12,41 @@ function setupTournamentRegistry(){
  let opponents=[],sets=[],unassigned=[],rosterDraft=[],editOpponent=null,seriesVersion=0,approvedCsv=null,registered=null;
  let busy=false,lead=null,bench=[],role='lead';
  const request=(operation,args={},credential=key)=>api('tournament-analysis',{operation,...args},credential);
+ resolvePgtmRegisteredRoster=async(team)=>{
+  if(!team||!Array.isArray(team.cards)||team.cards.length!==6)return null;
+  const NFC=x=>typeof x==='string'?x.normalize('NFC').trim():'';
+  const termMap=new Map();
+  for(const [id,data] of Object.entries(catalog||{})){
+   // Exclude fuzzy/substring/alias matching: the exact caption must identify
+   // one catalog form globally, not merely a species among this roster.
+   for(const value of [id,data.name,data.name_ja,partyDisplay(id)]){
+    const term=NFC(value);if(!term)continue;
+    const ids=termMap.get(term)||new Set();ids.add(id);termMap.set(term,ids);
+   }
+  }
+  const keys=team.cards.map(card=>{
+   const ids=termMap.get(NFC(card.species));
+   return ids?.size===1?[...ids][0]:null;
+  });
+  if(keys.some(x=>!x)||new Set(keys).size!==6)return null;
+  const scope=key;if(!scope)return null;
+  const data=await request('list-opponents',{},scope);
+  if(key!==scope||$('workspace')?.hidden)return null;
+  const matches=[];
+  for(const person of (Array.isArray(data?.opponents)?data.opponents:[])){
+   if(NFC(person.name)!==team.player)continue;
+   for(const version of (Array.isArray(person.rosters)?person.rosters:[])){
+    if(typeof version.id!=='string'||!/^[0-9a-f]{32}$/.test(version.id)||!Array.isArray(version.slots)||version.slots.length!==6)continue;
+    const ids=version.slots.map(x=>x.species);
+    if(new Set(ids).size!==6)continue;
+    if(keys.every((id,i)=>{
+     const slot=version.slots.find(x=>x.species===id), seen=team.cards[i].cp;
+     return slot&&(!Number.isInteger(slot.cp)||!Number.isInteger(seen)||slot.cp===seen);
+    }))matches.push({id:version.id,keys:keys.slice()});
+   }
+  }
+  return matches.length===1?matches[0]:null;
+ };
  const opponent=()=>opponents.find(x=>x.id===who.value);
  const roster=()=>opponent()?.rosters?.find(x=>x.id===rosterSelect.value);
  const selectedSeries=()=>sets.find(s=>s.id===seriesSelect.value);
@@ -113,7 +149,18 @@ function setupTournamentRegistry(){
   $('tourGameTitle').textContent='第'+(nextGame()||3)+'試合';
   const outcomes={win:'勝ち',loss:'負け',draw:'引き分け'};
   const caption=i=>Number.isInteger(i)?display(slotSpecies(chosen[i])):'不明';
-  $('tourPastGames').textContent=games.map(g=>'第'+g.game+'試合：'+caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')+'（'+(outcomes[g.outcome]||'勝敗不明')+'）').join('　');
+  const observedCaption=g=>{
+   const picks=g.observed_picks;
+   if(g.observed_source!=='imported_unordered_v1'||g.lead!==null||
+      !Array.isArray(g.bench)||g.bench.length!==2||g.bench.some(i=>i!==null)||
+      chosen.length!==6||!Array.isArray(picks)||picks.length!==3||
+      picks.some((i,j)=>!Number.isInteger(i)||i<0||i>=chosen.length||
+        (j>0&&i<=picks[j-1])||!slotSpecies(chosen[i])))return null;
+   return '選出3体（順序不明）：'+picks.map(caption).join('・');
+  };
+  $('tourPastGames').textContent=games.map(g=>'第'+g.game+'試合：'+
+   (observedCaption(g)??(caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')))+
+   '（'+(outcomes[g.outcome]||'勝敗不明')+'）').join('　');
   $('tourUnassigned').hidden=!unassigned.length;
   $('tourUnassignedRows').replaceChildren(...unassigned.slice(-64).map(g=>node('li',caption(g.lead)+' / '+(g.bench||[]).map(caption).join('・')+'（'+(outcomes[g.outcome]||'勝敗不明')+'）')));
   $('tourLead').setAttribute('aria-pressed',String(role==='lead'));

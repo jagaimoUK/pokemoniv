@@ -75,7 +75,7 @@ function preparePgtmObservedParty(input, expectedName) {
 
 // This boundary consumes already-verified, visible card groups. It does not
 // query a website or assume a production DOM selector.
-function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
+function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.now()) {
  const text=(tag,value)=>{const e=container.ownerDocument.createElement(tag);e.textContent=String(value);return e;};
  const button=text('button','編成と選出を確認する（未保存）');button.type='button';
  const status=text('p','');status.setAttribute('role','status');
@@ -102,6 +102,7 @@ function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
    }
    out.append(set);
   }
+  if(typeof onOpen==='function')onOpen();
  };
 }
 
@@ -171,7 +172,7 @@ function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
     const candidate=preparePgtmObservedParty(m.observed,raw.name);
     if(candidate?.rosters.some(r=>r.player===trainer(m.opponent)))observed=candidate;
    }
-   matches.push({opponent:trainer(m.opponent),series:m.series,games,observed});
+   matches.push({match:m.match,opponent:trainer(m.opponent),series:m.series,games,observed});
   }
   return {tournament:raw.tournament,name:trainer(raw.name),matches,expires:raw.expires};
  }
@@ -190,7 +191,13 @@ function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
     row.games.map(g=>'第'+g.game+'試合 '+(outcome[g.outcome]||'勝敗不明')).join('、'));
    if(row.observed){
     const section=node('section');section.className='tour-pgtm-observation';item.append(section);
-    showPgtmObservedPreview(section,row.observed,packet.expires);
+    const stageObservation=node('button','確認した選出をCSV下書きに入れる（未保存）');
+    stageObservation.type='button';stageObservation.hidden=true;stageObservation.className='tour-pgtm-stage-observation';
+    showPgtmObservedPreview(section,row.observed,packet.expires,()=>{
+     stageObservation.hidden=!canStageObserved(row);
+    });
+    stageObservation.onclick=()=>stageObserved(row,packet,stageObservation);
+    section.append(stageObservation);
    }
    list.append(item);
   }
@@ -202,6 +209,46 @@ function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
   panel.scrollIntoView({block:'start'});
  });
  function quote(v){const s=String(v);return /[,"\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;}
+ function canStageObserved(row){
+  return row.series!==null&&idRE.test(row.match)&&row.observed.games.some(g=>
+   row.games.some(formal=>formal.game===g.game)&&
+   g.groups.some(group=>group.player===row.opponent&&Array.isArray(group.picks)));
+ }
+ async function stageObserved(row,packet,button){
+  const input=$('tourCsvText'),kind=$('tourCsvKind');
+  const current=()=>draft===packet&&packet.expires>Date.now()&&
+     trainer(self.value)===packet.name&&source(tournament.value)?.tournament===packet.tournament&&
+     !$('workspace')?.hidden;
+  if(!input||!kind||!csvPanel||!canStageObserved(row)||!current())return;
+  if(input.value!==''){status.textContent='既存のCSV下書きは上書きしません。';return;}
+  if(typeof resolvePgtmRegisteredRoster!=='function')return;
+  button.disabled=true;
+  try{
+   const roster=row.observed.rosters.find(team=>team.player===row.opponent);
+   const registered=await resolvePgtmRegisteredRoster(roster);
+   if(!current())return;
+   if(input.value!==''){status.textContent='既存のCSV下書きは上書きしません。';return;}
+   if(!registered){status.textContent='相手の種・形態と確認できたCPが一致する保存済み編成を一意に確認できません。確認画面は利用できます。';return;}
+   const rows=row.observed.games.flatMap(g=>{
+    const formal=row.games.find(actual=>actual.game===g.game);
+    const picks=g.groups.find(group=>group.player===row.opponent)?.picks;
+    if(!formal||!Array.isArray(picks))return [];
+    const ids=picks.map(i=>registered.keys[i]);
+    if(ids.some(id=>typeof id!=='string')||new Set(ids).size!==3)return [];
+    return [[row.opponent,registered.id,packet.tournament,row.series,g.game,'?','?','?',outcome[formal.outcome]||'?',...ids,row.match].map(quote).join(',')];
+   });
+   if(!rows.length)return;
+   kind.value='games-multi';if(kind.value!=='games-multi')return;
+   kind.dispatchEvent(new Event('change',{bubbles:true}));
+   input.value=['相手名,編成ID,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗,選出確認1,選出確認2,選出確認3,PGTM対戦ID',...rows].join('\n');
+   input.dispatchEvent(new Event('input',{bubbles:true}));csvPanel.open=true;
+   status.textContent='相手の順不同の選出をCSV下書きに入れました。先発・控えは未確認です。「内容を確認」から進めてください。未保存です。';
+   input.focus();
+  }catch{
+   if(current())status.textContent='保存済み編成を確認できません。接続を確認してもう一度お試しください。下書きは変更していません。';
+  }finally{button.disabled=false;}
+ }
+
  stage.onclick=()=>{
   if(!draft||trainer(self.value)!==draft.name||source(tournament.value)?.tournament!==draft.tournament)return;
   if(draft.expires<=Date.now()){clear();status.textContent='候補の期限が切れました。PGTMから再度取り込んでください。';return;}

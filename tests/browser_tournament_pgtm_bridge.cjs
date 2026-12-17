@@ -11,7 +11,9 @@ const oracle='https://www.pg-tournament-manager.com',
  season='/ja/tournaments/'+tournament,
  self='SyntheticSelf', opposite='SyntheticRival';
 const code=`
-import importlib.util,os,runpy,sys
+import importlib.util,os,runpy,sys,tempfile
+storage=tempfile.TemporaryDirectory()
+os.environ.update(PVP_TOURNAMENT_AI_STORAGE_DIR=storage.name,PVP_TOURNAMENT_AI_ENABLED="0")
 candidate=os.environ.get("PGTM_UI_CANDIDATE")
 if candidate:
  sys.path.insert(0,os.getcwd())
@@ -160,6 +162,65 @@ const fixture=(url)=>{
    assert.equal(await observed.count(),0);
    assert.match(await page.locator('#tourPgtmRows').innerText(),/SyntheticRival.+第1試合/);
    assert.deepEqual(requests,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+
+   // Real API via the authenticated fixture only: explicit registered opponent
+   // binding, draft, backend preview, then user-equivalent Save.
+   const savedName=opposite+String(width);
+   const synthetic=await page.evaluate(async(name)=>{
+    const ids=Object.keys(catalog).slice(0,6);
+    const slots=ids.map((species,i)=>({species,cp:1456+i,fast:null,charged1:null,charged2:null}));
+    const saved=await api('tournament-analysis',{operation:'save-roster',name,slots},key);
+    return {ids,saved,slots};
+   },savedName);
+   assert.equal(synthetic.ids.length,6);
+   const scoped=structuredClone(enriched);
+   scoped.match=width===320?match:second;scoped.opponent=savedName;
+   const opp=scoped.observed.rosters.find(x=>x.player===opposite);
+   const iconMap=new Map();
+   opp.cards.forEach((c,i)=>{iconMap.set(c.iconIdentity,i);c.species=synthetic.ids[i];c.cpLabel='CP '+synthetic.slots[i].cp;});
+   for(const g of scoped.observed.games)for(const group of g.groups)if(group.player===opposite)
+    for(const c of group.cards){const i=iconMap.get(c.iconIdentity);c.species=synthetic.ids[i];c.cpLabel='CP '+synthetic.slots[i].cp;}
+   opp.player=savedName;
+   for(const g of scoped.observed.games)for(const group of g.groups)if(group.player===opposite)group.player=savedName;
+   const publish=()=>push({name:self,tournament,expires:Date.now()+60000,matches:[scoped]});
+   const request= (operation,args={})=>page.evaluate(([operation,args])=>api('tournament-analysis',{operation,...args},key),[operation,args]);
+   const staged=page.locator('.tour-pgtm-stage-observation');
+   await publish();
+   await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   await csv.evaluate(e=>e.value=' \t\n ');
+   const beforeCalls=requests.length;
+   await staged.tap();
+   assert.equal(await csv.inputValue(),' \t\n ');
+   assert.equal(requests.length,beforeCalls);
+   await csv.evaluate(e=>e.value='');
+   await staged.tap();
+   await page.locator('#tourPgtmStatus').getByText(/相手の順不同の選出をCSV下書き/).waitFor();
+   assert.match(await csv.inputValue(),/先発,控え1,控え2,勝敗,選出確認1/);
+   assert.match(await csv.inputValue(),new RegExp(synthetic.saved.roster_id));
+   assert.match(await csv.inputValue(),new RegExp(scoped.match));
+   assert.match(await csv.inputValue(),/\?,\?,\?,勝ち/);
+   assert.deepEqual((await request('list-series',{roster_id:synthetic.saved.roster_id})).series,[]);
+   assert(!requests.some(x=>x.operation==='import-games'));
+   await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourSaveCsv').waitFor({state:'visible'});
+   assert.deepEqual((await request('list-series',{roster_id:synthetic.saved.roster_id})).series,[]);
+   assert.equal(requests.filter(x=>x.operation==='import-games'&&x.preview===true).length,1);
+   await page.locator('#tourSaveCsv').tap();
+   await page.locator('#tourCsvStatus').getByText(/CSVの内容を登録しました/).waitFor();
+   const series=(await request('list-series',{roster_id:synthetic.saved.roster_id})).series;
+   assert.equal(series.length,1);
+   assert.deepEqual(series[0].games.map(g=>[g.lead,g.bench,g.observed_picks,g.source_match]),[
+    [null,[null,null],[0,2,5],scoped.match],[null,[null,null],[1,2,5],scoped.match]]);
+   await request('save-roster',{name:savedName,opponent_id:synthetic.saved.opponent_id,slots:synthetic.slots.map(x=>({...x,cp:x.cp+1}))});
+   for(const c of opp.cards)c.cpLabel='';
+   for(const g of scoped.observed.games)for(const group of g.groups)if(group.player===savedName)
+    for(const c of group.cards)c.cpLabel='';
+   await publish();await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   await staged.tap();
+   await page.locator('#tourPgtmStatus').getByText(/一意に確認できません/).waitFor();
+   assert.equal(await csv.inputValue(),'');
+   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+
    console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
    await context.close();await browser.close();browser=null;
   }
