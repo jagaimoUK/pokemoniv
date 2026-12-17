@@ -93,7 +93,7 @@ class DocumentIntakeHTTP(TestCase):
             if os.environ.get("REQUIRE_LOCAL_OCR")=="1":
                 self.fail("document runtime dependencies must be installed")
             self.skipTest("document runtime dependencies unavailable")
-        rows=("1. CP 1489 Azumarill | Bubble | Ice Beam", "2. registeel CP1492",
+        rows=("1. Azumarill | Bubble | Ice Beam", "   CP: 1489", "2. registeel CP1492",
               "3. lanturn | CP: 14O9", "4. skarmory | CP 1493 | CP 1494",
               "5. altaria", "6. medicham")
         status,result=self.request(synthetic_pdf(rows))
