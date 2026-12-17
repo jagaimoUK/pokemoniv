@@ -262,7 +262,7 @@ function ids(rows){return rows.map(r=>r.species)}
    await routed(mode);
   }
   await reviewed(390);
-  await page.locator("[data-tab=compose]").click();
+  await page.getByRole("button",{name:"共通設定",exact:true}).click();
   const rules=page.locator("#partyRuleset");
   await rules.selectOption("mega_edition");await rules.selectOption("cp1500-lv50");
   await page.locator("[data-tab=selection]").click();

@@ -45,6 +45,11 @@ if NATIVE and not approved:
     shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
     shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
     gm['pokemon'].append(shadow)
+if os.environ.get('PARTY_TEST_QUALITY_LOW_CP') == '1':
+    prototype = deepcopy(next(p for p in gm['pokemon'] if p['speciesId']=='quagsire'))
+    prototype.update(speciesId='wooper',speciesName='Synthetic Wooper',dex=194,
+                     family={'id':'FAMILY_WOOPER','evolutions':['quagsire']})
+    gm['pokemon'].append(prototype)
 # Opt-in synthetic form used only by the isolated 6-member browser contract test.
 # Never modify the on-disk bundled GameMaster or production catalog.
 if os.environ.get('PARTY_TEST_SYNTHETIC_MEGA') == '1':
@@ -100,6 +105,14 @@ if OWNED_BUILD:
              expected_revision=0,state='confirmed_owned',register_if_missing=True,
              observation={'species_id':row['species'],'ivs':ivs,'current_level':level,'current_cp':cp,
                           'current_moves':{'fast':row['fast'],'charged':[row['charged1'],row['charged2']]}})
+    if os.environ.get('PARTY_TEST_QUALITY_LOW_CP') == '1':
+        stats={"attack":1,"defense":14,"hp":13}
+        lv=10
+        cp=compute_cp(species['wooper']['baseStats'],stats,lv,cpms)
+        ownership.confirm('quality-low-event','quality-low-instance',expected_revision=0,
+            state='confirmed_owned',register_if_missing=True,observation={
+            'species_id':'wooper','ivs':stats,'current_level':lv,'current_cp':cp,
+            'current_moves':{'fast':'MUD_SHOT','charged':['STONE_EDGE','MUD_BOMB']}})
     if os.environ.get("PARTY_TEST_QUALITY_VARIANTS") == "1":
         for i, hp in [(1, 2), (4, 1)]:
             row = fixture_rows[i]

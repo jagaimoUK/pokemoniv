@@ -165,7 +165,9 @@ def rank(plans, trials):
         common = plan["paired"] = _paired(baseline, fixed(plan))
         if i == 0:
             continue
-        if plan.get("history_hypothesis_only"):
+        if plan.get("current_reference_only"):
+            plan["decision"] = "current_reference"
+        elif plan.get("history_hypothesis_only"):
             plan["decision"] = "history_hypothesis"
         elif common["dropped"] or not common["common"] or common["common"] * 2 < len(baseline):
             plan["decision"] = "incomplete"
