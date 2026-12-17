@@ -125,6 +125,9 @@ class PartyBuilder:
             "members", "locked_slots", "manual_pair_tags", "meta_preset_id", "meta_sha256",
             "group_weights", "ruleset", "mega_rules", "opponents", "candidate_pool", "strategy", "strategy_refinement",
             "opponent_uncertainty", "opponent_hypotheses")}
+        if "quality_locks" in payload:
+            from pvpoke_party_quality import locks_for
+            content["quality_locks"] = locks_for({"locks": payload["quality_locks"]})
         serialized = _json(content)
         if len(serialized.encode("utf-8")) > 100_000:
             raise ValueError("保存データが大きすぎます")

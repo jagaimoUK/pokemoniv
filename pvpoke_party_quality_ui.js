@@ -1,0 +1,156 @@
+/* Paired construction comparisons. Only explicit actions may edit local slots. */
+function addQualityLocks(card,values={}){
+ const controls=node('div');controls.style.gridColumn='1/-1';
+ for(const [key,label] of [['species','種族固定'],['individual','個体固定'],['moves','技固定']]){
+  const box=node('input'),wrap=node('label');box.type='checkbox';box.dataset.qualityLock=key;
+  box.checked=values?.[key]===true;wrap.append(box,document.createTextNode(label));controls.append(wrap);
+ }
+ const species=controls.querySelector('[data-quality-lock=species]'),individual=controls.querySelector('[data-quality-lock=individual]');
+ const sync=()=>{if(individual.checked)species.checked=true;species.disabled=individual.checked;};
+ individual.addEventListener('input',sync);sync();
+ card.querySelector('.fields').append(controls);
+}
+function qualityLocks(){
+ return [...$('members').children].map(card=>Object.fromEntries([...card.querySelectorAll('[data-quality-lock]')].map(x=>[x.dataset.qualityLock,x.checked])));
+}
+function hasQualityLock(i){return Object.values(qualityLocks()[i]||{}).some(Boolean)}
+function partyQualityOptions(){
+ const order=$('qualityOrder').value.trim().split(/[,、，\s]+/).map(v=>Number(v)-1);
+ if(order.length!==3||new Set(order).size!==3||order.some(i=>!Number.isInteger(i)||i<0||i>5))throw Error('相手の枠順は1〜6から異なる3つを入力してください');
+ const fine=qualityLocks();
+ if(getMon().some((m,i)=>!m.species&&Object.values(fine[i]).some(Boolean)))throw Error('空き枠の種族・個体・技は固定できません');
+ return {locks:fine,source:$('partyBuildSource').value,opponent_order:order,tendency:$('qualityTendency').value,
+  evidence:$('qualityObserved').checked?'observed':'hypothesis',more:$('qualityExtra').checked};
+}
+function clearQualityResult(){
+ const pane=$('partyQualityResult');if(pane){pane.replaceChildren();pane.hidden=true;}
+}
+function qualityPane(result){
+ const pane=$('partyQualityResult');
+ const anchor=result.search?.filled_slots?.length?$('ownedBuildResult'):$('swapAdvice');
+ anchor.before(pane);pane.hidden=false;pane.replaceChildren();return pane;
+}
+function previewStaticParty(result){
+ const pane=qualityPane(result);
+ pane.append(node('h3','静的な先頭案・3対3を計算中'));
+ addLine(pane,result.roster.map(k=>partyDisplay(result.labels[k].species)).join(' / '));
+ partyReadableTable(pane,'担当の有無',['相手','担当数'],Object.values(result.matchup_brief?.rows||{}).flat().slice(0,6).map(x=>[partyDisplay(result.labels[x.opponent]?.species||x.opponent),x.answers]));
+}
+function qualityCard(c){
+ return {species:c.species,fast:c.moves[0],charged1:c.moves[1],charged2:c.moves[2],atk:c.ivs[0],def:c.ivs[1],hp:c.ivs[2],level_override:c.level};
+}
+function qualitySummary(c){
+ return c.wins+'勝 '+c.losses+'敗 '+c.draws+'分 ／ '+c.completed+'件完走、時間切れ'+c.timeouts+'、他の未計算'+c.other_uncomputed;
+}
+function qualityApply(pane,result,plan,still){
+ const filled=result.search?.filled_slots||[],q=result.quality;
+ if(!filled.length&&plan===q.plans[0])return;
+ const button=node('button','この6体を入力に反映（未保存）'),msg=node('p');button.type='button';button.dataset.qualityApply='true';
+ pane.append(button,msg);
+ button.onclick=async()=>{
+  const valid=()=>button.isConnected&&!activeJob&&latest===result&&still();
+  if(!valid()){msg.textContent='入力変更または計算中です。再分析してください。';return;}
+  button.disabled=true;
+  try{
+   if(q.source==='confirmed_inventory'&&q.inventory?.ledger_revision!=null){
+    const fresh=await api('party/owned-candidates',{});
+    if(fresh.ledger_revision!==q.inventory.ledger_revision)throw Error('保有台帳が更新されました。再分析してください。');
+   }
+   if(!valid())throw Error('条件が変わりました。再分析してください。');
+   const old=getMon(),fixed=locks(),fine=qualityLocks();
+   const rows=old.map((m,i)=>{
+    const id=plan.roster[i],changed=id!==result.roster[i];
+    if(!changed&&!filled.includes(i))return m;
+    if(fixed.includes(i)||(filled.length&&!filled.includes(i))||(filled.includes(i)&&m.species))throw Error('固定枠または入力済み枠は変更できません');
+    const c=qualityCard(result.labels[id]),lock=fine[i];
+    if(lock.individual||(lock.species&&c.species!==m.species)||(lock.moves&&['fast','charged1','charged2'].some(k=>c[k]!==m[k])))throw Error('固定条件が変わりました');
+    return c;
+   });
+   const apply=members=>{
+    renderMon(members.map((m,i)=>({...m,locked:fixed.includes(i),quality_lock:fine[i]})));
+    inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;updatePartyBattleLink();strategyTargets();
+    for(const id of ['swapAdvice','weakResult','ownedBuildResult','selectionResult','strategyResult'])$(id).replaceChildren();
+    delete $('strategyResult').dataset.calculated;tab('compose');
+   };
+   apply(rows);
+   const rev=inputRevision,undo=node('button','反映前の入力に戻す'),save=node('button','保存・別名保存を開く');
+   const box=$('ownedBuildResult');
+   addLine(box,'反映しました。未保存です。保有台帳とゲーム内の個体は変更していません。');
+   undo.onclick=()=>{if(inputRevision===rev&&!activeJob){apply(old);status('入力を戻しました。保存済みの内容は変更していません。');}};
+   save.onclick=()=>$('partyLibraryOpen').click();box.append(undo,save);box.scrollIntoView({block:'center'});
+  }catch(e){msg.textContent=e.message;}finally{button.disabled=false;}
+ };
+}
+function renderPartyQuality(result,still){
+ clearQualityResult();
+ const q=result.quality;if(!q)return;
+ const pane=qualityPane(result);
+ if(q.status!=='evaluated'){
+  addLine(pane,({disabled:'対戦機能が無効です',unsupported_rules:'このルール・形態は3対3の対象外です',insufficient_opponents:'相手の選出が不足しています',stale:'計算データが変わりました'})[q.status]||'3対3を計算できませんでした');
+  addLine(pane,'動的な推薦は未計算です。下に静的結果を表示します。');return;
+ }
+ const label=k=>partyDisplay(result.labels[k].species),line=ids=>ids.map(label).join(' → ');
+ const fmt=k=>{const c=result.labels[k];return label(k)+' '+c.ivs.join('/')+' CP'+c.cp+' PL'+c.level+' '+c.moves.filter(Boolean).map(partyMoveLabel).join('・');};
+ const policy={standard:'標準',stay:'対面維持',hold:'ゲージ温存',farm:'通常技優先',save_shield:'盾温存',catch:'交代受け',sacrifice:'犠牲'};
+ const base=q.plans[0],winner=q.plans[q.recommended];
+ const section=(root,text,open=false)=>{const el=node('details');el.open=open;el.append(node('summary',text));root.append(el);return el;};
+ pane.append(node('h3',q.recommended?'3対3の比較で推薦が変わりました':'3対3で比較・元の案を維持'));
+ pane.append(node('strong',winner.roster.map(label).join(' / ')));
+ addLine(pane,(q.source==='theory'?'理想の仮案（未所持を含む）':'変更・補完候補は確認済みの手持ち')+' ／ '+(q.target_source==='specified'?'指定相手':'メタの仮想相手')+' ／ '+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'・'+policy[q.tendency]);
+ addLine(pane,'相手の指定順 '+line(q.cases[0])+'。同じ条件で両方が完走した'+winner.paired.common+'戦で、勝ちが'+winner.paired.before.wins+'→'+winner.paired.after.wins+'。実戦勝率ではありません。');
+ addLine(pane,'最大'+q.limit+'件中、要求'+q.requested+'、再利用'+q.reused+'、実行'+q.executed+'。追加'+q.total_seconds+'秒。技・IVの別仮説'+q.hypotheses_used+'件、対象外'+q.hypotheses_omitted+'件。');
+ if(q.inventory?.has_more||q.inventory?.compared_subset)addLine(pane,'取得または探索の上限があります。手持ちの一部のみを比較しました。');
+ const wins=row=>row.ratings.filter(v=>v!=null&&v>500).length;
+ const describe=row=>{const ids=row.ratings.flatMap((v,i)=>v!=null&&v>500?[i+1]:[]);return (ids.length?ids.length+'体（枠'+ids.join('・')+'）':'担当なし')+(row.ratings.includes(null)?' 未計算あり':'');};
+ const verdict={baseline:'元の案',incomplete:'完走不足',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
+ const outcome=c=>({self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'引分'})[c.outcome]||(c.reason==='timeout'?'時間切れ':'未計算');
+ for(const [pos,index] of q.ranking.entries()){
+  const p=q.plans[index],root=section(pane,(pos===0?'推薦案':'比較案 '+(pos+1))+' ｜ '+verdict[p.decision],pos===0);
+  addLine(root,qualitySummary(p.counts)+'（固定した順番と方針）');
+  const changes=p.roster.flatMap((id,i)=>id!==base.roster[i]?[[i+1,fmt(base.roster[i]),fmt(id)]]:[]);
+  partyReadableTable(root,'元の案との差',['枠','変更前','変更後'],changes,'元の案と同じ6体です。');
+  const s=p.selection;
+  if(s.groups)addLine(root,'自分は'+s.groups+'組・'+s.orders+'順、相手は'+q.opponent_groups+'組・'+q.opponent_orders+'順。最も厳しい相手にも別々の担当を3体置ける選出は'+s.matchable+'組。全順の3対3は未実施。');
+  const best=p.best;
+  addLine(root,best?'探索した中の最良例 '+line(best.slots.map(i=>p.roster[i]))+' ／ '+policy[best.policy]+' ／ '+qualitySummary(best.counts):'探索した別順の比較は完走不足です。');
+  qualityApply(root,result,p,still);
+  const summary=p.by_shield['2-2'].map((r,j)=>{
+   const old=base.by_shield['2-2'][j],delta=wins(r)-wins(old);
+   return [label(r.opponent),describe(old),describe(r),delta>0?'改善':delta<0?'悪化':'同数'];
+  });
+  partyReadableTable(root,'盾2枚ずつで勝てる担当（Rating 500超）',['相手','前','後','担当数'],summary);
+  const all=section(root,'全9盾条件の担当・各枠のRating差');
+  for(const [key,rows] of Object.entries(p.by_shield)){
+   const d=section(all,'自分–相手 '+key);
+   for(const [j,r] of rows.entries()){
+    const before=base.by_shield[key][j];
+    partyReadableTable(d,label(r.opponent)+' '+describe(before)+' → '+describe(r),['枠・変更後','前','後','差'],r.ratings.map((v,i)=>{
+     const b=before.ratings[i];return [(i+1)+' '+label(p.roster[i]),b,v,b==null||v==null?null:(v>b?'+':'')+(v-b)];
+    }));
+   }
+  }
+  const trials=section(root,'選出・方針別の経過と練習');
+  for(const r of p.runs){
+   const c=q.cells[r.cell],mine=r.slots.map(i=>p.roster[i]),enemy=q.cases[r.case];
+   const d=section(trials,(r.kind==='fixed'?'固定':'探索')+' '+policy[r.self]+' ／ '+outcome(c)+' ｜ '+line(mine));
+   addLine(d,'相手 '+line(enemy)+' ／ '+policy[r.foe]);
+   const f=c.facts;
+   for(const [field,title] of [['first_ko','最初のKO後'],['first_replacement','後続登場時'],['first_voluntary_switch','最初の交代後']]){
+    const a=f[field];if(!a)continue;
+    addLine(d,title+' '+a.turn+'ターン目 '+partyDisplay(a.own.species)+' 残HP '+a.own.hp+' ／ ゲージ '+a.own.energy+' ／ 盾 '+a.shields+' ／ 交代待ち '+a.clock/1000+'秒');
+   }
+   for(const [field,title] of [['shield_trade','盾を消費させた技'],['farm_down_finish','通常技で決着'],['switch_catch','交代受け'],['post_replacement_hp_drop','後続登場後のダメージ']]){
+    const a=f[field];if(!a)continue;
+    addLine(d,title+' '+(a.side==='self'?'自分':a.side==='opponent'?'相手':'')+' '+(a.species?partyDisplay(a.species):'')+' '+(a.move?partyMoveLabel(a.move):''));
+   }
+   if(c.status==='completed'&&[...mine,...enemy].every(id=>result.labels[id].moves.every(Boolean))){
+    const row=k=>qualityCard(result.labels[k]);
+    const start=selectionPracticeLaunchPayload(d,'この順番で最初から練習（通常CPU）',{inputsStillMatch:still},
+      {quick_three:true,own_members:mine.map(row),opponent_members:enemy.map(row)},still);
+    if(start)d.append(start);
+   }
+  }
+ }
+ addLine(pane,'以下は元の案の静的分析です。変更は明示的に反映してから保存してください。');
+ pane.scrollIntoView({block:'start'});
+}
