@@ -59,7 +59,10 @@ if(!process.env.PGTM_TEST_WIDTH){
    page.on('pageerror',e=>errors.push(e.message));
    await page.route('**/*',route=>{
     const u=route.request().url();
-    if(u.startsWith(conf.url+'/')){if(u.endsWith('/app-api/tournament-analysis'))requests.push(route.request().postDataJSON());return route.continue();}
+    if(u.startsWith(conf.url+'/')){if(u.endsWith('/app-api/tournament-analysis')){
+     assert.equal(route.request().headers().authorization,'Bearer '+conf.key);
+     requests.push(route.request().postDataJSON());
+    }return route.continue();}
     if(u.startsWith(oracle+season))return route.fulfill({body:'<!doctype html><html lang="ja"><meta charset="utf-8">'+fixture(u),contentType:'text/html'});
     external.push(u);return route.abort();
    });
@@ -170,7 +173,10 @@ if(!process.env.PGTM_TEST_WIDTH){
    await push({name:self,tournament,expires:Date.now()+60000,matches:[changedObservation]});
    assert.equal(await observed.count(),0);
    assert.match(await page.locator('#tourPgtmRows').innerText(),/SyntheticRival.+第1試合/);
-   assert.deepEqual(requests,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+   // Opening Selection restores the owner’s registry once. Receiving/staging
+   // an extension observation is local and must not cause a database write.
+   assert.deepEqual(requests,[{operation:'list-opponents'}]);
+   assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
 
    // Real API via the authenticated fixture only: explicit registered opponent
    // binding, draft, backend preview, then user-equivalent Save.
