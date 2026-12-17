@@ -14,7 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade 
     && for pkg in login.defs passwd; do \
         dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pkg")" ge '1:4.17.5-0+deb13u1' || exit 1; \
     done \
-    && apt-get install -y --no-install-recommends nginx libstdc++6 ca-certificates gosu && rm -rf /var/lib/apt/lists/* \
+    && apt-get install -y --no-install-recommends nginx libstdc++6 ca-certificates gosu poppler-utils tesseract-ocr tesseract-ocr-jpn util-linux \
+    && tesseract --list-langs 2>/dev/null | grep -qx jpn && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 10001 appuser
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/LICENSE /app/vendor/node/LICENSE
@@ -47,7 +48,8 @@ COPY pvpoke_party_continuity.js pvpoke_switch_catch_observer.js pvpoke_opponent_
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
-COPY pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js /app/
+COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js /app/
+COPY pvpoke_tournament_winning_line_ui.js /app/
 COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Node loads this module at startup for *every* matrix, not just Minior.
 # Validate the deployed image here so missing modules cannot reach production.

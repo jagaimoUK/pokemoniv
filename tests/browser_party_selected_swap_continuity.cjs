@@ -72,6 +72,7 @@ const cards=rows=>rows.map(row=>Object.fromEntries(cardFields.map(field=>[field,
   }));
   assert.match(explicit.label,/練習の相手（仮の候補・順番指定）/);
   await page.locator("[data-tab=weakness]").click();
+  await page.locator("#analysisAdvanced summary").click();
   await page.selectOption("#manualSwapSlot","0");
   await page.locator("#manualSwapSearch").fill("quagsire");
   const dialog=page.locator("dialog.manual-swap-dialog");
@@ -186,12 +187,37 @@ const cards=rows=>rows.map(row=>Object.fromEntries(cardFields.map(field=>[field,
   await close();
 
   // The previous selected trio cannot be used for the next comparison either.
+  await page.locator("[data-tab=compose]").click();
+  const fixed = page.locator("#members [data-field=locked]").nth(4);
+  const fixedCard = page.locator("#members details.mon").nth(4);
+  if(!await fixedCard.evaluate(el=>el.open))await fixedCard.locator("summary").click();
+  await fixed.check();
+  await page.locator("[data-tab=weakness]").click();
   await fill([1,15,15,28]);
   await open();await seenState("uncomputed");
   assert.equal(rawDynamic.length,2);
   assert.equal(await dialog.locator(".compare-heatmap").isVisible(),true);
   assert.deepEqual(javascript,[]);
   assert.deepEqual(writes,[]);
+  const priorRows=await page.evaluate(()=>getMon());
+  await dialog.getByRole("button",{name:/この交換をパーティに反映/}).click();
+  assert.equal(await fixed.isChecked(),true,"Unrelated fixed slot must survive explicit comparison apply");
+  const edited=await page.evaluate(()=>getMon());
+  assert.deepEqual(cards(edited.slice(1)),cards(priorRows.slice(1)));
+  assert.equal(edited[0].species,"quagsire");
+  assert.equal(edited[0].level_override,28);
+  assert.deepEqual(writes,[],"Applying the change must not silently save");
+  await page.locator("#partyLibraryOpen").click();
+  const save=page.waitForResponse(q=>q.url().endsWith("/app-api/party/save"));
+  await page.locator("#save").click();
+  const saved=await save;
+  assert.equal(saved.status(),200);
+  assert.deepEqual(saved.request().postDataJSON().locked_slots,[4]);
+  await page.waitForFunction(()=>document.getElementById("partyLibraryMessage").textContent==="保存しました。");
+  await page.locator("#load").click();
+  await page.waitForFunction(()=>document.getElementById("partyLibraryMessage").textContent.includes("読み込みました"));
+  assert.equal(await fixed.isChecked(),true);
+  assert.deepEqual(cards(await page.evaluate(()=>getMon())),cards(edited));
   console.log("PASS real browser 320/390: blank/partial static-only, programmatic stat reset, visible static-first, exact selected-slot Native 2×1, live roster edited during held response drops stale result, old input not reused, no writes/normal battle");
  }finally{if(browser)await browser.close();fixture.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

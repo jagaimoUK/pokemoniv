@@ -36,10 +36,20 @@ if approved_bytes is not None:
         raise ValueError("Fixture requires exact approved GameMaster")
 gm = json.loads(approved_bytes) if approved_bytes is not None else json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 from copy import deepcopy
+if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
+    entry = next(row for row in gm['pokemon'] if row['speciesId'] == 'clodsire')
+    entry['chargedMoves'] = ['STONE_EDGE']
+    entry['eliteMoves'] = []
+    entry['moveset'] = [entry['fastMoves'][0], 'STONE_EDGE']
 if NATIVE and not approved:
     shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
     shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
     gm['pokemon'].append(shadow)
+if os.environ.get('PARTY_TEST_QUALITY_LOW_CP') == '1':
+    prototype = deepcopy(next(p for p in gm['pokemon'] if p['speciesId']=='quagsire'))
+    prototype.update(speciesId='wooper',speciesName='Synthetic Wooper',dex=194,
+                     family={'id':'FAMILY_WOOPER','evolutions':['quagsire']})
+    gm['pokemon'].append(prototype)
 # Opt-in synthetic form used only by the isolated 6-member browser contract test.
 # Never modify the on-disk bundled GameMaster or production catalog.
 if os.environ.get('PARTY_TEST_SYNTHETIC_MEGA') == '1':
@@ -95,6 +105,26 @@ if OWNED_BUILD:
              expected_revision=0,state='confirmed_owned',register_if_missing=True,
              observation={'species_id':row['species'],'ivs':ivs,'current_level':level,'current_cp':cp,
                           'current_moves':{'fast':row['fast'],'charged':[row['charged1'],row['charged2']]}})
+    if os.environ.get('PARTY_TEST_QUALITY_LOW_CP') == '1':
+        stats={"attack":1,"defense":14,"hp":13}
+        lv=10
+        cp=compute_cp(species['wooper']['baseStats'],stats,lv,cpms)
+        ownership.confirm('quality-low-event','quality-low-instance',expected_revision=0,
+            state='confirmed_owned',register_if_missing=True,observation={
+            'species_id':'wooper','ivs':stats,'current_level':lv,'current_cp':cp,
+            'current_moves':{'fast':'MUD_SHOT','charged':['STONE_EDGE','MUD_BOMB']}})
+    if os.environ.get("PARTY_TEST_QUALITY_VARIANTS") == "1":
+        for i, hp in [(1, 2), (4, 1)]:
+            row = fixture_rows[i]
+            target, = party._normalize([dict(row, hp=hp)], catalog, species, cpms, engine, "fixture")
+            ownership.confirm("quality-test-event-"+str(i), "quality-test-instance-"+str(i),
+                expected_revision=0, state="confirmed_owned", register_if_missing=True,
+                observation={"species_id": row["species"],
+                    "ivs": {"attack": row["atk"], "defense": row["def"], "hp": hp},
+                    "current_level": target["level"], "current_cp": target["cp"],
+                    "current_moves": {"fast": row["fast"], "charged": [row["charged1"], row["charged2"]]}})
+if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
+    next(row for row in fixture_rows if row['species'] == 'clodsire')['charged2'] = ''
 own_fixture = fixture_rows
 if NATIVE:
     own_fixture = deepcopy(fixture_rows)

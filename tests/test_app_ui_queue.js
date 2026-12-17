@@ -177,8 +177,14 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  context.document.querySelector=()=>({});
  context.crypto=require('crypto').webcrypto;
  context.saved.selection.recommendations[0].equivalent_candidates=[{ivs:'0/12/11'}];
+ const queuedHints=[];
  context.fetch=async(path,options)=>{
-  calls.push({path,data:JSON.parse(options.body)});
+  const data=JSON.parse(options.body);
+  if(data.action==='selection_party_hint'){
+   queuedHints.push({path,data});
+   return {ok:true,json:async()=>({status:'no_matching_current_parties'})};
+  }
+  calls.push({path,data});
   return {ok:true,json:async()=>({revision:1})};
  };
  calls.length=0;
@@ -196,6 +202,8 @@ vm.runInContext("catalog={swadloon:{name:'Swadloon',name_ja:'クルマユ',nickn
  assert.deepEqual(calls[0].data.candidates.map(r=>[r.role,r.instance_id,r.goal]),
   [['important','confirmed-individual','PL 29.5'],['alternative',null,'']]);
  assert.equal(calls[0].data.request_id,calls[1].data.request_id);
+ assert.equal(queuedHints.length,2);
+ for(const h of queuedHints){assert.equal(h.path,'/app-api/missing-analysis');assert.equal(h.data.revision,1);assert(!('candidates' in h.data));}
  assert.deepEqual(calls[0].data.candidates[0].nickname_options,{grade:false,opponent:true});
  vm.runInContext('setNicknameSettings({grade:true,opponent:false})',context);
  await save.onclick();

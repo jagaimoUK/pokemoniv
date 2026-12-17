@@ -1454,8 +1454,10 @@ class BattleSessions:
                         raise BattleRequestError(409, "Review requires the current KO result")
                     if session.review_result is None:
                         session.review_result = (
-                            session.environment.practice_review(session.selection, session.review_actions,
-                                                                session.result, session.seed)
+                            session.environment.practice_review(
+                                session.selection, session.review_actions, session.result, session.seed,
+                                **({"allow_loaded_cramorant_switches": True}
+                                   if session.quick and session.master_files is not None else {}))
                             if session.selection and 0 < len(session.review_actions) <= 900
                             else {"status": "unverified"}
                         )

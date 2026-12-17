@@ -22,6 +22,8 @@ SETTINGS = "pokemoniv-tournament-ai-settings-v1"
 VERTEX_GRANT = "PVP_TOURNAMENT_AI_VERTEX_SMOKE"
 VERTEX_REVIEW_GRANT = "PVP_TOURNAMENT_AI_VERTEX_REVIEW"
 REVIEW_OP = "run-vertex-review"
+PAID_CAP_MODE = "vertex-admin-review-paid-cap-v3"
+MAX_APPROVED_PAID_CAP_MICROUSD = 1_600_000
 DEVELOPER_GRANT = "PVP_TOURNAMENT_AI_FREE_SMOKE"
 PROVIDER = "PVP_TOURNAMENT_AI_PROVIDER"
 VERTEX_PROJECT = "PVP_TOURNAMENT_AI_VERTEX_PROJECT"
@@ -155,17 +157,35 @@ def runtime_admission(env):
         return False,release_admission(env)
     try:
         value=json.loads(env[VERTEX_REVIEW_GRANT],object_pairs_hook=_record,parse_constant=_bad)
-        _exact(value,("mode","project_id","service_account","confirmed_until"))
-        if (value["mode"]!="vertex-admin-review-v1"
-                or value["project_id"]!=env.get(VERTEX_PROJECT)
+        common=("mode","project_id","service_account")
+        if value.get("mode")=="vertex-admin-review-allocated-v2":
+            _exact(value,common+("existing_credit_allocation_microusd","existing_credit_expires_at",
+                                "exclusive_eligible_credit_allocation_verified"))
+            allocation=value["existing_credit_allocation_microusd"]
+            expiry=value["existing_credit_expires_at"]
+            # This operator attestation is not a live Cloud Billing balance.
+            if (value["exclusive_eligible_credit_allocation_verified"] is not True
+                    or type(allocation) is not int or not 0<allocation<=1_000_000_000
+                    or type(expiry) is not int or expiry<=int(time.time())):
+                raise ValueError()
+        elif value.get("mode")==PAID_CAP_MODE:
+            _exact(value,common+("operator_approved_total_microusd",))
+            cap=value["operator_approved_total_microusd"]
+            if type(cap) is not int or not 0<cap<=MAX_APPROVED_PAID_CAP_MICROUSD:
+                raise ValueError()
+        else:
+            _exact(value,common+("confirmed_until",))
+            if (value["mode"]!="vertex-admin-review-v1"
+                    or type(value["confirmed_until"]) is not int
+                    or not 0<value["confirmed_until"]-int(time.time())<=3600):
+                raise ValueError()
+        if (value["project_id"]!=env.get(VERTEX_PROJECT)
                 or value["service_account"]!=env.get(VERTEX_IDENTITY)
                 or not valid_runtime_identity(value["project_id"],value["service_account"])
-                or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])
-                or type(value["confirmed_until"]) is not int
-                or not 0<value["confirmed_until"]-int(time.time())<=3600):
+                or not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]",value["project_id"])):
             raise ValueError()
         return True,value
-    except (TypeError,ValueError,Denied,RecursionError):
+    except (AttributeError,TypeError,ValueError,Denied,RecursionError):
         raise Denied("vertex_review_not_configured",503) from None
 
 
@@ -241,10 +261,11 @@ def _parse_policy(env,prefs):
     # Emergency stop is local/durable, and policy is reloaded before each round.
     if env.get("PVP_TOURNAMENT_AI_ENABLED")!="1" or prefs.blocked():
         return Policy()
-    ordinary,_=runtime_admission(env)
+    ordinary,grant=runtime_admission(env)
     try:
         x=json.loads(env["PVP_TOURNAMENT_AI_VERIFIED_POLICY"],object_pairs_hook=_record,parse_constant=_bad)
-        _exact(x,("confirmed_until","prices","caps"))
+        paid=ordinary and grant.get("mode")==PAID_CAP_MODE
+        _exact(x,("prices","caps") if paid else ("confirmed_until","prices","caps"))
         if type(x["prices"]) is not dict or type(x["caps"]) is not list:
             raise ValueError()
         rates={}
@@ -262,7 +283,13 @@ def _parse_policy(env,prefs):
                          or hydrogen.output_microusd_per_million<7_500_000):
             raise ValueError()
         from dataclasses import replace
-        return Policy(True,x["confirmed_until"],{"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]))
+        cap=(grant["operator_approved_total_microusd"] if paid else
+             grant.get("existing_credit_allocation_microusd") if ordinary else None)
+        if paid and (any(type(n) is not int or n>cap for n in x["caps"]) or hydrogen.reservation>cap):
+            raise ValueError()
+        return Policy(True,0 if paid else x["confirmed_until"],
+                      {"gemini-4-hydrogen":replace(hydrogen,thinking=("medium",))},tuple(x["caps"]),
+                      lifetime_cap=cap,no_time_limit=paid)
     except (KeyError,TypeError,ValueError,Denied,RecursionError):
         raise Denied("budget_unavailable",503) from None
 
@@ -324,6 +351,21 @@ class Gateway:
         if op=="cancel":
             _exact(args,("operation","request_id"))
             return self.service.cancel(actor,args["request_id"])
+        from pvpoke_tournament_document_vertex import OPERATION, run_document_review
+        if op==OPERATION:
+            if not self.ordinary_review:
+                raise Denied("separate_review_grant_required",403)
+            self.service.choices(actor)
+            model,thinking=self.prefs.read(actor)
+            if not self.run_slot.acquire(blocking=False):
+                raise Denied("concurrent_limit",429)
+            try:
+                if self.before_run is not None:
+                    self.before_run(args)
+                return run_document_review(self.service,actor,args,_candidate_catalog(self.catalog()),
+                                           model=model,thinking=thinking)
+            finally:
+                self.run_slot.release()
         if op!=(REVIEW_OP if self.ordinary_review else "run"):
             raise Denied("invalid_input",400)
         _exact(args,("operation","report","request_id","action","consent","fixed_case"))
@@ -342,13 +384,17 @@ class Gateway:
         try:
             catalog=_candidate_catalog(self.catalog())
             cases=_cases(args["fixed_case"],catalog)
-            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases)
+            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases,catalog=catalog)
             snap=self.snapshots.take(actor,refs["snapshot_id"],refs["input_digest"])
             if self.before_run is not None:
                 self.before_run(args)
-            return self.service.run(actor,{"schema":API_SCHEMA,"action":args["action"],
+            answer=self.service.run(actor,{"schema":API_SCHEMA,"action":args["action"],
                  "consent":True,"request_id":args["request_id"],"input_digest":refs["input_digest"],
                  "model":model,"thinking":thinking},snap)
+            from pvpoke_tournament_ai import REPORT_SCHEMA_EVENT
+            if args["report"]["schema"]==REPORT_SCHEMA_EVENT:
+                return {**answer,"model":model,"thinking":thinking}
+            return answer
         finally:
             self.run_slot.release()
 
@@ -394,7 +440,10 @@ def live_gateway(backend,*,storage,environment=os.environ):
                                           service_account=grant["service_account"])
         return sdk_session(trusted_enable=True,api_key=environment.get("PVP_TOURNAMENT_GEMINI_KEY"))
 
-    service=AnalysisService(ledger=Ledger(storage/"tournament_ai_budget.sqlite3"),
+    budget_path=storage/"tournament_ai_budget.sqlite3"
+    service=AnalysisService(ledger=Ledger(budget_path, require_existing=
+        ordinary and ("existing_credit_allocation_microusd" in pinned_grant
+                      or pinned_grant.get("mode")==PAID_CAP_MODE)),
         policy=active_policy,
         vendor_factory=session,
         compare=compare)

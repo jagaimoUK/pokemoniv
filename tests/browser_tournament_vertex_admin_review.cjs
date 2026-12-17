@@ -39,7 +39,13 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   const errors=[],wire=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.request().url().startsWith(conf.url+'/')?route.continue():route.abort());
-  page.on('request',r=>{if(r.url().endsWith('/app-api/tournament-analysis'))wire.push(r.postDataJSON());});
+  const registryReads=[];
+  page.on('request',r=>{
+   if(!r.url().endsWith('/app-api/tournament-analysis'))return;
+   const payload=r.postDataJSON();
+   if(payload.operation==='list-opponents')registryReads.push(payload);
+   else wire.push(payload);
+  });
   await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').click();
   await page.waitForSelector('#workspace:not([hidden])');
   await page.getByRole('button',{name:'パーティ',exact:true}).click();
@@ -60,7 +66,10 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   const manual=await page.locator('#tournamentExportPreview').inputValue();
   assert(manual.includes('M001'));
   await page.locator('#tournamentVertexReview summary').click();
+  const privateAlias='対戦相手A';
+  await page.locator('#tournamentPrivateOpponent').fill(privateAlias);
   assert.equal(await page.locator('#tournamentSyntheticSmoke').count(),0);
+  assert.deepEqual(registryReads,[{operation:'list-opponents'}]);
   assert.equal(wire.length,0);
   await page.locator('#tournamentVertexPrepare').click();
   await page.locator('#tournamentVertexControls:not([hidden])').waitFor();
@@ -91,6 +100,16 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   assert.equal(wire[2].operation,'run-vertex-review');
   assert.equal(wire[2].consent,true);
   assert.deepEqual(wire[2].report,preview);
+  assert.equal(wire[2].private_opponent_alias,privateAlias);
+  assert.equal(JSON.stringify(wire[2].report).includes(privateAlias),false);
+  assert.equal(result.history_saved,true);
+  await page.locator('#tournamentAnalysisHistory summary').click();
+  await page.locator('#tournamentHistoryLoad').click();
+  await page.locator('#tournamentHistoryEntries').getByRole('button',{name:privateAlias+' の履歴に絞る'}).waitFor();
+  await page.locator('#tournamentHistoryEntries ul button').first().click();
+  await page.waitForFunction(expected=>document.getElementById('tournamentHistoryDetail').textContent.includes(expected),privateAlias);
+  assert.match(await page.locator('#tournamentHistoryDetail').textContent(),/M001/);
+  assert.equal(wire.filter(x=>x.operation==='run-vertex-review').length,1);
   assert.equal(await page.locator('#tournamentVertexConsent').isChecked(),false);
   for(const width of [320,390]){
    await page.setViewportSize({width,height:844});

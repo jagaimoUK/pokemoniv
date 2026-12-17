@@ -1,0 +1,138 @@
+"""Whole-event acceptance uses real HTTP, local SQLite and a provider double."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+from test_tournament_gateway import remote
+import pvpoke_tournament_gateway as gateway
+import test_tournament_vertex_admin_review as validators
+from pvpoke_tournament_ai import server_actor
+from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_event_analysis import PREPARE, RUN
+from pvpoke_tournament_history import TournamentHistory
+from pvpoke_tournament_registry import TournamentRegistry
+from test_tournament_registry import CAT
+
+
+EVENT="synthetic-private_event_112"
+NAMES=[f"Synthetic private person {i}" for i in range(6)]
+OWN=[dict(species="azumarill",fast="BUBBLE",charged1="PLAY_ROUGH",charged2=None),*([None]*5)]
+ROSTERS="\n".join(f"{name},azumarill|BUBBLE|PLAY_ROUGH||1499,registeel,lanturn,skarmory,altaria,medicham" for name in NAMES)
+
+
+class EventHTTP(validators.VertexAdminReviewTests):
+    def setUp(self):
+        super().setUp()
+        remote.backend._request.return_value=CAT
+        registered=dict(operation="import-rosters",csv=ROSTERS,preview=False)
+        status,res=self._post(registered)
+        self.assertEqual(status,200,res)
+        self.rosters=res["saved"]
+        self.games="\n".join(
+            ["opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"]+
+            [f"{NAMES[i]},{self.rosters[i]['roster_id']},{EVENT},{i+1},{j+1},?,?,?,"
+             f"{'loss' if j==0 else 'win'},azumarill,skarmory,lanturn"
+             for i,n in enumerate((3,3,3,2,2,2)) for j in range(n)]
+        )
+        status,res=self._post(dict(operation="import-games",csv=self.games,preview=False))
+        self.assertEqual((status,res["counts"]["valid"]), (200,15),res)
+        self.menu=dict(operation=PREPARE,event_id=EVENT,own=OWN)
+
+    def test_event_prepare_and_single_guarded_provider_and_private_replay(self):
+        self.assertEqual(self._post(self.menu,Authorization="")[0],401)
+        self.assertEqual(self._post(self.menu,Origin="https://untrusted.example")[0],403)
+        with patch.dict(os.environ,{"PVP_TOURNAMENT_AI_ENABLED":"0"}):
+            code,a=self._post(self.menu)
+        self.assertEqual(code,200,a)
+        self.assertEqual((a["summary"]["opponents"],a["summary"]["roster_versions"],a["summary"]["games"]),(6,6,15))
+        self.assertEqual(a["summary"]["trio_known"],15)
+        self.assertEqual(a["summary"]["lead_known"],0)
+        self.assertEqual(len(a["report"]["opponents"]),6)
+        self.assertEqual(sum(len(r["slots"]) for r in a["report"]["opponents"]),36)
+        self.assertEqual(a["report"]["own"][0],OWN[0])
+        self.assertTrue(all(m["lead"] is None and m["bench"]==[None,None] and len(m["selected"])==3 for m in a["report"]["observations"]["matches"]))
+        self.assertTrue(a["vertex_eligible"])
+        self.assertTrue(a["practice"])
+        self.assertTrue(all(p["dynamic_status"]=="uncomputed" for p in a["practice"]))
+        self.vertex.assert_not_called()
+        run=dict(self.menu,operation=RUN,digest=a["digest"],consent=True,request_id="9"*32)
+        for body,status in ((dict(run,consent=False),400),(dict(run,digest="0"*64),409),
+                            (dict(self.body,report=a["report"]),400),(dict(run,own=[None]*6),409)):
+            self.assertEqual(self._post(body)[0],status)
+        self.vertex.assert_not_called()
+        status,paid=self._post(run)
+        self.assertEqual((status,paid.get("status"),paid.get("history_saved")),(200,"complete",True),paid)
+        self.assertEqual(len(self.fixture.queries),1)
+        self.assertEqual(self.fixture.queries[0]["report"],a["report"])
+        self.assertEqual(self.fixture.queries[0]["allow_functions"],False)
+        provider_call = self.fixture.queries[0]
+        # The transport deadline is a local monotonic-clock calculation, not prompt data.
+        # Its decimal digits can coincidentally contain an indexed CP such as 1499.
+        self.assertIsInstance(provider_call["timeout_seconds"], (float, int))
+        outbound = {key: value for key, value in provider_call.items() if key != "timeout_seconds"}
+        external = json.dumps(outbound)
+        for private in [EVENT, "1499", *NAMES, *[i for r in self.rosters for i in r.values()]]:
+            self.assertNotIn(private, external)
+        for roster in outbound["report"]["opponents"]:
+            for slot in roster["slots"]:
+                self.assertEqual(set(slot), {"species", "fast", "charged1", "charged2"})
+        saved=self._post(dict(operation="list-history",page=0,event_id=EVENT))[1]["entries"]
+        self.assertEqual(len(saved),1)
+        old=self._post(dict(operation="read-history",id=saved[0]["id"]))[1]
+        self.assertEqual(old["analysis_record"]["event_report"],a["report"])
+        self.assertEqual(old["event_id"],EVENT)
+        self.assertEqual(len(self.fixture.queries),1)
+
+    def test_event_opponent_scope_and_stale_new_evidence(self):
+        oid=self.rosters[-1]["opponent_id"]
+        code,a=self._post(dict(self.menu,opponent_id=oid))
+        self.assertEqual(code,200,a)
+        self.assertEqual((len(a["groups"]),a["groups"][0]["opponent_id"],a["summary"]["games"]),(1,oid,2))
+        self.assertEqual(self._post(dict(self.menu,opponent_id="0"*32))[0],404)
+        stranger=server_actor(verified_subject="another-owner",authorized_admin_subject="another-owner")
+        from pvpoke_tournament_event_analysis import prepare
+        with self.assertRaises(Denied) as exc:
+            prepare(TournamentRegistry(Path(self.storage),lambda:CAT),stranger,event_id=EVENT,own=OWN)
+        self.assertEqual(exc.exception.status,404)
+        code,all_before=self._post(self.menu)
+        self.assertEqual(code,200)
+        another_game=dict(operation="import-games",csv=self.games.splitlines()[0]+"\n"+
+                          f"{NAMES[-1]},{self.rosters[-1]['roster_id']},{EVENT},6,3,?,?,?,draw,azumarill,skarmory,lanturn",preview=False)
+        code,stored=self._post(another_game);self.assertEqual(code,200,stored)
+        stale=dict(self.menu,operation=RUN,digest=all_before["digest"],consent=True,request_id="8"*32)
+        self.assertEqual(self._post(stale)[0],409)
+        self.vertex.assert_not_called()
+
+    def test_existing_budget_rejection_leaves_manual_available(self):
+        policy=deepcopy(self.policy)
+        policy["caps"]=[1000,1000,1000,1000]
+        code,a=self._post(self.menu);self.assertEqual(code,200)
+        with patch.dict(os.environ,{"PVP_TOURNAMENT_AI_VERIFIED_POLICY":json.dumps(policy)}):
+            code,res=self._post(dict(self.menu,operation=RUN,digest=a["digest"],consent=True,request_id="7"*32))
+        self.assertEqual((code,res.get("status"),res.get("reason")),(200,"partial","budget_limit"),res)
+        self.vertex.assert_not_called()
+        self.assertEqual(self._post(self.menu)[1]["report"],a["report"])
+
+    def test_large_complete_manual_snapshot_refuses_paid_instead_of_sampling(self):
+        header=self.games.splitlines()[0]
+        for base in (10,30):
+            csv=header+"\n"+"\n".join(
+                f"{NAMES[0]},{self.rosters[0]['roster_id']},{EVENT},{s},{g},?,?,?,loss,azumarill,skarmory,lanturn"
+                for s in range(base,base+20) for g in (1,2,3))
+            code,res=self._post(dict(operation="import-games",csv=csv,preview=False))
+            self.assertEqual((code,res["counts"]["valid"]),(200,60),res)
+        code,a=self._post(self.menu)
+        self.assertEqual(code,200,a)
+        self.assertEqual(a["summary"]["games"],135)
+        self.assertEqual(len(a["report"]["observations"]["matches"]),135)
+        self.assertFalse(a["vertex_eligible"])
+        code,denial=self._post(dict(self.menu,operation=RUN,digest=a["digest"],consent=True,request_id="6"*32))
+        self.assertEqual((code,denial["error"],denial["manual_available"]),(422,"event_projection_unavailable",True),denial)
+        self.vertex.assert_not_called()
+
+
+for name in dir(validators.VertexAdminReviewTests):
+    if name.startswith("test_") and name not in EventHTTP.__dict__:
+        setattr(EventHTTP,name,None)

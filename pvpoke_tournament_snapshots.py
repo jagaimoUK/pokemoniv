@@ -6,7 +6,7 @@ import secrets
 from threading import Lock
 import time
 
-from pvpoke_tournament_ai import (REPORT_SCHEMA, Snapshot, _atom, _body, _native_input, _owner,
+from pvpoke_tournament_ai import (REPORT_SCHEMA_REGISTERED, REPORT_SCHEMA_EVENT, Snapshot, _atom, _body, _native_input, _owner,
                                  _report_safe, CASE_ID, REDACT_TOKEN, REQUEST_ID, digest)
 from pvpoke_tournament_budget import Denied
 
@@ -103,7 +103,7 @@ class TournamentSnapshots:
         self._lock=Lock()
         self._now=monotonic
 
-    def capture(self,actor,packet,*,catalog_ids,approved_cases=None,verified_analysis=None):
+    def capture(self,actor,packet,*,catalog_ids,approved_cases=None,verified_analysis=None,catalog=None):
         owner=_owner(actor)
         try:
             report_bytes=_body(packet)
@@ -112,9 +112,22 @@ class TournamentSnapshots:
             raise
         except (ValueError,TypeError,RecursionError):
             raise Denied("invalid_input",400) from None
-        if (not _report_safe(report) or report.get("schema")!=REPORT_SCHEMA
-                or not _observations_are_consistent(report,catalog_ids)):
+        if not _report_safe(report):
             raise Denied("invalid_input",400)
+        if report["schema"] == REPORT_SCHEMA_EVENT:
+            from pvpoke_tournament_event_analysis import valid_report
+            if type(catalog) is not dict or not valid_report(report,catalog) or approved_cases:
+                raise Denied("invalid_event_projection",400)
+        elif not _observations_are_consistent(report,catalog_ids):
+            raise Denied("invalid_input",400)
+        if report["schema"] == REPORT_SCHEMA_REGISTERED:
+            if type(catalog) is not dict:
+                raise Denied("catalog_unavailable",503)
+            for species,moves in zip(report["rosters"]["opponent"],report["opponent_moves"]):
+                row=catalog.get(species,{})
+                for kind,move in moves.items():
+                    if move is not None and move not in row.get("fastMoves" if kind=="fast" else "chargedMoves",()):
+                        raise Denied("invalid_registered_move",422)
         actual={"static":None,"dynamic":None} if verified_analysis is None else verified_analysis
         # The browser never supplies this trusted argument. If the existing
         # server calculation cannot be attributed to this exact owner/revision,

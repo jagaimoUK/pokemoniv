@@ -1,6 +1,7 @@
 /* Browser-only report constructor; shared pure serializer for later server use. */
 (function(root) {
 'use strict';
+const REGISTERED_SCHEMA='pokemoniv-tournament-analysis-v2';
 const SCHEMA='pokemoniv-tournament-analysis-v1', MAX_MATCHES=64, MAX_HISTORY_CHARS=12000;
 const SPECIES=/^[a-z0-9_][a-z0-9_-]{0,99}$/;
 const RULES=new Set(['cp1500-lv50','great_mega','mega_edition']);
@@ -143,15 +144,33 @@ function projectDynamic(value,catalog, own,opponent) {
 function buildTournamentExport(input, catalog, resolve) {
  const own=roster(input.own,catalog),opponent=roster(input.opponent,catalog);
  const matches=parseTournamentHistory(input.history,catalog,resolve);
+ const registered=Array.isArray(input.outcomes);
+ if(registered){
+  if(input.outcomes.length!==matches.length||input.outcomes.some(x=>![null,'win','loss','draw'].includes(x)))
+   throw Error('登録済みの試合の勝敗を確認してください。');
+  matches.forEach((match,i)=>{match.outcome=input.outcomes[i];});
+ }
  if(matches.length&&input.historyPermitted!==true)throw Error('許諾済みの記録だけ入力したことを確認してください。');
  // Private preset names, hashes, IDs and arbitrary tournament labels are not exported.
  const publicMeta=PUBLIC_PRESETS.has(input.metaId)?input.metaId:null;
- return {schema:SCHEMA,scope:{rules:rules(input.rules),meta:{kind:publicMeta?'public_preset':input.metaId?'configured':'unknown',
+ const output={schema:registered?REGISTERED_SCHEMA:SCHEMA,scope:{rules:rules(input.rules),meta:{kind:publicMeta?'public_preset':input.metaId?'configured':'unknown',
    public_preset:publicMeta},source:'manual_pre_tournament_review'},
    rosters:{own,opponent},
    observations:summarize(matches,opponent),
    analysis:{static:projectStatic(input.staticReview,own,opponent,catalog),
      dynamic:projectDynamic(input.dynamicReview,catalog,own,opponent)}};
+ if(registered)output.opponent_moves=opponent.map((sid,i)=>{
+  const row=input.opponent[i]??{}, entry=catalog[sid]??{};
+  const moves={};
+  for(const field of ['fast','charged1','charged2']){
+   const value=row[field]??null, allowed=entry[field==='fast'?'fastMoves':'chargedMoves']??[];
+   if(value!==null&&!allowed.includes(value))throw Error((i+1)+'枠目の技を確認してください。');
+   moves[field]=value;
+  }
+  if(moves.charged1!==null&&moves.charged1===moves.charged2)throw Error((i+1)+'枠目のゲージ技が重複しています。');
+  return moves;
+ });
+ return output;
 }
 function formatTournamentExport(report) {
  const {scope,rosters,observations:o,analysis:a}=report,rows=[['kind','id','subject','metric','value','denominator','status']];
@@ -163,10 +182,13 @@ function formatTournamentExport(report) {
  metric('scope',null,'meta',scope.meta.public_preset??scope.meta.kind);
  for(const [side,list] of Object.entries(rosters))
   list.forEach((s,i)=>metric('roster',side,'slot_'+(i+1),s));
+ if(report.opponent_moves)report.opponent_moves.forEach((moves,i)=>{
+  for(const [key,value] of Object.entries(moves))metric('roster_move','opponent','slot_'+(i+1)+'_'+key,value);
+ });
  for(const [key,v] of Object.entries(o.sample))metric('sample',null,key,v);
  for(const m of o.matches){
   const put=(metric,v)=>add('match',m.id,null,metric,v,null,v===null?'unknown':'observed');
-  put('series',m.series);put('game',m.game);put('lead',m.lead);m.bench.forEach(x=>put('bench_unordered',x));
+  put('series',m.series);put('game',m.game);put('lead',m.lead);if(Object.hasOwn(m,'outcome'))put('outcome_own_view',m.outcome);m.bench.forEach(x=>put('bench_unordered',x));
  }
  for(const f of o.frequencies){
   for(const stat of ['lead','selected'])add('frequency',null,f.species,stat,f[stat].observed,f[stat].known,f[stat].known?'observed':'unknown_rate');
@@ -200,6 +222,6 @@ function formatTournamentExport(report) {
  const json=JSON.stringify(report,null,2);
  return {json,csv,prompt:PROMPT,combined:PROMPT+'\n\n[JSON]\n'+json+'\n\n[CSV]\n'+csv};
 }
-const api=Object.freeze({SCHEMA,parseTournamentHistory,buildTournamentExport,formatTournamentExport});
+const api=Object.freeze({SCHEMA,REGISTERED_SCHEMA,parseTournamentHistory,buildTournamentExport,formatTournamentExport});
 if(typeof module==='object'&&module.exports)module.exports=api;else root.TournamentExport=api;
 })(globalThis);

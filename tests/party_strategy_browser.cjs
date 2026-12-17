@@ -7,7 +7,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  try{
  const config=await new Promise((resolve,reject)=>{let buffer='';server.stdout.on('data',chunk=>{buffer+=chunk;const at=buffer.indexOf('\n');if(at>=0)try{resolve(JSON.parse(buffer.slice(0,at)))}catch(e){reject(e)}});server.on('exit',c=>reject(Error('Fixture server exited '+c)));server.stderr.on('data',()=>{});});
  browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
- page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(8000);
+ page=await browser.newPage({viewport:{width:Number(process.env.STRATEGY_TEST_WIDTH||390),height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(8000);
  page.on('request',r=>{if(r.url().endsWith('/app-api/party/start'))lastStart=r.postDataJSON()});
  async function launch(selector){
   // A previous "done" message may remain until the next start response arrives.
@@ -16,6 +16,20 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
   await page.click(selector);const response=await started;
   assert.equal(response.status(),200,await response.text());const job=await response.json();
   await page.waitForFunction(id=>activeJob===id,job.job_id,{timeout:10000});
+ }
+ async function openStrategy(){
+  await page.getByRole('button',{name:'分析',exact:true}).click();
+  const advanced=page.locator('#analysisAdvanced');
+  if(!await advanced.evaluate(el=>el.open))await advanced.locator(':scope > summary').click();
+  await page.getByRole('button',{name:'詳細戦略を比較',exact:true}).click();
+  assert(await page.locator('#strategyConfig').isVisible(),'Detailed strategy is reachable through Analysis');
+ }
+ async function openDisclosureFor(selector){
+  const field=page.locator(selector);
+  if(!await field.isVisible()){
+   const ancestor=page.locator('details').filter({has:field}).last();
+   await ancestor.locator(':scope > summary').click();
+  }
  }
  async function done(message='計算完了'){
   await page.waitForFunction(text=>activeJob===null&&document.getElementById('status').textContent.includes(text),message,{timeout:60000});
@@ -118,7 +132,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.equal(missing[0].leads.find(row=>row.selection[0]==='a').own_relative_floor,null);
  assert.equal(liveStarts,0);
  await page.fill('#enemy',previousOpponent);await page.locator('#enemy').blur();
- await page.click('[data-tab=strategy]');await page.locator('details').filter({has:page.locator('#strategyEnemy')}).locator('summary').click();await page.fill('#strategyEnemy',csv);await page.locator('#strategyEnemy').blur();
+ await openStrategy();await openDisclosureFor('#strategyEnemy');await page.fill('#strategyEnemy',csv);await page.locator('#strategyEnemy').blur();
  await page.selectOption('#strategySelf','2');await page.getByText('初手→交代→後追い（限定モデル）',{exact:true}).click();await page.selectOption('#strategyLead','1');await page.selectOption('#strategyCloser','3');
  await page.check('#includeBranch');
  await launch('#runStrategy');await done();
@@ -127,17 +141,27 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert((await page.textContent('#strategyResult')).includes('後追い 5/5'));
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Mobile page must not overflow horizontally');
  await page.click('[data-tab=settings]');await page.click('#partyLibraryOpen');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));await page.click('#partyLibraryClose');
- await page.click('[data-tab=strategy]');await launch('#runStrategy');
+ await openStrategy();await launch('#runStrategy');
  await page.click('#partyLibraryOpen');await page.fill('#partyName','計算条件を変えない名前の変更');await page.click('#partyLibraryClose');
  await done();
  assert((await page.textContent('#strategyResult')).includes('新規条件 0'));
  // Ensure a late response cannot replace results after an edit.
  await launch('#runStrategy');await page.selectOption('#workKind','fast_damage');
  await done('以前の入力の結果は表示しません');
+ // The saved text/link update before the asynchronous saved-list refresh.
+ // Pin the server-issued ID before verifying the UI that arrived later.
+ async function saveNamedParty(name){
+  await page.click('#partyLibraryOpen');await page.fill('#partyName',name);
+  const saved=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+  await page.click('#saveAs');
+  const response=await saved;assert.equal(response.status(),200,await response.text());
+  const {id,revision}=await response.json();assert(id);assert.equal(revision,1);
+  await page.waitForFunction(({name,id})=>document.getElementById('partyState').textContent.includes(name)&&
+   document.getElementById('saved').value===id,{name,id});
+  return id;
+ }
  // Save two independent named snapshots and verify restored opponent, IV and strategy.
- await page.click('#partyLibraryOpen');await page.fill('#partyName','大会A');await page.click('#saveAs');
- await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
- const partyA=await page.inputValue('#saved');
+ const partyA=await saveNamedParty('大会A');
  const savedLink=page.locator('#partyBattleLink');
  const link=new URL(await savedLink.getAttribute('href'),config.url);
  assert.equal(link.pathname,'/app/team-battle');
@@ -154,9 +178,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=selection]');
  await page.locator('#selection details.mon').first().evaluate(el=>el.open=true);
  await page.locator('#selection [data-field=atk]').first().fill('9');
- await page.click('#partyLibraryOpen');await page.fill('#partyName','大会B');await page.click('#saveAs');
- await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会B'));
- const partyB=await page.inputValue('#saved');assert.notEqual(partyA,partyB);
+ const partyB=await saveNamedParty('大会B');assert.notEqual(partyA,partyB);
  await page.selectOption('#saved',partyA);await page.click('#load');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
  assert.equal(await page.locator('#members [data-field=atk]').first().inputValue(),aOwn);
@@ -366,6 +388,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.deepEqual(await page.evaluate(()=>latest.search.filled_slots),[]);
  assert.deepEqual(await page.evaluate(()=>({members:getMon(),locks:locks()})),fullSlots);
  assert((await page.textContent('#weakResult')).includes('構築に使った詳細戦略'));
+ await page.getByRole('button',{name:'分析',exact:true}).click();
  assert(await page.locator('#weakResult .completion-card').count()<=3);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await page.getByText('候補の順位・評価根拠',{exact:true}).click();
@@ -387,10 +410,12 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  // Optional bounded opponent sensitivity: Japanese legal moves, persisted
  // settings, exact-job completion, cached rerun and mobile report.
  await page.click('[data-tab=compose]');
+ const exploration=page.getByText('探索・評価オプション',{exact:true});
+ if(!await exploration.evaluate(el=>el.parentElement.open))await exploration.click();
  await page.getByText('相手の技・個体値が不明なときの比較',{exact:true}).click();
  assert.equal(await page.isChecked('#opponentUncertainty'),false);
  await page.check('#opponentUncertainty');await page.check('#strategyRefinement');
- await page.locator('details').filter({has:page.locator('#hypotheses')}).last().locator('summary').click();
+ await openDisclosureFor('#hypotheses');
  await page.fill('#hypotheses','ヌオー,マッドショット,アクアテール,ヘドロばくだん,0,15,15');
  await page.locator('#hypotheses').blur();
  await page.click('#partyLibraryOpen');await page.click('#save');await page.waitForFunction(()=>document.getElementById('status').textContent.includes('保存済み'));await page.click('#partyLibraryClose');
@@ -399,6 +424,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  assert.equal(await page.isChecked('#opponentUncertainty'),true);
  assert((await page.inputValue('#hypotheses')).includes('SLUDGE_BOMB'));
  await launch('#build');await done();
+ await page.getByRole('button',{name:'分析',exact:true}).click();
  const previousComparison=page.getByRole('table',{name:'詳細比較（技・IV感度比較前）',exact:true});
  assert.equal(await previousComparison.count(),0,'Intermediate ranking is not displayed until requested');
  await page.getByText('候補の順位・評価根拠',{exact:true}).click();
@@ -430,6 +456,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  }
  await page.click('[data-tab=compose]');await launch('#build');await done();
  assert.equal(await page.evaluate(()=>latest.uncertainty.cache.computed),0,'Same normalized hypotheses reuse the detail cache');
+ await page.getByRole('button',{name:'分析',exact:true}).click();
  await page.getByText('候補の順位・評価根拠',{exact:true}).click();
  const chooseSensitivity=page.locator('#weakResult [data-uncertainty] button:not([disabled])').filter({hasText:'この6体を反映'}).first();
  if(await chooseSensitivity.count()){

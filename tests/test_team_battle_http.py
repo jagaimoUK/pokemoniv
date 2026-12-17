@@ -1168,6 +1168,71 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("start", {"quick_three": True,
             "own_members": [invalid, *self.rows[1:3]], "opponent_members": self.enemy[:3]})[0], 422)
 
+    def test_quick_cramorant_review_uses_the_retained_snapshot_and_compares_both_pivots(self):
+        fixture = json.loads((FIXTURES / "cramorant_snapshot.json").read_bytes())
+        for key, id_key in (("pokemon", "speciesId"), ("moves", "moveId")):
+            ids = {row[id_key] for row in fixture[key]}
+            self.gm[key] = [row for row in self.gm[key] if row[id_key] not in ids] + fixture[key]
+        self.master.write_text(json.dumps(self.gm))
+        for form in fixture["pokemon"]:
+            self.species[form["speciesId"]] = form
+            self.catalog[form["speciesId"]] = {key: form[key] for key in ("fastMoves", "chargedMoves")}
+        cram = {"species": "cramorant", "fast": "WATER_GUN", "charged1": "SURF", "charged2": "DIVE",
+                "atk": 5, "def": 15, "hp": 13, "level_override": 26}
+        with patch.object(battle.secrets, "randbits", return_value=3):
+            code, state = self.request("start", {"quick_three": True,
+                "own_members": [self.rows[i] for i in (0, 4, 5)],
+                "opponent_members": [cram, self.rows[3], self.rows[2]]})
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        captured = None
+        for _ in range(220):
+            if state["status"] != "battle":
+                break
+            view = state["observation"]
+            legal = view["legal_actions"]
+            active = view["own"]["team"][view["own"]["active_slot"]]
+            low_hp = 4 * active["hp"] < active["max_hp"]
+            switches = [key for key in legal if key.startswith("switch_")]
+            charge = next((key for key in legal if key.startswith("charge_")), None)
+            if "shield_yes" in legal:
+                action = "shield_no" if low_hp else "shield_yes"
+            elif view["phase"] == "replace":
+                action = switches[0] if switches else "wait"
+            elif charge:
+                action = charge
+            elif low_hp and switches:
+                action = switches[0]
+            else:
+                action = "fast" if "fast" in legal else "wait"
+            if view["turn"] == 20 and action == "charge_0":
+                captured = (view["opponent"].get("active_gulp_form"), switches)
+            state = self.step(state, action)
+        self.assertEqual(state["status"], "terminated", state)
+        self.assertEqual(captured, ("cramorant_gulping", ["switch_1", "switch_2"]))
+        ref = self._snapshot_revision(state)
+        session = self.sessions._sessions[state["battle_id"]]
+        # The shared original file changes; only the retained finished-match
+        # snapshot supplies replay data.
+        self.master.write_text("{}")
+        self.assertNotEqual(session.environment._gamemaster.read_bytes(), self.master.read_bytes())
+        self.assertEqual(self.request("review", ref, headers={})[0], 401)
+        code, report = self.request("review", ref)
+        self.assertEqual(code, 200, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["actual"]["outcome"], "opponent_ko_win")
+        self.assertLessEqual(report["proposed"], 10)
+        self.assertEqual(report["recommendation"]["target"], "wigglytuff")
+        self.assertEqual(report["recommendation"]["turn"], 20)
+        self.assertEqual(report["recommendation"]["result"]["outcome"], "simultaneous_ko")
+        self.assertEqual(report["recommendation"]["opponent_gulp_form"], "cramorant_gulping")
+        self.assertTrue({"seed", "actions", "opponent_team", "action", "index"}.isdisjoint(report))
+        self.assertTrue({"seed", "actions", "opponent_team", "action", "index"}.isdisjoint(report["recommendation"]))
+        with patch.object(session, "master_files", None), patch.object(session, "review_result", None):
+            code, unpinned = self.request("review", ref)
+        self.assertEqual(code, 200, unpinned)
+        self.assertIsNone((unpinned["recommendation"] or {}).get("opponent_gulp_form"))
+
     def test_quick_saved_roster_requires_revisions_for_all_candidates(self):
         a = self.store.save_party({"name": "private-one", "members": self.enemy[:3]})
         b = self.store.save_party({"name": "private-two", "members": self.rows[:3]})

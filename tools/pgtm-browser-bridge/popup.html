@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="ja"><title>PGTM結果を取り込む</title><link rel="stylesheet" href="popup.css"><main>
+<h1>PGTM結果を取り込む</h1><label for="name">自分の名前（PGTMの表示どおり）</label><input id="name" autocomplete="off" maxlength="40">
+<button type="button" id="config">この名前を一時記憶</button>
+<button type="button" id="scan">開いているPGTMページを読み取る</button>
+<button type="button" id="bulk" hidden>自分の対戦を順に読み取る</button>
+<button type="button" id="send">厳選アプリの確認画面に渡す</button>
+<button type="button" id="clear">一時保管を消す</button>
+<p id="status" role="status"></p></main><script src="capture.js"></script><script src="popup.js"></script>

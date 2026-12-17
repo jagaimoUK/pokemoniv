@@ -435,7 +435,9 @@ class Option {{ constructor(text, value) {{ this.text = text; this.value = value
 
 let fetchHandler = async () => ({{ ok: false, status: 401, json: async () => ({{ error: 'auth' }}) }});
 const ctx = {{
-  document: {{ getElementById: $, createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [] }},
+  // This Mega-only minimal DOM does not mount the tournament registry.
+  // The independent browser fixture exercises its real DOM and auth/restore.
+  document: {{ getElementById: id => id === 'tournamentRegistry' ? null : $(id), createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [] }},
   // The real browser regression covers roster mutation notifications.
   MutationObserver: class {{ observe() {{}} }},
   Option,

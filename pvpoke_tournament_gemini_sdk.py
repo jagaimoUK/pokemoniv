@@ -88,6 +88,17 @@ class GeminiSession:
 
     __call__ = generate
 
+    def review_document(self, **kwargs):
+        # Same trusted Vertex session; a separate one-shot request with no tools.
+        from pvpoke_tournament_document_vertex import sdk_document_review
+        if self._closed or self._rounds:
+            raise ProviderFailure("provider_invalid_parameters")
+        self._closed=True
+        try:
+            return sdk_document_review(self._client,self._types,**kwargs)
+        except Exception:
+            raise ProviderFailure("provider_request_failed") from None
+
     def _generate(self, *, model, thinking, output_tokens, timeout_seconds, report,
                   history, allow_functions, case_ids):
         if (self._closed or self._rounds >= 4 or model not in MODELS or thinking not in LEVELS

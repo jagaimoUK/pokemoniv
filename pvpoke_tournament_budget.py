@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import sqlite3
+from pathlib import Path
 
 
 class Denied(ValueError):
@@ -11,11 +12,19 @@ class Denied(ValueError):
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, *, require_existing=False):
         if not path or str(path) == ":memory:":
             raise ValueError("Persistent budget path required")
         self.path = path
+        self.existing_uri = Path(path).resolve().as_uri()+"?mode=rw" if require_existing else None
         with self._write() as db:
+            if require_existing:
+                # Never replace an absent or empty standing grant ledger with
+                # a fresh database, including after a lost mount or restore.
+                db.execute("SELECT owner,request_id,sequence,started,charge,settled FROM tournament_ai_call LIMIT 0")
+                db.execute("SELECT owner,request_id,fingerprint,started,state FROM tournament_ai_run LIMIT 0")
+                db.execute("SELECT reason FROM tournament_ai_stop LIMIT 0")
+                return
             db.execute("""CREATE TABLE IF NOT EXISTS tournament_ai_run(
                 owner TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 started INTEGER NOT NULL, state TEXT NOT NULL,
@@ -35,7 +44,8 @@ class Ledger:
     @contextmanager
     def _write(self):
         try:
-            db=sqlite3.connect(self.path, timeout=2, isolation_level=None)
+            db=sqlite3.connect(self.existing_uri or self.path, uri=self.existing_uri is not None,
+                               timeout=2, isolation_level=None)
             try:
                 db.execute("BEGIN IMMEDIATE")
                 yield db
@@ -74,7 +84,7 @@ class Ledger:
         with self._write() as db:
             self._active(db,owner,request_id)
 
-    def reserve(self, owner, request_id, sequence, now, cost, caps):
+    def reserve(self, owner, request_id, sequence, now, cost, caps, *, lifetime_cap=None):
         if type(cost) is not int or cost<=0 or not 0<=sequence<=3:
             raise Denied("budget_unavailable",503)
         stamp=datetime.fromtimestamp(now,timezone.utc)
@@ -83,6 +93,10 @@ class Ledger:
         with self._write() as db:
             self._not_stopped(db)
             self._active(db,owner,request_id)
+            if lifetime_cap is not None:
+                used=db.execute("SELECT COALESCE(SUM(charge),0) FROM tournament_ai_call").fetchone()[0]
+                if used+cost>lifetime_cap:
+                    raise Denied("budget_limit",429)
             for bound,global_limit,owner_limit in ((day,caps[0],caps[1]),(month,caps[2],caps[3])):
                 used,personal=db.execute(
                     "SELECT COALESCE(SUM(charge),0),COALESCE(SUM(CASE WHEN owner=? THEN charge ELSE 0 END),0) "

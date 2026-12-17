@@ -14,7 +14,7 @@ import pvpoke_tactical_history as history
 MODE = "second-opponent-charge-once-v1"
 ROOT = Path(__file__).resolve().parent
 WORKER = ROOT / "pvpoke_opponent_paired_analysis.cjs"
-EXPECTED_ENGINE = "d6d2004ee3c450ee2e8dfe350e7a60534c100945"
+EXPECTED_ENGINE = "232ec3678a7a56ef8115dfaf589b2caca4c98942"
 REQUEST = {"quick_three", "ruleset_id", "mode", "contrast"}
 MODELS = {"selected": "selected", "built_in": "fixed-A/Y"}
 OUTCOMES = {"self_ko_win", "opponent_ko_win", "simultaneous_ko"}

@@ -5,7 +5,7 @@
 const {isDeepStrictEqual:eq}=require("node:util");
 const crypto=require("node:crypto"),fs=require("node:fs");
 const MODE="second-opponent-charge-once-v1", RULES="cp1500-lv50-v1", SEED=31;
-const ENGINE="d6d2004ee3c450ee2e8dfe350e7a60534c100945";
+const ENGINE="232ec3678a7a56ef8115dfaf589b2caca4c98942";
 const MASTER="51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776";
 const LIMIT=200, PREFIX=145, MAX_MS=1800, MAX_BYTES=5*1024*1024;
 const KO=new Set(["self_ko_win","opponent_ko_win","simultaneous_ko"]);

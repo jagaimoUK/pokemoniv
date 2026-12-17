@@ -83,11 +83,19 @@ function disguiseReplayAdvice(before, action, after) {
     alternative_move_id: cheaper.move_id, alternative_energy: cheaper.energy_cost};
 }
 
-function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false}) {
+function armedCramorantSwitches(view, decision) {
+  // Only use the active form and actions already visible to the player.
+  if (view.phase !== "turn" || !/^charge_[0-2]$/.test(decision) ||
+      view.opponent.active_species !== "cramorant" ||
+      !["cramorant_gulping", "cramorant_gorging"].includes(view.opponent.active_gulp_form)) return [];
+  return view.legal_actions.filter(action => /^switch_[0-2]$/.test(action));
+}
+
+function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false, allowLoadedCramorantSwitches = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
   const start = () => createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant, practiceSwipe});
   const original = start();
-  const points = new Map(), counts = new Map();
+  const points = new Map(), loadedSwitches = [], counts = new Map();
   let view = original.observe(), result = original.response(), seen = 0, disguiseAdvice = null;
   for (const [index, action] of actions.entries()) {
     const decision = decisionAction(action);
@@ -106,6 +114,16 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
         fast_count: counts.get(active.species) || 0, ...extra});
       points.set(type, group);
     };
+    // Spend the bounded special budget at one shared, reproducible decision.
+    if (practiceCramorant && allowLoadedCramorantSwitches === true && loadedSwitches.length === 0) {
+      for (const alternative of armedCramorantSwitches(view, decision)) {
+        const target = view.own.team[Number(alternative.at(-1))]?.species;
+        if (typeof target !== "string") continue;
+        loadedSwitches.push({type: "switch", action: alternative, index, turn: view.turn,
+          species: active.species, fast_count: counts.get(active.species) || 0, target,
+          opponent_gulp_form: view.opponent.active_gulp_form});
+      }
+    }
     if (action.startsWith("shield_")) {
       const alternative = action === "shield_yes" ? "shield_no" : "shield_yes";
       if (view.legal_actions.includes(alternative)) point("shield", alternative);
@@ -133,7 +151,7 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
 
   // Sample early and late decisions per category; never call the bounded result an optimum.
   const entries = [...points.values()];
-  const candidates = [...entries.map(list => list[0]),
+  const candidates = [...entries.map(list => list[0]), ...loadedSwitches,
     ...entries.filter(list => list.length > 1).map(list => list.at(-1))].slice(0, 10);
 
   function rollout(point, intervene) {
@@ -159,10 +177,12 @@ function review({handoff, gamemasterPath, seed, actions, expected, practiceCramo
   }
 
   let best = null, completed = 0;
+  const references = new Map();
   for (const point of candidates) {
     const test = rollout(point, true);
     if (!test) continue;
-    const reference = rollout(point, false);
+    if (!references.has(point.index)) references.set(point.index, rollout(point, false));
+    const reference = references.get(point.index);
     if (!reference) continue;
     completed++;
     if (compare(test, reference) > 0 && compare(test, actual) > 0

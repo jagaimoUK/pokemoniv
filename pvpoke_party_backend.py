@@ -5,6 +5,7 @@ The public gateway already owns authentication, origin and body-size checks.
 """
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import csv
 import json
 import logging
@@ -38,6 +39,43 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def _manual_iv_snapshot(value, members):
+    """Canonical private draft values only; never a statement of ledger ownership."""
+    from pvpoke_party_quality import owned_options_for
+
+    if (type(value) is not dict or set(value) != {"v", "slots"}
+            or type(value["v"]) is not int or value["v"] != 1
+            or type(value["slots"]) is not list or len(value["slots"]) != 6):
+        raise ValueError("保存する保有IV候補の形式が不正です")
+    forms, rows = [], []
+    for index, slot in enumerate(value["slots"]):
+        if slot is None:
+            forms.append(None)
+            rows.append([])
+            continue
+        if (type(slot) is not dict or set(slot) != {"form", "ivs"}
+                or type(slot["form"]) is not str or not re.fullmatch("[a-z0-9_]{1,100}", slot["form"])
+                or index >= len(members) or slot["form"] != members[index].get("species")):
+            raise ValueError(f"{index+1}枠目の保有IV候補と種・姿が一致しません")
+        forms.append(slot["form"])
+        rows.append(slot["ivs"])
+    _, _, cleaned = owned_options_for({"owned_ivs": rows})
+    return {"v": 1, "slots": [{"form": form, "ivs": values} if values else None
+                             for form, values in zip(forms, cleaned)]}
+
+
+def _retained_manual_iv_snapshot(content, members):
+    """Older clients cannot send the field: preserve only still-identical forms."""
+    try:
+        previous = json.loads(content)
+        old = _manual_iv_snapshot(previous["manual_iv_candidates"], previous["members"])
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return {"v": 1, "slots": [slot if slot is not None and i < len(members)
+                              and slot["form"] == members[i].get("species") else None
+                              for i, slot in enumerate(old["slots"])]}
+
+
 class PartyBuilder:
     def __init__(self, work):
         self.path = archives.archive_dir(work) / "team_builder.sqlite3"
@@ -51,21 +89,40 @@ class PartyBuilder:
         with self._lock:
             return self._active is not None
 
+    @contextmanager
     def _db(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=5)
-        db.execute("PRAGMA busy_timeout=5000")
-        db.execute("""CREATE TABLE IF NOT EXISTS parties(
-                   id TEXT PRIMARY KEY, revision INTEGER NOT NULL, name TEXT NOT NULL,
-                   content TEXT NOT NULL, updated INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS runs(
-                   id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
-                   updated INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS cells(
-                   key TEXT PRIMARY KEY, rating INTEGER NOT NULL,
-                   created INTEGER NOT NULL)""")
-        db.execute("CREATE TABLE IF NOT EXISTS meta_weights(species TEXT PRIMARY KEY, weight REAL NOT NULL)")
-        return db
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("""CREATE TABLE IF NOT EXISTS parties(
+                       id TEXT PRIMARY KEY, revision INTEGER NOT NULL, name TEXT NOT NULL,
+                       content TEXT NOT NULL, updated INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS runs(
+                       id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
+                       updated INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS cells(
+                       key TEXT PRIMARY KEY, rating INTEGER NOT NULL,
+                       created INTEGER NOT NULL)""")
+            db.execute("CREATE TABLE IF NOT EXISTS meta_weights(species TEXT PRIMARY KEY, weight REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS quality_cells(key TEXT PRIMARY KEY, result TEXT NOT NULL)")
+            yield db
+
+    def quality_results(self, keys):
+        if not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        with self._db() as db:
+            return {key: json.loads(value) for key, value in db.execute(
+                f"SELECT key,result FROM quality_cells WHERE key IN ({placeholders})", tuple(keys))}
+
+    def save_quality_results(self, results):
+        if not results:
+            return
+        with self._lock, self._db() as db:
+            db.executemany("INSERT OR REPLACE INTO quality_cells VALUES(?,?)",
+                           ((key, _json(value)) for key, value in results.items()))
+            db.execute("""DELETE FROM quality_cells WHERE rowid IN
+                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET 2048)""")
 
     def meta_weights(self, changes=None):
         """Owner-wide defaults; atomic per-species patches preserve unrelated edits."""
@@ -125,12 +182,23 @@ class PartyBuilder:
             "members", "locked_slots", "manual_pair_tags", "meta_preset_id", "meta_sha256",
             "group_weights", "ruleset", "mega_rules", "opponents", "candidate_pool", "strategy", "strategy_refinement",
             "opponent_uncertainty", "opponent_hypotheses")}
-        serialized = _json(content)
-        if len(serialized.encode("utf-8")) > 100_000:
-            raise ValueError("保存データが大きすぎます")
+        if "quality_locks" in payload:
+            from pvpoke_party_quality import locks_for
+            content["quality_locks"] = locks_for({"locks": payload["quality_locks"]})
+        has_manual = "manual_iv_candidates" in payload
+        if has_manual:
+            content["manual_iv_candidates"] = _manual_iv_snapshot(payload["manual_iv_candidates"], members)
+
+        def serialized_content():
+            result = _json(content)
+            if len(result.encode("utf-8")) > 100_000:
+                raise ValueError("保存データが大きすぎます")
+            return result
+
+        serialized = serialized_content()
         with self._lock, self._db() as db:
             scope = self._legacy_scope(db, "parties")
-            current = db.execute(f"SELECT revision FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
+            current = db.execute(f"SELECT revision,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
             if current is None:
                 if rev != 0:
                     raise ValueError("保存先が存在しません。新規作成してください")
@@ -145,6 +213,11 @@ class PartyBuilder:
             else:
                 if current[0] != rev:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
+                if not has_manual:
+                    retained = _retained_manual_iv_snapshot(current[1], members)
+                    if retained is not None:
+                        content["manual_iv_candidates"] = retained
+                        serialized = serialized_content()
                 result = db.execute(
                     f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
                     (rev + 1, name.strip(), serialized, int(time.time()), pid, rev))
@@ -253,6 +326,11 @@ class PartyBuilder:
     def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status, release_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
+        if "quality" in args:
+            from pvpoke_party_quality import dynamic, locks_for, owned_options_for
+            dynamic.settings(args["quality"])
+            locks_for(args["quality"])
+            owned_options_for(args["quality"])
         if args["mode"] == "practice_draw":
             from pvpoke_party_selection_practice import OPPONENT_MODES
             if args.get("opponent_mode") not in OPPONENT_MODES or args.get("opponents"):
@@ -436,7 +514,8 @@ class PartyBuilder:
                 # access or discover previously entered rows as owned.
                 carried, owned_build = (
                     owned_build_candidates(catalog=catalog,species=species,cpms=cpms,engine=engine,fixed=fixed,
-                        capacity=MAX_POOL-len(fixed),normalize=lambda rows:self._normalize(
+                        capacity=MAX_POOL-len(fixed),pages=4 if "quality" in args else 1,
+                        normalize=lambda rows:self._normalize(
                             rows,catalog,species,cpms,engine,"手持ち個体"))
                     if needed else ([], {"source":OWNED,"status":"ok","ledger_revision":None,
                                       "eligible_records":0,"compared_configurations":0,"unique_additional_species":0}))
@@ -762,7 +841,7 @@ class PartyBuilder:
         if uncertainty:
             not_calculated = [x for x in not_calculated if x != "相手IVの感度分析"]
             not_calculated.append("技・IV感度の未評価条件（標本外を含む）")
-        return {"roster": ids, "meta": {"id": preset_id, "sha256": preset["sha256"],
+        report = {"roster": ids, "meta": {"id": preset_id, "sha256": preset["sha256"],
                 "hypotheses": len(meta), "assumption": "仮説等分は使用率ではありません"},
                 "labels": labels, "team": whole, "scenarios": scenarios,
                 "matchup_brief": {
@@ -779,6 +858,27 @@ class PartyBuilder:
                 "uncertainty": uncertainty, "mega_policy": mega_policy,
                 "calculation_version": version, "evaluation_version": core.EVALUATION_VERSION,
                 "cache": stats, "not_calculated": not_calculated}
+
+        if "quality" in args and args["mode"] in ("build", "analyze"):
+            from pvpoke_party_quality import compare
+            self._record(jid, "running", {"progress": 98, "message": "静的比較が完了。3対3を比較中",
+                                         "static_result": report})
+            def quality_progress(partial):
+                self._record(jid, "running", {"progress": 99, "message": "3対3の結果を順次更新中",
+                    "static_result": {"roster": report["roster"], "labels": report["labels"],
+                                      "search": report["search"], "quality": partial}})
+
+            try:
+                report["quality"] = compare(self, args, report, pool=pool, enemy=enemy, meta=meta,
+                    matrix=matrix, weights=weights, hypotheses=hypotheses, catalog=catalog,
+                    species=species, cpms=cpms, engine=engine, work=work,
+                    on_progress=quality_progress if jid else None)
+            except Exception as exc:
+                if self._cancel:
+                    raise ValueError("cancelled") from exc
+                logging.warning("Optional party comparison unavailable: %s", type(exc).__name__)
+                report["quality"] = {"status": "unavailable"}
+        return report
 
     def _strategy(self, jid, args, catalog, species, cpms, engine, work):
         from pvpoke_mega import is_mega_form

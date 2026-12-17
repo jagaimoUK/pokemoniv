@@ -56,11 +56,16 @@ import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tournament_gateway as tournament_gateway
-from pvpoke_tournament_ai import server_actor as tournament_actor
+import pvpoke_tournament_doc_intake as tournament_documents
+from pvpoke_tournament_history import TournamentHistory, validate_alias
+from pvpoke_tournament_registry import OPERATIONS as TOURNAMENT_REGISTRY_OPS, TournamentRegistry
+from pvpoke_tournament_ai import REPORT_SCHEMA_EVENT, server_actor as tournament_actor
+import pvpoke_tournament_event_analysis as tournament_event_analysis
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
 _TOURNAMENT_GATEWAY = None
 _TOURNAMENT_GATEWAY_LOCK = threading.Lock()
+_TOURNAMENT_DOCUMENT_SLOT = threading.BoundedSemaphore(1)
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
@@ -748,6 +753,8 @@ class Handler(BaseHTTPRequestHandler):
                     '<p>通常GL・標準CPUの比較を「同じ相手でA/Bの対戦を比較」で先に実行してください。'
                     '有効にすると、許可した1件を再計算し、要約を渡す追加のAI通信が発生する場合があります。'
                     '未計算は勝敗に含めません。</p>'
+                    '<label for="tournamentPrivateOpponent">履歴用の相手識別名（任意・Vertexには送りません）</label>'
+                    '<input id="tournamentPrivateOpponent" type="text" maxlength="40" autocomplete="off">'
                     '<button id="tournamentVertexPrepare" type="button">送信内容と管理者権限を確認</button>'
                     '<div id="tournamentVertexControls" hidden>'
                     '<label for="tournamentVertexPreview">Vertexに送る正規化データ</label>'
@@ -1187,6 +1194,41 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.respond(405, {'error': 'POST /mcp for MCP requests'})
 
+    def tournament_document_request(self,token):
+        if not API_KEY or not safe_equal(token,"Bearer "+API_KEY):
+            return self.unauthorized()
+        if self.headers.get_all("Origin",[]) != [APP_ORIGIN]:
+            return self.respond(403,{"error":"origin_not_allowed"})
+        if not self.rate_allowed("tournament-document-local-entry",8,60):
+            return
+        if not tournament_documents.document_available():
+            return self.respond(503,{"error":"local_reader_unavailable","manual_available":True})
+        mime=self.headers.get("Content-Type","").strip().lower()
+        if mime not in ("application/pdf","image/png","image/jpeg"):
+            return self.respond(415,{"error":"document_format","manual_available":True})
+        try:
+            size=int(self.headers["Content-Length"])
+        except (TypeError,ValueError):
+            return self.respond(400,{"error":"invalid_input"})
+        if not 0<size<=tournament_documents.MAX_DOCUMENT:
+            return self.respond(413,{"error":"document_size","manual_available":True})
+        if not _TOURNAMENT_DOCUMENT_SLOT.acquire(blocking=False):
+            return self.respond(503,{"error":"document_busy","manual_available":True})
+        try:
+            raw=self.read_body(size)
+            catalog=backend._request("/api/catalog",timeout=8)
+            return self.respond(200,tournament_documents.preview_document(raw,mime,catalog))
+        except backend.BridgeError:
+            return self.respond(503,{"error":"catalog_unavailable","manual_available":True})
+        except tournament_documents.DocumentIntakeError as exc:
+            return self.respond(422,{"error":str(exc),"manual_available":True})
+        except TournamentDenied as exc:
+            return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
+        except (OSError,ValueError,TimeoutError):
+            return self.respond(503,{"error":"local_read_failed","manual_available":True})
+        finally:
+            _TOURNAMENT_DOCUMENT_SLOT.release()
+
     def tournament_analysis_request(self, token):
         """Exact same-origin, private application-root bearer only. No cookie escalation."""
         global _TOURNAMENT_GATEWAY
@@ -1198,23 +1240,72 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(415, {"error":"content_type"})
         if not self.rate_allowed("tournament-ai-entry", 18, 60):
             return
-        if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
-            return self.respond(503, {"error":"disabled","manual_available":True})
         try:
             size=int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= tournament_gateway.BODY_LIMIT:
                 return self.respond(413, {"error":"invalid_input","manual_available":True})
             args=tournament_gateway.decode(self.read_body(size))
-            if args.get("operation")=="run-synthetic":
+            operation=args.get("operation")
+            private_alias=validate_alias(args.pop("private_opponent_alias","")) if operation==tournament_gateway.REVIEW_OP else ""
+            private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None
+            history_link=None
+            event_link=None
+            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
+            actor=tournament_actor(private_root_key=True)
+            if operation in (tournament_event_analysis.PREPARE,tournament_event_analysis.RUN):
+                paid=operation==tournament_event_analysis.RUN
+                expected={"operation","event_id","own"}|({"digest","request_id","consent"} if paid else set())
+                if not expected<=args.keys()<=expected|{"opponent_id"} or (paid and args["consent"] is not True):
+                    return self.respond(400,{"error":"invalid_input","manual_available":True})
+                registry=TournamentRegistry(storage,lambda:backend._request("/api/catalog",timeout=8))
+                scope_id=args.get("opponent_id")
+                packet=tournament_event_analysis.prepare(registry,actor,event_id=args["event_id"],own=args["own"],opponent_id=scope_id)
+                if not paid:
+                    return self.respond(200,packet)
+                if type(args["digest"]) is not str or not safe_equal(args["digest"],packet["digest"]):
+                    return self.respond(409,{"error":"stale_input","manual_available":True})
+                if not packet["vertex_eligible"]:
+                    return self.respond(422,{"error":"event_projection_unavailable","manual_available":True})
+                event_link=(args["event_id"],scope_id)
+                private_alias=packet["groups"][0]["name"] if scope_id is not None else "大会全体"
+                operation=tournament_gateway.REVIEW_OP
+                args=dict(operation=operation,report=packet["report"],request_id=args["request_id"],
+                          action="commentary",consent=True,fixed_case=None)
+            elif type(args.get("report")) is dict and args["report"].get("schema")==REPORT_SCHEMA_EVENT:
+                return self.respond(400,{"error":"server_event_snapshot_required","manual_available":True})
+            # Saved results use the existing owner gate but never activate the
+            # provider, require a grant, or read/modify the budget ledger.
+            if operation in ("list-history","read-history"):
+                expected={"operation","page"} if operation=="list-history" else {"operation","id"}
+                if set(args)!=expected and not (operation=="list-history" and set(args) in (
+                        expected|{"private_alias"},expected|{"opponent_id"},expected|{"event_id"},expected|{"event_id","opponent_id"})):
+                    return self.respond(400,{"error":"invalid_history_request"})
+                history=TournamentHistory(storage)
+                result=history.list(actor,args["page"],private_alias=args.get("private_alias"),opponent_id=args.get("opponent_id"),event_id=args.get("event_id")) if operation=="list-history" else history.read(actor,args["id"])
+                return self.respond(200,result)
+            if type(operation) is str and operation in TOURNAMENT_REGISTRY_OPS:
+                registry=TournamentRegistry(storage,lambda:backend._request("/api/catalog",timeout=8))
+                return self.respond(200,registry.request(actor,args))
+            if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
+                return self.respond(503, {"error":"disabled","manual_available":True})
+            if operation=="run-synthetic":
                 args=tournament_gateway.synthetic_browser_payload(os.environ,args)
             tournament_gateway.release_payload(os.environ,args)
+            if private_roster is not None:
+                private_alias,history_link=TournamentRegistry(storage,None).link_report(actor,private_roster,args.get("report"))
             if _TOURNAMENT_GATEWAY is None:
                 with _TOURNAMENT_GATEWAY_LOCK:
                     if _TOURNAMENT_GATEWAY is None:
-                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,
-                            storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR","")))
-            actor=tournament_actor(private_root_key=True)
-            return self.respond(200,_TOURNAMENT_GATEWAY.request(actor,args))
+                        _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,storage=storage)
+            result=_TOURNAMENT_GATEWAY.request(actor,args)
+            if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
+                try:
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link)
+                    result={**result,"history_saved":True}
+                except (TournamentDenied,KeyError,ValueError,TypeError):
+                    # Do not lose a valid paid result or cause a paid retry.
+                    result={**result,"history_saved":False}
+            return self.respond(200,result)
         except TournamentDenied as exc:
             return self.respond(exc.status,{"error":exc.reason,"manual_available":True})
         except (ValueError,TimeoutError):
@@ -1255,6 +1346,8 @@ class Handler(BaseHTTPRequestHandler):
                 BACKUP_SLOTS.release()
 
         token = self.headers.get('Authorization', '')
+        if self.path == tournament_documents.PATH:
+            return self.tournament_document_request(token)
         if self.path == tournament_gateway.PATH:
             return self.tournament_analysis_request(token)
         if self.path == READER_SYNC_PATH:
