@@ -1,11 +1,13 @@
 /* Paired construction comparisons. Only explicit actions may edit local slots. */
 function addQualityLocks(card,values={}){
  const controls=node('div');controls.style.gridColumn='1/-1';
+ const boxes={};
  for(const [key,label] of [['species','種族固定'],['individual','個体固定'],['moves','技固定']]){
   const box=node('input'),wrap=node('label');box.type='checkbox';box.dataset.qualityLock=key;
   box.checked=values?.[key]===true;wrap.append(box,document.createTextNode(label));controls.append(wrap);
+  boxes[key]=box;
  }
- const species=controls.querySelector('[data-quality-lock=species]'),individual=controls.querySelector('[data-quality-lock=individual]');
+ const species=boxes.species,individual=boxes.individual;
  const sync=()=>{if(individual.checked)species.checked=true;species.disabled=individual.checked;};
  individual.addEventListener('input',sync);sync();
  card.querySelector('.fields').append(controls);
@@ -15,11 +17,12 @@ function qualityLocks(){
 }
 function hasQualityLock(i){return Object.values(qualityLocks()[i]||{}).some(Boolean)}
 function partyQualityOptions(){
- const order=$('qualityOrder').value.trim().split(/[,、，\s]+/).map(v=>Number(v)-1);
+ const rawOrder=$('qualityOrder')?.value?.trim();
+ const order=rawOrder?rawOrder.split(/[,、，\s]+/).map(v=>Number(v)-1):[0,1,2];
  if(order.length!==3||new Set(order).size!==3||order.some(i=>!Number.isInteger(i)||i<0||i>5))throw Error('相手の枠順は1〜6から異なる3つを入力してください');
  const fine=qualityLocks();
- if(getMon().some((m,i)=>!m.species&&Object.values(fine[i]).some(Boolean)))throw Error('空き枠の種族・個体・技は固定できません');
- return {locks:fine,development:$('qualityDevelopment').checked,source:$('partyBuildSource').value,opponent_order:order,tendency:$('qualityTendency').value,
+ if(getMon().some((m,i)=>!m.species&&Object.values(fine[i]||{}).some(Boolean)))throw Error('空き枠の種族・個体・技は固定できません');
+ return {locks:fine,development:$('qualityDevelopment').checked,source:$('partyBuildSource')?.value||'confirmed_inventory',opponent_order:order,tendency:$('qualityTendency')?.value||'save_shield',
   evidence:$('qualityObserved').checked?'observed':'hypothesis',more:$('qualityExtra').checked};
 }
 function clearQualityResult(){

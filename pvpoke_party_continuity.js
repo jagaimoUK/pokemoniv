@@ -130,8 +130,7 @@ function terminal(team, result, expectedSha, own) {
 // Each policy sees only its own public observation. A policy may change the
 // standard action only when the alternative is available in that observation.
 const INTENTS = new Set(["standard", "hold", "save_shield", "stay", "catch", "sacrifice", "farm"]);
-function intentAction(view, intent, used) {
-  const standard = chooseTeamCpu(view);
+function intentAction(view, intent, used, standard = chooseTeamCpu(view)) {
   if (used || intent === "standard" || view.phase === "replace") return standard;
   const legal = view.legal_actions, member = view.own.team[view.own.active_slot];
   const target = view.opponent.revealed.find(p => p.species === view.opponent.active_species);
@@ -180,7 +179,7 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
     const standard = chooseTeamCpu(view);
-    const action = intentAction(view, ownIntent, alternative);
+    const action = ownIntent === "standard" ? standard : intentAction(view, ownIntent, alternative, standard);
     const opposing = team.observe(1);
     if (action !== standard) {
       alternative = {turn:view.turn, species:active(prior).species,
@@ -188,8 +187,9 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     }
     // The opponent policy uses only its *own* ordinary observation; the
     // selector and returned exercise summary never receive that observation.
-    const cpu = intentAction(opposing, foeIntent, foeChanged);
-    if (cpu !== chooseTeamCpu(opposing)) foeChanged = true;
+    const cpuStandard = chooseTeamCpu(opposing);
+    const cpu = foeIntent === "standard" ? cpuStandard : intentAction(opposing, foeIntent, foeChanged, cpuStandard);
+    if (cpu !== cpuStandard) foeChanged = true;
     if (!view.legal_actions.includes(action) || !opposing.legal_actions.includes(cpu)) fail("illegal_native_action");
     const move = team.step([action,cpu]);decisions++;
     if (!move.observation) {

@@ -3181,6 +3181,7 @@ setupTournamentSavedHistory();
 /*TOURNAMENT_REGISTRY*/
 /*TOURNAMENT_REHEARSAL_UI*/
 /*TOURNAMENT_DOCUMENT_UI*/
+/*TOURNAMENT_PGTM_UI*/
 /*PARTY_QUALITY*/
 /*STRATEGY_UI*/
 </script></body></html>'''
@@ -3201,3 +3202,5 @@ HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', Path(__file__).with_name('pvpoke_
 HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpoke_tournament_document_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_REHEARSAL_UI*/', Path(__file__).with_name('pvpoke_tournament_rehearsal_ui.js').read_text(encoding='utf-8'))
+
+HTML = HTML.replace('/*TOURNAMENT_PGTM_UI*/', Path(__file__).with_name('pvpoke_tournament_pgtm_ui.js').read_text(encoding='utf-8'))

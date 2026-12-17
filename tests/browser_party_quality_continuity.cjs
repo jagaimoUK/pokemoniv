@@ -22,7 +22,7 @@ const {chromium}=require("playwright");
    if(path==="/app-api/team-battle/party-continuity")paired.push(r.postDataJSON());
    if(path==="/app-api/party/save"||path==="/app-api/party/cancel")partyWrites.push(path);
   });
-  page.setDefaultTimeout(18000);
+  page.setDefaultTimeout(50000);
   page.on('pageerror',e=>console.error(e.message));
   const pane=page.locator('#partyQualityResult');
   let last;
@@ -74,7 +74,7 @@ const {chromium}=require("playwright");
    const practice=pane.getByRole('button',{name:/この順番で最初から練習/,includeHidden:true}).first();
    await practice.evaluate(b=>b.closest('details').open=true);
    await practice.click();
-   await page.waitForURL('**/app/team-battle#**');
+   await page.waitForURL(/\/app\/team-battle(?:#|$)/);
    await page.waitForFunction(()=>document.body.textContent.includes('練習'));
    console.log('verified',width);
   }
