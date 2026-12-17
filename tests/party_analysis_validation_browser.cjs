@@ -287,7 +287,9 @@ const assert=require('node:assert/strict');
   await sableyeBtn.waitFor({state:'visible'});
   await sableyeBtn.click();
   assert.equal(await speciesInputs.nth(0).getAttribute('data-species'),'sableye_mega');
+  await page.click('.tabs [data-tab=settings]');
   await page.selectOption('#partyRuleset','great_mega');
+  await page.click('.tabs [data-tab=compose]');
   const realMega=await startAndInspect();
   assert.equal(realMega.sent[0].species,'sableye_mega');
   assert.equal(realMega.sent[0].mega_level,3,'Mega level must remain in its own field');
@@ -295,6 +297,22 @@ const assert=require('node:assert/strict');
   await page.waitForFunction(()=>activeJob===null,null,{timeout:90000});
   assert((await page.textContent('#status')).includes('計算完了'),'Real Mega six must finish evaluation');
   assert(!/未登録ポケモン/.test(await page.textContent('#status')));
+  await page.locator('.tabs [data-tab=settings]').click();
+  await page.selectOption('#partyRuleset','custom');
+  await page.fill('#customCupId','fixture_custom_megas');
+  await page.selectOption('#maxMegasInThree','1');
+  await page.locator('.tabs [data-tab=compose]').click();
+  await startAndInspect();
+  await page.waitForFunction(()=>activeJob===null,null,{timeout:90000});
+  assert.equal(requests.at(-1).ruleset,'cp1500-lv50');
+  assert.deepEqual(requests.at(-1).mega_rules,{cup_id:'fixture_custom_megas',max_megas_in_three:1,max_megas_in_six:6});
+  await page.locator('#partyQualityResult').getByText('このルール・形態は3対3の対象外です',{exact:true}).waitFor();
+  const customTable=page.locator('#build-matchups');
+  await customTable.locator('summary').click();
+  await page.selectOption('#build-matchup-own','0');
+  await page.selectOption('#build-matchup-enemy','1');
+  assert.equal(await customTable.locator('table').getAttribute('data-shields'),'0-1');
+  assert.equal(await customTable.locator('tbody tr').count(),6);
 
   // A second action while start is pending cannot open another job. An edit
   // reverted before the response is still a new input revision.
