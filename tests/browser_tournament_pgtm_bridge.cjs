@@ -126,7 +126,7 @@ const fixture=(url)=>{
       await push({name:self,tournament,expires:expiry,matches:[record]});
       assert.equal(await pgtmStage.isVisible(),true);
       await clock(expiry+delta);await pgtmStage.tap();
-      if(delta<0&&!before.trim()){
+      if(delta<0&&before===''){
        assert.equal(await csv.inputValue(),expectedCSV);
       }else{
        assert.equal(await csv.inputValue(),before);
@@ -185,6 +185,17 @@ const fixture=(url)=>{
    const publish=()=>push({name:self,tournament,expires:Date.now()+60000,matches:[scoped]});
    const request= (operation,args={})=>page.evaluate(([operation,args])=>api('tournament-analysis',{operation,...args},key),[operation,args]);
    const staged=page.locator('.tour-pgtm-stage-observation');
+   const separateForm=structuredClone(scoped);
+   separateForm.observed.rosters.find(x=>x.player===savedName).cards[0].form='Unverified separate form';
+   await csv.evaluate(e=>e.value='');
+   await push({name:self,tournament,expires:Date.now()+60000,matches:[separateForm]});
+   await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   assert.match(await observed.innerText(),/Unverified separate form/);
+   const beforeUnconfirmed=requests.length;
+   await staged.tap();
+   await page.locator('#tourPgtmStatus').getByText(/一意に確認できません/).waitFor();
+   assert.equal(await csv.inputValue(),'');
+   assert.equal(requests.length,beforeUnconfirmed);
    await publish();
    await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
    await csv.evaluate(e=>e.value=' \t\n ');

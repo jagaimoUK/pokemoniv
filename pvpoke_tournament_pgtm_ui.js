@@ -254,7 +254,7 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
   if(draft.expires<=Date.now()){clear();status.textContent='候補の期限が切れました。PGTMから再度取り込んでください。';return;}
   const input=$('tourCsvText'),kind=$('tourCsvKind');
   if(!input||!kind||!csvPanel)return;
-  if(input.value.trim()){status.textContent='既存のCSV下書きは上書きしません。先に保存するか、不要な下書きを消してからやり直してください。';return;}
+  if(input.value!==''){status.textContent='既存のCSV下書きは上書きしません。先に保存するか、不要な下書きを消してからやり直してください。';return;}
   const rows=draft.matches.filter(m=>m.series!==null).flatMap(m=>m.games.map(g=>[m.opponent,draft.tournament,m.series,g.game,'?','?','?',outcome[g.outcome]||'?'].map(quote).join(',')));
   if(rows.length>64||!rows.length){status.textContent='対象が0件、または一括取込の64試合を超えています。';return;}
   kind.value='games-multi';if(kind.value!=='games-multi')return;

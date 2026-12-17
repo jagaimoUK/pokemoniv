@@ -25,6 +25,9 @@ function setupTournamentRegistry(){
    }
   }
   const keys=team.cards.map(card=>{
+   // PGTM currently provides the complete form in the visible caption.
+   // A separate form field has no proven exact caption mapping; do not bind it to the base.
+   if(!card||card.form!=null)return null;
    const ids=termMap.get(NFC(card.species));
    return ids?.size===1?[...ids][0]:null;
   });
