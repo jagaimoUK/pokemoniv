@@ -55,7 +55,7 @@ function qualityLocks(){
  return [...$('members').children].map(card=>Object.fromEntries([...card.querySelectorAll('[data-quality-lock]')].map(x=>[x.dataset.qualityLock,x.checked])));
 }
 function hasQualityLock(i){return Object.values(qualityLocks()[i]||{}).some(Boolean)}
-function partyQualityOptions(){
+function partyQualityOptions(intent=null){
  const rawOrder=$('qualityOrder')?.value?.trim();
  const order=rawOrder?rawOrder.split(/[,、，\s]+/).map(v=>Number(v)-1):[0,1,2];
  if(order.length!==3||new Set(order).size!==3||order.some(i=>!Number.isInteger(i)||i<0||i>5))throw Error('相手の枠順は1〜6から異なる3つを入力してください');
@@ -64,10 +64,10 @@ function partyQualityOptions(){
  const texts=qualityOwnedIvTexts(members);
  const ownedIvs=Array.from({length:6},(_,i)=>parseOwnedIvs(texts[i],i));
  if(members.some((m,i)=>!m.species&&ownedIvs[i].length))throw Error('空き枠には保有IV候補を入力できません');
- const keepSpecies=$('qualityKeepSpecies')?.checked===true;
+ const keepSpecies=intent==='individuals';
  const useSelectionHistory=$('qualityUseSelectionHistory')?.checked===true;
  return {locks:fine,owned_ivs:ownedIvs,keep_species:keepSpecies,use_selection_history:useSelectionHistory,
-  development:$('qualityDevelopment').checked,source:$('partyBuildSource')?.value||'confirmed_inventory',opponent_order:order,tendency:$('qualityTendency')?.value||'save_shield',
+  ...(intent?{intent}:{}),development:true,move_variants:$('qualityMoveVariants')?.checked===true,source:$('partyBuildSource')?.value||'confirmed_inventory',opponent_order:order,tendency:$('qualityTendency')?.value||'save_shield',
   evidence:$('qualityObserved').checked?'observed':'hypothesis',more:$('qualityExtra').checked};
 }
 function clearQualityResult(){
@@ -75,7 +75,7 @@ function clearQualityResult(){
 }
 function qualityPane(result){
  const pane=$('partyQualityResult');
- const anchor=result.search?.filled_slots?.length?$('ownedBuildResult'):$('swapAdvice');
+ const anchor=$((result.quality?.intent==='build'||(result.search&&(result.search.filled_slots?.length||result.kind==='owned_build_unavailable')))?'ownedBuildResult':'analysisQualityAnchor');
  anchor.before(pane);pane.hidden=false;pane.replaceChildren();return pane;
 }
 function previewStaticParty(result){
@@ -118,12 +118,12 @@ function qualityApply(pane,result,plan,still){
     renderMon(members.map((m,i)=>({...m,locked:fixed.includes(i),quality_lock:fine[i],
       owned_ivs_text:retainedQualityOwnedIvText(old[i],m,ownedTexts[i])})));
     inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;updatePartyBattleLink();strategyTargets();
-    for(const id of ['swapAdvice','weakResult','ownedBuildResult','selectionResult','strategyResult'])$(id).replaceChildren();
+    for(const id of ['swapAdvice','weakResult','ownedBuildResult','partyQualityApplied','selectionResult','strategyResult'])$(id).replaceChildren();
     delete $('strategyResult').dataset.calculated;tab('compose');
    };
    apply(rows);
    const rev=inputRevision,undo=node('button','反映前の入力に戻す'),save=node('button','保存・別名保存を開く');
-   const box=$('ownedBuildResult');
+   const box=$('partyQualityApplied');
    addLine(box,'反映しました。未保存です。保有台帳とゲーム内の個体は変更していません。');
    undo.onclick=()=>{if(inputRevision===rev&&!activeJob){apply(old);status('入力を戻しました。保存済みの内容は変更していません。');}};
    save.onclick=()=>$('partyLibraryOpen').click();box.append(undo,save);box.scrollIntoView({block:'center'});
@@ -143,8 +143,9 @@ function renderPartyQuality(result,still){
  const fmt=k=>{const c=result.labels[k],tag=q.provenance?.[k]?(' ['+(provLabel[q.provenance[k]]||q.provenance[k])+']'):'';return label(k)+' '+c.ivs.join('/')+' CP'+c.cp+' PL'+c.level+' '+c.moves.filter(Boolean).map(partyMoveLabel).join('・')+tag;};
  const policy={standard:'標準',stay:'対面維持',hold:'ゲージ温存',farm:'通常技優先',save_shield:'盾温存',catch:'交代受け',sacrifice:'犠牲'};
  const base=q.plans[0],winner=q.plans[q.recommended];
+ const kinds={attack:'攻撃重視',defense:'防御重視',rank1:'ステータス積重視',moves:'技構成の最適化',evolve:'進化・技選択',power_up:'強化'};
  const section=(root,text,open=false)=>{const el=node('details');el.open=open;el.append(node('summary',text));root.append(el);return el;};
- pane.append(node('h3',q.recommended?'3対3の比較で推薦が変わりました':'3対3で比較・元の案を維持'));
+ pane.append(node('h3',q.intent==='current'?'現在の6体：動的3対3':q.intent==='individuals'?'個体改善：同じ6種族':q.intent==='replacements'?'入れ替え提案：種族を含めて比較':q.recommended?'3対3の比較で推薦が変わりました':'3対3で比較・元の案を維持'));
  pane.append(node('strong',winner.roster.map(label).join(' / ')));
  addLine(pane,(q.keep_species?'6種族維持（同種族の保有個体比較）':q.source==='theory'?'理想の仮案（未所持を含む）':q.selection_history?'手持ちと保有未確認の履歴仮案を分けて表示':'変更・補完候補は確認済みの手持ち')+' ／ '+(q.target_source==='specified'?'指定相手':'メタの仮想相手')+' ／ '+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'・'+policy[q.tendency]);
  if(q.selection_history){
@@ -157,14 +158,28 @@ function renderPartyQuality(result,still){
  addLine(pane,'相手の指定順 '+line(q.cases[0])+'。同じ条件で両方が完走した'+winner.paired.common+'戦で、勝ちが'+winner.paired.before.wins+'→'+winner.paired.after.wins+'。実戦勝率ではありません。');
  addLine(pane,'最大'+q.limit+'件中、要求'+q.requested+'、再利用'+q.reused+'、実行'+q.executed+'。追加'+q.total_seconds+'秒。技・IVの別仮説'+q.hypotheses_used+'件、対象外'+q.hypotheses_omitted+'件。');
  if(q.variants_omitted||q.inventory?.has_more||q.inventory?.compared_subset)addLine(pane,'取得または探索の上限があります。候補の一部のみを比較しました。');
+ const prepared=Object.entries(q.variants||{});
+ if(prepared.length){
+  const detail=section(pane,'育成・技構成の比較候補（詳細）');
+  for(const [id,v] of prepared){
+   const card=section(detail,kinds[v.kind]+' ／ '+label(id)+' CP'+result.labels[id].cp);
+   addLine(card,'出発構成 → 比較する構成：'+fmt(v.current)+' → '+fmt(id));
+   if(v.requires_training){
+    addLine(card,'育成費用：未確認（すな・アメ・アメXL）');
+    addLine(card,v.kind==='evolve'?'進化の条件：図鑑データの経路のみ照合。道具・アメ・時間帯などは未確認。':'進化の条件：この比較では進化しない。');
+    const moveChanged=v.kind==='evolve'||v.kind==='moves';
+    addLine(card,moveChanged?'技の取得可否：未確認。この仮案では限定技・おんがえし・やつあたりを新たに取得する想定はしません。':'技の取得可否：出発構成と同じ技。変更を想定しません。');
+   }else addLine(card,'理想比較用の仮案です。保有・取得・育成費用は未確認です。');
+  }
+  addLine(detail,'候補は探索の入力です。全候補の3対3を完走した意味ではありません。');
+ }
  const wins=row=>row.ratings.filter(v=>v!=null&&v>500).length;
  const describe=row=>{const ids=row.ratings.flatMap((v,i)=>v!=null&&v>500?[i+1]:[]);return (ids.length?ids.length+'体（枠'+ids.join('・')+'）':'担当なし')+(row.ratings.includes(null)?' 未計算あり':'');};
- const verdict={baseline:'元の案',incomplete:'完走不足',history_hypothesis:'履歴の仮案（保有未確認）',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
+ const verdict={baseline:'元の案',current_reference:'現在の6体は維持・育成後の参考',incomplete:'完走不足',history_hypothesis:'履歴の仮案（保有未確認）',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
  const outcome=c=>({self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'引分'})[c.outcome]||(c.reason==='timeout'?'時間切れ':'未計算');
  for(const [pos,index] of q.ranking.entries()){
-  const p=q.plans[index],root=section(pane,(pos===0?'推薦案':'比較案 '+(pos+1))+' ｜ '+verdict[p.decision],pos===0||(q.recommended===0&&p.reason==='owned_combo'));
+  const p=q.plans[index],root=section(pane,(pos===0?(q.intent==='current'?'現在の6体':'推薦案'):'比較案 '+(pos+1))+' ｜ '+verdict[p.decision],pos===0||(q.recommended===0&&p.reason==='owned_combo'));
   addLine(root,qualitySummary(p.counts)+'（固定した順番と方針）');
-  const kinds={attack:'攻撃重視',defense:'防御重視',rank1:'ステータス積重視',moves:'技変更・必要に応じ強化',evolve:'進化・技選択・必要に応じ強化',power_up:'強化'};
   for(const id of p.roster){
    const v=q.variants?.[id];if(!v)continue;
    addLine(root,kinds[v.kind]+' ／ '+fmt(v.current)+' → '+fmt(id)+(v.requires_training?'。育成後の仮案。費用・進化条件・技の取得可否は要確認。現在の個体には変更を加えません。':'。理想の仮案。'));
@@ -185,7 +200,7 @@ function renderPartyQuality(result,still){
   if(s.groups)addLine(root,'自分は'+s.groups+'組・'+s.orders+'順、相手は'+q.opponent_groups+'組・'+q.opponent_orders+'順。最も厳しい相手にも別々の担当を3体置ける選出は'+s.matchable+'組。全順の3対3は未実施。');
   const best=p.best;
   addLine(root,best?'探索した中の最良例 '+line(best.slots.map(i=>p.roster[i]))+' ／ '+policy[best.policy]+' ／ '+qualitySummary(best.counts):'探索した別順の比較は完走不足です。');
-  qualityApply(root,result,p,still);
+  if(q.intent!=='current')qualityApply(root,result,p,still);
   const summary=p.by_shield['2-2'].map((r,j)=>{
    const old=base.by_shield['2-2'][j],delta=wins(r)-wins(old);
    return [label(r.opponent),describe(old),describe(r),delta>0?'改善':delta<0?'悪化':'同数'];

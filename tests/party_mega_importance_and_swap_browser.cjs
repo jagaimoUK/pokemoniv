@@ -48,11 +48,13 @@ const assert = require('node:assert/strict');
     await page.click('#partyLibraryClose');
 
     // Set tournament rules to great_mega so megas are legal in 3-pick
+    await page.click('.tabs [data-tab=settings]');
     await page.selectOption('#partyRuleset', 'great_mega');
 
     // 2. Switch to "弱点・補完" tab
     await page.click('button[data-tab="weakness"]');
     await page.waitForSelector('#weakness:not([hidden])');
+    await page.locator('#analysisAdvanced > summary').click();
     assert.equal(await page.locator('#megaImportanceSection').isVisible(), true, 'Mega importance section must be visible');
     assert.equal(await page.locator('#manualSwapSection').isVisible(), true, 'Manual swap section must be visible');
 
