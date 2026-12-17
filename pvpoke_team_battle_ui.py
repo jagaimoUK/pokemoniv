@@ -307,6 +307,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <form id="login-form"><label for="key">接続キー</label><input id="key" type="password" required>
 <button>接続</button></form></section>
 <section id="setup" hidden><h2>対戦パーティの準備</h2>
+<!--TACTICAL_LEARNING_PANEL-->
 <label for="practice-format">形式</label>
 <select id="practice-format"><option value="preview">6体見せ合いから3体選出</option><option value="quick">3体ですぐ対戦</option></select>
 <div id="six-setup">
@@ -542,6 +543,10 @@ return createBattleCount;
 let fastCountExercise=null;
 
 const route = 'team-battle/';
+/*TACTICAL_LEARNING_VIEW*/
+const learningRoot=$('tactical-learning');
+const learning=learningRoot?createTacticalLearning(learningRoot,
+  $('banked-charge-start')?()=>$('banked-charge-start').click():null):null;
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
 let recall;
 
@@ -2426,6 +2431,7 @@ function renderFixedLesson(){
   if(panel.textContent!==message) panel.textContent=message||'';
 }
 function render(){
+  learning?.practiceSnapshot(current);
   if(current?.status==='battle'&&!diagEpoch)beginDiagnostics(current);
   else if(current&&current.status!=='battle'&&diagEpoch)endDiagnostics();
   if($('practice-settings').open)renderDiagnostics();
@@ -2759,7 +2765,9 @@ function step(action,paced=false){
 $('login-form').addEventListener('submit',event=>{
   event.preventDefault();
   if(busy) return;
-  key=$('key').value.trim();
+  const nextKey=$('key').value.trim();
+  if(key!==nextKey) learning?.reset();
+  key=nextKey;
   $('key').value='';
   perform(loadParties);
 });
@@ -3155,6 +3163,7 @@ const historyFields={
   events:['連続したイベント','continuous events'],
 };
 $('history-key').addEventListener('input',()=>{
+  learning?.savedHistory(null);
   historySelect.replaceChildren();
   historySelect.hidden=true;
   $('history-select-label').hidden=true;
@@ -3170,6 +3179,7 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
   $('history-replay').hidden=true;
   try{
     const {items}=await api(route+'history',{action:'list'},historyCredential);
+    learning?.savedHistory(historyCredential===key?items:null);
     $('history-key').value='';
     const candidates=fromSavedPracticeLink?items.filter(row=>row.kind==='native'):items;
     // A native record is only a candidate; existing replay verification still checks
@@ -3199,7 +3209,10 @@ $('history-replay').addEventListener('click',()=>perform(async()=>{
   try{
     const answer=await api(route+'history',{action:'replay',kind:value.slice(0,delimiter),battle_id:value.slice(delimiter+1)},historyCredential);
     if(answer.status==='verified_native_exact'){
-      if(historyCredential) key=historyCredential;
+      if(historyCredential&&historyCredential!==key){
+        learning?.reset();
+        key=historyCredential;
+      }
       current=answer.session;
       return;
     }
@@ -3251,3 +3264,8 @@ except (OSError, UnicodeError):
     # The practice app is still usable with diagnostics absent.
     _DIAG_JS = ""
 HTML = HTML.replace("/*BATTLE_DIAGNOSTICS_ADAPTER*/", _DIAG_JS)
+
+
+from pvpoke_tactical_learning import PANEL as _LEARNING_PANEL, SCRIPT as _LEARNING_VIEW
+HTML = HTML.replace("<!--TACTICAL_LEARNING_PANEL-->", _LEARNING_PANEL).replace(
+    "/*TACTICAL_LEARNING_VIEW*/", _LEARNING_VIEW)

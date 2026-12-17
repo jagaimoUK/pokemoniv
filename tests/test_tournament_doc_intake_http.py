@@ -2,6 +2,9 @@
 import http.client
 import json
 import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 from http.server import ThreadingHTTPServer
 from threading import Thread
 from unittest import TestCase
@@ -12,11 +15,9 @@ from pvpoke_tournament_doc_intake import document_available
 from test_tournament_registry import CAT
 
 
-def synthetic_pdf():
-    inputs = ("Opponent: Fixture local label one",
-              "1. Azumarill | Bubble | Ice Beam")
-    stream=("BT /F1 14 Tf 50 745 Td (" + inputs[0] + ") Tj 0 -22 Td (" +
-            inputs[1] + ") Tj ET").encode()
+def synthetic_pdf(rows=("1. Azumarill | Bubble | Ice Beam",)):
+    inputs=("Opponent: Fixture local label one",*rows)
+    stream=("BT /F1 19 Tf 50 745 Td (" + ") Tj 0 -30 Td (".join(inputs) + ") Tj ET").encode()
     records = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -53,13 +54,13 @@ class DocumentIntakeHTTP(TestCase):
         self.addCleanup(self.worker.join,2)
         self.addCleanup(self.server.shutdown)
 
-    def request(self,body,**overrides):
+    def request(self,body,path="/app-api/tournament-documents",**overrides):
         headers={"Content-Type":"application/pdf","Origin":self.origin,
                  "Authorization":"Bearer "+self.key}
         headers.update(overrides)
         c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=18)
         try:
-            c.request("POST","/app-api/tournament-documents",body,headers)
+            c.request("POST",path,body,headers)
             response=c.getresponse()
             raw=response.read()
             return response.status,json.loads(raw) if raw else None
@@ -85,6 +86,54 @@ class DocumentIntakeHTTP(TestCase):
         with patch.object(remote.tournament_documents,"document_available",return_value=True):
             status,result=self.request(synthetic_pdf())
         self.assertEqual((status,result),(503,{"error":"catalog_unavailable","manual_available":True}))
+        self.gateway.assert_not_called()
+
+    def test_actual_text_pdf_cp_reaches_saved_roster_and_excludes_vendor(self):
+        if not document_available():
+            if os.environ.get("REQUIRE_LOCAL_OCR")=="1":
+                self.fail("document runtime dependencies must be installed")
+            self.skipTest("document runtime dependencies unavailable")
+        rows=("1. CP 1489 Azumarill | Bubble | Ice Beam", "2. registeel CP1492",
+              "3. lanturn | CP: 14O9", "4. skarmory | CP 1493 | CP 1494",
+              "5. altaria", "6. medicham")
+        status,result=self.request(synthetic_pdf(rows))
+        self.assertEqual(status,200,result)
+        draft=result["drafts"][0]
+        self.assertEqual(draft["slots"][0],dict(species="azumarill",fast="BUBBLE",charged1="ICE_BEAM",charged2=None,cp=1489))
+        self.assertEqual(draft["slots"][1]["cp"],1492)
+        self.assertNotIn("cp",draft["slots"][2])
+        self.assertNotIn("cp",draft["slots"][3])
+        self.assertIn({"slot":3,"reason":"unrecognized_cp"},draft["issues"])
+        self.assertIn({"slot":4,"reason":"conflicting_cp"},draft["issues"])
+        self.assertNotIn("1489",json.dumps(result["candidates"]))
+        self.assertNotIn("1492",json.dumps(result["candidates"]))
+        with TemporaryDirectory() as storage, patch.dict(os.environ,{"PVP_TOURNAMENT_AI_STORAGE_DIR":storage}):
+            path="/app-api/tournament-analysis"
+            def registry(payload):
+                return self.request(json.dumps(payload),path=path,**{"Content-Type":"application/json"})
+            status,saved=registry(dict(operation="save-roster", name=draft["name"], slots=draft["slots"]))
+            self.assertEqual(status,200,saved)
+            status,listed=registry(dict(operation="list-opponents"))
+            self.assertEqual(status,200,listed)
+            self.assertEqual(listed["opponents"][0]["rosters"][0]["id"],saved["roster_id"])
+            self.assertEqual(listed["opponents"][0]["rosters"][0]["slots"][0]["cp"],1489)
+        self.gateway.assert_not_called()
+
+    def test_actual_image_ocr_cp_before_and_after_species(self):
+        if not document_available():
+            if os.environ.get("REQUIRE_LOCAL_OCR")=="1":
+                self.fail("document runtime dependencies must be installed")
+            self.skipTest("document runtime dependencies unavailable")
+        src=synthetic_pdf(("1. CP 1489 Azumarill", "2. registeel CP 1492"))
+        with TemporaryDirectory() as td:
+            output=Path(td)/"synthetic-image"
+            subprocess.run(["pdftoppm","-singlefile","-scale-to","1600","-png","-",str(output)],
+                           input=src,check=True,timeout=15,capture_output=True)
+            png=output.with_suffix(".png").read_bytes()
+        status,result=self.request(png,**{"Content-Type":"image/png"})
+        self.assertEqual(status,200,result)
+        self.assertEqual([s["cp"] for s in result["drafts"][0]["slots"][:2]],[1489,1492])
+        self.assertNotIn("1489",json.dumps(result["candidates"]))
         self.gateway.assert_not_called()
 
     def test_actual_pdf_to_private_drafts_and_canonical_projection(self):

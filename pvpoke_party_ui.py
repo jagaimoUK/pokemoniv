@@ -1346,7 +1346,8 @@ $('practiceOpen').onclick=()=>{
  openSelectionPractice(partyRosterRows('enemy'));
 };
 function registeredSelectionOpponents(source){
- if(!source||typeof getTournamentRegisteredInput!=='function'||source!==getTournamentRegisteredInput())
+ if(!source||typeof getTournamentRegisteredInput!=='function'||source!==getTournamentRegisteredInput()||
+     (typeof source.rehearsalStillCurrent==='function'&&!source.rehearsalStillCurrent()))
   throw Error('分析に使う登録編成が変わりました。この相手で選出練習を開き直してください。');
  const rows=source.opponent;
  if(!Array.isArray(rows)||rows.length!==6)throw Error('登録済みの相手が6体揃っていません。');
@@ -3151,6 +3152,7 @@ function setupTournamentSavedHistory(){
 }
 setupTournamentSavedHistory();
 /*TOURNAMENT_REGISTRY*/
+/*TOURNAMENT_REHEARSAL_UI*/
 /*TOURNAMENT_DOCUMENT_UI*/
 /*TOURNAMENT_PGTM_UI*/
 /*STRATEGY_UI*/
@@ -3169,4 +3171,7 @@ HTML = HTML.replace('/*TOURNAMENT_EXPORT*/', Path(__file__).with_name('pvpoke_to
 
 HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', Path(__file__).with_name('pvpoke_tournament_registry_ui.js').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpoke_tournament_document_ui.js').read_text(encoding='utf-8'))
+
+HTML = HTML.replace('/*TOURNAMENT_REHEARSAL_UI*/', Path(__file__).with_name('pvpoke_tournament_rehearsal_ui.js').read_text(encoding='utf-8'))
+
 HTML = HTML.replace('/*TOURNAMENT_PGTM_UI*/', Path(__file__).with_name('pvpoke_tournament_pgtm_ui.js').read_text(encoding='utf-8'))

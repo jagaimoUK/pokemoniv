@@ -62,7 +62,7 @@
    }
    matches.push({opponent:trainer(m.opponent),series:m.series,games});
   }
-  return {tournament:raw.tournament,name:trainer(raw.name),matches};
+  return {tournament:raw.tournament,name:trainer(raw.name),matches,expires:raw.expires};
  }
  const outcome={win:'勝ち',loss:'負け',draw:'引分'};
  panel.addEventListener(incoming,event=>{
@@ -88,6 +88,7 @@
  function quote(v){const s=String(v);return /[,"\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;}
  stage.onclick=()=>{
   if(!draft||trainer(self.value)!==draft.name||source(tournament.value)?.tournament!==draft.tournament)return;
+  if(draft.expires<=Date.now()){clear();status.textContent='候補の期限が切れました。PGTMから再度取り込んでください。';return;}
   const input=$('tourCsvText'),kind=$('tourCsvKind');
   if(!input||!kind||!csvPanel)return;
   if(input.value.trim()){status.textContent='既存のCSV下書きは上書きしません。先に保存するか、不要な下書きを消してからやり直してください。';return;}

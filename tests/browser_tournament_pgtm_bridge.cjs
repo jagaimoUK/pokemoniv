@@ -81,6 +81,42 @@ const fixture=(url)=>{
    await csv.fill('');await page.locator('#tourPgtmStage').tap();
    assert.equal(await page.locator('#tourCsvKind').inputValue(),'games-multi');
    assert.equal(await csv.inputValue(),['相手名,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗',opposite+','+tournament+',7,1,?,?,?,勝ち',opposite+','+tournament+',7,2,?,?,?,勝ち'].join('\n'));
+   // The app must enforce expiry at the user's staging click, not just at receipt.
+   await page.evaluate(()=>{window.originalPgtmTestNow=Date.now;});
+   const clock=n=>page.evaluate(t=>{Date.now=()=>t;},n);
+   const expiry=1700000001000;
+   const type=page.locator('#tourCsvKind');
+   const pgtmStage=page.locator('#tourPgtmStage');
+   const pgtmStatus=page.locator('#tourPgtmStatus');
+   const expectedCSV=['相手名,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗',opposite+','+tournament+',7,1,?,?,?,勝ち',opposite+','+tournament+',7,2,?,?,?,勝ち'].join('\n');
+   try{
+    for(const delta of [-1,0,1]){
+     for(const raw of ['', ' \r\n\t', ' メモ,手入力\r\n"😀",?  \r\n']){
+      await csv.evaluate((e,v)=>{e.value=v;},raw);
+      const before=await csv.inputValue(), beforeKind=await type.inputValue();
+      await clock(expiry-1000);
+      await push({name:self,tournament,expires:expiry,matches:[record]});
+      assert.equal(await pgtmStage.isVisible(),true);
+      await clock(expiry+delta);await pgtmStage.tap();
+      if(delta<0&&!before.trim()){
+       assert.equal(await csv.inputValue(),expectedCSV);
+      }else{
+       assert.equal(await csv.inputValue(),before);
+       assert.equal(await type.inputValue(),beforeKind);
+       if(delta>=0){
+        assert.equal(await pgtmStage.isVisible(),false);
+        assert.equal((await page.locator('#tourPgtmRows').innerText()).trim(),'');
+        assert.match(await pgtmStatus.innerText(),/期限/);
+        // Do not rewind the clock for recovery; issue a fresh candidate.
+        await csv.evaluate(e=>{e.value='';});
+        await push({name:self,tournament,expires:expiry+1000,matches:[record]});
+        await pgtmStage.tap();
+        assert.equal(await csv.inputValue(),expectedCSV);
+       }
+      }
+     }
+    }
+   }finally{await page.evaluate(()=>{Date.now=window.originalPgtmTestNow;delete window.originalPgtmTestNow;});}
    assert.deepEqual(requests,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
    console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
    await context.close();await browser.close();browser=null;
