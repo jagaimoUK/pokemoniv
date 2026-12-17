@@ -226,7 +226,19 @@ def _replay(sessions, scope, store, owner, kind, ident, gamemaster):
             content = source.read(5 * 1024 * 1024 + 1)
     except OSError:
         return ReplayEligibility("verification_unavailable").summary()
-    if len(content) > 5 * 1024 * 1024 or hashlib.sha256(content).hexdigest() != history["game_data_sha256"]:
+    if len(content) > 5 * 1024 * 1024:
+        return ReplayEligibility("version_mismatch").summary()
+    encoding = checkpoint.get("data_encoding")
+    if encoding == "quick-canonical-v1":
+        try:
+            # Quick starts via an in-memory catalogue; reproduce exactly that
+            # serialization, not whatever formatting is present on disk.
+            content = battle.quick_gamemaster_bytes(json.loads(content))
+        except (ValueError, RecursionError, battle.BattleRequestError):
+            return ReplayEligibility("verification_unavailable").summary()
+    elif encoding is not None:
+        return ReplayEligibility("invalid_checkpoint").summary()
+    if hashlib.sha256(content).hexdigest() != history["game_data_sha256"]:
         return ReplayEligibility("version_mismatch").summary()
 
     try:

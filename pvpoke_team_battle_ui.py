@@ -2458,7 +2458,7 @@ function render(){
   if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
   renderFixedLesson();
-  $('save-practice-position').hidden=current?.mode!=='generated_shield'||current.status!=='battle'||!key||$('practice-history').hidden;
+  $('save-practice-position').hidden=(current?.mode!=='generated_shield'&&!current?.native_position_saveable)||current.status!=='battle'||!key||$('practice-history').hidden;
   $('save-practice-position').disabled=busy||stale;
   $('history-load').disabled=busy;
   $('history-replay').disabled=busy||!$('history-select').value;

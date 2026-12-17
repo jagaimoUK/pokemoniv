@@ -108,6 +108,46 @@ class SavedHistoryTests(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
 
+    def test_quick_pinned_practice_explicit_save_resume_and_continue(self):
+        code, opened = self.app.request("start", {"quick_three": True,
+            "own_members": self.app.rows[:3], "opponent_members": self.app.enemy[:3]})
+        self.assertEqual(code, 200, opened)
+        self.app.battles.append((opened["battle_id"], None))
+        request = {"action": "save", "battle_id": opened["battle_id"], "revision": 0}
+        self.assertNotIn("native_position_saveable", opened)
+        self.assertEqual(self.app.request("history", request)[0], 422)
+        state = self.app.step(opened, "fast")
+        for _ in range(12):
+            if state.get("native_position_saveable"):
+                break
+            state = self.app.step(state, state["observation"]["legal_actions"][0])
+        self.assertTrue(state["native_position_saveable"])
+        self.assertGreater(state["observation"]["turn"], opened["observation"]["turn"])
+        self.assertFalse(self.store.path.exists())
+        self.assertEqual(self.app.request("history", request)[0], 409)
+        request["revision"] = state["revision"]
+        self.assertEqual(self.app.request("history", {**request,"seed":12})[0], 400)
+        code, saved = self.app.request("history", request)
+        self.assertEqual(code, 200, saved)
+        code, replay = self.app.request("history", {"action": "replay", **saved["saved"]})
+        self.assertEqual(code, 200, replay)
+        self.assertEqual(replay["status"], "verified_native_exact")
+        reopened = replay["session"]
+        self.app.battles.append((reopened["battle_id"], None))
+        self.assertEqual(reopened["observation"], state["observation"])
+        self.assertNotIn("native_position_saveable", reopened)
+        self.assertFalse({"history", "seed", "opponent_team", "checkpoint", "scope"} & replay.keys())
+        next_step = state["observation"]["legal_actions"][0]
+        self.assertEqual(self.app.step(reopened, next_step)["observation"],
+                         self.app.step(state, next_step)["observation"])
+        self.assertEqual(self.app.request("close", self.app.reference(state))[0], 200)
+        self.assertEqual(self.app.request("history", request)[0], 404)
+        with patch.object(history, "engine_revision", return_value="b"*40):
+            status, stale = self.app.request("history", {"action":"replay", **saved["saved"]})
+            self.assertEqual(status, 200)
+            self.assertEqual(stale["status"], "version_mismatch")
+            self.assertNotIn("session", stale)
+
     def test_auth_and_owner_boundaries_hide_existing_record_ids(self):
         _, record = self.save_native()
         self.add_legacy("oauth:" + "a" * 64, record["battle_id"])

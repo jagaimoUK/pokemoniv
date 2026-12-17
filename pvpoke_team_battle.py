@@ -1280,6 +1280,12 @@ class BattleSession:
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
+                **({"native_position_saveable": True}
+                   if (not self.fixed_replay and self.quick and self.master_files is not None
+                       and self.status == "battle" and self.observation is not None
+                       and self.observation["phase"] == "turn" and 0 < len(self.review_actions) <= 900
+                       and all(":" not in action for action in self.review_actions))
+                   else {}),
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
                 **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
