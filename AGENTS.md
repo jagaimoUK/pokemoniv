@@ -171,6 +171,7 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 - 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
 
 ### 進行中の開発指示書
+- **大会準備7割：対戦・分析の統合改善**：[共通接続仕様と通し受入](docs/tournament-readiness-practice-analysis.md)。対戦と分析の分離開発、記録から練習・振り返りまで。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/docs/tournament-readiness-practice-analysis-20261218/docs/tournament-readiness-practice-analysis.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/tournament-readiness-practice-analysis.md)。#123 は Draft を維持。
 - **通常GLパーティの構築・動的推薦・個体連携**：[実施手順と受入条件](docs/party-quality-evaluation.md)。対象は `release/ce-party-quality-20261217`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-party-quality-20261217/docs/party-quality-evaluation.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-quality-evaluation.md)。確定15問と #123 Draft を維持。
 - **読み取り個体の区分連携**：[観測区分の引き継ぎと配布順](docs/reader-observed-status.md)。対象ブランチは `fix/observed-pokemon-status-20261211` とAndroidの `fix/box-status-history-20261211`。
 
