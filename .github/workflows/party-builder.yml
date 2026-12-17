@@ -14,6 +14,7 @@ on:
       - "pvpoke_app_ui.py"
       - "tests/test_party*"
       - "tests/browser_party_*continuity.cjs"
+      - "tests/browser_party_development_flow.cjs"
       - "pvpoke_opponent_paired_analysis.cjs"
       - "pvpoke_deliberate_wait_sample.cjs"
       - "tests/test_team_battle_http.py"
@@ -26,6 +27,7 @@ on:
       - "pvpoke_tournament_registry*"
       - "tests/test_tournament_registry.py"
       - "tests/browser_tournament_registry.cjs"
+      - "tests/browser_tournament_restore.cjs"
       - "pvpoke_tournament_rehearsal*.py"
       - "pvpoke_tournament_rehearsal_ui.js"
       - "tests/test_tournament_rehearsal.py"
@@ -101,10 +103,12 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_quality_continuity.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_development_flow.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_admin_review.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_hypotheses.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registry.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_restore.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_document_ui.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_registered_selection.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_pgtm_bridge.cjs

@@ -49,11 +49,17 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   });
   browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({viewport:{width:320,height:800}});
-  const errors=[],wire=[],matrices=[];
+  const errors=[],wire=[],matrices=[],registryReads=[];
+  const operations=()=>wire.map(call=>call.operation);
   page.on('response',async r=>{if(r.url().endsWith('/app-api/team-battle/party-continuity'))matrices.push({request:r.request().postDataJSON(),status:r.status(),reply:await r.json()});});
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.request().url().startsWith(conf.url+'/')?route.continue():route.abort());
-  page.on('request',r=>{if(r.url().endsWith('/app-api/tournament-analysis'))wire.push(r.postDataJSON());});
+  page.on('request',r=>{
+   if(!r.url().endsWith('/app-api/tournament-analysis'))return;
+   const data=r.postDataJSON();
+   wire.push(data);
+   if(data.operation==='list-opponents')registryReads.push(r.headers().authorization==='Bearer '+conf.key);
+  });
   await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').click();
   await page.waitForSelector('#workspace:not([hidden])');
   await page.getByRole('button',{name:'パーティ',exact:true}).click();
@@ -77,7 +83,10 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   await page.locator('#tournamentVertexHypotheses').check();
   await page.locator('#tournamentVertexPrepare').click();
   assert.match(await page.locator('#tournamentVertexStatus').textContent(),/先に現在の通常GL/);
-  assert.equal(wire.length,0);
+  // Selection opens the owner's empty registry as a read-only restore. No
+  // Vertex settings, provider execution, analysis or write may happen here.
+  assert.deepEqual(operations(),['list-opponents']);
+  assert.deepEqual(registryReads,[true]);
 
   await page.selectOption('#practiceOpponentMode','manual');
   await page.locator('#practiceOpen').click();
@@ -103,7 +112,7 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   await candidate.selectOption(selectedAlt);
   await page.locator('#tournamentVertexRun').click();
   assert.match(await page.locator('#tournamentVertexStatus').textContent(),/送信していません/);
-  assert.equal(wire.length,1);
+  assert.deepEqual(operations(),['list-opponents','get-settings']);
   await candidate.selectOption(initial);
   await compare.click();await table.waitFor();
   await page.locator('#tournamentVertexPrepare').click();
@@ -121,11 +130,12 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   assert.equal(result.status,'complete',JSON.stringify(result));
   assert.equal(result.calculations.length,1);
   assert.equal(result.calculations[0].result.id,'C003');
-  assert.equal(wire.length,3);
-  assert.equal(wire[2].action,'hypotheses');
-  assert.equal(wire[2].consent,true);
-  assert.deepEqual(wire[2].report,preview.観測データ);
-  assert.deepEqual(wire[2].fixed_case,preview.追加比較_サーバー内のみ);
+  assert.deepEqual(operations(),['list-opponents','get-settings','get-settings','run-vertex-review']);
+  const posted=wire.at(-1);
+  assert.equal(posted.action,'hypotheses');
+  assert.equal(posted.consent,true);
+  assert.deepEqual(posted.report,preview.観測データ);
+  assert.deepEqual(posted.fixed_case,preview.追加比較_サーバー内のみ);
   await page.waitForFunction(()=>document.getElementById('tournamentVertexResult').textContent.includes('C003'));
   assert.equal(await page.locator('#tournamentVertexConsent').isChecked(),false);
   for(const width of [320,390]){

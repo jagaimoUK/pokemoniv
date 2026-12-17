@@ -189,6 +189,16 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     dynamic.settings(options)
     locks = locks_for(options)
     keep_species, use_selection_history, owned_ivs = owned_options_for(options)
+    intent = options.get("intent")
+    if intent not in (None, "build", "current", "individuals", "replacements"):
+        raise ValueError("個体・パーティの比較目的を確認してください")
+    if "move_variants" in options and type(options["move_variants"]) is not bool:
+        raise ValueError("技構成の比較設定を確認してください")
+    if intent is not None:
+        keep_species = intent == "individuals"
+    if intent == "current":
+        owned_ivs = [[] for _ in range(6)]
+        use_selection_history = False
     if (args.get("ruleset", "cp1500-lv50") != "cp1500-lv50" or args.get("mega_rules") is not None
             or getattr(engine, "CP_CAP", None) != 1500):
         return {"status": "unsupported_rules"}
@@ -213,7 +223,11 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     provenance = {}
     for p in base:
         provenance[p["id"]] = "current_input"
-    owned_ids = {k for k in original if k not in {initial[i] for i in fixed}} if build else set()
+    owned_ids = ({k for k in original if k not in {initial[i] for i in fixed}}
+                 if build and source == OWNED else set())
+    if build and source == IDEAL:
+        for k in original.keys() - set(initial[i] for i in fixed):
+            provenance[k] = "theory_ideal"
     for k in owned_ids:
         provenance[k] = "confirmed_inventory"
 
@@ -242,20 +256,23 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
             provenance.setdefault(card["id"], "selection_history")
 
     ledger_cards = []
-    if (source == OWNED or keep_species or manual_cards) and not build:
+    if (source == OWNED or keep_species or manual_cards or intent == "current") and not build:
         ledger_cards, inventory = load_candidates(catalog=catalog, species=species, cpms=cpms,
             engine=engine, fixed=[], capacity=42, normalize=normalize, pages=4)
         owned_ids = {p["id"] for p in ledger_cards}
         for p in ledger_cards:
             provenance[p["id"]] = "confirmed_inventory"
         # Preserve authoritative current ledger entries before unconfirmed history hypotheses.
-        if keep_species:
+        if intent == "current":
+            pool = base
+            owned_ids &= {p["id"] for p in base}
+        elif keep_species:
             base_clauses = {p["roster_clause_id"] for p in base}
             filtered_ledger = [p for p in ledger_cards if p["roster_clause_id"] in base_clauses]
             pool = builder._unique(base + manual_cards + filtered_ledger + history_cards)
         else:
             pool = builder._unique(base + manual_cards + ledger_cards + history_cards)
-    elif not build and len(pool) == 6 and source == IDEAL:
+    elif not build and len(pool) == 6 and source == IDEAL and intent != "current":
         extra = options.get("pool", [])
         if type(extra) is not list or len(extra) > 42:
             raise ValueError("候補は現在の6体と合わせて最大48体です")
@@ -273,9 +290,15 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     if not set(initial) <= {p["id"] for p in pool}:
         return {"status": "unsupported_rules"}
     from pvpoke_party_variants import expand
-    development = options.get("development") is True
+    development = options.get("development") is True if intent is None else True
     pool, variants, omitted = expand(pool, base, meta, species, cpms, normalize,
-        theory=source == IDEAL and not keep_species, development=development, owned_ids=owned_ids)
+        theory=source == IDEAL and not keep_species and intent != "current",
+        development=development, owned_ids=owned_ids,
+        variant_limit=8 if intent is not None else None,
+        allow_evolution=not keep_species if intent is not None else True,
+        move_variants=options.get("move_variants", False) if intent is not None else True,
+        preserve_ids={k for entries in manual_per_slot for k in entries},
+        catalog=catalog if intent is not None else None)
     for vid, vinfo in variants.items():
         provenance.setdefault(vid, "development_hypothesis" if vinfo["requires_training"] else "theory_ideal")
     # Keep the displayed preset order for reproducibility, and use explicitly
@@ -304,6 +327,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         # An individual lock is never resolved by IV equality. Without an
         # explicit link, the only provably identical card is the original.
         if effective_locks[i].get("individual"):
+            return False
+        if intent == "current" and variants.get(key, {}).get("current") != base[i]["id"]:
             return False
         return compatible(base[i], cards[key], effective_locks[i])
 
@@ -344,6 +369,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         p["static_delta"] = _static_delta(initial, team, opponents, matrix)
         p["unowned_slots"] = [i for i, k in enumerate(team) if provenance.get(k) not in owned_tags]
         p["history_hypothesis_only"] = source == OWNED and any(provenance.get(k) == "selection_history" for k in team)
+        if p is not plans[0]:
+            p["current_reference_only"] = intent == "current"
     extra_cases = []
     for variant in hypotheses:
         prior = next((p for p in targets if p["species"] == variant["species"]), None)
@@ -367,7 +394,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     result["recommended_roster"] = list(winner["roster"])
     quality.update(variants=variants, variants_omitted=omitted,
                    provenance={k: provenance.get(k, "current_input") for k in clauses},
-                   keep_species=keep_species,
+                   keep_species=keep_species, intent=intent,
                    manual_owned_counts=[len(x) for x in manual_per_slot],
                    selection_history=selection_history_info,
                    missing_owned_slots=[i for i in range(6) if not build and not owned_per_slot[i]],

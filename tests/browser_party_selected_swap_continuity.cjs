@@ -72,6 +72,7 @@ const cards=rows=>rows.map(row=>Object.fromEntries(cardFields.map(field=>[field,
   }));
   assert.match(explicit.label,/練習の相手（仮の候補・順番指定）/);
   await page.locator("[data-tab=weakness]").click();
+  await page.locator("#analysisAdvanced summary").click();
   await page.selectOption("#manualSwapSlot","0");
   await page.locator("#manualSwapSearch").fill("quagsire");
   const dialog=page.locator("dialog.manual-swap-dialog");
