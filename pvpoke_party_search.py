@@ -22,7 +22,7 @@ def align(base, roster, clauses):
 
 
 def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), seeds=(),
-              allowed=None, limit=MAX_TEAMS, origins=None):
+              allowed=None, limit=MAX_TEAMS, origins=None, prioritize_seeds=False):
     """Bounded one/two-slot restarts from the actual static winner or editor six.
 
     Score the same targets for every team. The old beam/local results are seeds,
@@ -127,6 +127,9 @@ def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), see
         return (x["worst"], -x["backup"], x["rank"][2], len(x["changes"]), x["key"])
 
     add(origin, "baseline")
+    if prioritize_seeds:
+        for s in old[:3]:
+            add(s, "owned_combo")
     strict = [x for x in eligible if x["rank"][2] < origin["rank"][2]]
     add(min(strict, key=lambda x: (x["rank"][2], robustness(x)), default=None), "coverage")
     # Reserve separate seats for the same species and for change of species.

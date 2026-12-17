@@ -257,9 +257,10 @@ class PartyBuilder:
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
         if "quality" in args:
-            from pvpoke_party_quality import dynamic, locks_for
+            from pvpoke_party_quality import dynamic, locks_for, owned_options_for
             dynamic.settings(args["quality"])
             locks_for(args["quality"])
+            owned_options_for(args["quality"])
         if args["mode"] == "practice_draw":
             from pvpoke_party_selection_practice import OPPONENT_MODES
             if args.get("opponent_mode") not in OPPONENT_MODES or args.get("opponents"):

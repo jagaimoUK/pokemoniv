@@ -129,13 +129,22 @@ def _evidence(row):
 
 
 def _paired(before, after):
+    if len(before) != len(after):
+        empty = tally([])
+        return dict(total=len(before), common=0, before=empty, after=empty, dropped=len(before),
+                    uncomputed_to_loss=0, regressed=0, win_gain=0, loss_gain=0, rescued=0, lost=0)
     common = [(a, b) for a, b in zip(before, after) if a["status"] == b["status"] == "completed"]
     before_count = tally([a for a, _ in common])
     after_count = tally([b for _, b in common])
     flips = Counter((a["outcome"], b["outcome"]) for a, b in common)
     dropped = sum(a["status"] == "completed" and b["status"] != "completed"
                   for a, b in zip(before, after))
-    return dict(common=len(common), before=before_count, after=after_count, dropped=dropped,
+    uncomputed_to_loss = sum(
+        a["status"] != "completed" and b["status"] == "completed" and b["outcome"] == LOSS
+        for a, b in zip(before, after))
+    regressed = flips[WIN, LOSS] + flips[WIN, DRAW] + flips[DRAW, LOSS]
+    return dict(total=len(before), common=len(common), before=before_count, after=after_count,
+                dropped=dropped, uncomputed_to_loss=uncomputed_to_loss, regressed=regressed,
                 win_gain=after_count["wins"]-before_count["wins"],
                 loss_gain=after_count["losses"]-before_count["losses"],
                 rescued=flips[LOSS, WIN], lost=flips[WIN, LOSS])
@@ -148,7 +157,7 @@ def rank(plans, trials):
 
     def key(i):
         delta = plans[i]["paired"]
-        return (-delta["win_gain"], delta["loss_gain"], delta["lost"], i)
+        return (-delta["win_gain"], delta["loss_gain"], delta["regressed"], delta["lost"], i)
 
     baseline = fixed(plans[0])
     verified = []
@@ -156,11 +165,12 @@ def rank(plans, trials):
         common = plan["paired"] = _paired(baseline, fixed(plan))
         if i == 0:
             continue
-        if common["dropped"] or not common["common"]:
+        if common["dropped"] or not common["common"] or common["common"] * 2 < len(baseline):
             plan["decision"] = "incomplete"
         elif plan.get("lost_answers") or plan.get("missing"):
             plan["decision"] = "static_risk"
-        elif common["win_gain"] > 0 and common["loss_gain"] <= 0 and not common["lost"]:
+        elif (common["win_gain"] > 0 and common["loss_gain"] <= 0
+              and not common["regressed"] and not common["uncomputed_to_loss"]):
             plan["decision"] = "more_matched_wins"
             verified.append(i)
         else:

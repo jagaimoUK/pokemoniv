@@ -163,6 +163,8 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <label>相手の傾向<select id="qualityTendency"><option value="save_shield">盾を残す</option><option value="hold">ゲージ温存</option><option value="stay">対面維持</option><option value="catch">交代受け</option><option value="sacrifice">犠牲</option><option value="farm">通常技を優先</option><option value="standard">標準</option></select></label>
 <label><input type="checkbox" id="qualityObserved">入力した相手について実際に観測した傾向</label>
 <label><input type="checkbox" id="qualityDevelopment">育成後も比較する（確認済みの手持ちから強化・進化・技変更を仮定、費用未確認）</label>
+<label><input type="checkbox" id="qualityKeepSpecies">6種族を維持して保有個体の最適組み合わせを比較</label>
+<label><input type="checkbox" id="qualityUseSelectionHistory">最新厳選履歴からも同種族の保有IV候補を取得</label>
 <label><input type="checkbox" id="qualityExtra">余った予算で追加の方針を比較</label></details>
 <div id="partyQualityResult" aria-live="polite" hidden></div>
 <div id="ownedBuildResult" aria-live="polite"></div>
@@ -440,7 +442,7 @@ function createOwnPartySlot(row,slot){
  const card=createMon(row),clear=node('button','この枠を空にする','secondary');
  clear.type='button';clear.style.gridColumn='1/-1';
  clear.setAttribute('aria-label','この枠を空にする（'+(slot+1)+'枠目）');
- addQualityLocks(card,row.quality_lock);
+ addQualityLocks(card,row.quality_lock,row.owned_ivs_text);
  const refreshClear=()=>{clear.disabled=!ownPartySlotHasInput(card)};
  card.querySelector('.fields').prepend(clear);
  card.addEventListener('input',refreshClear);
@@ -585,9 +587,9 @@ function showReplacements(r){
 }
 // Calculation rows intentionally omit editor locks; restore them before rebuilding cards.
 function renderSwapPreservingLocks(rows){
- const fine=qualityLocks();
+ const fine=qualityLocks(),ownedTexts=qualityOwnedIvTexts();
  const fixed=new Set(locks());
- renderMon(rows.map((row,slot)=>({...row,quality_lock:fine[slot],locked:fixed.has(slot)})));
+ renderMon(rows.map((row,slot)=>({...row,quality_lock:fine[slot],owned_ivs_text:ownedTexts[slot],locked:fixed.has(slot)})));
 }
 function applyRecommendedSwap(result,item){
  if(activeJob||lastReportRevision!==inputRevision){status('分析後に入力が変わっています。入れ替え候補を再計算してください。');return}

@@ -1,13 +1,16 @@
 """Bridge from the existing Party job to the bounded, optional Native pass."""
 import json
+import sqlite3
 import time
 
 import pvpoke_party_core as core
 import pvpoke_party_dynamic as dynamic
 import pvpoke_party_search as search
+from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_calculation_version import calculation_version
 from pvpoke_party_owned_build import OWNED, IDEAL, load_candidates
 from pvpoke_mega import is_mega_form
+import pvpoke_selection_history as selection_history
 import pvpoke_team_battle as battle
 
 
@@ -20,6 +23,36 @@ def locks_for(options):
     return locks
 
 
+def owned_options_for(options):
+    keep_species = options.get("keep_species", False)
+    use_selection_history = options.get("use_selection_history", False)
+    owned_ivs = options.get("owned_ivs", [[] for _ in range(6)])
+    if type(keep_species) is not bool or type(use_selection_history) is not bool:
+        raise ValueError("保有個体比較の条件が不正です")
+    if type(owned_ivs) is not list or len(owned_ivs) != 6:
+        raise ValueError("種族別の保有IV候補は6枠分で指定してください")
+    cleaned = []
+    total = 0
+    for slot_rows in owned_ivs:
+        if type(slot_rows) is not list or len(slot_rows) > 6:
+            raise ValueError("1枠あたりの保有IV候補は最大6件です")
+        parsed = []
+        seen = set()
+        for row in slot_rows:
+            if (type(row) is not dict or set(row) != {"atk", "def", "hp"}
+                    or any(type(row[k]) is not int or not 0 <= row[k] <= 15 for k in ("atk", "def", "hp"))):
+                raise ValueError("保有IV候補は0〜15の整数で指定してください")
+            triple = (row["atk"], row["def"], row["hp"])
+            if triple not in seen:
+                seen.add(triple)
+                parsed.append({"atk": triple[0], "def": triple[1], "hp": triple[2]})
+                total += 1
+        cleaned.append(parsed)
+    if total > 36:
+        raise ValueError("保有IV候補の合計は最大36件です")
+    return keep_species, use_selection_history, cleaned
+
+
 def compatible(old, new, lock):
     if (lock.get("species") or lock.get("individual")) and old["species"] != new["species"]:
         return False
@@ -30,11 +63,131 @@ def compatible(old, new, lock):
     return True
 
 
+def _load_selection_history_candidates(base, catalog, normalize):
+    summary = {"status": "ok", "loaded": 0, "species_matched": 0, "stale_species": []}
+    species_ids = list(dict.fromkeys(p["species"] for p in base))
+    try:
+        store = BattleStore.from_volume()
+        resp = selection_history.app_operation(
+            store, {"action": "selection_pool", "species_ids": species_ids}, species_ids=set(catalog))
+    except (BattleStoreError, OSError, sqlite3.Error, ValueError):
+        return [], {**summary, "status": "unavailable"}
+    snapshots = resp.get("snapshots") or {}
+    cards = []
+    matched = set()
+    for slot_card in base:
+        sid = slot_card["species"]
+        entry = snapshots.get(sid)
+        if not entry:
+            continue
+        matched.add(sid)
+        if entry.get("needs_reevaluation"):
+            summary["stale_species"].append(sid)
+        for iv_text in (entry.get("ivs") or ())[:4]:
+            parts = iv_text.split("/")
+            if len(parts) != 3:
+                continue
+            try:
+                atk, defense, hp = (int(x) for x in parts)
+                raw = dict(species=sid, fast=slot_card["fast"], charged1=slot_card["charged1"],
+                           charged2=slot_card["charged2"], atk=atk, hp=hp, **{"def": defense})
+                normalized, = normalize([raw])
+            except (ValueError, KeyError, TypeError):
+                continue
+            cards.append(normalized)
+    summary["loaded"] = len(cards)
+    summary["species_matched"] = len(matched)
+    summary["stale_species"] = list(dict.fromkeys(summary["stale_species"]))
+    return cards, summary
+
+
+def _owned_combo_seeds(base, per_slot, opponents, matrix, weights, fixed, allowed):
+    """Build full 6-species owned-only combinations via bounded coordinate descent."""
+    options = []
+    for i, base_id in enumerate(base):
+        if i in fixed:
+            options.append([base_id])
+            continue
+        valid_ids = [cid for cid in per_slot[i] if cid == base_id or allowed(i, cid)]
+        options.append(valid_ids if valid_ids else [base_id])
+    if all(opts == [base[i]] for i, opts in enumerate(options)):
+        return []
+
+    def score_team(team, primary_shield):
+        profiles = [core.team_summary(team, opponents, matrix, weights, s) for s in search.DIAGONAL]
+        if not all(p["complete"] for p in profiles):
+            return None
+        idx = search.DIAGONAL.index(primary_shield)
+        worst = max((p["d0"], p["severity0"], p["d1"]) for p in profiles)
+        ranks = tuple(core._summary_rank(p) for p in profiles)
+        total_rating = sum(
+            core.lookup(matrix, m, foe, s) or 0
+            for m in team for foe in opponents for s in search.DIAGONAL
+        )
+        return (ranks[idx], worst, ranks[2], -sum(p["backup_coverage"] for p in profiles), -total_rating)
+
+    seeds = []
+    seen = set()
+    for shield in ((2, 2), (1, 1), (0, 0)):
+        team = [opts[0] for opts in options]
+        for _ in range(2):
+            changed = False
+            for i, opts in enumerate(options):
+                if len(opts) <= 1:
+                    continue
+                best_id, best_score = team[i], score_team(team, shield)
+                for cand in opts:
+                    trial = [*team[:i], cand, *team[i + 1:]]
+                    sc = score_team(trial, shield)
+                    if sc is not None and (best_score is None or sc < best_score):
+                        best_id, best_score = cand, sc
+                if best_id != team[i]:
+                    team[i] = best_id
+                    changed = True
+            if not changed:
+                break
+        key = tuple(team)
+        if key != tuple(base) and key not in seen:
+            seen.add(key)
+            seeds.append(list(team))
+    return seeds
+
+
+def _static_delta(before, after, opponents, matrix):
+    improved, worsened = [], []
+    for foe in opponents:
+        old_22 = [core.lookup(matrix, x, foe, (2, 2)) for x in before]
+        new_22 = [core.lookup(matrix, x, foe, (2, 2)) for x in after]
+        if None in old_22 or None in new_22:
+            continue
+        old_ans = sum(v > 500 for v in old_22)
+        new_ans = sum(v > 500 for v in new_22)
+        old_best, new_best = max(old_22), max(new_22)
+        diff_best = new_best - old_best
+        diff_ans = new_ans - old_ans
+        slot_diffs = [
+            {"slot": i + 1, "before": old_22[i], "after": new_22[i], "delta": new_22[i] - old_22[i]}
+            for i in range(len(before)) if before[i] != after[i] and old_22[i] != new_22[i]
+        ]
+        if diff_ans > 0 or (diff_ans == 0 and diff_best >= 15):
+            improved.append({"opponent": foe, "answers_before": old_ans, "answers_after": new_ans,
+                             "best_before": old_best, "best_after": new_best, "delta": diff_best,
+                             "slots": slot_diffs})
+        elif diff_ans < 0 or (diff_ans == 0 and diff_best <= -15):
+            worsened.append({"opponent": foe, "answers_before": old_ans, "answers_after": new_ans,
+                             "best_before": old_best, "best_after": new_best, "delta": diff_best,
+                             "slots": slot_diffs})
+    improved.sort(key=lambda r: (-(r["answers_after"] - r["answers_before"]), -r["delta"]))
+    worsened.sort(key=lambda r: ((r["answers_after"] - r["answers_before"]), r["delta"]))
+    return {"improved": improved[:6], "worsened": worsened[:6]}
+
+
 def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypotheses,
             catalog, species, cpms, engine, work):
     options = args["quality"]
     dynamic.settings(options)
     locks = locks_for(options)
+    keep_species, use_selection_history, owned_ivs = owned_options_for(options)
     if (args.get("ruleset", "cp1500-lv50") != "cp1500-lv50" or args.get("mega_rules") is not None
             or getattr(engine, "CP_CAP", None) != 1500):
         return {"status": "unsupported_rules"}
@@ -56,25 +209,74 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         raise ValueError("固定枠の指定が正しくありません")
     normalize = lambda rows: builder._normalize(rows, catalog, species, cpms, engine, "比較候補")
     inventory = (result.get("search") or {}).get("inventory")
+    provenance = {}
+    for p in base:
+        provenance[p["id"]] = "current_input"
     owned_ids = {k for k in original if k not in {initial[i] for i in fixed}} if build else set()
-    if source == OWNED and not build:
-        candidates, inventory = load_candidates(catalog=catalog, species=species, cpms=cpms,
+    for k in owned_ids:
+        provenance[k] = "confirmed_inventory"
+
+    manual_cards = []
+    manual_per_slot = [[] for _ in range(6)]
+    if not build:
+        for i, iv_list in enumerate(owned_ivs):
+            slot_card = base[i]
+            for iv in iv_list:
+                raw = dict(species=slot_card["species"], fast=slot_card["fast"],
+                           charged1=slot_card["charged1"], charged2=slot_card["charged2"],
+                           atk=iv["atk"], hp=iv["hp"], **{"def": iv["def"]})
+                try:
+                    norm_card, = normalize([raw])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                manual_cards.append(norm_card)
+                manual_per_slot[i].append(norm_card["id"])
+                provenance[norm_card["id"]] = "manual_owned"
+
+    history_cards = []
+    selection_history_info = None
+    if not build and use_selection_history:
+        history_cards, selection_history_info = _load_selection_history_candidates(base, catalog, normalize)
+        for card in history_cards:
+            provenance.setdefault(card["id"], "selection_history")
+
+    ledger_cards = []
+    if (source == OWNED or keep_species or manual_cards) and not build:
+        ledger_cards, inventory = load_candidates(catalog=catalog, species=species, cpms=cpms,
             engine=engine, fixed=[], capacity=42, normalize=normalize, pages=4)
-        owned_ids = {p['id'] for p in candidates}
-        pool = builder._unique(base+candidates)
+        owned_ids = {p["id"] for p in ledger_cards}
+        for p in ledger_cards:
+            provenance[p["id"]] = "confirmed_inventory"
+        # Prioritize current 6, manual owned IVs, selection history, then ledger.
+        if keep_species:
+            base_clauses = {p["roster_clause_id"] for p in base}
+            filtered_ledger = [p for p in ledger_cards if p["roster_clause_id"] in base_clauses]
+            pool = builder._unique(base + manual_cards + history_cards + filtered_ledger)
+        else:
+            pool = builder._unique(base + manual_cards + history_cards + ledger_cards)
     elif not build and len(pool) == 6 and source == IDEAL:
         extra = options.get("pool", [])
         if type(extra) is not list or len(extra) > 42:
             raise ValueError("候補は現在の6体と合わせて最大48体です")
-        pool = builder._unique(base+(normalize(extra) if extra else meta[:24]))
+        extra_cards = normalize(extra) if extra else meta[:24]
+        for p in extra_cards:
+            provenance.setdefault(p["id"], "theory_ideal")
+        pool = builder._unique(base + manual_cards + history_cards + extra_cards)
     pool = [p for p in pool if not (is_mega_form(p["species"]) or p["species"].startswith("minior")
                                      or p.get("charged3") or p.get("mega_level"))]
+    if len(pool) > 48:
+        base_set = set(initial)
+        kept = [p for p in pool if p["id"] in base_set]
+        rest = [p for p in pool if p["id"] not in base_set]
+        pool = kept + rest[:48 - len(kept)]
     if not set(initial) <= {p["id"] for p in pool}:
         return {"status": "unsupported_rules"}
     from pvpoke_party_variants import expand
     development = options.get("development") is True
     pool, variants, omitted = expand(pool, base, meta, species, cpms, normalize,
-        theory=source == IDEAL, development=development, owned_ids=owned_ids)
+        theory=source == IDEAL and not keep_species, development=development, owned_ids=owned_ids)
+    for vid, vinfo in variants.items():
+        provenance.setdefault(vid, "development_hypothesis" if vinfo["requires_training"] else "theory_ideal")
     # Keep the displayed preset order for reproducibility, and use explicitly
     # entered sixes verbatim. A hypothesis never becomes a confirmed sighting.
     targets, used = [], set()
@@ -92,18 +294,44 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         enemy_ids=set(opponents), full_conditions=True, known=matrix)
     clauses = {p["id"]: p["roster_clause_id"] for p in pool}
     cards = {p["id"]: p for p in pool+targets+hypotheses}
+    effective_locks = [
+        {**locks[i], "species": True} if keep_species else dict(locks[i])
+        for i in range(6)
+    ]
+
     def allowed(i, key):
         # An individual lock is never resolved by IV equality. Without an
         # explicit link, the only provably identical card is the original.
-        if locks[i].get("individual"):
+        if effective_locks[i].get("individual"):
             return False
-        return compatible(base[i], cards[key], locks[i])
+        return compatible(base[i], cards[key], effective_locks[i])
+
+    owned_tags = {"manual_owned", "confirmed_inventory", "selection_history"}
+    owned_per_slot = [[] for _ in range(6)]
+    if not build:
+        pool_ids = set(clauses)
+        for i in range(6):
+            clause = base[i]["roster_clause_id"]
+            slot_owned = [cid for cid in manual_per_slot[i] if cid in pool_ids]
+            for p in pool:
+                cid = p["id"]
+                if p["roster_clause_id"] == clause and provenance.get(cid) in owned_tags and cid not in slot_owned:
+                    slot_owned.append(cid)
+            owned_per_slot[i] = slot_owned
+
     seeds = (result.get("search") or result.get("optimization") or {}).get("finalists", [])
     aligned = [p["roster"] for p in seeds if set(p["roster"]) <= set(clauses)]
+    combo_seeds = []
+    if not build and (keep_species or any(manual_per_slot) or history_cards):
+        combo_seeds = _owned_combo_seeds(initial, owned_per_slot, opponents, matrix,
+                                         core.weight_rows(targets, args.get("group_weights") if not enemy else None),
+                                         fixed, allowed)
+        aligned = [*combo_seeds, *aligned]
     target_weights = core.weight_rows(targets, args.get("group_weights") if not enemy else None)
     plans, stats = search.shortlist(initial, list(clauses), opponents, matrix, target_weights,
         clauses, locked=fixed, allowed=allowed, seeds=aligned,
-        origins={key: v["current"] for key, v in variants.items() if v["requires_training"]})
+        origins={key: v["current"] for key, v in variants.items() if v["requires_training"]},
+        prioritize_seeds=bool(combo_seeds))
     for p in plans:
         team = p["roster"]
         p["lost_answers"] = search.lost_answers(initial, team, opponents, matrix)
@@ -112,6 +340,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         p["profiles"] = {f"{a}-{b}": core.team_summary(team, opponents, matrix, target_weights, (a,b))
                          for a, b in search.DIAGONAL}
         p["matching"] = core.assignment_report(team, opponents[:3], matrix)
+        p["static_delta"] = _static_delta(initial, team, opponents, matrix)
+        p["unowned_slots"] = [i for i, k in enumerate(team) if provenance.get(k) not in owned_tags]
     extra_cases = []
     for variant in hypotheses:
         prior = next((p for p in targets if p["species"] == variant["species"]), None)
@@ -134,6 +364,11 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     winner = quality["plans"][quality["recommended"]]
     result["recommended_roster"] = list(winner["roster"])
     quality.update(variants=variants, variants_omitted=omitted,
+                   provenance={k: provenance.get(k, "current_input") for k in clauses},
+                   keep_species=keep_species,
+                   manual_owned_counts=[len(x) for x in manual_per_slot],
+                   selection_history=selection_history_info,
+                   missing_owned_slots=[i for i in range(6) if not build and not owned_per_slot[i]],
                    source=source, inventory=inventory, search=stats, cache=cache,
                    targets=opponents, target_source="specified" if enemy else "preset",
                    opponent_groups=len(list(core.legal_triples(opponents))),
