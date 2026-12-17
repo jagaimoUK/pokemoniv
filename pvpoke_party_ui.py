@@ -1903,6 +1903,18 @@ function showSelectOnlyPractice(result,handoff=null){
    selectedForContrast=selected;
   }else if(handoff.request.ruleset!=='cp1500-lv50'||handoff.request.mega_rules!=null){
    addLine(pane,'大会・メガ条件を通常GLに置き換えて練習することはできません。');
+  }else if(handoff.request.opponents&&handoff.request.members){
+   const opponentSpecies=new Set(practiceOpponent.map(id=>result.labels[id]));
+   const battleRows=[
+    ...handoff.request.practice_slots.map(i=>handoff.request.members[i]),
+    ...handoff.request.opponents.filter(row=>opponentSpecies.has(row.species))
+   ];
+   const knownSingle=battleRows.some(row=>{
+    if(!row?.charged1||row.charged2)return false;
+    const moves=new Set(catalog[row.species]?.chargedMoves||[]);
+    return moves.size===1&&moves.has(row.charged1);
+   });
+   if(knownSingle)addLine(pane,'ゲージ技が1つのポケモンを含むため、この技構成のまま対戦練習はできません。上の選出の振り返りは利用できます。');
   }
  }
  pane.append(selectPracticeDetails('相手の3体の組み合わせ（'+groups.length+'組）',panel=>{

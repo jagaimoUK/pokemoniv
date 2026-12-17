@@ -59,7 +59,14 @@ function capturePgtmVisible(selfRaw){
  }
  if(!rows.length)return {error:'確定したゲームがありません。'};
  const restricted=read(document,'main [data-slot="card-content"]').some(e=>/パーティ・選出情報はプレイヤーとスタッフのみ閲覧可能です/.test(txt(e)));
+ let observed=null;
+ if(!restricted&&typeof globalThis.collectPgtmObservedVisible==='function'){
+  try{
+   const v=globalThis.collectPgtmObservedVisible(document,name);
+   if(v?.rosters.length===2&&v.rosters.some(r=>r.player===opponent))observed=v;
+  }catch{}
+ }
  return {kind:'match',name,tournament:match[1],match:match[2],opponent,series,
-   games:rows.sort((a,b)=>a.game-b.game),restricted};
+   games:rows.sort((a,b)=>a.game-b.game),restricted,...(observed?{observed}:{})};
 }
 if(typeof module!=='undefined')module.exports={capturePgtmVisible};

@@ -36,6 +36,11 @@ if approved_bytes is not None:
         raise ValueError("Fixture requires exact approved GameMaster")
 gm = json.loads(approved_bytes) if approved_bytes is not None else json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 from copy import deepcopy
+if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
+    entry = next(row for row in gm['pokemon'] if row['speciesId'] == 'clodsire')
+    entry['chargedMoves'] = ['STONE_EDGE']
+    entry['eliteMoves'] = []
+    entry['moveset'] = [entry['fastMoves'][0], 'STONE_EDGE']
 if NATIVE and not approved:
     shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
     shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
@@ -95,6 +100,8 @@ if OWNED_BUILD:
              expected_revision=0,state='confirmed_owned',register_if_missing=True,
              observation={'species_id':row['species'],'ivs':ivs,'current_level':level,'current_cp':cp,
                           'current_moves':{'fast':row['fast'],'charged':[row['charged1'],row['charged2']]}})
+if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
+    next(row for row in fixture_rows if row['species'] == 'clodsire')['charged2'] = ''
 own_fixture = fixture_rows
 if NATIVE:
     own_fixture = deepcopy(fixture_rows)

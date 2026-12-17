@@ -35,6 +35,8 @@ let currentId;
 const scoped=p=>p?.origin===origin&&/^\/ja\/tournaments\/.+/.test(p.pathname);
 async function capture(name){
  const t=await tabs.get(currentId);if(!scoped(new URL(t.url)))throw Error('PGTMの対戦ページを開き直してください。');
+ // Reuse activeTab and the isolated world; no host or persistent content-script permission.
+ await chrome.scripting.executeScript({target:{tabId:currentId},files:['observed.js']});
  const r=await chrome.scripting.executeScript({target:{tabId:currentId},func:capturePgtmVisible,args:[name]});
  if(r.length!==1||!r[0].result)throw Error('PGTMの表示を確認できません。');
  return r[0].result;
@@ -49,7 +51,9 @@ async function remember(value){
   throw Error('同じ相手とラウンドの別対戦があり、自動で同一のセットにできません。');
  if(!previous&&matches.length>=20)throw Error('一時保管は20対戦までです。厳選アプリで確認してください。');
  if(!previous)matches.push(value);
- await setMemory({name:value.name,tournament:value.tournament,matches,expires:Date.now()+ttl});
+ const packet={name:value.name,tournament:value.tournament,matches,expires:Date.now()+ttl};
+ if(JSON.stringify(packet).length>180000)throw Error('一時保管の容量を超えました。読み取り済みの候補は残しています。');
+ await setMemory(packet);
 }
 async function scan(){
  const value=await capture(el('name').value);

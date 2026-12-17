@@ -59,6 +59,32 @@ const fixture=(url)=>{
    assert((await page.evaluate(capturePgtmVisible,'SyntheticUnknown')).error);
    const record=await page.evaluate(capturePgtmVisible,self);
    assert.deepEqual(record,{kind:'match',name:self,tournament,match,opponent:opposite,series:7,games:[{game:1,outcome:'win'},{game:2,outcome:'win'}],restricted:true});
+   const observedFake=await page.evaluate(({self,opposite})=>{
+    const root=document.querySelector('main');
+    root.querySelector('main > [data-slot="card-content"]')?.remove();
+    const roster=document.createElement('div');roster.setAttribute('data-slot','card');
+    roster.innerHTML='<h2 data-slot="card-title">両プレイヤーのパーティ</h2><div data-slot="card-content"><div></div></div>';
+    root.append(roster);
+    const who=[self,opposite], mon=(i,k)=>'<div><div class="flex items-center"><div><img alt="Species-'+k+'-'+i+'"></div><div><div>Synthetic Form '+i+'</div><div>CP '+(1450+k*6+i)+'</div></div></div><div><div><span>type</span><span>Move A</span></div><div><span>type</span><span>Move B</span></div><div><span>type</span><span>Move C</span></div></div></div>';
+    who.forEach((who,k)=>roster.querySelector('[data-slot="card-content"] > div').insertAdjacentHTML('beforeend','<div><h4>'+who+'</h4><div>'+Array.from({length:6},(_,i)=>mon(i,k)).join('')+'</div></div>'));
+    const games=Array.from(root.querySelectorAll('[data-slot="card-title"]')).filter(e=>/^ゲーム [1-3]$/.test(e.innerText.trim()));
+    games.forEach((title,g)=>{
+     const content=document.createElement('div');content.setAttribute('data-slot','card-content');content.append(document.createElement('div'));
+     title.closest('[data-slot="card"]').append(content);
+     who.forEach((name,k)=>{
+      const frame=document.createElement('div');
+      frame.innerHTML='<div></div><div>'+[5,g,2].map(i=>'<div><img alt="Species-'+k+'-'+i+'"><span>CP '+(1450+k*6+i)+'</span></div>').join('')+'</div>';
+      frame.firstElementChild.append(document.createTextNode(name),document.createTextNode(' 勝利'));
+      content.firstElementChild.append(frame);
+     });
+    });
+    return games.length;
+   },{self,opposite});
+   assert.equal(observedFake,2);
+   await page.addScriptTag({content:require('node:fs').readFileSync('tools/pgtm-browser-bridge/observed.js','utf8')});
+   const enriched=await page.evaluate(capturePgtmVisible,self);
+   assert.deepEqual(enriched.observed.rosters.map(r=>[r.player,r.cards.length]),[[self,6],[opposite,6]]);
+   assert.deepEqual(enriched.observed.games.map(g=>g.groups.map(r=>r.cards.length)),[[3,3],[3,3]]);
    await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').tap();
    await page.waitForSelector('#workspace:not([hidden])');await page.locator('[data-tab=selection]').tap();
    await page.locator('#tourPgtm summary').tap();await page.locator('#tourPgtmSelf').fill(self);
@@ -117,6 +143,22 @@ const fixture=(url)=>{
      }
     }
    }finally{await page.evaluate(()=>{Date.now=window.originalPgtmTestNow;delete window.originalPgtmTestNow;});}
+   // Exercise extension-captured observation through the authenticated app's event
+   // receiver; the preview must start hidden and never mutate legacy CSV.
+   await csv.evaluate(e=>{e.value='手入力\r\n"😀"  ';});
+   const oldCsvValue=await csv.inputValue(),oldKind=await type.inputValue();
+   await push({name:self,tournament,expires:Date.now()+60000,matches:[enriched]});
+   const observed=page.locator('.tour-pgtm-observation');
+   assert.equal(await observed.locator('li').count(),0);
+   await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   assert.equal(await observed.locator('li').count(),12);
+   assert.match(await observed.innerText(),/CP 1450.*技（種別未確定）/);
+   assert.match(await observed.innerText(),/Synthetic Form 0、Synthetic Form 2、Synthetic Form 5（順不同）/);
+   assert.equal(await csv.inputValue(),oldCsvValue);assert.equal(await type.inputValue(),oldKind);
+   const changedObservation={...enriched,observed:{...enriched.observed,rosters:enriched.observed.rosters.map((r,i)=>i===1?{...r,player:'Different Rival'}:r)}};
+   await push({name:self,tournament,expires:Date.now()+60000,matches:[changedObservation]});
+   assert.equal(await observed.count(),0);
+   assert.match(await page.locator('#tourPgtmRows').innerText(),/SyntheticRival.+第1試合/);
    assert.deepEqual(requests,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
    console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
    await context.close();await browser.close();browser=null;

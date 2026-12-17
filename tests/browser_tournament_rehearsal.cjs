@@ -9,6 +9,10 @@ from pvpoke_tournament_registry import TournamentRegistry
 storage=tempfile.TemporaryDirectory()
 os.environ.update(PVP_TOURNAMENT_AI_STORAGE_DIR=storage.name,PVP_TOURNAMENT_AI_ENABLED="0")
 gm=json.loads(Path("tests/fixtures/strategy_gamemaster.json").read_text())
+if os.environ.get("PARTY_TEST_SINGLE_CHARGED") == "1":
+ entry=next(m for m in gm["pokemon"] if m["speciesId"]=="clodsire")
+ entry["chargedMoves"]=["STONE_EDGE"]
+ entry["eliteMoves"]=[]
 catalog={"ready":True,"species":{m["speciesId"]:m for m in gm["pokemon"]}}
 slots=[{"species":m["speciesId"],"fast":m["fastMoves"][-1],"charged1":m["chargedMoves"][-1],
         "charged2":m["chargedMoves"][0] if len(m["chargedMoves"])>1 else None} for m in gm["pokemon"][:6]]
@@ -127,7 +131,18 @@ if(!process.env.TOURNAMENT_REHEARSAL_TEST_WIDTH){
     assert.equal((await started).status(),200);
     assert.deepEqual(calls[0].opponents,body.tasks[0].opponent_members);
     assert.deepEqual(calls[0].practice_slots,[0,1,2]);
+    if(process.env.PARTY_TEST_SINGLE_CHARGED){
+      const mono=calls[0].opponents.find(row=>row.species==="clodsire");
+      assert.equal(mono.charged1,"STONE_EDGE");assert.equal(mono.charged2,null);
+      assert.equal(calls[0].members.find(row=>row.species==="clodsire").charged2||"", "");
+    }
     await page.getByRole("heading",{name:"選出の振り返り"}).waitFor({timeout:50000});
+    if(process.env.PARTY_TEST_SINGLE_CHARGED){
+      const review=page.locator("#practiceReview");
+      assert.equal(await review.getByRole("button",{name:"選んだ3体で最初から練習",exact:true}).count(),0);
+      if(process.env.PARTY_TEST_REQUIRE_SINGLE_CHARGED_GUIDANCE)
+        await review.getByText(/ゲージ技が1つ.*選出の振り返り/).waitFor({timeout:3000});
+    }
     const changed=response("Fixture_C");
     await select.selectOption("Fixture_C");
     const combined=await (await changed).json();

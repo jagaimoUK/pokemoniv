@@ -1,5 +1,111 @@
 (() => {
  'use strict';
+function preparePgtmObservedParty(input, expectedName) {
+ const normalize = value => typeof value === 'string' ? value.normalize('NFC').trim() : '';
+ const safe = (value, max=90) => {
+  const t=normalize(value);
+  return t && [...t].length<=max && !/[\p{C}|]/u.test(t) && !t.includes('://') ? t : null;
+ };
+ const trainer=v=>{const t=safe(v,40);return t&&!t.includes('@')?t:null;};
+ const cpOf=v=>{
+  if(v==null)return null;
+  if(typeof v!=='string')return undefined;
+  if(normalize(v)==='')return null;
+  const m=normalize(v).match(/^CP\s*([1-9]\d{0,4})$/i);
+  if(!m)return undefined;
+  return Number(m[1]);
+ };
+ const identity=p=>{
+  if(!p||typeof p!=='object'||(p.form!=null&&typeof p.form!=='string'))return null;
+  const species=safe(p.species),form=p.form==null||normalize(p.form)===''?null:safe(p.form);
+  if(!species||(p.form!=null&&normalize(p.form)!==''&&!form))return null;
+  const cp=cpOf(p.cpLabel);
+  if(cp===undefined)return null;
+  const icon=p.iconIdentity==null?null:safe(p.iconIdentity);
+  if(p.iconIdentity!=null&&!icon)return null;
+  return {species,form,cp,icon};
+ };
+ const own=trainer(expectedName);
+ if(!own||!Array.isArray(input?.rosters)||input.rosters.length!==2)return null;
+ const rosters=input.rosters.map(row=>{
+  const player=trainer(row?.player);
+  if(!player||!Array.isArray(row.cards)||row.cards.length!==6)return null;
+  const cards=row.cards.map(raw=>{
+   const item=identity(raw);if(!item)return null;
+   const fast=null,charge1=null,charge2=null;
+   const observedMoves=raw.observedMoves==null?[]:Array.isArray(raw.observedMoves)&&raw.observedMoves.length<=3?raw.observedMoves.map(x=>safe(x)):null;
+   if(observedMoves==null||observedMoves.some(x=>x===null))return null;
+   return {...item,fast,charge1,charge2,observedMoves};
+  });
+  return cards.every(Boolean)?{player,cards}:null;
+ });
+ if(rosters.some(r=>!r)||new Set(rosters.map(r=>r.player)).size!==2||rosters.filter(r=>r.player===own).length!==1)return null;
+ const games=[],nos=new Set();
+ const rawGames=input.games??[];
+ if(!Array.isArray(rawGames)||rawGames.length>3)return null;
+ for(const game of rawGames){
+  if(!Number.isSafeInteger(game?.game)||game.game<1||game.game>3||nos.has(game.game))return null;
+  nos.add(game.game);
+  if(!Array.isArray(game.groups)||game.groups.length!==2||
+     new Set(game.groups.map(r=>trainer(r?.player))).size!==2||
+     game.groups.some(g=>!rosters.some(r=>r.player===trainer(g.player))))return null;
+  const groups=rosters.map(roster=>{
+   const group=game.groups.find(r=>trainer(r?.player)===roster.player);
+   if(!Array.isArray(group?.cards)||group.cards.length!==3)return {player:roster.player,picks:null,reason:'not-confirmed-three'};
+   const indices=[];
+   for(const raw of group.cards){
+    const item=identity(raw);
+    if(!item)return {player:roster.player,picks:null,reason:'invalid-visible-card'};
+    const matches=roster.cards.flatMap((r,i)=>(item.icon!==null ? r.icon===item.icon : r.species===item.species&&(item.form==null||r.form===item.form))&&
+     (item.cp==null||r.cp===item.cp)?[i]:[]);
+    if(matches.length!==1||indices.includes(matches[0]))return {player:roster.player,picks:null,reason:'ambiguous-roster-match'};
+    indices.push(matches[0]);
+   }
+   // Canonical display index is presentation, NEVER selection/lead order.
+   return {player:roster.player,picks:indices.slice().sort((a,b)=>a-b),reason:null};
+  });
+  games.push({game:game.game,groups});
+ }
+ const unavailableGames=input.unavailableGames??[];
+ if(!Array.isArray(unavailableGames)||unavailableGames.length>3-games.length||
+    unavailableGames.some(n=>!Number.isInteger(n)||n<1||n>3||nos.has(n))||
+    new Set(unavailableGames).size!==unavailableGames.length)return null;
+ return {name:own,rosters,games:games.sort((a,b)=>a.game-b.game),unavailableGames:unavailableGames.slice().sort((a,b)=>a-b),readOnly:true,selectionOrder:'unknown'};
+}
+
+// This boundary consumes already-verified, visible card groups. It does not
+// query a website or assume a production DOM selector.
+function showPgtmObservedPreview(container, view, expiry, now=()=>Date.now()) {
+ const text=(tag,value)=>{const e=container.ownerDocument.createElement(tag);e.textContent=String(value);return e;};
+ const button=text('button','編成と選出を確認する（未保存）');button.type='button';
+ const status=text('p','');status.setAttribute('role','status');
+ const out=text('div','');
+ container.replaceChildren(button,status,out);
+ if(!view?.readOnly){button.hidden=true;status.textContent='候補を確認できません。';return;}
+ button.onclick=()=>{
+  out.replaceChildren();
+  if(expiry<=now()){view=null;button.hidden=true;status.textContent='候補の期限が切れました。';return;}
+  if(!view)return;
+  status.textContent='確認用。まだ保存されていません。先発と控えの順番は特定していません。'+(view.unavailableGames.length?' 未確認のゲーム：'+view.unavailableGames.join('、')+'。':'');
+  for(const team of view.rosters){
+   const block=text('section','');block.append(text('h4',team.player));
+   const cards=text('ul','');
+   for(const card of team.cards)cards.append(text('li',[card.species,card.form,card.cp===null?null:'CP '+card.cp,card.fast,card.charge1,card.charge2,card.observedMoves.length?'技（種別未確定）：'+card.observedMoves.join('、'):null].filter(x=>x!==null).join(' ｜ ')));
+   block.append(cards);out.append(block);
+  }
+  for(const game of view.games){
+   const set=text('section','');set.append(text('h4','ゲーム '+game.game));
+   for(const group of game.groups){
+    const team=view.rosters.find(r=>r.player===group.player);
+    const labels=group.picks?.map(i=>{const item=team.cards[i];return [item.species,item.form].filter(Boolean).join(' ');});
+    set.append(text('p',group.player+'：'+(labels?.join('、')??'選出未確認')+'（順不同）'));
+   }
+   out.append(set);
+  }
+ };
+}
+
+
  const registry=$('tournamentRegistry');
  if(!registry||$('tourPgtm'))return;
  const base='https://www.pg-tournament-manager.com', incoming='pokemoniv:pgtm-preview';
@@ -17,7 +123,7 @@
  }
  const panel=node('details');panel.id='tourPgtm';
  const label=node('summary','PGTMから結果を取り込む（PC Chromium試験版）');
- const how=node('p','PGTMへのログインは公式サイトで行います。この画面はパスワードやCookieを読みません。Android Chromeには対応しません。ブラウザ拡張で読み取った確定勝敗を確認し、既存の大会取込に渡せます。');
+ const how=node('p','PGTMへのログインは公式サイトで行います。この画面はパスワードやCookieを読みません。Android Chromeには対応しません。ブラウザ拡張で読み取った確定勝敗を確認し、既存の大会取込に渡せます。表示上確認できた編成・選出も、保存せずに確認できます。');
  const self=node('input');self.id='tourPgtmSelf';self.maxLength=40;self.autocomplete='off';
  const selfLabel=node('label','PGTMの自分の名前（表示どおり）');selfLabel.htmlFor=self.id;selfLabel.append(self);
  const tournament=node('input');tournament.id='tourPgtmUrl';tournament.type='url';tournament.maxLength=300;tournament.autocomplete='off';
@@ -60,14 +166,19 @@
     if(!g||!Number.isInteger(g.game)||g.game<1||g.game>3||seen.has(g.game)||![null,'win','loss','draw'].includes(g.outcome))return null;
     seen.add(g.game);games.push({game:g.game,outcome:g.outcome});
    }
-   matches.push({opponent:trainer(m.opponent),series:m.series,games});
+   let observed=null;
+   if(m.observed){
+    const candidate=preparePgtmObservedParty(m.observed,raw.name);
+    if(candidate?.rosters.some(r=>r.player===trainer(m.opponent)))observed=candidate;
+   }
+   matches.push({opponent:trainer(m.opponent),series:m.series,games,observed});
   }
   return {tournament:raw.tournament,name:trainer(raw.name),matches,expires:raw.expires};
  }
  const outcome={win:'勝ち',loss:'負け',draw:'引分'};
  panel.addEventListener(incoming,event=>{
   clear();panel.open=true;
-  if(typeof event.detail!=='string'||event.detail.length>36000){status.textContent='候補の形式を確認できません。';return;}
+  if(typeof event.detail!=='string'||event.detail.length>180000){status.textContent='候補の形式を確認できません。';return;}
   let packet;try{packet=normalizedPacket(JSON.parse(event.detail));}catch{}
   const expected=trainer(self.value),u=source(tournament.value);
   if(!packet){status.textContent='候補の形式または対戦の重複を確認してください。';return;}
@@ -75,11 +186,16 @@
   if(!u||u.tournament!==packet.tournament){status.textContent='表示中の大会URLと候補が一致しません。';tournament.focus();return;}
   draft=packet;
   for(const row of packet.matches){
-   list.append(node('li',row.opponent+'｜'+(row.series===null?'ラウンド不明':'R'+row.series)+'｜'+
-    row.games.map(g=>'第'+g.game+'試合 '+(outcome[g.outcome]||'勝敗不明')).join('、')));
+   const item=node('li',row.opponent+'｜'+(row.series===null?'ラウンド不明':'R'+row.series)+'｜'+
+    row.games.map(g=>'第'+g.game+'試合 '+(outcome[g.outcome]||'勝敗不明')).join('、'));
+   if(row.observed){
+    const section=node('section');section.className='tour-pgtm-observation';item.append(section);
+    showPgtmObservedPreview(section,row.observed,packet.expires);
+   }
+   list.append(item);
   }
   const selected=packet.matches.filter(m=>m.series!==null);
-  status.textContent=packet.matches.length+'対戦。編成・先発・控えは今回の取込で確定しません。'+
+  status.textContent=packet.matches.length+'対戦。画面で確認できた編成・選出は、勝敗CSVと別のプレビューです。先発・控えは確定しません。'+
    (selected.length<packet.matches.length?'ラウンド不明の対戦は保存候補から除外します。':'')+
    '先に相手の6体を登録し、一括取込で内容を確認してください。まだ保存されていません。';
   stage.hidden=!selected.length;
