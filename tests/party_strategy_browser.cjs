@@ -134,10 +134,20 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  // Ensure a late response cannot replace results after an edit.
  await launch('#runStrategy');await page.selectOption('#workKind','fast_damage');
  await done('以前の入力の結果は表示しません');
+ // The saved text/link update before the asynchronous saved-list refresh.
+ // Pin the server-issued ID before verifying the UI that arrived later.
+ async function saveNamedParty(name){
+  await page.click('#partyLibraryOpen');await page.fill('#partyName',name);
+  const saved=page.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
+  await page.click('#saveAs');
+  const response=await saved;assert.equal(response.status(),200,await response.text());
+  const {id,revision}=await response.json();assert(id);assert.equal(revision,1);
+  await page.waitForFunction(({name,id})=>document.getElementById('partyState').textContent.includes(name)&&
+   document.getElementById('saved').value===id,{name,id});
+  return id;
+ }
  // Save two independent named snapshots and verify restored opponent, IV and strategy.
- await page.click('#partyLibraryOpen');await page.fill('#partyName','大会A');await page.click('#saveAs');
- await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
- const partyA=await page.inputValue('#saved');
+ const partyA=await saveNamedParty('大会A');
  const savedLink=page.locator('#partyBattleLink');
  const link=new URL(await savedLink.getAttribute('href'),config.url);
  assert.equal(link.pathname,'/app/team-battle');
@@ -154,9 +164,7 @@ const {chromium}=require('playwright'),{spawn}=require('node:child_process'),fs=
  await page.click('[data-tab=selection]');
  await page.locator('#selection details.mon').first().evaluate(el=>el.open=true);
  await page.locator('#selection [data-field=atk]').first().fill('9');
- await page.click('#partyLibraryOpen');await page.fill('#partyName','大会B');await page.click('#saveAs');
- await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会B'));
- const partyB=await page.inputValue('#saved');assert.notEqual(partyA,partyB);
+ const partyB=await saveNamedParty('大会B');assert.notEqual(partyA,partyB);
  await page.selectOption('#saved',partyA);await page.click('#load');
  await page.waitForFunction(()=>document.getElementById('partyState').textContent.includes('大会A'));
  assert.equal(await page.locator('#members [data-field=atk]').first().inputValue(),aOwn);
