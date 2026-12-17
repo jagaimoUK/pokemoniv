@@ -20,14 +20,15 @@ class QualityTest(unittest.TestCase):
             party = PartyBuilder(Path(work))
             manual = [{"atk": 0, "def": 15, "hp": hp} for hp in (*range(7), 6)]
             draft = {"name": "IV fixture", "members": [{"species": "azumarill"}]}
-            saved = party.save_party({**draft, "quality_owned_ivs": [manual, [], [], [], [], []]})
+            saved = party.save_party({**draft, "manual_iv_candidates": {"v": 1, "slots": [
+                {"form": "azumarill", "ivs": manual}, *([None] * 5)]}})
             pid = saved["id"]
-            self.assertEqual(party.get_party(pid)["quality_owned_ivs"][0],
-                             {"species": "azumarill", "ivs": manual})
+            self.assertEqual(party.get_party(pid)["manual_iv_candidates"]["slots"][0],
+                             {"form": "azumarill", "ivs": manual[:-1]})
             party.save_party({**draft, "id": pid, "revision": 1})
-            self.assertEqual(party.get_party(pid)["quality_owned_ivs"][0]["ivs"], manual)
+            self.assertEqual(party.get_party(pid)["manual_iv_candidates"]["slots"][0]["ivs"], manual[:-1])
             party.save_party({**draft, "id": pid, "revision": 2, "members": [{"species": "skarmory"}]})
-            self.assertEqual(party.get_party(pid)["quality_owned_ivs"], [None]*6)
+            self.assertEqual(party.get_party(pid)["manual_iv_candidates"]["slots"], [None]*6)
 
     def test_native_hard_timeout_keeps_completed_prefix(self):
         finished = json.dumps({"index": 0, "status": "completed", "outcome": WIN}).encode()

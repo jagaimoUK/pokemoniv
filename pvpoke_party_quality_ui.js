@@ -34,7 +34,7 @@ function addQualityLocks(card,values={},ownedText='',slot=0){
 function qualityOwnedIvTexts(members=getMon()){
  return [...$('members').children].map((card,i)=>{
   const field=card.querySelector('[data-quality-owned-ivs]'),form=members[i]?.species;
-  return form&&field?.dataset.ownedForm===form?field.value:'';
+  return form&&field?.dataset?.ownedForm===form?field.value:'';
  });
 }
 function retainedQualityOwnedIvText(previous,next,text){
@@ -71,6 +71,21 @@ function readQualityOwnedIvs(members){
   const field=$('members').children[i]?.querySelector('[data-quality-owned-ivs]');
   return field?validateOwnedIvField(field,members[i]?.species,true):[];
  });
+}
+function partyManualIvSnapshot(members){
+ const rows=readQualityOwnedIvs(members);
+ return {v:1,slots:Array.from({length:6},(_,i)=>{
+  const form=members[i]?.species,ivs=rows[i];
+  return form&&ivs.length?{form,ivs}:null;
+ })};
+}
+function partyManualIvText(snapshot,member,index){
+ if(snapshot?.v!==1||!Array.isArray(snapshot.slots)||snapshot.slots.length!==6)return '';
+ const slot=snapshot.slots[index],form=member?.species;
+ if(!form||slot?.form!==form||!Array.isArray(slot.ivs)||slot.ivs.length>24)return '';
+ const rowValues=r=>[r?.atk,r?.def,r?.hp];
+ if(!slot.ivs.every(r=>rowValues(r).every(n=>Number.isInteger(n)&&n>=0&&n<=15)))return '';
+ return slot.ivs.map(r=>rowValues(r).join('/')).join('\n');
 }
 function qualityLocks(){
  return [...$('members').children].map(card=>Object.fromEntries([...card.querySelectorAll('[data-quality-lock]')].map(x=>[x.dataset.qualityLock,x.checked])));

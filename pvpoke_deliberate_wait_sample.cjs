@@ -6,7 +6,7 @@
 const {isDeepStrictEqual:eq}=require("node:util");
 const crypto=require("node:crypto"),fs=require("node:fs");
 const PRESET="quagsire-hold-or-swap-fixed-gl-v1";
-const RULESET="cp1500-lv50-v1", ENGINE="d6d2004ee3c450ee2e8dfe350e7a60534c100945";
+const RULESET="cp1500-lv50-v1", ENGINE="232ec3678a7a56ef8115dfaf589b2caca4c98942";
 const MASTER="51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776";
 const SEED=31, PREFIX=39, MAX_WAIT_TURNS=8, MAX_WINDOW_MS=15000, MAX_CPU_WALL_MS=1800;
 const LEAD=0, RESERVE=1, SWITCH="switch_1";

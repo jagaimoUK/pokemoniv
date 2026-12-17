@@ -514,6 +514,8 @@ function revealPartyFieldError(error){
  }else if(field.closest('#selection'))tab('selection');
  for(let parent=field.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
  field.focus();
+ // Focusing a species field refreshes suggestions and clears earlier errors.
+ setPartyFieldError(field,error.message);
 }
 function locks(){return [...$('members').children].flatMap((box,i)=>box.querySelector('[data-field=locked]').checked?[i]:[])}
 function normalizeMetaId(value){
@@ -582,7 +584,7 @@ async function flushMetaWeights(){
  })();
  try{await metaWeightSaving}finally{metaWeightSaving=null;}
 }
-async function loadMetaWeightRows(){
+async function loadMetaWeightRows(mayReport=()=>true){
  const selected=metaItems.find(x=>x.id===$('meta').value),ticket=++metaWeightTicket;
  metaWeightReady=false;metaWeightRows=[];$('metaWeights').replaceChildren();
  $('metaWeightStatus').textContent='メタ登録ポケモンを読み込み中…';
@@ -599,7 +601,7 @@ async function loadMetaWeightRows(){
  }catch(e){
   if(ticket!==metaWeightTicket)return;
   $('metaWeightStatus').textContent='メタの一覧を取得できません: '+e.message;
-  status('重要度一覧の読み込みに失敗: '+e.message);
+  if(mayReport())status('重要度一覧の読み込みに失敗: '+e.message);
  }
 }
 function getWeights(){
@@ -2099,7 +2101,7 @@ async function setup(){
  populatePartyMetaSelect(metaItems,presets.default_id);syncPartyMetaControls();
  populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('partyLibraryOpen').hidden=false;$('analyze').disabled=false;status('6体を入力して分析できます。すべて空なら候補から提案します');consumePartyHandoff();if(location.hash==='#select-only-practice')tab('selection');}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
-let savingParty=false,savedBattleSnapshot=null;
+let savingParty=false,savingPartyTarget=null,pendingPartyLoad=null,savedBattleSnapshot=null,partyLoadTicket=0,appliedPartyLoad=0;
 function partyBattleState(members=getMon(),rules=partyRulePayload()){
  return JSON.stringify([members.map(({species,fast,charged1,charged2,charged3,atk,def,hp,level_override,mega_level})=>[
   species,fast,charged1,charged2,charged3,atk,def,hp,level_override,mega_level]),rules]);
@@ -2120,35 +2122,56 @@ function updatePartyBattleLink(){
  return matches;
 }
 $('partyBattleLink').addEventListener('click',e=>{if(!updatePartyBattleLink())e.preventDefault();});
-async function saveParty(asNew=false,feedback=null){
- if(savingParty){if(feedback)feedback.textContent='別の保存処理が進行中です。';return false;}
- savingParty=true;
- try{
+function partySavePayload(asNew){
  const members=getMon();
- const obj={id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members,locked_slots:locks(),quality_locks:qualityLocks(),quality_owned_ivs:readQualityOwnedIvs(members),
+ return {id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members,locked_slots:locks(),quality_locks:qualityLocks(),
+  manual_iv_candidates:partyManualIvSnapshot(members),
   meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),
   ...partyRulePayload(),
   strategy:{...getStrategy(),enemy_csv:$('strategyEnemy').value},strategy_refinement:$('strategyRefinement').checked,opponents:partyRosterRows('enemy'),candidate_pool:partyRosterRows('pool'),
   opponent_uncertainty:$('opponentUncertainty').checked,opponent_hypotheses:partyRosterRows('hypotheses')};
- const snapshotId=partyId,snapshotRevision=revision;
- await flushMetaWeights();
- const r=await api('party/save',obj);
+}
+// Compare raw draft fields too: pending edits may be partial/invalid and cannot be parsed.
+function partyLoadDraftStamp(){
+ return JSON.stringify([inputRevision,$('partyName').value,
+  [...$('members').querySelectorAll('input,select,textarea')].map(x=>[x.value,x.checked,x.dataset.species])]);
+}
+async function saveParty(asNew=false,feedback=null){
+ if(savingParty){if(feedback)feedback.textContent='別の保存処理が進行中です。';return false;}
+ savingParty=true;
+ const snapshotId=partyId,snapshotRevision=revision,loaded=appliedPartyLoad;
+ try{
+ const obj=partySavePayload(asNew),sent=JSON.stringify(obj);
+ let r;
+ savingPartyTarget=obj.id;
+ if(obj.id&&pendingPartyLoad?.id===obj.id)pendingPartyLoad.saveConflict=true;
+ try{await flushMetaWeights();r=await api('party/save',obj);}
+ finally{savingPartyTarget=null;}
  if(!r.saved||!r.id)throw Error('保存を確認できませんでした。');
+ if(loaded!==appliedPartyLoad)return true;
+ let dirty=true;try{dirty=sent!==JSON.stringify(partySavePayload(asNew));}catch(_){}
  if(partyId===snapshotId&&revision===snapshotRevision){
   partyId=r.id;revision=r.revision;
   savedBattleSnapshot={id:partyId,revision,state:partyBattleState(obj.members,{ruleset:obj.ruleset,...(obj.mega_rules?{mega_rules:obj.mega_rules}:{})})};
   updatePartyBattleLink();
   $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
  }
- status('保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
- if(feedback)feedback.textContent=feedback===$('partyLibraryMessage')
+ const unsaved='送信時点の内容を保存しました。以降の編集は未保存です。';
+ status(dirty?unsaved:'保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
+ if(feedback)feedback.textContent=dirty?unsaved:feedback===$('partyLibraryMessage')
   ?'保存しました。':'保存しました。右上の「パーティ」から読み込めます。';
- try{populateSaved((await api('party/list')).items,partyId)}catch(e){
-  const message='保存は完了しましたが一覧の更新に失敗: '+e.message;
-  status(message);if(feedback)feedback.textContent=message;
+ const refreshTicket=partyLoadTicket,refreshSelection=$('saved').value;
+ try{
+  const items=(await api('party/list')).items;
+  if(loaded===appliedPartyLoad&&refreshTicket===partyLoadTicket&&refreshSelection===$('saved').value)populateSaved(items,partyId);
+ }catch(e){
+  if(loaded===appliedPartyLoad&&refreshTicket===partyLoadTicket){
+   const message=(dirty?unsaved+' ':'保存は完了しましたが')+'一覧の更新に失敗: '+e.message;
+   status(message);if(feedback)feedback.textContent=message;
+  }
  }
  return true;
- }catch(e){if(e.partyField)revealPartyFieldError(e);else{status(e.message);if(feedback)feedback.textContent=e.message;}return false;}
+ }catch(e){if(loaded===appliedPartyLoad){if(e.partyField)revealPartyFieldError(e);else{status(e.message);if(feedback)feedback.textContent=e.message;}}return false;}
  finally{savingParty=false;}
 }
 $('partyLibraryOpen').onclick=()=>{
@@ -2166,17 +2189,28 @@ $('partyLibrary').onclose=()=>{
 };
 $('save').onclick=()=>saveParty(false,$('partyLibraryMessage'));
 $('saveAs').onclick=()=>saveParty(true,$('partyLibraryMessage'));
-$('load').onclick=async()=>{try{
- const id=$('saved').value;if(!id)throw Error('読み込むパーティを選んでください');
- const p=await api('party/get',{id});partyId=p.id;revision=p.revision;$('partyName').value=p.name;
+$('load').onclick=async()=>{
+ const id=$('saved').value,messageBox=$('partyLibraryMessage'),loading='読み込み中…';
+ if(id&&id===savingPartyTarget){
+  messageBox.textContent='このパーティを保存中です。保存結果を確認してから読み込んでください。';
+  return;
+ }
+ const ticket=++partyLoadTicket,draft=partyLoadDraftStamp(),attempt={id,saveConflict:false};
+ const current=()=>ticket===partyLoadTicket&&!attempt.saveConflict&&draft===partyLoadDraftStamp();
+ let committing=false;
+ try{
+ if(!id)throw Error('読み込むパーティを選んでください');
+ pendingPartyLoad=attempt;messageBox.textContent=loading;
+ const p=await api('party/get',{id});
+ if(!current()||id===savingPartyTarget)return;
+ committing=true;++appliedPartyLoad;
+ partyId=p.id;revision=p.revision;$('partyName').value=p.name;
+ megaFormOverrides={};manualSwapEditedRow=null;
  restorePartyRules(p.ruleset,p.mega_rules);
- clearQualityResult();renderMon((p.members||[]).map((m,i)=>{
-  const owned=p.quality_owned_ivs?.[i];
-  return {...m,quality_lock:p.quality_locks?.[i],locked:(p.locked_slots||[]).includes(i),
-   owned_ivs_text:owned?.species===m.species?owned.ivs.map(({atk,def,hp})=>[atk,def,hp].join('/')).join('\n'):''};
- }));
+ clearQualityResult();renderMon((p.members||[]).map((m,i)=>({...m,quality_lock:p.quality_locks?.[i],locked:(p.locked_slots||[]).includes(i),
+  owned_ivs_text:partyManualIvText(p.manual_iv_candidates,m,i)})));
  if(metaItems.some(x=>x.id===p.meta_preset_id))$('meta').value=p.meta_preset_id;
- restoreMetaWeightValues(p.group_weights);await loadMetaWeightRows();
+ restoreMetaWeightValues(p.group_weights);
  const csv=rows=>(rows||[]).map(x=>[x.species,x.fast,x.charged1,x.charged2,...(['atk','def','hp'].every(k=>k in x)?[x.atk,x.def,x.hp]:[])].join(',')).join('\n');
  $('enemy').value=csv(p.opponents);$('pool').value=csv(p.candidate_pool);
  rosterEditors.enemy.refresh(p.opponents||[]);rosterEditors.pool.refresh(p.candidate_pool||[]);
@@ -2189,9 +2223,16 @@ $('load').onclick=async()=>{try{
  inputRevision++;savedBattleSnapshot={id:partyId,revision,state:partyBattleState()};updatePartyBattleLink();$('partyState').textContent='保存中のパーティ: '+p.name+'（revision '+revision+'）';
  const message='読み込みました。自分・相手・詳細戦略を復元しました';
  status(message);$('partyLibraryMessage').textContent=message;
-}catch(e){status(e.message);$('partyLibraryMessage').textContent=e.message}};
+ // Apply the whole saved snapshot in one turn. Metadata may finish later but never writes the draft.
+ const loadedDraft=partyLoadDraftStamp();
+ void loadMetaWeightRows(()=>ticket===partyLoadTicket&&loadedDraft===partyLoadDraftStamp());
+}catch(e){if(committing||current()){status(e.message);messageBox.textContent=e.message;}}
+ finally{
+  if(pendingPartyLoad===attempt)pendingPartyLoad=null;
+  if(ticket===partyLoadTicket&&messageBox.textContent===loading)messageBox.textContent='読み込み結果は反映されませんでした。';
+ }
+};
  let megaFormOverrides={},manualSwapEditedRow=null;
- $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
   if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview,#tournamentRegistry'))return;
   clearQualityResult();inputRevision++;$('partyCurrentTable').hidden=true;

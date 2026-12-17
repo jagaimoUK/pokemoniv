@@ -39,6 +39,43 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def _manual_iv_snapshot(value, members):
+    """Canonical private draft values only; never a statement of ledger ownership."""
+    from pvpoke_party_quality import owned_options_for
+
+    if (type(value) is not dict or set(value) != {"v", "slots"}
+            or type(value["v"]) is not int or value["v"] != 1
+            or type(value["slots"]) is not list or len(value["slots"]) != 6):
+        raise ValueError("保存する保有IV候補の形式が不正です")
+    forms, rows = [], []
+    for index, slot in enumerate(value["slots"]):
+        if slot is None:
+            forms.append(None)
+            rows.append([])
+            continue
+        if (type(slot) is not dict or set(slot) != {"form", "ivs"}
+                or type(slot["form"]) is not str or not re.fullmatch("[a-z0-9_]{1,100}", slot["form"])
+                or index >= len(members) or slot["form"] != members[index].get("species")):
+            raise ValueError(f"{index+1}枠目の保有IV候補と種・姿が一致しません")
+        forms.append(slot["form"])
+        rows.append(slot["ivs"])
+    _, _, cleaned = owned_options_for({"owned_ivs": rows})
+    return {"v": 1, "slots": [{"form": form, "ivs": values} if values else None
+                             for form, values in zip(forms, cleaned)]}
+
+
+def _retained_manual_iv_snapshot(content, members):
+    """Older clients cannot send the field: preserve only still-identical forms."""
+    try:
+        previous = json.loads(content)
+        old = _manual_iv_snapshot(previous["manual_iv_candidates"], previous["members"])
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    return {"v": 1, "slots": [slot if slot is not None and i < len(members)
+                              and slot["form"] == members[i].get("species") else None
+                              for i, slot in enumerate(old["slots"])]}
+
+
 class PartyBuilder:
     def __init__(self, work):
         self.path = archives.archive_dir(work) / "team_builder.sqlite3"
@@ -148,23 +185,20 @@ class PartyBuilder:
         if "quality_locks" in payload:
             from pvpoke_party_quality import locks_for
             content["quality_locks"] = locks_for({"locks": payload["quality_locks"]})
-        if "quality_owned_ivs" in payload:
-            from pvpoke_party_quality import owned_options_for
-            _, _, rows = owned_options_for({"owned_ivs": payload["quality_owned_ivs"]}, preserve_repeated=True)
-            content["quality_owned_ivs"] = [
-                {"species": members[i]["species"], "ivs": entries}
-                if entries and i < len(members) and isinstance(members[i].get("species"), str)
-                and members[i]["species"] else None
-                for i, entries in enumerate(rows)
-            ]
-            if any(entries and not content["quality_owned_ivs"][i] for i, entries in enumerate(rows)):
-                raise ValueError("空き枠の保有IV候補は保存できません")
-        serialized = _json(content)
-        if len(serialized.encode("utf-8")) > 100_000:
-            raise ValueError("保存データが大きすぎます")
+        has_manual = "manual_iv_candidates" in payload
+        if has_manual:
+            content["manual_iv_candidates"] = _manual_iv_snapshot(payload["manual_iv_candidates"], members)
+
+        def serialized_content():
+            result = _json(content)
+            if len(result.encode("utf-8")) > 100_000:
+                raise ValueError("保存データが大きすぎます")
+            return result
+
+        serialized = serialized_content()
         with self._lock, self._db() as db:
             scope = self._legacy_scope(db, "parties")
-            current = db.execute(f"SELECT revision FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
+            current = db.execute(f"SELECT revision,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
             if current is None:
                 if rev != 0:
                     raise ValueError("保存先が存在しません。新規作成してください")
@@ -179,17 +213,11 @@ class PartyBuilder:
             else:
                 if current[0] != rev:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
-                if "quality_owned_ivs" not in payload:
-                    prior = json.loads(db.execute(
-                        "SELECT content FROM parties WHERE id=?", (pid,)).fetchone()[0])
-                    if "quality_owned_ivs" in prior:
-                        content["quality_owned_ivs"] = [
-                            item if item and i < len(members) and item["species"] == members[i].get("species")
-                            else None for i, item in enumerate(prior["quality_owned_ivs"])
-                        ]
-                        serialized = _json(content)
-                        if len(serialized.encode("utf-8")) > 100_000:
-                            raise ValueError("保存データが大きすぎます")
+                if not has_manual:
+                    retained = _retained_manual_iv_snapshot(current[1], members)
+                    if retained is not None:
+                        content["manual_iv_candidates"] = retained
+                        serialized = serialized_content()
                 result = db.execute(
                     f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
                     (rev + 1, name.strip(), serialized, int(time.time()), pid, rev))

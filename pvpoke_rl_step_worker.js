@@ -62,12 +62,14 @@ async function main() {
         }
         respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_review") {
-        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected", "web_ui"]) ||
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected", "web_ui", "allow_loaded_cramorant_switches"]) ||
+            (input.allow_loaded_cramorant_switches !== undefined && typeof input.allow_loaded_cramorant_switches !== "boolean") ||
             (input.web_ui !== undefined && typeof input.web_ui !== "boolean") ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
         respond({ok: true, review: review({handoff: input.handoff, gamemasterPath: input.gamemaster_path,
           seed: input.seed, actions: input.actions, expected: input.expected,
-          practiceCramorant: input.web_ui === true, practiceSwipe: input.web_ui === true})});
+          practiceCramorant: input.web_ui === true, practiceSwipe: input.web_ui === true,
+          allowLoadedCramorantSwitches: input.allow_loaded_cramorant_switches === true})});
       } else if (input.op === "team_replay") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid team replay");
         respond({ok: true, replay: team.privateReplay()});

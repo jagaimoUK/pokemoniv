@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -339,6 +340,74 @@ class PartyStoreTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT owner_scope FROM parties WHERE id=?", (new["id"],)).fetchone(), ("owner",))
                 self.assertEqual(db.execute("SELECT name FROM parties WHERE id='elsewhere'").fetchone(), ("other",))
                 self.assertEqual(db.execute("SELECT status FROM runs WHERE id='other-run'").fetchone(), ("done",))
+
+    def test_private_manual_iv_candidates_are_form_bound_and_revisioned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builder = PartyBuilder(Path(tmp))
+            ordinary = {"species": "quagsire", "atk": 7, "def": 15, "hp": 14}
+            old = builder.save_party({"name": "Old", "members": [ordinary]})
+            self.assertNotIn("manual_iv_candidates", builder.get_party(old["id"]))
+            selected = {"atk": 7, "def": 15, "hp": 14}
+            alternate = {"atk": 1, "def": 14, "hp": 15}
+            saved_edits = {"v": 1, "slots": [
+                {"form": "quagsire", "ivs": [selected, alternate, alternate]}, *([None] * 5)]}
+            payload = {"name": "New", "members": [ordinary], "locked_slots": [0],
+                       "manual_iv_candidates": saved_edits}
+            saved = builder.save_party(payload)
+            get = builder.get_party(saved["id"])
+            clean = {"v": 1, "slots": [
+                {"form": "quagsire", "ivs": [selected, alternate]}, *([None] * 5)]}
+            self.assertEqual(get["manual_iv_candidates"], clean)
+            self.assertEqual(get["locked_slots"], [0])
+            self.assertEqual(get["members"], [ordinary])
+            self.assertNotIn("manual_iv_candidates", builder.list_parties()["items"][0])
+            with self.assertRaises(RuntimeError):
+                builder.save_party({**payload, "id": saved["id"], "revision": 0})
+            self.assertEqual(builder.get_party(saved["id"])["manual_iv_candidates"], clean)
+            with builder._db() as db:
+                db.execute("ALTER TABLE parties ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
+                db.execute("INSERT INTO parties VALUES ('private_foreign',1,'other',?,1,'other')",
+                           (json.dumps({"manual_iv_candidates": clean}),))
+            with self.assertRaises(ValueError):
+                builder.get_party("private_foreign")
+            with self.assertRaises(ValueError):
+                builder.save_party({**payload, "id": "private_foreign", "revision": 1})
+            previous = {"id": saved["id"], "revision": 1, "name": "Legacy update",
+                        "members": [ordinary], "locked_slots": [0]}
+            builder.save_party(previous)
+            self.assertEqual(builder.get_party(saved["id"])["manual_iv_candidates"], clean)
+            saved_as = builder.save_party({**payload, "name": "Another"})
+            self.assertNotEqual(saved["id"], saved_as["id"])
+            builder.save_party({**previous, "revision": 2, "members": [{"species": "quagsire_shadow"}]})
+            self.assertEqual(builder.get_party(saved["id"])["manual_iv_candidates"],
+                             {"v": 1, "slots": [None] * 6})
+            self.assertEqual(builder.get_party(saved_as["id"])["manual_iv_candidates"], clean)
+            # An empty, explicit update must not be confused with a legacy omission.
+            builder.save_party({**payload, "id": saved_as["id"], "revision": 1,
+                                "manual_iv_candidates": {"v": 1, "slots": [None] * 6}})
+            self.assertEqual(builder.get_party(saved_as["id"])["manual_iv_candidates"]["slots"], [None] * 6)
+
+    def test_manual_iv_snapshot_rejects_unbounded_or_wrong_form_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builder = PartyBuilder(Path(tmp))
+            valid = {"atk": 0, "def": 15, "hp": 14}
+            def snapshot(row, version=1):
+                return {"v": version, "slots": [row, *([None] * 5)]}
+            candidate = lambda ivs, form="quagsire": {"form": form, "ivs": ivs}
+            for invalid in (
+                snapshot(candidate([valid]), True), snapshot(candidate([valid]), 2),
+                {"v": 1, "slots": [None] * 7},
+                snapshot(candidate([valid], "quagsire_shadow")), snapshot(candidate([valid] * 25)),
+                snapshot(candidate([{**valid, "hp": 16}])), snapshot(candidate([{**valid, "atk": True}])),
+                snapshot(candidate([{**valid, "source": "confirmed_inventory"}])),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    builder.save_party({"name": "Invalid", "members": [{"species": "quagsire"}],
+                                        "manual_iv_candidates": invalid})
+            with self.assertRaises(ValueError):
+                builder.save_party({"name": "Empty slot", "members": [{}],
+                                    "manual_iv_candidates": snapshot(candidate([valid]))})
+            self.assertEqual(builder.list_parties(), {"items": []})
 
     def test_saved_parties_keep_own_enemy_and_strategy_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
