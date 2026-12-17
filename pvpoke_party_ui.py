@@ -3152,10 +3152,10 @@ function setupTournamentSavedHistory(){
    detail.textContent=lines.join('\n');message.textContent='保存済みの分析を表示しています。';
   }catch{if(stamp===op)message.textContent='この履歴を読み込めませんでした。';}
  }
- async function refresh(index,selected=filter){
-  if(loading)return;
+ async function refresh(index,selected=filter,replace=false){
+  if(loading&&!replace)return;
   const stamp=++op;loading=true;load.disabled=true;prev.disabled=true;next.disabled=true;
-  message.textContent='履歴を読み込んでいます。';detail.textContent='';
+  message.textContent='履歴を読み込んでいます。';detail.textContent='';if(replace)list.replaceChildren();
   try{
    const data=await api('tournament-analysis',{operation:'list-history',page:index,...(selected||{})});
    if(stamp!==op)return;
@@ -3175,10 +3175,14 @@ function setupTournamentSavedHistory(){
    }
    prev.hidden=page===0;next.hidden=!data.has_more;
    message.textContent=data.entries.length?'日時と相手の編成を選ぶと結果を表示できます。':'保存された分析はまだありません。';
-  }catch{list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}
-  finally{loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}
+  }catch{if(stamp===op){list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}}
+  finally{if(stamp===op){loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}}
  }
  load.onclick=()=>refresh(0,null);prev.onclick=()=>refresh(page-1);next.onclick=()=>refresh(page+1);
+ $('tournamentAnalysisHistory').addEventListener('tournament:history-filter',event=>{
+  const id=event.detail;
+  void refresh(0,typeof id==='string'&&/^[0-9a-f]{32}$/.test(id)?{opponent_id:id}:null,true);
+ });
 }
 setupTournamentSavedHistory();
 /*TOURNAMENT_REGISTRY*/
