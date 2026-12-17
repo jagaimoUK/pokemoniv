@@ -70,6 +70,7 @@ import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
+import pvpoke_tactical_farm as farm_lesson
 import pvpoke_tactical_history as tactical_history
 
 APP_ACCESS = AppAccess()
@@ -727,6 +728,8 @@ class Handler(BaseHTTPRequestHandler):
                     '<button class="ghost" id="switch-catch-start" type="button">交代受けを練習</button>')
             if switch_clock.enabled():
                 page = page.replace('<!--SWITCH_CLOCK_START-->', switch_clock.menu())
+            if farm_lesson.enabled():
+                page = page.replace('<!--FARM_PRACTICE_START-->', farm_lesson.menu())
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -846,6 +849,8 @@ class Handler(BaseHTTPRequestHandler):
                     label = '交代受け'
                 elif selector == switch_clock.PROBLEM_ID:
                     label = '交代時計'
+                elif selector == farm_lesson.PROBLEM_ID:
+                    label = 'ゲージ選択'
                 return self.respond(status, {'error': label + 'の固定局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
