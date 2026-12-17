@@ -119,36 +119,64 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
   try{
    const url=new URL(raw);if(url.origin!==base||url.username||url.password)return null;
    const m=url.pathname.match(urlRE);if(!m)return null;
-   return {tournament:m[1],href:base+'/ja/tournaments/'+m[1]+'/bracket'};
+   const clean=url.pathname.replace(/\/$/,'');
+   const bracket=base+'/ja/tournaments/'+m[1]+'/bracket';
+   const match=clean.includes('/matches/');
+   return {tournament:m[1],href:match?base+clean:bracket,match};
   }catch{return null;}
  }
  const panel=node('details');panel.id='tourPgtm';
- const label=node('summary','PGTMから結果を取り込む（PC Chromium試験版）');
- const how=node('p','PGTMへのログインは公式サイトで行います。この画面はパスワードやCookieを読みません。Android Chromeには対応しません。ブラウザ拡張で読み取った確定勝敗を確認し、既存の大会取込に渡せます。表示上確認できた編成・選出も、保存せずに確認できます。');
+ const label=node('summary','PGTMから取り込む');
+ const how=node('p','対応する拡張を入れた同じブラウザで、PGTMと厳選アプリの両方を開きます。');
+ const steps=node('ol');
+ const first=node('li');
  const self=node('input');self.id='tourPgtmSelf';self.maxLength=40;self.autocomplete='off';
  const selfLabel=node('label','PGTMの自分の名前（表示どおり）');selfLabel.htmlFor=self.id;selfLabel.append(self);
  const tournament=node('input');tournament.id='tourPgtmUrl';tournament.type='url';tournament.maxLength=300;tournament.autocomplete='off';
  const urlLabel=node('label','PGTMの大会または対戦URL');urlLabel.htmlFor=tournament.id;urlLabel.append(tournament);
- const login=node('a','公式PGTMでログイン');login.href=base+'/ja/login';login.target='_blank';login.rel='noopener noreferrer';
- const open=node('a','公式のトーナメント表を開く');open.id='tourPgtmOpen';open.hidden=true;open.target='_blank';open.rel='noopener noreferrer';
- const links=node('div',null,'tour-controls');links.append(login,open);
+ const login=node('a','未ログインなら、公式PGTMでログイン');login.href=base+'/ja/login';login.target='_blank';login.rel='noopener noreferrer';
+ const open=node('a','PGTMの大会表を別タブで開く');open.id='tourPgtmOpen';open.hidden=true;open.target='_blank';open.rel='noopener noreferrer';
+ const links=node('div',null,'tour-controls');links.append(open,login);
+ first.append(node('strong','自分の名前とURLを入れて、PGTMを開く'),node('div',null,'tour-controls'));
+ first.lastChild.append(selfLabel,urlLabel);
+ first.append(node('p','名前を一度だけ入力するには、このタブで拡張の「この名前を一時記憶」を押します。同じブラウザ内で30分だけ使えます。'),links);
+ const second=node('li');
+ second.append(node('strong','大会表から自分の対戦詳細を開いて読み取る'),
+  node('p','大会表を開いた場合は、自分の行から取り込みたい対戦（勝敗表示）を開きます。対戦詳細でブラウザ拡張の「開いているPGTMページを読み取る」を押します。Firefox版は対戦詳細を1件ずつ。大会表からの一括読み取りはPC Chromium版のみです。'));
+ const third=node('li');
+ third.append(node('strong','このタブに戻って確認する'),
+  node('p','厳選アプリのパーティタブに切り替え、拡張の「厳選アプリの確認画面に渡す」を押します。候補がここに表示され、確認して保存するまでは登録されません。'));
+ steps.append(first,second,third);
+ const help=node('details');
+ help.append(node('summary','拡張が表示されない・編成や選出が出ないとき'),
+  node('p','Androidでは対応するFirefox拡張が必要です。Android Chromeではこの方法を使えません。拡張のアクセスが許可されないと読み取りは始まりません。許可する場合は、自分で開いた公式の対戦詳細で拡張を開き直してください。'),
+  node('p','PGTMのログイン画面・大会表へのリンクだけでは、何も読み取りません。ログインは公式PGTM内だけで行い、このアプリはパスワードやCookieを読みません。表示されていない編成・選出や先発順は取り込めません。手元にCSVがあれば、一括取込も使えます。'));
  const status=node('p');status.id='tourPgtmStatus';status.setAttribute('role','status');
  tournament.setAttribute('aria-describedby',status.id);self.setAttribute('aria-describedby',status.id);
  const list=node('ul');list.id='tourPgtmRows';
  const stage=node('button','確認した結果を既存の大会取込へ');stage.id='tourPgtmStage';stage.type='button';stage.hidden=true;
- panel.append(label,how,selfLabel,urlLabel,links,status,list,stage);
+ panel.append(label,how,steps,status,list,stage,help);
  const csvPanel=$('tourCsv');if(csvPanel?.parentNode===registry)registry.insertBefore(panel,csvPanel);else registry.append(panel);
  let draft=null;
  function clear(){draft=null;list.replaceChildren();stage.hidden=true;}
  function changed(){
   clear();status.textContent='';
   const u=source(tournament.value);
-  if(u){open.href=u.href;open.hidden=false;tournament.removeAttribute('aria-invalid');}
+  tournament.removeAttribute('aria-invalid');
+  if(u){
+   open.href=u.href;open.hidden=false;
+   open.textContent=u.match?'PGTMの対戦詳細を別タブで開く':'PGTMの大会表を別タブで開く';
+  }
   else{
    open.hidden=true;open.removeAttribute('href');
    if(tournament.value){status.textContent='PGTM公式の大会URLを確認してください。';tournament.setAttribute('aria-invalid','true');}
   }
  }
+ function linkOpened(message){
+  if(!draft)status.textContent=message+' まだ読み取っていません。このタブは閉じずに残してください。';
+ }
+ open.addEventListener('click',()=>linkOpened('別タブのPGTMで対戦詳細を表示し、拡張から読み取ってください。'));
+ login.addEventListener('click',()=>linkOpened('別タブの公式PGTMでログイン後、自分の対戦詳細へ進んでください。'));
  function normalizedPacket(raw){
   if(!raw||!Number.isSafeInteger(raw.expires)||raw.expires<=Date.now()||raw.expires>Date.now()+30*60*1000||!trainer(raw.name)||!idRE.test(raw.tournament)||!Array.isArray(raw.matches)||!raw.matches.length||raw.matches.length>20)return null;
   const matches=[],ids=new Set(),seriesKeys=new Set();
@@ -182,10 +210,17 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
   if(typeof event.detail!=='string'||event.detail.length>180000){status.textContent='候補の形式を確認できません。';return;}
   let packet;try{packet=normalizedPacket(JSON.parse(event.detail));}catch{}
   const expected=trainer(self.value),u=source(tournament.value);
-  if(!packet){status.textContent='候補の形式または対戦の重複を確認してください。';return;}
+  if(!packet){
+   let expired=false;try{const expires=JSON.parse(event.detail)?.expires;expired=Number.isSafeInteger(expires)&&expires<=Date.now();}catch{}
+   status.textContent=expired?'候補の期限が切れました。PGTMの対戦詳細で読み取り直してください。':'候補の形式または対戦の重複を確認してください。';return;
+  }
   if(!expected||expected!==packet.name){status.textContent='指定した自分の名前と一致しません。表記を確認してください。';self.focus();return;}
   if(!u||u.tournament!==packet.tournament){status.textContent='表示中の大会URLと候補が一致しません。';tournament.focus();return;}
+  if($('workspace')?.hidden)return;
   draft=packet;
+  // A user-triggered extension send can return while another Party tab is
+  // selected. Reveal its preview without touching that tab's inputs or data.
+  if($('selection')?.hidden&&typeof tab==='function')tab('selection');
   for(const row of packet.matches){
    const item=node('li',row.opponent+'｜'+(row.series===null?'ラウンド不明':'R'+row.series)+'｜'+
     row.games.map(g=>'第'+g.game+'試合 '+(outcome[g.outcome]||'勝敗不明')).join('、'));
@@ -206,9 +241,12 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
    list.append(item);
   }
   const selected=packet.matches.filter(m=>m.series!==null);
-  status.textContent=packet.matches.length+'対戦。画面で確認できた編成・選出は、勝敗CSVと別のプレビューです。先発・控えは確定しません。'+
-   (selected.length<packet.matches.length?'ラウンド不明の対戦は保存候補から除外します。':'')+
-   '先に相手の6体を登録し、一括取込で内容を確認してください。まだ保存されていません。';
+  const rosterCount=packet.matches.filter(row=>row.observed).length;
+  const picksCount=packet.matches.filter(row=>row.observed?.games.some(g=>g.groups.some(group=>Array.isArray(group.picks)))).length;
+  const outcomeCount=packet.matches.reduce((n,row)=>n+row.games.filter(g=>g.outcome!==null).length,0);
+  status.textContent=packet.matches.length+'対戦の候補を受け取りました（未保存）。確定した勝敗 '+outcomeCount+'試合、編成 '+rosterCount+'対戦、選出 '+picksCount+'対戦。'+
+   (rosterCount?'各対戦の「編成と選出を確認する」から見られます。先発順は未確認です。':'編成・選出は確認できていません。')+
+   (selected.length<packet.matches.length?'ラウンド不明の対戦は保存候補から除外します。':'');
   stage.hidden=!selected.length;
   panel.scrollIntoView({block:'start'});
  });
