@@ -297,6 +297,22 @@ class RegistryStore(TestCase):
         self.assertNotIn("source_match",still)
 
 
+    def test_guarded_new_roster_does_not_duplicate_owner_name_or_change_legacy(self):
+        header="相手名,枠1,枠2,枠3,枠4,枠5,枠6"
+        csv=header+"\n"+",".join(["SyntheticNew",*(slot["species"]+"||||1500" for slot in SLOTS)])
+        options=dict(csv=csv,reject_existing_name=True)
+        self.assertFalse(self.call("import-rosters",**options,preview=True)["errors"])
+        self.assertFalse(self.call("list-opponents")["opponents"])
+        self.assertFalse(self.call("import-rosters",**options,preview=False)["errors"])
+        self.assertTrue(self.call("import-rosters",**options,preview=True)["errors"])
+        self.assertTrue(self.call("import-rosters",**options,preview=False)["errors"])
+        self.assertTrue(self.call("import-rosters",csv=csv.replace("SyntheticNew","syntheticnew"),reject_existing_name=True,preview=False)["errors"])
+        self.assertEqual(len(self.call("list-opponents")["opponents"]),1)
+        self.assertFalse(self.call("import-rosters",csv=csv,preview=False)["errors"])
+        self.assertEqual(len(self.call("list-opponents")["opponents"]),2)
+        self.assertFalse(self.store.request(self.other,dict(operation="import-rosters",**options,preview=True))["errors"])
+
+
 class RegistryHTTP(review.VertexAdminReviewTests):
     def setUp(self):
         super().setUp()

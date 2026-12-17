@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {spawn}=require('node:child_process');
+const {spawn,spawnSync}=require('node:child_process');
 const {chromium}=require('playwright');
 const {capturePgtmVisible}=require('../tools/pgtm-browser-bridge/capture');
 const manifest=require('../tools/pgtm-browser-bridge/manifest.json');
@@ -32,6 +32,15 @@ const fixture=(url)=>{
  if(url.endsWith('/bracket'))return '<main><table><tbody><tr><th>'+self+'X</th><td><a href="'+season+'/matches/'+second+'">○2-0</a></td></tr><tr><th>'+self+'</th><td><a href="'+season+'/matches/'+match+'">○2-0</a></td><td><a hidden href="'+season+'/matches/'+second+'">○2-0</a></td><td><a href="https://other.invalid'+season+'/matches/'+match+'">別</a></td></tr></tbody></table></main>';
  return '<main><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">'+self+' vs '+opposite+'</h2><span data-slot="badge">BO3</span><span data-slot="badge">R7 · テーブル1</span><span data-slot="badge">確定済み</span></header></div><div data-slot="card-content">パーティ・選出情報はプレイヤーとスタッフのみ閲覧可能です</div><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">ゲーム履歴</h2></header>'+game(1,self)+game(2,self)+'</div></main>';
 };
+if(!process.env.PGTM_TEST_WIDTH){
+ for(const width of [320,390]){
+  const child=spawnSync(process.execPath,[__filename],{
+   env:{...process.env,PGTM_TEST_WIDTH:String(width)},stdio:'inherit'});
+  if(child.error)throw child.error;
+  if(child.status!==0)process.exit(child.status||1);
+ }
+ process.exit(0);
+}
 (async()=>{
  assert.deepEqual(manifest.permissions,['activeTab','scripting','storage']);assert(!manifest.host_permissions&&!manifest.content_scripts&&!manifest.externally_connectable);
  const server=spawn('python',['-B','-c',code],{env:process.env,stdio:['ignore','pipe','pipe']});
@@ -42,7 +51,7 @@ const fixture=(url)=>{
    let b='';server.stdout.on('data',x=>{b+=x;const i=b.indexOf('\n');if(i>=0)resolve(JSON.parse(b.slice(0,i)));});
    server.on('exit',c=>reject(Error('fixture '+c+' '+stderr)));
   });
-  for(const width of [320,390]){
+  for(const width of [Number(process.env.PGTM_TEST_WIDTH)]){
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
@@ -230,6 +239,48 @@ const fixture=(url)=>{
    await staged.tap();
    await page.locator('#tourPgtmStatus').getByText(/一意に確認できません/).waitFor();
    assert.equal(await csv.inputValue(),'');
+
+   // Independent first-time six staging via the old roster CSV preview/save.
+   // Inject only observed names and exact catalog move IDs in the synthetic fixture.
+   const newName='SyntheticNew'+String(width), freshTeam=structuredClone(scoped);
+   freshTeam.opponent=newName;
+   const freshOpp=freshTeam.observed.rosters.find(r=>r.player===savedName);
+   freshOpp.player=newName;
+   for(const g of freshTeam.observed.games)for(const group of g.groups)if(group.player===savedName)group.player=newName;
+   const moves=await page.evaluate(id=>[catalog[id].fastMoves[0],catalog[id].chargedMoves[0]],synthetic.ids[0]);
+   freshOpp.cards[0].observedMoves=[...moves,'Unrecognized Synthetic Move'];
+   freshOpp.cards[0].cpLabel='CP 1456';
+   const fresh=()=>push({name:self,tournament,expires:Date.now()+60000,matches:[freshTeam]});
+   await fresh();
+   const newRoster=page.locator('.tour-pgtm-stage-roster');
+   assert.equal(await newRoster.isVisible(),false);
+   await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   await csv.evaluate(e=>e.value=' \t\n ');
+   const calls=requests.length;
+   await newRoster.tap();assert.equal(await csv.inputValue(),' \t\n ');
+   assert.equal(requests.length,calls);
+   await csv.evaluate(e=>e.value='');await newRoster.tap();
+   const value=await csv.inputValue();
+   assert.equal(await type.inputValue(),'rosters');
+   assert.match(value,new RegExp(synthetic.ids[0]+'\\|'+moves[0]+'\\|'+moves[1]+'\\|\\|1456'));
+   assert(!value.includes('Unrecognized Synthetic Move'));
+   assert.match(await page.locator('#tourPgtmStatus').innerText(),/特定できなかった項目は空欄/);
+   assert.equal(requests.length,calls);
+   await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourSaveCsv').waitFor({state:'visible'});
+   assert.equal(requests.at(-1).reject_existing_name,true);
+   assert(!(await request('list-opponents')).opponents.some(p=>p.name===newName));
+   await page.locator('#tourSaveCsv').tap();
+   await page.locator('#tourCsvStatus').getByText(/CSVの内容を登録しました/).waitFor();
+   const registered=(await request('list-opponents')).opponents.find(p=>p.name===newName);
+   assert.equal(registered.rosters[0].slots.length,6);
+   assert.deepEqual(registered.rosters[0].slots[0],{species:synthetic.ids[0],fast:moves[0],charged1:moves[1],charged2:null,cp:1456});
+   await fresh();await observed.getByRole('button',{name:'編成と選出を確認する（未保存）'}).tap();
+   await newRoster.tap();await page.locator('#tourPreviewCsv').tap();
+   await page.locator('#tourCsvError').getByText(/同名の相手が登録済み/).waitFor();
+   assert.equal(await page.locator('#tourSaveCsv').isVisible(),false);
+   assert.equal((await request('list-opponents')).opponents.filter(p=>p.name===newName).length,1);
+
    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
 
    console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
