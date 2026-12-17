@@ -14,6 +14,10 @@ from pvpoke_mega import is_mega_form
 from pvpoke_tactical_history import engine_revision
 
 MAX_TRIALS = 192
+STAGE_TRIALS = 48
+WALL_SECONDS = 12
+RETRYABLE = ("time_budget", "worker_timeout", "native_unavailable")
+CACHEABLE = ("timeout", "decision_budget")
 MAX_BYTES = 4 * 1024 * 1024
 INTENTS = ("standard", "hold", "save_shield", "stay", "catch", "sacrifice", "farm")
 WIN, LOSS, DRAW = "self_ko_win", "opponent_ko_win", "simultaneous_ko"
@@ -49,53 +53,115 @@ def _supported(card, species, moves):
     return True
 
 
-def _native(trials, cards, master):
-    """Share identical cells within this request only. Never read or update a replay."""
+def _run_stage(path, digest, prepared, trials, seconds):
+    message = json.dumps(dict(gamemasterPath=str(path), expectedSha256=digest,
+        seed=paired.SEED, rulesetId=battle.RULESET, cards=prepared, trials=trials,
+        budgetMs=max(1, int((seconds - 0.6) * 1000))),
+        ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(message) > 131072 or len(prepared) > 64:
+        raise ValueError("3対3の入力上限を超えました")
+    try:
+        result = subprocess.run(["node", str(paired.WORKER), "--construction-stream"], input=message,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=paired.ROOT,
+            timeout=seconds, check=True,
+            env=child_environment({"PVP_PVPOKE_SOURCE": str(paired.ROOT / "vendor" / "pvpoke")}))
+        raw, reason = result.stdout, "native_unavailable"
+    except subprocess.TimeoutExpired as error:
+        raw, reason = error.output or b"", "worker_timeout"
+    except subprocess.CalledProcessError as error:
+        raw, reason = error.output or b"", "native_unavailable"
+    except OSError:
+        raw, reason = b"", "native_unavailable"
+    rows = []
+    if len(raw) <= MAX_BYTES:
+        # A hard timeout can interrupt the final line; keep the validated prefix.
+        for index, line in enumerate(raw.split(b"\n")[:-1][:len(trials)]):
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                break
+            if (not isinstance(row, dict) or row.get("index") != index or
+                    (row.get("status"), row.get("outcome")) not in (
+                        ("completed", WIN), ("completed", LOSS), ("completed", DRAW),
+                        ("uncomputed", None))):
+                break
+            rows.append(row)
+    return rows + [{"status": "uncomputed", "reason": reason} for _ in range(len(trials) - len(rows))]
+
+
+def _native(trials, cards, master, *, cache=None, on_progress=None, cancelled=lambda: False):
+    """Evaluate missing cells in bounded stages, preserving deterministic results."""
     if not 1 <= len(trials) <= MAX_TRIALS:
         raise ValueError("3対3の比較予算を超えました")
     staged = battle.quick_gamemaster_bytes(master)
     digest = sha256(staged).hexdigest()
+    revision = engine_revision()
+    worker_digest = sha256(paired.WORKER.read_bytes()).hexdigest()
+    scope = (digest, revision, worker_digest, battle.RULESET, paired.SEED)
     species = {p["speciesId"]: p for p in master["pokemon"]}
     moves = {m["moveId"]: m for m in master["moves"]}
     used = list(dict.fromkeys(k for own, foe, _, _ in trials for k in (*own, *foe)))
-    index = {k: i for i, k in enumerate(k for k in used if _supported(cards[k], species, moves))}
-    prepared = [battle.prepared_card(cards[k]) for k in index]
-    # Exclude only unsupported selections. An unsupported member in another
-    # selection must neither suppress a valid trial nor generate a substitute.
-    pending = {key: [[index[k] for k in key[0]], [index[k] for k in key[1]], *key[2:]]
-               for key in trials if all(k in index for k in (*key[0], *key[1]))}
-    results = {key: {"status": "uncomputed", "reason": "unsupported"} for key in trials}
+    prepared = {k: battle.prepared_card(cards[k]) for k in used if _supported(cards[k], species, moves)}
+    results = {}
+    keys = {}
+    for key in trials:
+        own, foe, self_policy, foe_policy = key
+        if not all(k in prepared for k in (*own, *foe)):
+            results[key] = {"status": "uncomputed", "reason": "unsupported"}
+            continue
+        payload = (*scope, [prepared[k] for k in own], [prepared[k] for k in foe], self_policy, foe_policy)
+        keys[key] = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    cached = cache.quality_results(keys.values()) if cache else {}
+    pending = []
+    for key, fingerprint in keys.items():
+        if fingerprint in cached:
+            results[key] = cached[fingerprint]
+        else:
+            pending.append(key)
+            results[key] = {"status": "uncomputed", "reason": "pending"}
+    reused = len(keys) - len(pending)
+    executed = 0
     if not pending:
-        return results, 0, digest
-    reason = "native_unavailable"
+        return results, executed, reused, digest, revision
+    if on_progress:
+        on_progress(results.copy(), executed, reused, digest, revision)
+    deadline = time.monotonic() + WALL_SECONDS
+    final_reason = "time_budget"
     with battle.stage_fixed_gamemaster(staged, prefix="pokemoniv-construction-") as path:
-        message = json.dumps(dict(gamemasterPath=str(path), expectedSha256=digest,
-            seed=paired.SEED, rulesetId=battle.RULESET, cards=prepared, trials=list(pending.values())),
-            ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-        if len(message) > 131072 or len(prepared) > 64:
-            raise ValueError("3対3の入力上限を超えました")
-        try:
-            result = subprocess.run(["node", str(paired.WORKER), "--construction"], input=message,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=paired.ROOT,
-                timeout=paired.MAX_RUN_SECONDS, check=True,
-                env=child_environment({"PVP_PVPOKE_SOURCE": str(paired.ROOT / "vendor" / "pvpoke")}))
-            if len(result.stdout) > MAX_BYTES:
-                raise ValueError("Native response too large")
-            rows = json.loads(result.stdout)
-            if (not isinstance(rows, list) or len(rows) != len(pending) or
-                    any(not isinstance(r, dict) or r.get("index") != i or
-                        (r.get("status"), r.get("outcome")) not in (
-                            ("completed", WIN), ("completed", LOSS), ("completed", DRAW),
-                            ("uncomputed", None)) for i, r in enumerate(rows))):
-                raise ValueError("Unexpected Native result")
-            results.update(zip(pending, rows))
-            return results, len(pending), digest
-        except subprocess.TimeoutExpired:
-            reason = "time_budget"
-        except (OSError, subprocess.CalledProcessError, ValueError):
-            pass
-    results.update({key: {"status": "uncomputed", "reason": reason} for key in pending})
-    return results, len(pending), digest
+        for offset in range(0, len(pending), STAGE_TRIALS):
+            seconds = deadline - time.monotonic()
+            if cancelled() or seconds < 1.0:
+                break
+            stage = pending[offset:offset + STAGE_TRIALS]
+            used_here = list(dict.fromkeys(k for own, foe, _, _ in stage for k in (*own, *foe)))
+            index = {k: i for i, k in enumerate(used_here)}
+            inputs = [[[index[k] for k in own], [index[k] for k in foe], self_policy, foe_policy]
+                      for own, foe, self_policy, foe_policy in stage]
+            rows = _run_stage(path, digest, [prepared[k] for k in used_here], inputs, seconds)
+            updates = {}
+            for key, row in zip(stage, rows):
+                value = {k: row[k] for k in ("status", "reason", "outcome", "turns", "decisions",
+                                              "elapsed_ms") if k in row}
+                value["facts"] = _evidence(row)
+                results[key] = value
+                if value["status"] == "completed" or value.get("reason") in CACHEABLE:
+                    updates[keys[key]] = value
+            if cache:
+                cache.save_quality_results(updates)
+            executed += sum(row.get("reason") != "time_budget" or row.get("decisions", 0) > 0
+                            for row in rows)
+            stage_reasons = {row.get("reason") for row in rows}
+            if stage_reasons & {"time_budget", "worker_timeout"}:
+                break
+            if stage_reasons == {"native_unavailable"}:
+                final_reason = "native_unavailable"
+                break
+            if on_progress and offset + STAGE_TRIALS < len(pending):
+                on_progress(results.copy(), executed, reused, digest, revision)
+    for key in pending:
+        if results[key].get("reason") == "pending":
+            results[key] = {"status": "uncomputed", "reason": final_reason}
+    return results, executed, reused, digest, revision
 
 
 def tally(rows):
@@ -201,7 +267,8 @@ def _best(runs, cells):
     return best[1] if best else None
 
 
-def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()):
+def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=(),
+             cache=None, on_progress=None, cancelled=lambda: False):
     """Fixed slot substitution is the only ranking signal. Optimized lines are separate."""
     order, tendency, evidence, more = settings(options)
     if len(opponents) < 3 or len(set(opponents)) < 3 or max(order) >= len(opponents):
@@ -259,21 +326,29 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
                         plan["runs"].append({"kind": kind, "case": case, "slots": list(slots),
                             "self": self_policy, "foe": foe_policy, "cell": ref})
     started = time.monotonic()
-    results, executed, digest = _native(refs, cards, master)
-    cells = []
-    for key in refs:
-        value = results[key]
-        cells.append({k: value[k] for k in ("status", "reason", "outcome", "turns", "decisions",
-                                             "elapsed_ms") if k in value} | {"facts": _evidence(value)})
     requested = sum(len(p["runs"]) for p in rows)
-    for plan in rows:
-        plan["counts"] = tally([cells[r["cell"]] for r in plan["runs"] if r["kind"] == "fixed"])
-        plan["best"] = _best(plan["runs"], cells)
-    ranking = rank(rows, cells)
-    return dict(status="evaluated", ranking=ranking, recommended=ranking[0], plans=rows,
-        cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
-        opponent_order=order, tendency=tendency, evidence=evidence, seed=paired.SEED,
-        hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
-        ruleset=battle.RULESET, game_data=digest, engine=engine_revision(),
-        requested=requested, reused=requested-len(refs), executed=executed, limit=MAX_TRIALS,
-        seconds=round(time.monotonic()-started, 3))
+
+    def report(results, executed, cached, digest, engine, *, running=False):
+        cells = [{"facts": {}, **results[key]} for key in refs]
+        plans = []
+        for row in rows:
+            fixed = [cells[r["cell"]] for r in row["runs"] if r["kind"] == "fixed"]
+            plans.append(dict(row, counts=tally(fixed), best=_best(row["runs"], cells)))
+        ranking = rank(plans, cells)
+        reasons = Counter(c.get("reason", "unknown") for c in cells if c["status"] != "completed")
+        return dict(status="evaluated", running=running, ranking=ranking,
+            recommended=0 if running else ranking[0], plans=plans,
+            cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
+            reasons=dict(reasons), retryable=sum(reasons[r] for r in RETRYABLE),
+            opponent_order=order, tendency=tendency, evidence=evidence, seed=paired.SEED,
+            hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
+            ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,
+            reused=requested-len(refs)+cached, cached=cached, executed=executed, limit=MAX_TRIALS,
+            seconds=round(time.monotonic()-started, 3))
+
+    def progress(*args):
+        on_progress(report(*args, running=True))
+
+    outcome = _native(refs, cards, master, cache=cache, cancelled=cancelled,
+                      on_progress=progress if on_progress else None)
+    return report(*outcome)

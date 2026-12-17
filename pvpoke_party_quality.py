@@ -1,4 +1,5 @@
 """Bridge from the existing Party job to the bounded, optional Native pass."""
+from itertools import zip_longest
 import json
 import sqlite3
 import time
@@ -14,6 +15,11 @@ import pvpoke_selection_history as selection_history
 import pvpoke_team_battle as battle
 
 
+MAX_MANUAL_IVS_PER_SLOT = 24
+MAX_QUALITY_POOL = 48
+MAX_HISTORY_IVS_PER_SPECIES = 4
+
+
 def locks_for(options):
     locks = options.get("locks", [{} for _ in range(6)])
     if type(locks) is not list or len(locks) != 6 or any(
@@ -23,7 +29,7 @@ def locks_for(options):
     return locks
 
 
-def owned_options_for(options):
+def owned_options_for(options, *, preserve_repeated=False):
     keep_species = options.get("keep_species", False)
     use_selection_history = options.get("use_selection_history", False)
     owned_ivs = options.get("owned_ivs", [[] for _ in range(6)])
@@ -32,24 +38,20 @@ def owned_options_for(options):
     if type(owned_ivs) is not list or len(owned_ivs) != 6:
         raise ValueError("種族別の保有IV候補は6枠分で指定してください")
     cleaned = []
-    total = 0
-    for slot_rows in owned_ivs:
-        if type(slot_rows) is not list or len(slot_rows) > 6:
-            raise ValueError("1枠あたりの保有IV候補は最大6件です")
+    for i, slot_rows in enumerate(owned_ivs):
+        if type(slot_rows) is not list or len(slot_rows) > MAX_MANUAL_IVS_PER_SLOT:
+            raise ValueError(f"{i+1}枠目の保有IV候補は最大{MAX_MANUAL_IVS_PER_SLOT}件です")
         parsed = []
         seen = set()
         for row in slot_rows:
             if (type(row) is not dict or set(row) != {"atk", "def", "hp"}
                     or any(type(row[k]) is not int or not 0 <= row[k] <= 15 for k in ("atk", "def", "hp"))):
-                raise ValueError("保有IV候補は0〜15の整数で指定してください")
+                raise ValueError(f"{i+1}枠目の保有IV候補は0〜15の整数で指定してください")
             triple = (row["atk"], row["def"], row["hp"])
-            if triple not in seen:
+            if preserve_repeated or triple not in seen:
                 seen.add(triple)
                 parsed.append({"atk": triple[0], "def": triple[1], "hp": triple[2]})
-                total += 1
         cleaned.append(parsed)
-    if total > 36:
-        raise ValueError("保有IV候補の合計は最大36件です")
     return keep_species, use_selection_history, cleaned
 
 
@@ -84,7 +86,7 @@ def _load_selection_history_candidates(base, catalog, normalize):
         matched.add(sid)
         if entry.get("needs_reevaluation"):
             summary["stale_species"].append(sid)
-        for iv_text in (entry.get("ivs") or ())[:4]:
+        for iv_text in (entry.get("ivs") or ())[:MAX_HISTORY_IVS_PER_SPECIES]:
             parts = iv_text.split("/")
             if len(parts) != 3:
                 continue
@@ -184,7 +186,7 @@ def _static_delta(before, after, opponents, matrix):
 
 
 def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypotheses,
-            catalog, species, cpms, engine, work):
+            catalog, species, cpms, engine, work, on_progress=None):
     options = args["quality"]
     dynamic.settings(options)
     locks = locks_for(options)
@@ -231,7 +233,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     for k in owned_ids:
         provenance[k] = "confirmed_inventory"
 
-    manual_cards = []
+    manual_cards_by_slot = [[] for _ in range(6)]
     manual_per_slot = [[] for _ in range(6)]
     if not build:
         for i, iv_list in enumerate(owned_ivs):
@@ -244,10 +246,15 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
                     norm_card, = normalize([raw])
                 except (ValueError, KeyError, TypeError):
                     continue
-                manual_cards.append(norm_card)
+                manual_cards_by_slot[i].append(norm_card)
                 manual_per_slot[i].append(norm_card["id"])
                 provenance[norm_card["id"]] = "manual_owned"
 
+    # Preserve the current roster and share the remaining budget across slots.
+    # The entered/saved IV rows remain intact even when their cards are omitted.
+    manual_cards = [card for round_cards in zip_longest(*manual_cards_by_slot)
+                    for card in round_cards if card is not None]
+    manual_invalid = [len(owned_ivs[i]) - len(manual_per_slot[i]) for i in range(6)]
     history_cards = []
     selection_history_info = None
     if not build and use_selection_history:
@@ -282,11 +289,12 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         pool = builder._unique(base + manual_cards + history_cards + extra_cards)
     pool = [p for p in pool if not (is_mega_form(p["species"]) or p["species"].startswith("minior")
                                      or p.get("charged3") or p.get("mega_level"))]
-    if len(pool) > 48:
+    omitted_before_variants = max(0, len(pool) - MAX_QUALITY_POOL)
+    if omitted_before_variants:
         base_set = set(initial)
         kept = [p for p in pool if p["id"] in base_set]
         rest = [p for p in pool if p["id"] not in base_set]
-        pool = kept + rest[:48 - len(kept)]
+        pool = kept + rest[:MAX_QUALITY_POOL - len(kept)]
     if not set(initial) <= {p["id"] for p in pool}:
         return {"status": "unsupported_rules"}
     from pvpoke_party_variants import expand
@@ -382,25 +390,37 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     master = json.loads((engine.DATA / "gamemaster.json").read_bytes())
     if calculation_version(engine.DATA) != versions:
         return {"status": "stale"}
-    quality = dynamic.evaluate(plans, cards, opponents, matrix, master, options, extra_cases=extra_cases)
-    if builder._cancel:
-        raise ValueError("cancelled")
-    if calculation_version(engine.DATA) != versions:
-        return {"status": "stale"}
-    if quality["status"] != "evaluated":
-        return quality
     result["labels"].update(builder._labels_for(cards.values()))
-    winner = quality["plans"][quality["recommended"]]
-    result["recommended_roster"] = list(winner["roster"])
-    quality.update(variants=variants, variants_omitted=omitted,
+    manual_used = [len(set(entries) & set(clauses)) for entries in manual_per_slot]
+    manual_omitted = [len(set(entries)) - used for entries, used in zip(manual_per_slot, manual_used)]
+    metadata = dict(variants=variants, variants_omitted=omitted,
+                   pool_omitted=omitted_before_variants, pool_limit=MAX_QUALITY_POOL,
+                   manual_omitted=manual_omitted, manual_invalid=manual_invalid,
                    provenance={k: provenance.get(k, "current_input") for k in clauses},
                    keep_species=keep_species, intent=intent,
-                   manual_owned_counts=[len(x) for x in manual_per_slot],
+                   manual_owned_counts=manual_used,
+                   types={key: [t for t in species[card["species"]].get("types", ()) if t != "none"]
+                          for key, card in cards.items()},
                    selection_history=selection_history_info,
                    missing_owned_slots=[i for i in range(6) if not build and not owned_per_slot[i]],
                    source=source, inventory=inventory, search=stats, cache=cache,
                    targets=opponents, target_source="specified" if enemy else "preset",
                    opponent_groups=len(list(core.legal_triples(opponents))),
                    opponent_orders=len(list(core.legal_triples(opponents))) * 6,
-                   total_seconds=round(time.monotonic()-started, 3))
-    return quality
+                   )
+
+    def progress(quality):
+        if on_progress and not builder._cancel and calculation_version(engine.DATA) == versions:
+            on_progress({**quality, **metadata})
+
+    quality = dynamic.evaluate(plans, cards, opponents, matrix, master, options, extra_cases=extra_cases,
+        cache=builder, on_progress=progress if on_progress else None, cancelled=lambda: builder._cancel)
+    if builder._cancel:
+        raise ValueError("cancelled")
+    if calculation_version(engine.DATA) != versions:
+        return {"status": "stale"}
+    if quality["status"] != "evaluated":
+        return quality
+    winner = quality["plans"][quality["recommended"]]
+    result["recommended_roster"] = list(winner["roster"])
+    return {**quality, **metadata, "total_seconds": round(time.monotonic()-started, 3)}

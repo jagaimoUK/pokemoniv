@@ -1,6 +1,7 @@
 "use strict";
 const assert=require("node:assert/strict"),fs=require("node:fs"),{spawn}=require("node:child_process");
 const {chromium}=require("playwright");
+const path=require("node:path");
 (async()=>{
  const server=spawn("python",["tests/party_strategy_fixture_server.py"],{
    stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_OWNED_BUILD:"1",PARTY_TEST_QUALITY_VARIANTS:"1"}
@@ -61,10 +62,65 @@ const {chromium}=require("playwright");
    assert.match(await pane.textContent(),/時間切れ/);
    assert.equal(await page.evaluate(()=>getMon().filter(x=>x.species).length),0);
    assert.equal(await pane.evaluate(p=>p.scrollWidth<=p.clientWidth+2),true);
+   assert.ok(plans.length>=3);
+   const comparison=pane.getByRole('table',{name:'現在の構築との相対比較'});
+   assert.equal(await comparison.locator('thead th').count(),plans.length+1);
+   const best=last.quality.recommended;
+   const alternative=last.quality.ranking.find(i=>i!==0&&i!==best);
+   await pane.locator('[data-plan-choice="'+alternative+'"]').click();
+   assert.equal(await pane.locator('.quality-change').count(),plans[alternative].roster.filter((id,i)=>id!==last.roster[i]).length);
+   const shield=pane.locator('.quality-shields button');
+   assert.equal(await shield.count(),9);
+   for(const cell of await shield.all()){
+    await cell.click();
+    assert.equal(await cell.getAttribute('aria-pressed'),'true');
+   }
+   assert.equal(await pane.locator('img').count(),0);
+   // Choose a held IV from the visible alternatives for a shieldless matchup priority.
+   const priorities=[];
+   for(const i of last.quality.ranking.filter(i=>i!==0)){
+    await pane.locator('[data-plan-choice="'+i+'"]').click();
+    const evidence=await pane.locator('[data-quality-shield="0-0"]').getAttribute('aria-label');
+    const [,up,down]=evidence.match(/改善(\d+)件、悪化(\d+)件/);
+    priorities.push({i,up:Number(up),down:Number(down)});
+   }
+   priorities.sort((a,b)=>(b.up-b.down)-(a.up-a.down)||a.down-b.down);
+   const choice=priorities[0].i;
+   assert.ok(priorities[0].up>priorities[0].down);
+   await pane.locator('[data-plan-choice="'+choice+'"]').click();
+   await pane.locator('[data-quality-shield="0-0"]').click();
+   await page.locator('#calcDockClose').click();
+   if(process.env.PARTY_SHOT_DIR){
+    const shot=(target,file)=>target.evaluate(el=>el.scrollIntoView({block:'start'}))
+     .then(()=>page.screenshot({path:path.join(process.env.PARTY_SHOT_DIR,file)}));
+    await shot(pane,'party-comparison-'+width+'.png');
+    if(width===390){
+     await shot(pane.locator('.quality-plan-choices'),'party-iv-change-390.png');
+     await shot(pane.locator('.quality-shields'),'party-shields-390.png');
+     await page.setViewportSize({width:980,height:850});
+     await shot(pane,'party-comparison-desktop.png');
+     await page.setViewportSize({width,height:844});
+    }
+   }
    await page.locator('[data-quality-apply]').first().click();
    await page.waitForFunction(()=>getMon().every(x=>x.species));
+   const evaluated=last.quality.plans[choice].roster.map(id=>last.labels[id]);
+   assert.deepEqual(await page.evaluate(()=>getMon().map(m=>[m.species,m.atk,m.def,m.hp])),
+    evaluated.map(c=>[c.species,...c.ivs]));
+   console.log('selected',width,JSON.stringify({recommended:best,priorities,choice,paired:plans[choice].paired,
+     changes:plans[choice].roster.flatMap((id,i)=>id===last.roster[i]?[]:[{slot:i+1,before:last.labels[last.roster[i]],after:last.labels[id]}]),
+     reasons:last.quality.reasons}));
    const old=await page.evaluate(()=>getMon());
    await page.locator('#members summary').first().click();
+   const manyIvs=Array.from({length:8},(_,i)=>i+'/15/14').join('\n');
+   await page.locator('#members [data-quality-owned-ivs]').first().fill('0/16/14');
+   await page.locator('#partyLibraryOpen').click();
+   await page.click('#saveAs');
+   const inline=page.locator('#ownedIvError0');
+   await inline.waitFor();
+   assert.match(await inline.textContent(),/0〜15/);
+   assert.equal(await inline.evaluate(e=>e.previousElementSibling.dataset.qualityOwnedIvs),'true');
+   await page.locator('#members [data-quality-owned-ivs]').first().fill(manyIvs);
    await page.locator('[data-quality-lock=individual]').first().check();
    await page.locator('[data-quality-lock=moves]').first().check();
    await page.locator('#partyLibraryOpen').click();
@@ -79,6 +135,8 @@ const {chromium}=require("playwright");
    assert.deepEqual(await page.evaluate(()=>qualityLocks()[0]),{species:true,individual:true,moves:true});
    await page.locator('#members summary').first().click();
    const iv=page.locator('#members [data-quality-owned-ivs]').first();
+   assert.equal(await iv.inputValue(),manyIvs);
+   assert.equal((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0].length,8);
    await iv.fill('0/15/14; 1/14/15');
    assert.equal((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0].length,2);
    await page.evaluate(()=>renderSwapPreservingLocks(getMon()));
@@ -123,6 +181,7 @@ const {chromium}=require("playwright");
    assert.deepEqual((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0],[]);
    await page.click('#analyze');
    await pane.getByText('現在の6体：動的3対3',{exact:true}).waitFor();
+   await page.locator('#partyQualityResult[data-quality-running=false]').waitFor();
    assert.equal(requests.at(-1).quality.intent,'current');
    assert.equal(last.quality.recommended,0);
    assert.equal(await pane.locator("[data-quality-apply]").count(),0);
@@ -142,11 +201,15 @@ const {chromium}=require("playwright");
    await page.locator('.tabs [data-tab=weakness]').click();
    await page.locator('#compareIndividuals').click();
    await pane.getByText('個体改善：同じ6種族',{exact:true}).waitFor();
+   await page.locator('#partyQualityResult[data-quality-running=false]').waitFor();
    assert.equal(requests.at(-1).quality.intent,'individuals');
    assert.equal(requests.at(-1).quality.keep_species,true);
    assert.ok(last.quality.plans.every(p=>p.roster.every((id,i)=>last.labels[id].species===last.labels[last.roster[i]].species)));
    await page.locator('#compareReplacements').click();
    await pane.getByText('入れ替え提案：種族を含めて比較',{exact:true}).waitFor();
+   await page.locator('#partyQualityResult[data-quality-running=false]').waitFor();
+   assert.ok(last.quality.cached>0);
+   console.log('reused',width,last.quality.cached,last.quality.executed);
    assert.equal(requests.at(-1).quality.intent,'replacements');
    assert.equal(requests.at(-1).quality.keep_species,false);
    await pane.getByText('選出・方針別の経過と練習',{exact:true}).first().click();

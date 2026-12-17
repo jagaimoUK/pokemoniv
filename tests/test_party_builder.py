@@ -397,7 +397,7 @@ class PartyStoreTests(unittest.TestCase):
             for invalid in (
                 snapshot(candidate([valid]), True), snapshot(candidate([valid]), 2),
                 {"v": 1, "slots": [None] * 7},
-                snapshot(candidate([valid], "quagsire_shadow")), snapshot(candidate([valid] * 7)),
+                snapshot(candidate([valid], "quagsire_shadow")), snapshot(candidate([valid] * 25)),
                 snapshot(candidate([{**valid, "hp": 16}])), snapshot(candidate([{**valid, "atk": True}])),
                 snapshot(candidate([{**valid, "source": "confirmed_inventory"}])),
             ):
