@@ -36,6 +36,90 @@ class RegistryStore(TestCase):
     def call(self,operation,**kwargs):
         return self.store.request(self.owner,{"operation":operation,**kwargs})
 
+    def test_new_competition_two_headerless_batches_six_opponents_and_replay(self):
+        request=dict(name="合成の杯",date="2026-12-17")
+        event=self.call("save-event",**request)["event"]
+        self.assertEqual(self.call("save-event",**request)["event"],event)
+        self.assertEqual({"events":[event]},self.call("list-events"))
+        self.assertEqual({"events":[]},self.store.request(self.other,{"operation":"list-events"}))
+        event_id=event["event_id"]
+        counts=[3,3,3,2,2,2]
+        parties="\n".join(f'相手{i},'+",".join(SPECIES) for i in range(6))
+        games="\n".join(f'相手{i},{i+1},{g},?,registeel,lanturn,'+
+                       ("loss" if n==3 and g==1 else "win")
+                       for i,n in enumerate(counts) for g in range(1,n+1))
+        prepare=lambda op,data,preview:self.call(op,csv=data,preview=preview,event_id=event_id)
+        self.assertEqual(len(prepare("import-rosters",parties,True)["entries"]),6)
+        rosters=prepare("import-rosters",parties,False)
+        self.assertEqual(len(rosters["saved"]),6)
+        self.assertEqual(rosters,prepare("import-rosters","opponent,P1,P2,P3,P4,P5,P6\n"+parties,False))
+        self.assertEqual(sum(len(p["rosters"][0]["slots"]) for p in self.call("list-opponents")["opponents"]),36)
+        self.assertEqual(prepare("import-games",games,True)["counts"],{"valid":15,"invalid":0,"unassigned":0})
+        saved=prepare("import-games",games,False)
+        self.assertEqual(len(saved["saved"]),15)
+        self.assertEqual(saved,prepare("import-games","opponent,series,game,lead,bench1,bench2,outcome\n"+games,False))
+        lists=[self.call("list-series",roster_id=r["roster_id"])["series"] for r in rosters["saved"]]
+        self.assertEqual([len(group[0]["games"]) for group in lists],counts)
+        self.assertTrue(all(g[0]["event_id"]==event_id and g[0]["event_name"]==event["name"] for g in lists))
+        self.assertTrue(all(x["lead"] is None for group in lists for x in group[0]["games"]))
+        outside=self.call("save-event",name="別の大会")["event"]["event_id"]
+        explicit=f"相手0,{outside},2,1,?,registeel,lanturn,loss"
+        other=prepare("import-games",explicit,False)["saved"][0]
+        self.assertEqual(self.call("list-series",roster_id=other["roster_id"])["series"][-1]["event_id"],outside)
+        with self.assertRaises(Denied):
+            self.store.request(self.other,{"operation":"import-rosters","csv":parties,"preview":True,"event_id":event_id})
+
+    def test_event_only_disambiguates_when_one_scope_match_and_preserves_old_roster(self):
+        e1=self.call("save-event",name="大会1",date="2026-12-17")["event"]["event_id"]
+        e2=self.call("save-event",name="大会2")["event"]["event_id"]
+        r1=self.call("save-roster",name="同名",slots=SLOTS,event_id=e1)
+        r2=self.call("save-roster",name="同名",slots=SLOTS,event_id=e2)
+        g1=self.call("save-game",roster_id=r1["roster_id"],event_id=e1,round_label="予選2",played_on="2026-12-18",
+            lead=None,bench=[1,2],outcome="win",game=1)
+        first=self.call("list-series",roster_id=r1["roster_id"])["series"][0]
+        self.assertEqual((first["round_label"],first["played_on"],first["event_id"]),("予選2","2026-12-18",e1))
+        with self.assertRaises(Denied):
+            self.call("save-game",roster_id=r1["roster_id"],series_id=g1["series_id"],event_id=e2,
+                lead=None,bench=[1,2],outcome="loss",game=2)
+        csv="同名,1,1,?,registeel,lanturn,loss"
+        unique=self.call("import-games",csv=csv,event_id=e2,preview=True)
+        self.assertEqual(unique["entries"][0]["roster_id"],r2["roster_id"])
+        correction=deepcopy(SLOTS)
+        correction[0].update(cp=1491,charged1="ICE_BEAM")
+        newer=self.call("save-roster",name="同名",slots=correction,opponent_id=r1["opponent_id"],event_id=e1)
+        self.assertNotEqual(newer["roster_id"],r1["roster_id"])
+        self.assertEqual(self.call("list-series",roster_id=r1["roster_id"])["series"],[first])
+        self.assertEqual(self.call("list-series",roster_id=newer["roster_id"])["series"],[])
+        ambiguous=self.call("import-games",csv=csv,event_id=e1,preview=False)
+        choices=ambiguous["errors"][0]["roster_choices"]
+        self.assertEqual({a["roster_id"] for a in choices},
+                         {r1["roster_id"],newer["roster_id"]})
+        self.assertEqual({(a["slots"][0]["charged1"],a["slots"][0]["cp"]) for a in choices},
+                         {("PLAY_ROUGH",None),("ICE_BEAM",1491)})
+        self.assertEqual(self.call("list-series",roster_id=r1["roster_id"])["series"],[first])
+        malformed=self.call("import-games",csv="opponent,series,game,lead,bench1,typo,outcome\n"+csv,event_id=e2,preview=True)
+        self.assertEqual(malformed["errors"][0]["row"],1)
+
+    def test_single_opponent_legacy_csv_in_event_does_not_lose_old_set_or_repeat(self):
+        event=self.call("save-event",name="大会テスト")["event"]["event_id"]
+        roster=self.call("save-roster",name="合成相手",slots=SLOTS)["roster_id"]
+        untagged=self.call("save-game",roster_id=roster,lead=None,bench=[1,2],outcome="loss")["series_id"]
+        legacy_csv="lead,bench1,bench2,outcome\n?,registeel,lanturn,win\n?,registeel,lanturn,loss"
+        request=dict(roster_id=roster,event_id=event,csv=legacy_csv)
+        self.assertEqual(len(self.call("import-games",**request,preview=True)["entries"]),2)
+        initial=self.call("import-games",**request,preview=False)
+        self.assertEqual(initial,self.call("import-games",**request,preview=False))
+        labeled=initial["saved"][0]["series_id"]
+        self.assertNotEqual(labeled,untagged)
+        self.assertEqual(labeled,initial["saved"][1]["series_id"])
+        sets={s["id"]:s for s in self.call("list-series",roster_id=roster)["series"]}
+        self.assertEqual(2,len(sets))
+        self.assertNotIn("event_id",sets[untagged])
+        self.assertEqual(event,sets[labeled]["event_id"])
+        self.assertEqual(2,len(sets[labeled]["games"]))
+        with self.assertRaises(Denied):
+            self.call("import-games",**request,series_id=untagged,preview=True)
+
     def test_persistence_versions_and_same_name_not_auto_combined(self):
         one = self.call("save-roster",name="相手A",slots=SLOTS)
         duplicate = self.call("save-roster",name="相手A",slots=SLOTS)
@@ -296,6 +380,70 @@ class RegistryStore(TestCase):
         self.assertIsNotNone(still["lead"])
         self.assertNotIn("source_match",still)
 
+
+    def test_roster_bulk_receipts_are_owner_scoped_and_preserve_distinct_rows(self):
+        operation=dict(operation="import-rosters",csv=PARTY+"\n"+PARTY,preview=False)
+        first=self.store.request(self.owner,operation)["saved"]
+        self.assertEqual(2,len(first))
+        self.assertNotEqual(first[0]["opponent_id"],first[1]["opponent_id"])
+        self.assertEqual(first,self.store.request(self.owner,operation)["saved"])
+        self.assertEqual(first,self.store.request(self.owner,{**operation,"csv":"\ufeff"+operation["csv"]+"\n"})["saved"])
+        second_owner=self.store.request(self.other,operation)["saved"]
+        self.assertTrue({x["roster_id"] for x in first}.isdisjoint(x["roster_id"] for x in second_owner))
+        self.assertEqual(2,len(self.call("list-opponents")["opponents"]))
+
+    def test_roster_batch_rolls_back_precommit_and_concurrent_receipts_are_identical(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        batch=dict(operation="import-rosters",csv=PARTY+"\n"+PARTY.replace("練習相手,A","練習相手,B"),preview=False)
+        original=self.store._save_roster
+        def fail_second(db,owner,name,slots):
+            if name.endswith(",B"):
+                raise Denied("test_precommit",503)
+            return original(db,owner,name,slots)
+        with patch.object(self.store,"_save_roster",side_effect=fail_second):
+            with self.assertRaises(Denied):
+                self.store.request(self.owner,batch)
+        self.assertEqual({"opponents":[]},self.call("list-opponents"))
+        gate=Barrier(2)
+        def simultaneous():
+            gate.wait(timeout=5)
+            return self.store.request(self.owner,batch)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submissions=[pool.submit(simultaneous) for _ in range(2)]
+            first,second=[x.result(timeout=10) for x in submissions]
+        self.assertEqual(first,second)
+        self.assertEqual(2,len(self.call("list-opponents")["opponents"]))
+        self.assertEqual(first,self.store.request(self.owner,batch))
+
+    def test_ambiguous_bulk_bindings_reject_foreign_or_conflicting_rows_atomically(self):
+        first=self.call("save-roster",name="同名",slots=SLOTS)
+        alternate=self.call("save-roster",name="同名",slots=[{**r,"cp":1498} for r in SLOTS],opponent_id=first["opponent_id"])
+        other=self.store.request(self.other,dict(operation="save-roster",name="同名",slots=SLOTS))
+        header="opponent,event,series,game,lead,bench1,bench2,outcome"
+        csv=header+"\n同名,synthetic,1,1,?,skarmory,lanturn,loss\n同名,synthetic,1,2,?,skarmory,lanturn,win"
+        preview=self.call("import-games",csv=csv,preview=True)
+        self.assertEqual([2,3],[e["row"] for e in preview["errors"]])
+        self.assertEqual({first["roster_id"],alternate["roster_id"]},
+                         {r["roster_id"] for r in preview["errors"][0]["roster_choices"]})
+        choice=lambda n,match: dict(row=n,**match)
+        for bindings in ([choice(2,first),choice(3,other)],
+                         [choice(2,first),choice(2,first)],
+                         [choice(2,first),choice(4,first)]):
+            ans=self.call("import-games",csv=csv,preview=False,roster_bindings=bindings)
+            self.assertTrue(ans["errors"])
+            self.assertEqual({"series":[]},self.call("list-series",roster_id=first["roster_id"]))
+        bindings=[choice(2,alternate),choice(3,alternate)]
+        result=self.call("import-games",csv=csv,preview=False,roster_bindings=bindings)
+        self.assertEqual([],result["errors"])
+        self.assertEqual(result,self.call("import-games",csv=csv,preview=False,roster_bindings=bindings))
+        self.assertEqual({"series":[]},self.call("list-series",roster_id=first["roster_id"]))
+        series=self.call("list-series",roster_id=alternate["roster_id"])["series"]
+        self.assertEqual(2,len(series[0]["games"]))
+        self.assertTrue(all(g["lead"] is None for g in series[0]["games"]))
+        competing=csv.replace("lanturn,win","lanturn,loss")
+        self.assertTrue(self.call("import-games",csv=competing,preview=False,roster_bindings=bindings)["errors"])
+        self.assertEqual(series,self.call("list-series",roster_id=alternate["roster_id"])["series"])
 
     def test_guarded_new_roster_does_not_duplicate_owner_name_or_change_legacy(self):
         header="相手名,枠1,枠2,枠3,枠4,枠5,枠6"

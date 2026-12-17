@@ -42,7 +42,7 @@
  actions.append(scan);paidControls.append(review);
  paid.append(paidSummary,reviewFileLabel,paidHint,candidateDisplay,consentLabel,paidControls,paidStatus);
  section.append(top,help,label,file,reconnect,actions,status,errors,list,paid);
- const csv=$('tourCsv');if(csv&&csv.parentNode===registry)registry.insertBefore(section,csv);else registry.append(section);
+ ($('tourSupplementalImports')||registry).append(section);
  paidHint.setAttribute('aria-live','off');
 
  const schema='pokemoniv-tournament-document-candidates-v1', resultSchema='pokemoniv-tournament-document-review-v1';

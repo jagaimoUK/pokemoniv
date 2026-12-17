@@ -14,7 +14,8 @@ from pvpoke_tournament_budget import Denied
 
 REPORT_SCHEMA = "pokemoniv-tournament-analysis-v1"
 REPORT_SCHEMA_REGISTERED = "pokemoniv-tournament-analysis-v2"
-REPORT_SCHEMAS = (REPORT_SCHEMA, REPORT_SCHEMA_REGISTERED)
+REPORT_SCHEMA_EVENT = "pokemoniv-tournament-event-analysis-v1"
+REPORT_SCHEMAS = (REPORT_SCHEMA, REPORT_SCHEMA_REGISTERED, REPORT_SCHEMA_EVENT)
 API_SCHEMA = "pokemoniv-tournament-ai-v1"
 MODEL_IDS = ("gemini-4-hydrogen","gemini-4-neon")
 THINKING = ("low","medium","high")
@@ -294,6 +295,9 @@ def _report_safe(report):
     """Typed allowlist for vendor privacy, not proof of browser provenance."""
     if type(report) is not dict or report.get("schema") not in REPORT_SCHEMAS:
         return False
+    if report["schema"]==REPORT_SCHEMA_EVENT:
+        from pvpoke_tournament_event_analysis import valid_report
+        return valid_report(report)
     registered=report["schema"]==REPORT_SCHEMA_REGISTERED
     extra=("opponent_moves",) if registered else ()
     if not _dict_keys(report,"schema","scope","rosters","observations","analysis",*extra):
