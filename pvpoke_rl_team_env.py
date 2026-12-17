@@ -126,12 +126,13 @@ class ThreeVThreeEnvironment(_NativeWorkerTransport):
             raise ValueError("Illegal action for the current team decision")
         return self._read_result(self._rpc({"op": "team_step", "action": action}))
 
-    def evaluate_practice_transcript(self, handoff, actions, result, seed):
+    def evaluate_practice_transcript(self, handoff, actions, result, seed, *, allow_loaded_cramorant_switches=False):
         with ThreeVThreeEnvironment(self._gamemaster, source=self._source, timeout=7.0) as worker:
             return worker._rpc({
                 "op": "team_review", "gamemaster_path": str(worker._gamemaster),
                 "handoff": handoff, "seed": seed,
                 "actions": actions, "expected": result,
+                **({"allow_loaded_cramorant_switches": True} if allow_loaded_cramorant_switches else {}),
                 **({"web_ui": True} if self._web_ui else {}),
             })["review"]
 
@@ -257,8 +258,9 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
     def reset(self, *, seed):
         return super().reset(self._handoff, seed=seed)
 
-    def practice_review(self, selection, actions, result, seed):
-        return self.evaluate_practice_transcript(self._handoff, actions, result, seed)
+    def practice_review(self, selection, actions, result, seed, *, allow_loaded_cramorant_switches=False):
+        return self.evaluate_practice_transcript(
+            self._handoff, actions, result, seed, allow_loaded_cramorant_switches=allow_loaded_cramorant_switches)
 
 
     def practice_scenarios(self, selection, actions, result, seed):
