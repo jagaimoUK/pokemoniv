@@ -2,6 +2,8 @@ let tournamentRegistryUseRoster=()=>false;
 let getTournamentRegisteredInput=()=>null;
 let launchTournamentRehearsalRoster=async()=>false;
 let resolvePgtmRegisteredRoster=async()=>null;
+let preparePgtmNewRoster=()=>null;
+let guardPgtmNewRosterDraft=()=>false;
 function setupTournamentRegistry(){
  const root=$('tournamentRegistry');
  if(!root||typeof root.querySelector!=='function')return;
@@ -49,6 +51,47 @@ function setupTournamentRegistry(){
    }
   }
   return matches.length===1?matches[0]:null;
+ };
+
+ let pgtmNewRosterActive=false;
+ guardPgtmNewRosterDraft=(value)=>{
+  if(csvKind.value!=='rosters'||csv.value!==value||!value)return false;
+  pgtmNewRosterActive=true;
+  return true;
+ };
+ preparePgtmNewRoster=(team)=>{
+  if(!team||!Array.isArray(team.cards)||team.cards.length!==6)return null;
+  const exact=v=>typeof v==='string'?v.normalize('NFC').trim():'';
+  const cells=[],seen=new Set();
+  let unknownMoves=0;
+  for(const card of team.cards){
+   if(!card||card.form!=null)return null;
+   const species=Object.entries(catalog||{}).filter(([id,c])=>
+    [id,c.name,c.name_ja,partyDisplay(id)].some(term=>exact(term)===exact(card.species)));
+   if(species.length!==1||seen.has(species[0][0]))return null;
+   const [sid,mon]=species[0];seen.add(sid);
+   const moves={fast:new Set(),charge:new Set()};
+   const observed=Array.isArray(card.observedMoves)?[...new Set(card.observedMoves)]:[];
+   for(const value of observed){
+    const found=[];
+    for(const [role,ids] of [['fast',mon.fastMoves],['charge',mon.chargedMoves]]){
+     for(const id of new Set(ids||[])){
+      const item=partyMoveNames[id]||{};
+      if([id,item.name,item.name_ja,item.ja,item.english,item.japanese,item.moveName].some(x=>exact(x)===exact(value)))
+       found.push([role,id]);
+     }
+    }
+    if(found.length===1)moves[found[0][0]].add(found[0][1]);
+    else unknownMoves++;
+   }
+   if(moves.fast.size>1){unknownMoves+=moves.fast.size;moves.fast.clear();}
+   if(moves.charge.size>2){unknownMoves+=moves.charge.size;moves.charge.clear();}
+   const [ch1='',ch2='']=[...moves.charge];
+   const fast=[...moves.fast][0]||'';
+   const cp=Number.isInteger(card.cp)&&card.cp>=10&&card.cp<=99999?String(card.cp):'';
+   cells.push([sid,fast,ch1,ch2,cp].join('|'));
+  }
+  return {cells,unknownMoves};
  };
  const opponent=()=>opponents.find(x=>x.id===who.value);
  const roster=()=>opponent()?.rosters?.find(x=>x.id===rosterSelect.value);
@@ -356,7 +399,7 @@ function setupTournamentRegistry(){
   'games-multi':'相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本A,1,1,ヌオー,マリルリ,エアームド,勝ち\n見本B,?, ?,?,マリルリ,ブラッキー,負け',
  };
  function showExample(){
-  invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
+  pgtmNewRosterActive=false;invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
   $('tourCsvExample').textContent=examples[csvKind.value];
   $('tourCsvHint').textContent=csvKind.value==='rosters'
    ?'1行に相手名と6体。「種名|通常技|ゲージ技1|ゲージ技2|CP」。末尾のCPは任意。CPだけ分かる場合は「マリルリ||||1500」、種名だけでも登録できます。'
@@ -373,7 +416,7 @@ function setupTournamentRegistry(){
   catch{$('tourCsvStatus').textContent='入力例からテキストを選択してコピーしてください。';}
  };
  function csvRequest(){
-  const kind=csvKind.value, shared={csv:csv.value};
+  const kind=csvKind.value, shared={csv:csv.value,...(kind==='rosters'&&pgtmNewRosterActive?{reject_existing_name:true}:{})};
   return {kind,args:kind==='games'?{...shared,roster_id:roster()?.id||null,series_id:null}:shared};
  }
  function showCsvErrors(errors){
@@ -411,7 +454,7 @@ function setupTournamentRegistry(){
     $('tourCsvStatus').textContent=result.counts?result.counts.valid+'試合を確認。セット・試合番号が不明：'+result.counts.unassigned+'件。':
      '入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
    }else{
-    invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';
+    invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';pgtmNewRosterActive=false;
     const saved=Array.isArray(result.saved)?result.saved.at(-1):null;
     try{
      if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
