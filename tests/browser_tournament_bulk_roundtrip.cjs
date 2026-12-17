@@ -84,7 +84,14 @@ else:
     await page.unroute(matcher,drop);
     assert.equal(await input.inputValue(),inputRosters);
     assert.equal(ops.filter(o=>o.operation==='import-rosters'&&!o.preview).length,1);
-    await commit();
+    await page.locator('#tourVerifySave').tap();await stable();
+    assert.match(await page.locator('#tourSaveRecoveryHint').textContent(),/一覧を読み直しました/);
+    assert.equal(ops.filter(o=>o.operation==='import-rosters'&&!o.preview).length,1,'No implicit resend on reconnect/read');
+    assert.equal(await input.inputValue(),inputRosters);
+    assert.equal(await save.isVisible(),false,'A new explicit preview is required after checking saved records');
+    // Intentional replay in this fixture proves idempotency. The user should not
+    // repeat a batch they just found in the list.
+    await preview.tap();await stable();await commit();
    }else{
     await stage('rosters',inputRosters);await commit();
     assert.deepEqual(counts(),[12,72,0,0]);

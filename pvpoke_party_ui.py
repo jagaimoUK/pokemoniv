@@ -119,6 +119,11 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.secondary{background:#233d38;border-color:#67887d}.note{font-size:13px;color:#b6cac4}[hidden]{display:none!important}
 /*SHARED_META_EDITOR_CSS*/
 
+#tournamentRegistry .tour-workflow-step{padding:12px;margin:14px 0;border:1px solid #657487;border-radius:9px;min-width:0}
+#tournamentRegistry .tour-workflow-step input:not([type=checkbox]):not([type=radio]),#tournamentRegistry .tour-workflow-step select{max-width:100%}
+#tournamentRegistry .tour-workflow-step select{overflow:hidden;text-overflow:ellipsis}
+#tournamentRegistry .event-table{width:100%;table-layout:fixed;border-collapse:collapse}
+#tournamentRegistry .event-table th,#tournamentRegistry .event-table td{padding:6px;border-bottom:1px solid #657487;text-align:left;overflow-wrap:anywhere}
 #tournamentRegistry .tour-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:8px 0}
 #tournamentRegistry .tour-controls>*{min-width:0;max-width:100%}
 #tournamentRegistry .tour-controls label>select{display:block;width:100%}
@@ -178,7 +183,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <section id="megaImportanceSection"><h2>メガシンカの重要性指数（通常 / シャドウ / メガ比較）</h2><p>パーティ内のメガ候補について、通常・シャドウとの単体差（固有の勝ち筋）と、パーティ全体の補完率・深刻度への貢献を0〜100の指数で表します。</p><div class="tools"><button id="runMegaImportance" type="button">メガ重要性を比較する</button></div><div id="megaImportanceResult">「メガ重要性を比較する」を押すと比較結果を表示します。</div></section>
 <section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠を選び、同種族の別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
 </details></div>
-<div id="selection" hidden><section><h2>動的3対3の相手条件</h2><details><summary>3対3の比較条件（任意）</summary>
+<div id="selection" hidden><section id="tour3v3Settings"><h4>動的3対3の相手条件</h4><details><summary>3対3の比較条件（任意）</summary>
 <p>相手と選出に6体を入力すると指定順で比較します。空ならメタ先頭の別種族6体を仮定します。通常スーパーリーグ専用です。</p>
 <label>相手の先発と控えの枠順<input id="qualityOrder" value="1,2,3" maxlength="12"></label>
 <label>相手の傾向<select id="qualityTendency"><option value="save_shield">盾を残す</option><option value="hold">ゲージ温存</option><option value="stay">対面維持</option><option value="catch">交代受け</option><option value="sacrifice">犠牲</option><option value="farm">通常技を優先</option><option value="standard">標準</option></select></label>
@@ -188,7 +193,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
  <div class="tour-controls">
   <label for="tourOpponent">登録済みの相手<select id="tourOpponent"><option value="">選択してください</option></select></label>
   <button type="button" id="tourLoad">登録済みの相手を読み込む</button>
-  <button type="button" id="tourAdd">新しい相手を登録</button>
+  <button type="button" id="tourAdd">相手の6体をタップで登録</button>
  </div>
  <p id="tourNotice" role="status"></p>
  <nav class="tour-controls" aria-label="大会分析の機能">
@@ -207,7 +212,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
  <div id="tourRecords" hidden>
   <div class="tour-controls">
    <label for="tourRoster">登録パーティ<select id="tourRoster"></select></label>
-   <button type="button" id="tourNewVersion">この相手の編成を追加</button>
+   <button type="button" id="tourNewVersion">この相手の別編成を登録</button>
    <label for="tourSeries">試合を記録するセット<select id="tourSeries"></select></label>
   </div>
   <details><summary>登録した6体と技を見る</summary><ol id="tourRosterSummary"></ol></details>
@@ -226,12 +231,12 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
     <label><input type="radio" name="tourOutcome" value="draw"> 引き分け</label>
     <label><input type="radio" name="tourOutcome" value="" id="tourOutcomeUnknown" checked> 不明</label>
    </div></fieldset>
-   <button type="button" id="tourSaveGame">この試合を保存</button>
+   <button type="button" id="tourSaveGame">表示中の試合の選出と勝敗を保存</button>
    <p id="tourGameError" class="tour-error" role="alert"></p>
   </div>
   <p id="tourClosedSeries" hidden>このセットは終了しています。追加する場合は「新しいセット」を選択してください。</p>
   <details id="tourUnassigned" hidden><summary>セット・試合番号が不明な記録</summary><ul id="tourUnassignedRows"></ul></details>
-  <button type="button" id="tourUseAnalysis">この相手と記録を分析に使う</button>
+  <button type="button" id="tourUseAnalysis">選んだ相手の編成と試合で分析を準備</button>
   <button type="button" id="tourPracticeRegistered" hidden>この登録6体で選出を練習</button>
   <button type="button" id="tourClearAnalysis" hidden>登録済みデータの利用を解除</button>
   <p id="tourAnalysisSource" role="status"></p>
@@ -3146,7 +3151,15 @@ function setupTournamentSavedHistory(){
   try{
    const saved=await api('tournament-analysis',{operation:'read-history',id});
    if(stamp!==op)return;
-   const h=saved.analysis_record, a=h.analysis;
+   const h=saved.analysis_record,a=h.analysis;
+   if(h.event_report){
+    const record=h.event_report,sample=record.observations?.sample||{};
+    const lines=[(saved.private_alias||'大会全体')+' / '+jdate(saved.created_at)+' / '+h.model,
+     '保存済みの大会分析（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
+     '観測に基づく仮説で、選出確率や勝率ではありません。'];
+    for(const item of a?.hypotheses||[])lines.push((titles[item.kind]||'仮説')+'／根拠：'+ref(item.evidence)+'／反例：'+ref(item.counterexamples));
+    detail.textContent=lines.join('\n');message.textContent='保存済みの大会分析を表示しています。';return;
+   }
    const lines=[(saved.private_alias||'相手未指定')+' / '+jdate(saved.created_at)+' / '+h.model+' / '+h.thinking,roster(h.opponent),
     '観測 '+h.sample.matches+'試合（先発 '+h.sample.lead_known+'、選出3体 '+h.sample.trio_known+'）',
     '観測記録：'];
@@ -3169,15 +3182,18 @@ function setupTournamentSavedHistory(){
    page=index;filter=selected;list.replaceChildren();
    const groups=new Map();
    for(const item of data.entries){
-    const label=item.private_alias||'相手未指定';
-    const group=item.opponent_id?'opponent:'+item.opponent_id:'alias:'+label;
+    const selectedEvent=$('tourWorkflowEvent');
+    const eventLabel=item.event_id&&item.event_id===selectedEvent?.value?selectedEvent.selectedOptions[0]?.text:null;
+    const label=item.event_id?(eventLabel||'大会分析')+(item.private_alias?'／'+item.private_alias:'（大会全体）'):(item.private_alias||'相手未指定');
+    const group=item.event_id?'event:'+item.event_id+':'+(item.scope_opponent_id||'all'):item.opponent_id?'opponent:'+item.opponent_id:'alias:'+label;
     if(!groups.has(group)){
      const li=node('li'),nested=node('ul');
      const choice=node('button',label+' の履歴に絞る');choice.type='button';
-     choice.onclick=()=>refresh(0,item.opponent_id?{opponent_id:item.opponent_id}:{private_alias:item.private_alias||''});
+     choice.onclick=()=>refresh(0,item.event_id?{event_id:item.event_id,...(item.scope_opponent_id?{opponent_id:item.scope_opponent_id}:{})}:
+      item.opponent_id?{opponent_id:item.opponent_id}:{private_alias:item.private_alias||''});
      li.append(choice,nested);list.append(li);groups.set(group,nested);
     }
-    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+roster(item.opponent)+'｜観測 '+item.observations+'試合');
+    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+(item.event_id?label:roster(item.opponent))+'｜観測 '+item.observations+'試合');
     b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(group).append(li);
    }
    prev.hidden=page===0;next.hidden=!data.has_more;
@@ -3185,13 +3201,18 @@ function setupTournamentSavedHistory(){
   }catch{if(stamp===op){list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}}
   finally{if(stamp===op){loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}}
  }
- load.onclick=()=>refresh(0,null);prev.onclick=()=>refresh(page-1);next.onclick=()=>refresh(page+1);
+ load.onclick=()=>refresh(0,filter);prev.onclick=()=>refresh(page-1);next.onclick=()=>refresh(page+1);
  $('tournamentAnalysisHistory').addEventListener('tournament:history-filter',event=>{
   const id=event.detail;
-  void refresh(0,typeof id==='string'&&/^[0-9a-f]{32}$/.test(id)?{opponent_id:id}:null,true);
+  const safeOpponent=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
+  const safeEvent=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,40}$/.test(value);
+  const scope=id&&safeEvent(id.event_id)?{event_id:id.event_id,...(safeOpponent(id.opponent_id)?{opponent_id:id.opponent_id}:{})}:
+   safeOpponent(id)?{opponent_id:id}:null;
+  void refresh(0,scope,true);
  });
 }
 setupTournamentSavedHistory();
+/*TOURNAMENT_WINNING_LINE_UI*/
 /*TOURNAMENT_REGISTRY*/
 /*TOURNAMENT_REHEARSAL_UI*/
 /*TOURNAMENT_DOCUMENT_UI*/
@@ -3218,3 +3239,5 @@ HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpo
 HTML = HTML.replace('/*TOURNAMENT_REHEARSAL_UI*/', Path(__file__).with_name('pvpoke_tournament_rehearsal_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_PGTM_UI*/', Path(__file__).with_name('pvpoke_tournament_pgtm_ui.js').read_text(encoding='utf-8'))
+
+HTML = HTML.replace('/*TOURNAMENT_WINNING_LINE_UI*/', Path(__file__).with_name('pvpoke_tournament_winning_line_ui.js').read_text(encoding='utf-8'))

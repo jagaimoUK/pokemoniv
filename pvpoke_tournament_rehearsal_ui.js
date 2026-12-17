@@ -5,7 +5,7 @@ function setupTournamentRehearsal(){
  const label=node('label','大会：'),event=node('select'),status=node('p'),cards=node('div');
  panel.setAttribute('aria-label','大会のおすすめ練習');status.setAttribute('role','status');
  button.type='button';event.disabled=true;label.append(event);
- panel.append(title,button,label,status,cards);anchor.before(panel);
+ panel.append(title,button,label,status,cards);if($('tourStepPractice'))$('tourStepPractice').append(panel);else anchor.before(panel);
  let revision=0,launchRevision=0;
  const endpoint=(operation,args={})=>api('tournament-analysis',{operation,...args});
  const blank=()=>new Option('選択してください','');

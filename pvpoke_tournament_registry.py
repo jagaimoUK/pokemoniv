@@ -1,6 +1,7 @@
 """Private, append-only opponent registry; never forwards input to a provider."""
 from collections import defaultdict
 from contextlib import closing
+from datetime import date
 from hashlib import sha256
 import csv
 import io
@@ -14,11 +15,12 @@ from pvpoke_tournament_ai import _owner
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 
-OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games", "rehearsal-events", "rehearsal-read"})
+OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games", "rehearsal-events", "rehearsal-read", "list-events", "save-event"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
 MAX_UNASSIGNED = 192
+MAX_WORKFLOW_EVENTS = 64
 ID = re.compile(r"[0-9a-f]{32}\Z")
 UNKNOWN = ("", "?", "不明", None)
 OBSERVED_COLUMNS = ("observed1", "observed2", "observed3")
@@ -346,6 +348,16 @@ def _bulk_header(raw):
     lines=_rows(raw,65)
     cols=[BULK_COLUMNS.get(norm(field)) for field in lines[0][1]]
     keys=set(cols)
+    if cols and all(col is None for col in cols):
+        # Only two documented positional formats are allowed. Do not guess
+        # observed PGTM formats, ID formats, or incomplete/mixed headers.
+        layouts={
+            7: ("opponent","series","game","lead","bench1","bench2","outcome"),
+            8: ("opponent","event","series","game","lead","bench1","bench2","outcome"),
+        }
+        layout=layouts.get(len(cols))
+        if layout and all(len(row)==len(cols) for _,row in lines):
+            return layout,lines
     if (None in keys or len(keys)!=len(cols) or not {"game","lead","bench1","bench2"}<=keys
         or not ({"opponent","opponent_id","roster_id"}&keys) or not ({"series","series_id"}&keys)):
         raise Invalid("相手名またはID、セット番号またはID、試合番号、先発、控え1、控え2のヘッダーが必要です",lines[0][0])
@@ -356,7 +368,7 @@ def _bulk_header(raw):
     return cols,lines[1:]
 
 
-def _bulk_identity(db,owner,fields,binding=None):
+def _bulk_identity(db,owner,fields,binding=None,event=None):
     name=fields.get("opponent")
     oid=fields.get("opponent_id")
     rid=fields.get("roster_id")
@@ -375,19 +387,29 @@ def _bulk_identity(db,owner,fields,binding=None):
             params.append(convert(value))
     if len(params)==1:
         raise Invalid("相手名か、保存済み相手・編成のIDが必要です")
-    rows=db.execute("""SELECT r.id,o.id,o.name,r.slots
+    sql="""SELECT r.id,o.id,o.name,r.slots
         FROM tournament_rosters_v1 r JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
-        WHERE """+" AND ".join(where)+" ORDER BY o.rowid DESC,r.rowid DESC LIMIT 13",params).fetchall()
+        WHERE """+" AND ".join(where)
+    order=" ORDER BY o.rowid DESC,r.rowid DESC LIMIT 13"
+    scoped=("""
+        AND (EXISTS (SELECT 1 FROM tournament_workflow_event_rosters_v1 er WHERE er.owner=r.owner AND er.event_id=? AND er.roster=r.id)
+         OR EXISTS (SELECT 1 FROM tournament_series_import_labels_v1 sl WHERE sl.owner=r.owner AND sl.event=? AND sl.roster=r.id))
+    """)
+    rows=db.execute(sql+scoped+order,[*params,event,event]).fetchall() if event and rid in UNKNOWN else []
+    if not rows:
+        rows=db.execute(sql+order,params).fetchall()
     if not rows:
         raise Invalid("一致する保存済みの相手・編成がありません")
     if len(rows)!=1:
-        error=Invalid("同名の相手または複数の編成があります。対象を選ぶか編成IDを指定してください")
+        error=Invalid("同名の相手または複数の編成があります。6体・CP・技で該当する編成を選んでください")
         if len(rows)<=12:
             error.candidates=[
                 {"roster_id":r,"opponent_id":o,"name":label,
-                 "slots":[{"species":s["species"],"cp":s.get("cp")} for s in json.loads(raw)]}
+                 "slots":[{k:s.get(k) for k in SLOT_FIELDS} for s in json.loads(raw)]}
                 for r,o,label,raw in rows
             ]
+        else:
+            error=Invalid("候補が12件を超えました。大会を指定するか、相手を1人選んでその試合を登録してください")
         raise error
     rid,oid,name,raw=rows[0]
     return rid,oid,name,json.loads(raw)
@@ -408,7 +430,7 @@ def _bulk_bindings(raw,lines):
     return result
 
 
-def _bulk_parse(db,owner,raw,catalog,bindings=None):
+def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
     cols,lines=_bulk_header(raw)
     chosen=_bulk_bindings(bindings,lines)
     output,errors,seen=[],[],{}
@@ -418,8 +440,16 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None):
             if len(values)!=len(cols):
                 raise Invalid("ヘッダーと列数をそろえてください")
             fields=dict(zip(cols,values))
-            rid,oid,name,slots=_bulk_identity(db,owner,fields,chosen.get(lineno))
             sid=fields.get("series_id")
+            event=fields.get("event")
+            if event in UNKNOWN:
+                # Never retag an explicit existing set, or supply a missing
+                # PGTM identifier with a current-screen default.
+                event=default_event if sid in UNKNOWN and fields.get("source_match") in UNKNOWN and not any(fields.get(k) not in UNKNOWN for k in OBSERVED_COLUMNS) else None
+            elif not EVENT_ID.fullmatch(event):
+                raise Invalid("大会IDには英数字、ハイフン、アンダースコアを使ってください")
+            scope=event if event and _is_workflow_event(db,owner,event) else None
+            rid,oid,name,slots=_bulk_identity(db,owner,fields,chosen.get(lineno),scope)
             if sid in UNKNOWN:
                 sid=None
             else:
@@ -429,11 +459,6 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None):
                     raise Invalid("選んだ編成に一致するセットIDがありません")
             series=_number(fields.get("series"),64,"セット番号（1〜64または ?）")
             game=_number(fields.get("game"),3,"試合番号（1〜3または ?）")
-            event=fields.get("event")
-            if event in UNKNOWN:
-                event=None
-            elif not EVENT_ID.fullmatch(event):
-                raise Invalid("大会IDには英数字、ハイフン、アンダースコアを使ってください")
             if sid and (series is not None or event is not None):
                 raise Invalid("保存済みセットIDを使うときはセット番号と大会IDを空欄にしてください")
             selected={row["species"]:i for i,row in enumerate(slots)}
@@ -520,6 +545,35 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None):
     return output,errors
 
 
+def _event_id(raw):
+    if type(raw) is not str or not EVENT_ID.fullmatch(raw):
+        raise Invalid("大会を選んでください")
+    return raw
+
+
+def _optional_date(raw):
+    if raw in UNKNOWN:
+        return None
+    if type(raw) is not str or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",raw):
+        raise Invalid("対戦日は YYYY-MM-DD で入力してください")
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        raise Invalid("実在する日付を入力してください") from None
+
+
+def _is_workflow_event(db,owner,event):
+    return bool(db.execute("SELECT 1 FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",(owner,event)).fetchone())
+
+
+def _require_event(db,owner,event):
+    _event_id(event)
+    if not (_is_workflow_event(db,owner,event) or db.execute(
+        "SELECT 1 FROM tournament_series_import_labels_v1 WHERE owner=? AND event=? LIMIT 1",(owner,event)).fetchone()):
+        raise Denied("registry_not_found",404)
+    return event
+
+
 def _id(value):
     if type(value) is not str or not ID.fullmatch(value):
         raise Invalid("相手・編成・セットを選び直してください")
@@ -564,6 +618,18 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_series_import_labels_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,event TEXT NOT NULL,source_num INTEGER NOT NULL,series_id TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,event,source_num));
+              CREATE TABLE IF NOT EXISTS tournament_workflow_events_v1(
+                owner TEXT NOT NULL,event_id TEXT NOT NULL,name TEXT NOT NULL,happened_on TEXT,
+                PRIMARY KEY(owner,event_id),UNIQUE(owner,name,happened_on));
+              CREATE TABLE IF NOT EXISTS tournament_workflow_event_rosters_v1(
+                owner TEXT NOT NULL,event_id TEXT NOT NULL,roster TEXT NOT NULL,
+                PRIMARY KEY(owner,event_id,roster));
+              CREATE TABLE IF NOT EXISTS tournament_workflow_series_details_v1(
+                owner TEXT NOT NULL,series_id TEXT NOT NULL,round_label TEXT,played_on TEXT,
+                PRIMARY KEY(owner,series_id));
+              CREATE TABLE IF NOT EXISTS tournament_workflow_legacy_batches_v1(
+                owner TEXT NOT NULL,event_id TEXT NOT NULL,roster TEXT NOT NULL,signature TEXT NOT NULL,result TEXT NOT NULL,
+                PRIMARY KEY(owner,event_id,roster,signature));
               CREATE TABLE IF NOT EXISTS tournament_unassigned_games_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,record_key TEXT NOT NULL,record TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,record_key));
@@ -625,6 +691,29 @@ class TournamentRegistry:
         return key
 
     @staticmethod
+    def _event_series(db,owner,roster,event,number=None):
+        if number is None:
+            current=db.execute("""SELECT MAX(source_num) FROM tournament_series_import_labels_v1
+                WHERE owner=? AND roster=? AND event=?""",(owner,roster,event)).fetchone()[0]
+            number=(current or 0)+1
+            if number>MAX_SERIES:
+                raise Denied("registry_series_full",409)
+        found=db.execute("""SELECT series_id FROM tournament_series_import_labels_v1
+            WHERE owner=? AND roster=? AND event=? AND source_num=?""",(owner,roster,event,number)).fetchone()
+        if found:
+            return found[0]
+        key=TournamentRegistry._series(db,owner,roster)
+        db.execute("INSERT INTO tournament_series_import_labels_v1 VALUES(?,?,?,?,?)",
+                   (owner,roster,event,number,key))
+        return key
+
+    @staticmethod
+    def _link_event_roster(db,owner,event,roster):
+        if event is not None:
+            db.execute("INSERT OR IGNORE INTO tournament_workflow_event_rosters_v1 VALUES(?,?,?)",
+                       (owner,event,roster))
+
+    @staticmethod
     def _save_game(db, owner, series, game, row):
         records = dict(db.execute("SELECT game,record FROM tournament_games_v1 WHERE owner=? AND series=?", (owner,series)))
         if game is None:
@@ -669,13 +758,16 @@ class TournamentRegistry:
             raise Denied("registry_unavailable",503) from None
 
     def _named_import(self,owner,args):
-        _keys(args,("csv","preview"),("roster_id","series_id","roster_bindings"))
+        _keys(args,("csv","preview"),("roster_id","series_id","roster_bindings","event_id"))
         if type(args["preview"]) is not bool or args.get("series_id") is not None:
             raise Invalid("複数相手CSVではセットをCSV内で指定してください")
         catalog=RosterCatalog(self.load_catalog())
         with closing(self._db()) as db, db:
             db.execute("BEGIN" if args["preview"] else "BEGIN IMMEDIATE")
-            rows,errors=_bulk_parse(db,owner,args["csv"],catalog,args.get("roster_bindings"))
+            event_id=args.get("event_id")
+            if event_id is not None:
+                _require_event(db,owner,event_id)
+            rows,errors=_bulk_parse(db,owner,args["csv"],catalog,args.get("roster_bindings"),event_id)
             unassigned=sum(not (r["series_id"] or r["series"] is not None) or r["game"] is None for r in rows)
             summary={"valid":len(rows),"invalid":len(errors),"unassigned":unassigned}
             if args["preview"] or errors:
@@ -705,14 +797,8 @@ class TournamentRegistry:
                 elif event is None:
                     key=self._series(db,owner,rid,source_num=series)
                 else:
-                    found=db.execute("""SELECT series_id FROM tournament_series_import_labels_v1
-                         WHERE owner=? AND roster=? AND event=? AND source_num=?""",(owner,rid,event,series)).fetchone()
-                    if found:
-                        key=found[0]
-                    else:
-                        key=self._series(db,owner,rid)
-                        db.execute("INSERT INTO tournament_series_import_labels_v1 VALUES(?,?,?,?,?)",
-                                   (owner,rid,event,series,key))
+                    key=self._event_series(db,owner,rid,event,series)
+                    self._link_event_roster(db,owner,event,rid)
                 saved.append(dict(self._save_game(db,owner,key,game,record),roster_id=rid,opponent_id=row["opponent_id"]))
             return {"saved":saved,"errors":[],"counts":summary}
 
@@ -732,6 +818,30 @@ class TournamentRegistry:
             raise Denied("registry_unavailable",503) from None
 
     def _request(self, owner, args, op):
+        if op=="list-events":
+            _keys(args)
+            if not self.history.path.exists():
+                return {"events":[]}
+            with closing(self._db()) as db:
+                return {"events":[{"event_id":key,"name":label,"date":day} for key,label,day in
+                    db.execute("""SELECT event_id,name,happened_on FROM tournament_workflow_events_v1
+                       WHERE owner=? ORDER BY happened_on IS NULL,happened_on DESC,rowid DESC""",(owner,))]}
+        if op=="save-event":
+            _keys(args,("name",),("date",))
+            label=_name(args["name"])
+            day=_optional_date(args.get("date"))
+            with closing(self._db()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                past=db.execute("""SELECT event_id FROM tournament_workflow_events_v1
+                    WHERE owner=? AND name=? AND happened_on IS ?""",(owner,label,day)).fetchone()
+                if past:
+                    key=past[0]
+                else:
+                    if db.execute("SELECT COUNT(*) FROM tournament_workflow_events_v1 WHERE owner=?",(owner,)).fetchone()[0]>=MAX_WORKFLOW_EVENTS:
+                        raise Denied("registry_full",409)
+                    key=_new()
+                    db.execute("INSERT INTO tournament_workflow_events_v1 VALUES(?,?,?,?)",(owner,key,label,day))
+                return {"event":{"event_id":key,"name":label,"date":day}}
         if op=="list-opponents":
             _keys(args)
             if not self.history.path.exists():
@@ -742,27 +852,35 @@ class TournamentRegistry:
                     for rid,slots in db.execute("SELECT id,slots FROM tournament_rosters_v1 WHERE owner=? AND opponent=? ORDER BY rowid DESC", (owner,key))]}
                     for key,name in rows]}
         if op=="save-roster":
-            _keys(args, ("name","slots"), ("opponent_id",))
+            _keys(args, ("name","slots"), ("opponent_id","event_id"))
             name = _name(args["name"])
             slots = RosterCatalog(self.load_catalog()).roster(args["slots"])
             with closing(self._db()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                return self._save_roster(db,owner,name,slots,args.get("opponent_id"))
+                event=args.get("event_id")
+                if event is not None:
+                    _require_event(db,owner,event)
+                result=self._save_roster(db,owner,name,slots,args.get("opponent_id"))
+                self._link_event_roster(db,owner,event,result["roster_id"])
+                return result
         if op=="import-rosters":
-            _keys(args, ("csv","preview"), ("reject_existing_name",))
+            _keys(args, ("csv","preview"), ("reject_existing_name","event_id"))
             reject = args.get("reject_existing_name",False)
+            event=args.get("event_id")
             if type(args["preview"]) is not bool or type(reject) is not bool:
                 raise Invalid("CSV操作を確認してください")
             rows,errors = parse_rosters(args["csv"],RosterCatalog(self.load_catalog()))
-            if errors or (args["preview"] and not reject):
+            if errors or (args["preview"] and not reject and event is None):
                 return {"entries":rows,"errors":errors}
             if reject and len(rows) != 1:
                 raise Invalid("PGTMからの新規編成は確認した相手1人だけを登録してください")
-            if reject and args["preview"] and not self.history.path.exists():
+            if reject and args["preview"] and event is None and not self.history.path.exists():
                 return {"entries":rows,"errors":[]}
             with closing(self._db()) as db, db:
                 if not args["preview"]:
                     db.execute("BEGIN IMMEDIATE")
+                if event is not None:
+                    _require_event(db,owner,event)
                 if reject:
                     names = db.execute("SELECT name FROM tournament_opponents_v1 WHERE owner=?",(owner,)).fetchall()
                     if any(norm(row[0])==norm(rows[0]["name"]) for row in names):
@@ -770,15 +888,21 @@ class TournamentRegistry:
                 if args["preview"]:
                     return {"entries":rows,"errors":[]}
                 if reject:
-                    return {"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                    result={"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                    for saved in result["saved"]:
+                        self._link_event_roster(db,owner,event,saved["roster_id"])
+                    return result
                 # Preserve ordering and multiplicity within a batch. Only a repeat
                 # of the same normalized batch can reuse its write receipt.
-                signature=sha256(("roster-batch-v1:"+_json(rows)).encode()).hexdigest()
+                signature=sha256(("roster-batch-v1:"+_json(rows) if event is None else
+                                  "roster-batch-event-v1:"+_json([event,rows])).encode()).hexdigest()
                 prior=db.execute("SELECT result FROM tournament_roster_import_batches_v1 WHERE owner=? AND signature=?",
                                  (owner,signature)).fetchone()
                 if prior:
                     return json.loads(prior[0])
                 result={"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                for saved in result["saved"]:
+                    self._link_event_roster(db,owner,event,saved["roster_id"])
                 db.execute("INSERT INTO tournament_roster_import_batches_v1 VALUES(?,?,?)",
                            (owner,signature,_json(result)))
                 return result
@@ -795,21 +919,50 @@ class TournamentRegistry:
                                                (owner,key))]} for (key,) in entries]}
                 unassigned=db.execute("SELECT record FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? ORDER BY rowid",
                                       (owner,args["roster_id"])).fetchall()
+                for item in result["series"]:
+                    detail=db.execute("""SELECT l.event,l.source_num,e.name,e.happened_on,d.round_label,d.played_on
+                        FROM tournament_series_import_labels_v1 l
+                        LEFT JOIN tournament_workflow_events_v1 e ON e.owner=l.owner AND e.event_id=l.event
+                        LEFT JOIN tournament_workflow_series_details_v1 d ON d.owner=l.owner AND d.series_id=l.series_id
+                        WHERE l.owner=? AND l.series_id=? LIMIT 1""",(owner,item["id"])).fetchone()
+                    if detail:
+                        item.update(zip(("event_id","set_number","event_name","event_date","round_label","played_on"),detail))
                 if unassigned:
                     result["unassigned"]=[json.loads(row) for (row,) in unassigned]
                 return result
         if op=="save-game":
-            _keys(args, ("roster_id","lead","bench","outcome"), ("series_id","game"))
+            _keys(args, ("roster_id","lead","bench","outcome"), ("series_id","game","event_id","round_label","played_on"))
             row = _game(args["lead"],args["bench"],args["outcome"])
+            event=args.get("event_id")
+            round_label=_name(args["round_label"]) if args.get("round_label") not in UNKNOWN else None
+            played_on=_optional_date(args.get("played_on"))
+            if (round_label is not None or played_on is not None) and (event is None or args.get("series_id") is not None):
+                raise Invalid("大会とラウンド・対戦日は新しいセットの登録時に指定してください")
             with closing(self._db()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                self._roster(db,owner,args["roster_id"])
-                key = self._series(db,owner,args["roster_id"],args.get("series_id"))
+                roster=args["roster_id"]
+                self._roster(db,owner,roster)
+                existing=args.get("series_id")
+                if event is None:
+                    key=self._series(db,owner,roster,existing)
+                else:
+                    _require_event(db,owner,event)
+                    if existing is not None:
+                        key=self._series(db,owner,roster,existing)
+                        if not db.execute("""SELECT 1 FROM tournament_series_import_labels_v1
+                            WHERE owner=? AND roster=? AND series_id=? AND event=?""",(owner,roster,key,event)).fetchone():
+                            raise Denied("registry_game_conflict",409)
+                    else:
+                        key=self._event_series(db,owner,roster,event)
+                        if round_label is not None or played_on is not None:
+                            db.execute("INSERT INTO tournament_workflow_series_details_v1 VALUES(?,?,?,?)",
+                                       (owner,key,round_label,played_on))
+                    self._link_event_roster(db,owner,event,roster)
                 return self._save_game(db,owner,key,args.get("game"),row)
         if op=="import-games":
             if args.get("roster_id") is None:
                 return self._named_import(owner,args)
-            _keys(args, ("roster_id","csv","preview"), ("series_id",))
+            _keys(args, ("roster_id","csv","preview"), ("series_id","event_id"))
             if type(args["preview"]) is not bool:
                 raise Invalid("CSV操作を確認してください")
             catalog = RosterCatalog(self.load_catalog())
@@ -817,6 +970,15 @@ class TournamentRegistry:
                 db.execute("BEGIN IMMEDIATE" if not args["preview"] else "BEGIN")
                 roster = args["roster_id"]
                 slots = self._roster(db,owner,roster)
+                event=args.get("event_id")
+                explicit=args.get("series_id")
+                if event is not None:
+                    _require_event(db,owner,event)
+                    if explicit is not None:
+                        checked=self._series(db,owner,roster,explicit)
+                        if not db.execute("""SELECT 1 FROM tournament_series_import_labels_v1
+                            WHERE owner=? AND roster=? AND series_id=? AND event=?""",(owner,roster,checked,event)).fetchone():
+                            raise Denied("registry_game_conflict",409)
                 rows,errors = parse_games(args["csv"],slots,catalog)
                 if errors:
                     return {"errors":errors}
@@ -828,6 +990,24 @@ class TournamentRegistry:
                     raise Invalid("指定のセットに追加できるのは1セット分のみです")
                 if args["preview"]:
                     return {"entries":[{"series":s,"game":g,**row} for s,g,row in rows],"errors":[]}
+                if event is not None:
+                    # A reply may be lost after the transaction was committed.
+                    # Use the same scoped receipt for deliberate manual replay;
+                    # an unrelated earlier legacy set is never retroactively linked.
+                    signature=sha256(_json([explicit,rows]).encode()).hexdigest()
+                    prior=db.execute("""SELECT result FROM tournament_workflow_legacy_batches_v1
+                        WHERE owner=? AND event_id=? AND roster=? AND signature=?""",
+                        (owner,event,roster,signature)).fetchone()
+                    if prior:
+                        return json.loads(prior[0])
+                    automatic=self._event_series(db,owner,roster,event) if rows[0][0] is None else None
+                    saved=[self._save_game(db,owner,automatic or explicit or self._event_series(db,owner,roster,event,n),g,row)
+                           for n,g,row in rows]
+                    self._link_event_roster(db,owner,event,roster)
+                    result={"saved":saved,"errors":[]}
+                    db.execute("INSERT INTO tournament_workflow_legacy_batches_v1 VALUES(?,?,?,?,?)",
+                               (owner,event,roster,signature,_json(result)))
+                    return result
                 automatic = self._series(db,owner,roster) if rows[0][0] is None else None
                 saved = [self._save_game(db,owner,automatic or self._series(db,owner,roster,args.get("series_id"),s),g,row) for s,g,row in rows]
                 return {"saved":saved,"errors":[]}

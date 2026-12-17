@@ -156,7 +156,8 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
  const list=node('ul');list.id='tourPgtmRows';
  const stage=node('button','確認した結果を既存の大会取込へ');stage.id='tourPgtmStage';stage.type='button';stage.hidden=true;
  panel.append(label,how,steps,status,list,stage,help);
- const csvPanel=$('tourCsv');if(csvPanel?.parentNode===registry)registry.insertBefore(panel,csvPanel);else registry.append(panel);
+ const csvPanel=$('tourCsv');
+ ($('tourSupplementalImports')||registry).append(panel);
  let draft=null;
  function clear(){draft=null;list.replaceChildren();stage.hidden=true;}
  function changed(){
