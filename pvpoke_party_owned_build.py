@@ -54,7 +54,7 @@ def _prepare(record, catalog, species, cpms, engine):
     return (raw, cp, inferred), None
 
 
-def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normalize, inventory=None):
+def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normalize, inventory=None, pages=1):
     """Use one bounded existing SQLite snapshot. Never return instance IDs."""
     evidence = dict(source=OWNED, status="ok", ledger_revision=None, observed_records=0,
                     eligible_records=0, compared_configurations=0, unique_additional_species=0,
@@ -62,6 +62,16 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
     try:
         inventory = inventory if inventory is not None else Ownership(BattleStore.from_volume(), species_ids=catalog)
         snapshot = inventory.list_snapshot(state="confirmed_owned", limit=128, include_scopes=False)
+        items = list(snapshot["items"])
+        for _ in range(1, min(pages, 4)):
+            if not snapshot["has_more"] or not snapshot.get("next_after"):
+                break
+            page = inventory.list_snapshot(state="confirmed_owned", limit=128, include_scopes=False,
+                                           after=snapshot["next_after"])
+            if page["ledger_revision"] != snapshot["ledger_revision"]:
+                return [], {**evidence, "status": "inventory_unavailable"}
+            items.extend(page["items"])
+            snapshot = page
     except (BattleStoreError, OwnershipUnavailable, OSError, sqlite3.Error):
         return [], {**evidence, "status":"inventory_unavailable"}
     evidence.update(ledger_revision=snapshot["ledger_revision"],has_more=snapshot["has_more"])
@@ -69,7 +79,7 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
     skips = Counter()
     fixed_species = {x["roster_clause_id"] for x in fixed}
     seen = set()
-    for record in snapshot["items"]:
+    for record in items:
         evidence["observed_records"] += 1
         if record.get("state") != "confirmed_owned":
             skips["not_confirmed_owned"] += 1

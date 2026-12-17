@@ -1,0 +1,4405 @@
+{
+ "baseline": "69d6620cae3c26746b0614547b7ef8cbf8cc9cfb",
+ "seed": 31,
+ "ruleset": "cp1500-lv50-v1",
+ "gm": "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776",
+ "native": "edf775b54859b138b0863dc371c57ec76d1a2788",
+ "sets": [
+  {
+   "name": "tune",
+   "inputs": "7bbe6895210fc5fe70feb6ce1d775152edefb4664b33b2fd4de99c9cb1778037",
+   "meta": "134fc6676b07af24217582e437a678a444fc5ee834b54f9d45ca32dd5b7e0fca",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "quagsire",
+    "clodsire",
+    "azumarill",
+    "fearow",
+    "skarmory",
+    "wigglytuff",
+    "primeape",
+    "sableye"
+   ],
+   "opponent_order": [
+    "quagsire",
+    "clodsire",
+    "azumarill",
+    "fearow",
+    "skarmory",
+    "wigglytuff"
+   ],
+   "roster": [
+    "clodsire",
+    "primeape",
+    "azumarill",
+    "sableye",
+    "fearow",
+    "quagsire"
+   ],
+   "proposals": [
+    [
+     "clodsire",
+     "primeape",
+     "azumarill",
+     "sableye",
+     "fearow",
+     "quagsire"
+    ],
+    [
+     "clodsire",
+     "primeape",
+     "azumarill",
+     "sableye",
+     "fearow",
+     "skarmory"
+    ],
+    [
+     "clodsire",
+     "primeape",
+     "azumarill",
+     "sableye",
+     "fearow",
+     "wigglytuff"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 9,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "timeout",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "timeout",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "opponent_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 6,
+    "wins": 0,
+    "losses": 6,
+    "draws": 0,
+    "timeouts": 2,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.998,
+   "native_seconds": 0.554,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "clodsire",
+       "primeape",
+       "azumarill",
+       "sableye",
+       "fearow",
+       "quagsire"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 18,
+       "before": {
+        "requested": 18,
+        "completed": 18,
+        "wins": 8,
+        "losses": 10,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 18,
+        "completed": 18,
+        "wins": 8,
+        "losses": 10,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": null,
+      "outcomes": [
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 0,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 18,
+       "wins": 8,
+       "losses": 10,
+       "draws": 0,
+       "timeouts": 6,
+       "uncomputed": 6,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       1
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "primeape",
+       "azumarill",
+       "skarmory",
+       "fearow",
+       "quagsire"
+      ],
+      "reason": "stability",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 0,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       1
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "primeape",
+       "azumarill",
+       "skarmory",
+       "wigglytuff",
+       "quagsire"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 0,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       1
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "primeape",
+       "azumarill",
+       "sableye",
+       "fearow",
+       "skarmory"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 0,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       1
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "skarmory",
+       "azumarill",
+       "sableye",
+       "fearow",
+       "quagsire"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 0,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       1
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "primeape",
+       "azumarill",
+       "sableye",
+       "skarmory",
+       "quagsire"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 2,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.203,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 18,
+       "wins": 4,
+       "losses": 14,
+       "draws": 0,
+       "timeouts": 6,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 18,
+       "wins": 4,
+       "losses": 14,
+       "draws": 0,
+       "timeouts": 6,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 18,
+     "before": {
+      "requested": 18,
+      "completed": 18,
+      "wins": 4,
+      "losses": 14,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 18,
+      "completed": 18,
+      "wins": 4,
+      "losses": 14,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 104,
+     "completed": 75,
+     "wins": 34,
+     "losses": 41,
+     "draws": 0,
+     "timeouts": 29,
+     "uncomputed": 29,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 88,
+    "executed": 104,
+    "limit": 192,
+    "seconds": 1.128
+   }
+  },
+  {
+   "name": "evaluation-a",
+   "inputs": "868485ca263b2d202d585d7ccb98f9645089ecd399643a3d2693758d0ec6ed95",
+   "meta": "b613a960e455d3136f7010341a4810b0251fbfcc9d4db0c48be87e389030c747",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "quagsire",
+    "azumarill",
+    "skarmory",
+    "wigglytuff",
+    "feraligatr",
+    "jumpluff",
+    "lanturn",
+    "drapion"
+   ],
+   "opponent_order": [
+    "primeape",
+    "sableye",
+    "feraligatr",
+    "dunsparce",
+    "jumpluff",
+    "talonflame"
+   ],
+   "roster": [
+    "drapion",
+    "jumpluff",
+    "azumarill",
+    "feraligatr",
+    "quagsire",
+    "skarmory"
+   ],
+   "proposals": [
+    [
+     "drapion",
+     "jumpluff",
+     "azumarill",
+     "feraligatr",
+     "quagsire",
+     "skarmory"
+    ],
+    [
+     "drapion",
+     "jumpluff",
+     "azumarill",
+     "feraligatr",
+     "lanturn",
+     "skarmory"
+    ],
+    [
+     "drapion",
+     "jumpluff",
+     "azumarill",
+     "feraligatr",
+     "wigglytuff",
+     "skarmory"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 12,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "opponent_ko_win",
+    "timeout",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "timeout",
+    "opponent_ko_win",
+    "opponent_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 6,
+    "wins": 0,
+    "losses": 6,
+    "draws": 0,
+    "timeouts": 2,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.848,
+   "native_seconds": 0.52,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "drapion",
+       "jumpluff",
+       "azumarill",
+       "feraligatr",
+       "quagsire",
+       "skarmory"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 19,
+       "before": {
+        "requested": 19,
+        "completed": 19,
+        "wins": 7,
+        "losses": 12,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 19,
+        "completed": 19,
+        "wins": 7,
+        "losses": 12,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        5,
+        2,
+        4
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 1,
+        "losses": 1,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 0,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 19,
+       "wins": 7,
+       "losses": 12,
+       "draws": 0,
+       "timeouts": 5,
+       "uncomputed": 5,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     },
+     {
+      "roster": [
+       "drapion",
+       "wigglytuff",
+       "azumarill",
+       "lanturn",
+       "quagsire",
+       "skarmory"
+      ],
+      "reason": "stability",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 2,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "jumpluff",
+       "azumarill",
+       "feraligatr",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 2,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "jumpluff",
+       "azumarill",
+       "feraligatr",
+       "wigglytuff",
+       "skarmory"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 2,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "wigglytuff",
+       "azumarill",
+       "feraligatr",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 4,
+       "losses": 3,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "jumpluff",
+       "azumarill",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "paired": {
+       "common": 19,
+       "before": {
+        "requested": 19,
+        "completed": 19,
+        "wins": 7,
+        "losses": 12,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 19,
+        "completed": 19,
+        "wins": 11,
+        "losses": 8,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 4,
+       "loss_gain": -4,
+       "rescued": 4,
+       "lost": 0
+      },
+      "decision": "more_matched_wins",
+      "best": {
+       "slots": [
+        4,
+        2,
+        3
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 1,
+        "losses": 1,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 2,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 19,
+       "wins": 11,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 5,
+       "uncomputed": 5,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 5,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.2,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 20,
+       "wins": 14,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 20,
+       "wins": 17,
+       "losses": 3,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 20,
+     "before": {
+      "requested": 20,
+      "completed": 20,
+      "wins": 14,
+      "losses": 6,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 20,
+      "completed": 20,
+      "wins": 17,
+      "losses": 3,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 3,
+     "loss_gain": -3,
+     "rescued": 4,
+     "lost": 1
+    },
+    "counts": {
+     "requested": 112,
+     "completed": 98,
+     "wins": 52,
+     "losses": 46,
+     "draws": 0,
+     "timeouts": 14,
+     "uncomputed": 14,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 80,
+    "executed": 112,
+    "limit": 192,
+    "seconds": 1.118
+   }
+  },
+  {
+   "name": "evaluation-b",
+   "inputs": "746f6919d3049e6d5d7063d3375b4a0c3c9f21552457877b13438f1bd83e5d6d",
+   "meta": "42d0b825ee69e6233a4d5ef2a37afbb39246b19dfdc22b3de3673f25ca12c15b",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "clodsire",
+    "fearow",
+    "primeape",
+    "dunsparce",
+    "talonflame",
+    "malamar",
+    "corsola_galarian",
+    "toxapex"
+   ],
+   "opponent_order": [
+    "lanturn",
+    "malamar",
+    "drapion",
+    "corsola_galarian",
+    "mandibuzz",
+    "diggersby"
+   ],
+   "roster": [
+    "clodsire",
+    "corsola_galarian",
+    "primeape",
+    "toxapex",
+    "dunsparce",
+    "fearow"
+   ],
+   "proposals": [
+    [
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "toxapex",
+     "dunsparce",
+     "fearow"
+    ],
+    [
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "toxapex",
+     "fearow",
+     "malamar"
+    ],
+    [
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "toxapex",
+     "fearow",
+     "talonflame"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 19,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.166667,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "opponent_ko_win",
+    "self_ko_win",
+    "opponent_ko_win",
+    "timeout",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "timeout"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 6,
+    "wins": 1,
+    "losses": 5,
+    "draws": 0,
+    "timeouts": 2,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.794,
+   "native_seconds": 0.537,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "toxapex",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 14,
+       "before": {
+        "requested": 14,
+        "completed": 14,
+        "wins": 5,
+        "losses": 9,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 14,
+        "completed": 14,
+        "wins": 5,
+        "losses": 9,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        5,
+        0,
+        2
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 1,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 14,
+       "wins": 5,
+       "losses": 9,
+       "draws": 0,
+       "timeouts": 10,
+       "uncomputed": 10,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "malamar",
+       "primeape",
+       "toxapex",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "stability",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 0,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "malamar",
+       "primeape",
+       "talonflame",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 2,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     },
+     {
+      "roster": [
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "toxapex",
+       "malamar",
+       "fearow"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 3,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "malamar",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 3,
+       "losses": 3,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "clodsire",
+       "malamar",
+       "talonflame",
+       "toxapex",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 0,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.18,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 2,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 14,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 2,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 14,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 10,
+     "before": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 2,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 2,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 104,
+     "completed": 64,
+     "wins": 29,
+     "losses": 35,
+     "draws": 0,
+     "timeouts": 40,
+     "uncomputed": 40,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 88,
+    "executed": 104,
+    "limit": 192,
+    "seconds": 1.097
+   }
+  },
+  {
+   "name": "evaluation-c",
+   "inputs": "a3c7dce374aca1da303abdb8d91ade7899d7e2c870020625f67a47492217d90c",
+   "meta": "0044b8e25a099d3e12c2f42ef9f3cf75f4b785d6a8719a347df93205184e2ce2",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "azumarill",
+    "skarmory",
+    "sableye",
+    "feraligatr",
+    "lanturn",
+    "corsola_galarian",
+    "diggersby",
+    "gastrodon"
+   ],
+   "opponent_order": [
+    "toxapex",
+    "gastrodon",
+    "mandibuzz",
+    "malamar",
+    "jumpluff",
+    "dunsparce"
+   ],
+   "roster": [
+    "corsola_galarian",
+    "azumarill",
+    "gastrodon",
+    "sableye",
+    "lanturn",
+    "skarmory"
+   ],
+   "proposals": [
+    [
+     "corsola_galarian",
+     "azumarill",
+     "gastrodon",
+     "sableye",
+     "lanturn",
+     "skarmory"
+    ],
+    [
+     "corsola_galarian",
+     "azumarill",
+     "gastrodon",
+     "lanturn",
+     "skarmory",
+     "diggersby"
+    ],
+    [
+     "azumarill",
+     "gastrodon",
+     "sableye",
+     "lanturn",
+     "skarmory",
+     "diggersby"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 8,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.166667,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 414
+   },
+   "full_reference_cache": {
+    "hits": 414,
+    "computed": 18
+   },
+   "trials": [
+    "self_ko_win",
+    "opponent_ko_win",
+    "self_ko_win",
+    "timeout",
+    "self_ko_win",
+    "opponent_ko_win",
+    "self_ko_win",
+    "self_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 7,
+    "wins": 5,
+    "losses": 2,
+    "draws": 0,
+    "timeouts": 1,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.61,
+   "native_seconds": 0.575,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "corsola_galarian",
+       "azumarill",
+       "gastrodon",
+       "sableye",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 14,
+       "before": {
+        "requested": 14,
+        "completed": 14,
+        "wins": 8,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 14,
+        "completed": 14,
+        "wins": 8,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": null,
+      "outcomes": [
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 5,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 14,
+       "wins": 8,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 10,
+       "uncomputed": 10,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "azumarill",
+       "diggersby",
+       "feraligatr",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "stability",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 4,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "azumarill",
+       "gastrodon",
+       "diggersby",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "static",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 2,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "diggersby",
+       "azumarill",
+       "gastrodon",
+       "sableye",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "static",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 3,
+       "losses": 1,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "azumarill",
+       "diggersby",
+       "sableye",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 5,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "feraligatr",
+       "azumarill",
+       "diggersby",
+       "sableye",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 4,
+       "losses": 1,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.173,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 12,
+       "wins": 8,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 12,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 12,
+       "wins": 8,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 12,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 12,
+     "before": {
+      "requested": 12,
+      "completed": 12,
+      "wins": 8,
+      "losses": 4,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 12,
+      "completed": 12,
+      "wins": 8,
+      "losses": 4,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 100,
+     "completed": 43,
+     "wins": 16,
+     "losses": 25,
+     "draws": 2,
+     "timeouts": 57,
+     "uncomputed": 57,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 92,
+    "executed": 100,
+    "limit": 192,
+    "seconds": 1.095
+   }
+  },
+  {
+   "name": "blind-1",
+   "inputs": "bc8aa570654c56f373c24d7322384cef570bc2db7ac29d1a56a164e477a78981",
+   "meta": "ea8226bd859f5d810a7500ff67ddaed431cd94653913dd4ffcc26a7089459954",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "quagsire",
+    "sableye",
+    "drapion",
+    "clodsire",
+    "feraligatr",
+    "corsola_galarian",
+    "azumarill",
+    "dunsparce"
+   ],
+   "opponent_order": [
+    "venusaur",
+    "sandslash_alolan",
+    "poliwrath",
+    "machamp",
+    "dewgong",
+    "marowak_alolan"
+   ],
+   "roster": [
+    "drapion",
+    "clodsire",
+    "corsola_galarian",
+    "azumarill",
+    "dunsparce",
+    "sableye"
+   ],
+   "proposals": [
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "azumarill",
+     "dunsparce",
+     "sableye"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "azumarill",
+     "dunsparce",
+     "feraligatr"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "azumarill",
+     "dunsparce",
+     "quagsire"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 27,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "self_ko_win",
+    "self_ko_win",
+    "simultaneous_ko",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "simultaneous_ko",
+    "self_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 8,
+    "wins": 6,
+    "losses": 0,
+    "draws": 2,
+    "timeouts": 0,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.802,
+   "native_seconds": 0.569,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "azumarill",
+       "dunsparce",
+       "sableye"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 23,
+       "before": {
+        "requested": 23,
+        "completed": 23,
+        "wins": 17,
+        "losses": 3,
+        "draws": 3,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 23,
+        "completed": 23,
+        "wins": 17,
+        "losses": 3,
+        "draws": 3,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        5,
+        2,
+        3
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "simultaneous_ko",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "simultaneous_ko",
+       "self_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 0,
+       "draws": 2,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 23,
+       "wins": 17,
+       "losses": 3,
+       "draws": 3,
+       "timeouts": 1,
+       "uncomputed": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "feraligatr",
+       "dunsparce",
+       "sableye"
+      ],
+      "reason": "stability",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "feraligatr",
+       "azumarill",
+       "quagsire",
+       "sableye"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 2,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": [
+       0
+      ]
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "azumarill",
+       "dunsparce",
+       "feraligatr"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "feraligatr",
+       "azumarill",
+       "dunsparce",
+       "sableye"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 4,
+       "losses": 2,
+       "draws": 2,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "feraligatr",
+       "corsola_galarian",
+       "azumarill",
+       "dunsparce",
+       "sableye"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 0,
+       "draws": 2,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.236,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 20,
+       "wins": 12,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 20,
+       "wins": 12,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 20,
+     "before": {
+      "requested": 20,
+      "completed": 20,
+      "wins": 12,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 20,
+      "completed": 20,
+      "wins": 12,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 116,
+     "completed": 110,
+     "wins": 74,
+     "losses": 33,
+     "draws": 3,
+     "timeouts": 6,
+     "uncomputed": 6,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 76,
+    "executed": 116,
+    "limit": 192,
+    "seconds": 1.156
+   }
+  },
+  {
+   "name": "blind-2",
+   "inputs": "ad012d3e30bfdc1c7631a88c818a9aa325839d2f0f283e5e43f1f3d945c68295",
+   "meta": "a20c8aa48629a23b8c9f01a3ba6966589acb929e118d61ba26a67c062bd67f89",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "fearow",
+    "jumpluff",
+    "diggersby",
+    "skarmory",
+    "talonflame",
+    "toxapex",
+    "wigglytuff",
+    "lanturn"
+   ],
+   "opponent_order": [
+    "lapras",
+    "snorlax",
+    "dragonair",
+    "noctowl",
+    "ariados",
+    "umbreon"
+   ],
+   "roster": [
+    "jumpluff",
+    "toxapex",
+    "fearow",
+    "wigglytuff",
+    "lanturn",
+    "skarmory"
+   ],
+   "proposals": [
+    [
+     "jumpluff",
+     "toxapex",
+     "fearow",
+     "wigglytuff",
+     "lanturn",
+     "skarmory"
+    ],
+    [
+     "jumpluff",
+     "toxapex",
+     "fearow",
+     "wigglytuff",
+     "lanturn",
+     "talonflame"
+    ],
+    [
+     "jumpluff",
+     "toxapex",
+     "fearow",
+     "wigglytuff",
+     "lanturn",
+     "diggersby"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 10,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "self_ko_win",
+    "timeout",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "timeout",
+    "self_ko_win",
+    "timeout"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 5,
+    "wins": 5,
+    "losses": 0,
+    "draws": 0,
+    "timeouts": 3,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.801,
+   "native_seconds": 0.552,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "fearow",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 20,
+       "before": {
+        "requested": 20,
+        "completed": 20,
+        "wins": 14,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 20,
+        "completed": 20,
+        "wins": 14,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        2,
+        4,
+        3
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "timeout"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 5,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 20,
+       "wins": 14,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 4,
+       "uncomputed": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "talonflame",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "stability",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 5,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "talonflame",
+       "diggersby",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 7,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "fearow",
+       "wigglytuff",
+       "lanturn",
+       "talonflame"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 4,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "diggersby",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 5,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "talonflame",
+       "fearow",
+       "wigglytuff",
+       "lanturn",
+       "skarmory"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 7,
+       "wins": 7,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 1,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.175,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 22,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 22,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 24,
+     "before": {
+      "requested": 24,
+      "completed": 24,
+      "wins": 22,
+      "losses": 2,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 24,
+      "completed": 24,
+      "wins": 22,
+      "losses": 2,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 104,
+     "completed": 83,
+     "wins": 59,
+     "losses": 24,
+     "draws": 0,
+     "timeouts": 21,
+     "uncomputed": 21,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 88,
+    "executed": 104,
+    "limit": 192,
+    "seconds": 1.101
+   }
+  },
+  {
+   "name": "blind-3",
+   "inputs": "dd74b8c578a84cc6d5562aac1a62ccb1466ad8ea51d44188d55f3b9a77378def",
+   "meta": "dae8489a8f738572d1b029a445731aff1f8fac0645f2dd503222ed569a864701",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "primeape",
+    "malamar",
+    "quagsire",
+    "sableye",
+    "drapion",
+    "clodsire",
+    "feraligatr",
+    "corsola_galarian"
+   ],
+   "opponent_order": [
+    "gligar",
+    "granbull",
+    "swampert",
+    "swellow",
+    "gardevoir",
+    "vigoroth"
+   ],
+   "roster": [
+    "drapion",
+    "clodsire",
+    "corsola_galarian",
+    "primeape",
+    "sableye",
+    "feraligatr"
+   ],
+   "proposals": [
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "sableye",
+     "feraligatr"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "sableye",
+     "quagsire"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "corsola_galarian",
+     "primeape",
+     "sableye",
+     "malamar"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 28,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 8,
+    "wins": 8,
+    "losses": 0,
+    "draws": 0,
+    "timeouts": 0,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.631,
+   "native_seconds": 0.537,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "sableye",
+       "feraligatr"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 24,
+       "before": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 19,
+        "losses": 5,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 19,
+        "losses": 5,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        5,
+        1,
+        3
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 19,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 0,
+       "uncomputed": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "malamar",
+       "feraligatr"
+      ],
+      "reason": "stability",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "quagsire",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "sableye",
+       "malamar"
+      ],
+      "reason": "pair",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 4,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "sableye",
+       "quagsire"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "quagsire",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "sableye",
+       "feraligatr"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "malamar",
+       "clodsire",
+       "corsola_galarian",
+       "primeape",
+       "sableye",
+       "feraligatr"
+      ],
+      "reason": "alternative",
+      "paired": {
+       "common": 24,
+       "before": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 19,
+        "losses": 5,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 20,
+        "losses": 4,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 1,
+       "loss_gain": -1,
+       "rescued": 1,
+       "lost": 0
+      },
+      "decision": "more_matched_wins",
+      "best": {
+       "slots": [
+        5,
+        1,
+        3
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 8,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 20,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 0,
+       "uncomputed": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 5,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.032,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 18,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 18,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 24,
+     "before": {
+      "requested": 24,
+      "completed": 24,
+      "wins": 18,
+      "losses": 6,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 24,
+      "completed": 24,
+      "wins": 18,
+      "losses": 6,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 96,
+     "completed": 96,
+     "wins": 66,
+     "losses": 30,
+     "draws": 0,
+     "timeouts": 0,
+     "uncomputed": 0,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 96,
+    "executed": 96,
+    "limit": 192,
+    "seconds": 0.952
+   }
+  },
+  {
+   "name": "blind-4",
+   "inputs": "51af598bb06db94e3dff99d2ed04c2701f064332b6fc87a9b6818266ddb61237",
+   "meta": "73330c81946af36b00b7acb9cbb55400675da77ace8eb315720653cec563f99b",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "dunsparce",
+    "mandibuzz",
+    "fearow",
+    "jumpluff",
+    "diggersby",
+    "skarmory",
+    "talonflame",
+    "toxapex"
+   ],
+   "opponent_order": [
+    "medicham",
+    "altaria",
+    "whiscash",
+    "walrein",
+    "registeel",
+    "bastiodon"
+   ],
+   "roster": [
+    "jumpluff",
+    "toxapex",
+    "dunsparce",
+    "fearow",
+    "skarmory",
+    "diggersby"
+   ],
+   "proposals": [
+    [
+     "jumpluff",
+     "toxapex",
+     "dunsparce",
+     "fearow",
+     "skarmory",
+     "diggersby"
+    ],
+    [
+     "mandibuzz",
+     "jumpluff",
+     "toxapex",
+     "dunsparce",
+     "skarmory",
+     "diggersby"
+    ],
+    [
+     "mandibuzz",
+     "toxapex",
+     "dunsparce",
+     "fearow",
+     "skarmory",
+     "diggersby"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 3,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 414
+   },
+   "full_reference_cache": {
+    "hits": 414,
+    "computed": 18
+   },
+   "trials": [
+    "opponent_ko_win",
+    "unsupported",
+    "self_ko_win",
+    "unsupported",
+    "opponent_ko_win",
+    "unsupported",
+    "self_ko_win",
+    "unsupported"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 4,
+    "wins": 2,
+    "losses": 2,
+    "draws": 0,
+    "timeouts": 0,
+    "other_uncomputed": 4
+   },
+   "static_seconds": 1.619,
+   "native_seconds": 0.541,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "dunsparce",
+       "fearow",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 12,
+       "before": {
+        "requested": 12,
+        "completed": 12,
+        "wins": 5,
+        "losses": 7,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 12,
+        "completed": 12,
+        "wins": 5,
+        "losses": 7,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": null,
+      "outcomes": [
+       "opponent_ko_win",
+       "unsupported",
+       "self_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "self_ko_win",
+       "unsupported"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 2,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 4
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 12,
+       "wins": 5,
+       "losses": 7,
+       "draws": 0,
+       "timeouts": 2,
+       "uncomputed": 12,
+       "other_uncomputed": 10
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "mandibuzz",
+       "toxapex",
+       "dunsparce",
+       "fearow",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "stability",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 2,
+       "wins": 2,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 4
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "mandibuzz",
+       "dunsparce",
+       "talonflame",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 2,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 2
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "toxapex",
+       "dunsparce",
+       "mandibuzz",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "static",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 2,
+       "wins": 0,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 4
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "jumpluff",
+       "talonflame",
+       "dunsparce",
+       "fearow",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 4,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 4
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "mandibuzz",
+       "talonflame",
+       "dunsparce",
+       "fearow",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 4,
+       "losses": 0,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 4
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.236,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 0,
+       "losses": 10,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 12
+      },
+      "outcomes": [
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "timeout",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "timeout",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 0,
+       "losses": 10,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 12
+      },
+      "outcomes": [
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "timeout",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "timeout",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported",
+       "opponent_ko_win",
+       "unsupported"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 10,
+     "before": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 0,
+      "losses": 10,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 0,
+      "losses": 10,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 124,
+     "completed": 51,
+     "wins": 24,
+     "losses": 27,
+     "draws": 0,
+     "timeouts": 20,
+     "uncomputed": 73,
+     "other_uncomputed": 53
+    },
+    "requested": 192,
+    "reused": 68,
+    "executed": 124,
+    "limit": 192,
+    "seconds": 1.177
+   }
+  },
+  {
+   "name": "blind-5",
+   "inputs": "4778abf4258ab89a0bf402e1d2887af08f64ed4d8c75c7b65b57a602de83b663",
+   "meta": "1dedae14072c759f3f77f8b6f74b3eab06abdce9da4a5a2593e6b39284a3b6de",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "lanturn",
+    "gastrodon",
+    "primeape",
+    "malamar",
+    "quagsire",
+    "sableye",
+    "drapion",
+    "clodsire"
+   ],
+   "opponent_order": [
+    "pachirisu",
+    "drifblim",
+    "toxicroak",
+    "abomasnow",
+    "serperior",
+    "stunfisk_galarian"
+   ],
+   "roster": [
+    "drapion",
+    "clodsire",
+    "primeape",
+    "gastrodon",
+    "sableye",
+    "malamar"
+   ],
+   "proposals": [
+    [
+     "drapion",
+     "clodsire",
+     "primeape",
+     "gastrodon",
+     "sableye",
+     "malamar"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "primeape",
+     "gastrodon",
+     "sableye",
+     "lanturn"
+    ],
+    [
+     "drapion",
+     "clodsire",
+     "primeape",
+     "gastrodon",
+     "sableye",
+     "quagsire"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 11,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "opponent_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "self_ko_win",
+    "opponent_ko_win"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 8,
+    "wins": 6,
+    "losses": 2,
+    "draws": 0,
+    "timeouts": 0,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.869,
+   "native_seconds": 0.565,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "gastrodon",
+       "sableye",
+       "malamar"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 24,
+       "before": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 15,
+        "losses": 9,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 24,
+        "completed": 24,
+        "wins": 15,
+        "losses": 9,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": {
+       "slots": [
+        5,
+        2,
+        1
+       ],
+       "policy": "standard",
+       "counts": {
+        "requested": 2,
+        "completed": 2,
+        "wins": 2,
+        "losses": 0,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       }
+      },
+      "outcomes": [
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 24,
+       "wins": 15,
+       "losses": 9,
+       "draws": 0,
+       "timeouts": 0,
+       "uncomputed": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "gastrodon",
+       "quagsire",
+       "malamar"
+      ],
+      "reason": "stability",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "quagsire",
+       "lanturn",
+       "malamar"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "gastrodon",
+       "sableye",
+       "lanturn"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "gastrodon",
+       "lanturn",
+       "malamar"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "drapion",
+       "clodsire",
+       "primeape",
+       "quagsire",
+       "sableye",
+       "malamar"
+      ],
+      "reason": "alternative",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 8,
+       "wins": 6,
+       "losses": 2,
+       "draws": 0,
+       "timeouts": 0,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.127,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 22,
+       "wins": 14,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 22,
+       "wins": 14,
+       "losses": 8,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "self_ko_win",
+       "opponent_ko_win"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 22,
+     "before": {
+      "requested": 22,
+      "completed": 22,
+      "wins": 14,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 22,
+      "completed": 22,
+      "wins": 14,
+      "losses": 8,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 104,
+     "completed": 100,
+     "wins": 51,
+     "losses": 49,
+     "draws": 0,
+     "timeouts": 4,
+     "uncomputed": 4,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 88,
+    "executed": 104,
+    "limit": 192,
+    "seconds": 1.057
+   }
+  },
+  {
+   "name": "blind-6",
+   "inputs": "57388b054d30b9a252601345bac07b11a728c8166e5f71ea81e29d3e985f4b77",
+   "meta": "b81deed1bf7e60f2f38d0da314215386b969755ddde62178be4dcf51f9928c0d",
+   "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+   "candidates": [
+    "corsola_galarian",
+    "azumarill",
+    "dunsparce",
+    "mandibuzz",
+    "fearow",
+    "jumpluff",
+    "diggersby",
+    "skarmory"
+   ],
+   "opponent_order": [
+    "greninja",
+    "carbink",
+    "goodra",
+    "charjabug",
+    "greedent",
+    "corviknight"
+   ],
+   "roster": [
+    "corsola_galarian",
+    "mandibuzz",
+    "jumpluff",
+    "azumarill",
+    "dunsparce",
+    "diggersby"
+   ],
+   "proposals": [
+    [
+     "corsola_galarian",
+     "mandibuzz",
+     "jumpluff",
+     "azumarill",
+     "dunsparce",
+     "diggersby"
+    ],
+    [
+     "corsola_galarian",
+     "mandibuzz",
+     "jumpluff",
+     "azumarill",
+     "dunsparce",
+     "fearow"
+    ],
+    [
+     "corsola_galarian",
+     "mandibuzz",
+     "jumpluff",
+     "azumarill",
+     "dunsparce",
+     "skarmory"
+    ]
+   ],
+   "exact": {
+    "legal": 28,
+    "tied": 12,
+    "rank": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     -1.0
+    ],
+    "matches": true
+   },
+   "static_cache": {
+    "hits": 0,
+    "computed": 432
+   },
+   "full_reference_cache": {
+    "hits": 432,
+    "computed": 0
+   },
+   "trials": [
+    "opponent_ko_win",
+    "opponent_ko_win",
+    "timeout",
+    "timeout",
+    "opponent_ko_win",
+    "timeout",
+    "timeout",
+    "timeout"
+   ],
+   "counts": {
+    "requested": 8,
+    "completed": 3,
+    "wins": 0,
+    "losses": 3,
+    "draws": 0,
+    "timeouts": 5,
+    "other_uncomputed": 0
+   },
+   "static_seconds": 1.777,
+   "native_seconds": 0.559,
+   "comparison": {
+    "proposals": [
+     {
+      "roster": [
+       "corsola_galarian",
+       "mandibuzz",
+       "jumpluff",
+       "azumarill",
+       "dunsparce",
+       "diggersby"
+      ],
+      "reason": "baseline",
+      "paired": {
+       "common": 9,
+       "before": {
+        "requested": 9,
+        "completed": 9,
+        "wins": 3,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "after": {
+        "requested": 9,
+        "completed": 9,
+        "wins": 3,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 0,
+        "uncomputed": 0,
+        "other_uncomputed": 0
+       },
+       "dropped": 0,
+       "win_gain": 0,
+       "loss_gain": 0,
+       "rescued": 0,
+       "lost": 0
+      },
+      "decision": "baseline",
+      "best": null,
+      "outcomes": [
+       "opponent_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "timeout",
+       "timeout"
+      ],
+      "counts": {
+       "requested": 8,
+       "completed": 3,
+       "wins": 0,
+       "losses": 3,
+       "draws": 0,
+       "timeouts": 5,
+       "other_uncomputed": 0
+      },
+      "all_fixed": {
+       "requested": 24,
+       "completed": 9,
+       "wins": 3,
+       "losses": 6,
+       "draws": 0,
+       "timeouts": 15,
+       "uncomputed": 15,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "mandibuzz",
+       "jumpluff",
+       "azumarill",
+       "fearow",
+       "diggersby"
+      ],
+      "reason": "stability",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 0,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "fearow",
+       "jumpluff",
+       "azumarill",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "pair",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 6,
+       "wins": 1,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 2,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "mandibuzz",
+       "jumpluff",
+       "azumarill",
+       "dunsparce",
+       "fearow"
+      ],
+      "reason": "static",
+      "decision": "no_dominance",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 0,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "corsola_galarian",
+       "mandibuzz",
+       "jumpluff",
+       "azumarill",
+       "skarmory",
+       "diggersby"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 5,
+       "wins": 0,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 3,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     },
+     {
+      "roster": [
+       "fearow",
+       "mandibuzz",
+       "jumpluff",
+       "azumarill",
+       "dunsparce",
+       "diggersby"
+      ],
+      "reason": "alternative",
+      "decision": "incomplete",
+      "counts": {
+       "requested": 8,
+       "completed": 4,
+       "wins": 0,
+       "losses": 4,
+       "draws": 0,
+       "timeouts": 4,
+       "other_uncomputed": 0
+      },
+      "worst_opponents": []
+     }
+    ],
+    "recommended": 0,
+    "search": {
+     "evaluated": 28,
+     "reused": 18,
+     "pair_trials": 30,
+     "incomplete": 0,
+     "pair_width": 6,
+     "candidate_count": 8,
+     "team_limit": 6
+    },
+    "extra_seconds": 1.166,
+    "validation": [
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 5,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 14,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "timeout"
+      ]
+     },
+     {
+      "counts": {
+       "requested": 24,
+       "completed": 10,
+       "wins": 5,
+       "losses": 5,
+       "draws": 0,
+       "timeouts": 14,
+       "other_uncomputed": 0
+      },
+      "outcomes": [
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "self_ko_win",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "timeout",
+       "self_ko_win",
+       "timeout",
+       "opponent_ko_win",
+       "timeout"
+      ]
+     }
+    ],
+    "matched_holdout": {
+     "common": 10,
+     "before": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 5,
+      "losses": 5,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "after": {
+      "requested": 10,
+      "completed": 10,
+      "wins": 5,
+      "losses": 5,
+      "draws": 0,
+      "timeouts": 0,
+      "uncomputed": 0,
+      "other_uncomputed": 0
+     },
+     "dropped": 0,
+     "win_gain": 0,
+     "loss_gain": 0,
+     "rescued": 0,
+     "lost": 0
+    },
+    "counts": {
+     "requested": 104,
+     "completed": 53,
+     "wins": 15,
+     "losses": 38,
+     "draws": 0,
+     "timeouts": 51,
+     "uncomputed": 51,
+     "other_uncomputed": 0
+    },
+    "requested": 192,
+    "reused": 88,
+    "executed": 104,
+    "limit": 192,
+    "seconds": 1.085
+   }
+  }
+ ]
+}
