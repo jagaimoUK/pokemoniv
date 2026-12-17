@@ -64,7 +64,8 @@ def compatible(old, new, lock):
 
 
 def _load_selection_history_candidates(base, catalog, normalize):
-    summary = {"status": "ok", "loaded": 0, "species_matched": 0, "stale_species": []}
+    summary = {"status": "ok", "loaded": 0, "species_matched": 0, "stale_species": [],
+               "freshness": "not_checked", "ownership_confirmed": False}
     species_ids = list(dict.fromkeys(p["species"] for p in base))
     try:
         store = BattleStore.from_volume()
@@ -247,13 +248,13 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         owned_ids = {p["id"] for p in ledger_cards}
         for p in ledger_cards:
             provenance[p["id"]] = "confirmed_inventory"
-        # Prioritize current 6, manual owned IVs, selection history, then ledger.
+        # Preserve authoritative current ledger entries before unconfirmed history hypotheses.
         if keep_species:
             base_clauses = {p["roster_clause_id"] for p in base}
             filtered_ledger = [p for p in ledger_cards if p["roster_clause_id"] in base_clauses]
-            pool = builder._unique(base + manual_cards + history_cards + filtered_ledger)
+            pool = builder._unique(base + manual_cards + filtered_ledger + history_cards)
         else:
-            pool = builder._unique(base + manual_cards + history_cards + ledger_cards)
+            pool = builder._unique(base + manual_cards + ledger_cards + history_cards)
     elif not build and len(pool) == 6 and source == IDEAL:
         extra = options.get("pool", [])
         if type(extra) is not list or len(extra) > 42:
@@ -306,7 +307,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
             return False
         return compatible(base[i], cards[key], effective_locks[i])
 
-    owned_tags = {"manual_owned", "confirmed_inventory", "selection_history"}
+    owned_tags = {"manual_owned", "confirmed_inventory"}
     owned_per_slot = [[] for _ in range(6)]
     if not build:
         pool_ids = set(clauses)
@@ -342,6 +343,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         p["matching"] = core.assignment_report(team, opponents[:3], matrix)
         p["static_delta"] = _static_delta(initial, team, opponents, matrix)
         p["unowned_slots"] = [i for i, k in enumerate(team) if provenance.get(k) not in owned_tags]
+        p["history_hypothesis_only"] = source == OWNED and any(provenance.get(k) == "selection_history" for k in team)
     extra_cases = []
     for variant in hypotheses:
         prior = next((p for p in targets if p["species"] == variant["species"]), None)

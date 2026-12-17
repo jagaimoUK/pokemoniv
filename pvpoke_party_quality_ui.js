@@ -14,11 +14,26 @@ function addQualityLocks(card,values={},ownedText=''){
  ivWrap.append(document.createTextNode('保有IV候補（複数可・1行1件 例: 0/15/14）'));
  const ivBox=node('textarea');ivBox.rows=2;ivBox.dataset.qualityOwnedIvs='true';
  ivBox.placeholder='例:\n0/15/14\n1/14/15';ivBox.value=ownedText||'';
+ const readSpecies=()=>{
+  try{return readPartyCard(card).species||'';}catch(_){return '';}
+ };
+ ivBox.dataset.ownedForm=readSpecies();
+ ivBox.addEventListener('input',()=>{
+  const form=readSpecies();
+  // If the form is not known, bind to nothing, never to a future selection.
+  ivBox.dataset.ownedForm=form;
+ });
  ivWrap.append(ivBox);controls.append(ivWrap);
  card.querySelector('.fields').append(controls);
 }
-function qualityOwnedIvTexts(){
- return [...$('members').children].map(card=>card.querySelector('[data-quality-owned-ivs]')?.value||'');
+function qualityOwnedIvTexts(members=getMon()){
+ return [...$('members').children].map((card,i)=>{
+  const field=card.querySelector('[data-quality-owned-ivs]'),form=members[i]?.species;
+  return form&&field?.dataset.ownedForm===form?field.value:'';
+ });
+}
+function retainedQualityOwnedIvText(previous,next,text){
+ return previous?.species&&previous.species===next?.species?text||'':'';
 }
 function parseOwnedIvs(text,slotIndex){
  const trimmed=String(text||'').trim();
@@ -46,7 +61,7 @@ function partyQualityOptions(){
  if(order.length!==3||new Set(order).size!==3||order.some(i=>!Number.isInteger(i)||i<0||i>5))throw Error('相手の枠順は1〜6から異なる3つを入力してください');
  const fine=qualityLocks(),members=getMon();
  if(members.some((m,i)=>!m.species&&Object.values(fine[i]||{}).some(Boolean)))throw Error('空き枠の種族・個体・技は固定できません');
- const texts=qualityOwnedIvTexts();
+ const texts=qualityOwnedIvTexts(members);
  const ownedIvs=Array.from({length:6},(_,i)=>parseOwnedIvs(texts[i],i));
  if(members.some((m,i)=>!m.species&&ownedIvs[i].length))throw Error('空き枠には保有IV候補を入力できません');
  const keepSpecies=$('qualityKeepSpecies')?.checked===true;
@@ -100,7 +115,8 @@ function qualityApply(pane,result,plan,still){
     return c;
    });
    const apply=members=>{
-    renderMon(members.map((m,i)=>({...m,locked:fixed.includes(i),quality_lock:fine[i],owned_ivs_text:ownedTexts[i]})));
+    renderMon(members.map((m,i)=>({...m,locked:fixed.includes(i),quality_lock:fine[i],
+      owned_ivs_text:retainedQualityOwnedIvText(old[i],m,ownedTexts[i])})));
     inputRevision++;lastReportRevision=-1;latest=null;$('partyCurrentTable').hidden=true;updatePartyBattleLink();strategyTargets();
     for(const id of ['swapAdvice','weakResult','ownedBuildResult','selectionResult','strategyResult'])$(id).replaceChildren();
     delete $('strategyResult').dataset.calculated;tab('compose');
@@ -123,27 +139,27 @@ function renderPartyQuality(result,still){
   addLine(pane,'動的な推薦は未計算です。下に静的結果を表示します。');return;
  }
  const label=k=>partyDisplay(result.labels[k].species),line=ids=>ids.map(label).join(' → ');
- const provLabel={manual_owned:'手入力保有IV',confirmed_inventory:'確認済み台帳',selection_history:'最新厳選履歴IV',current_input:'現在入力（未所持/理想）',development_hypothesis:'育成仮案',theory_ideal:'理想仮案'};
+ const provLabel={manual_owned:'手入力の保有IV（技・PLは仮定）',confirmed_inventory:'確認済み台帳',selection_history:'最新厳選履歴IVの仮案（保有未確認）',current_input:'現在入力（未所持/理想）',development_hypothesis:'育成仮案',theory_ideal:'理想仮案'};
  const fmt=k=>{const c=result.labels[k],tag=q.provenance?.[k]?(' ['+(provLabel[q.provenance[k]]||q.provenance[k])+']'):'';return label(k)+' '+c.ivs.join('/')+' CP'+c.cp+' PL'+c.level+' '+c.moves.filter(Boolean).map(partyMoveLabel).join('・')+tag;};
  const policy={standard:'標準',stay:'対面維持',hold:'ゲージ温存',farm:'通常技優先',save_shield:'盾温存',catch:'交代受け',sacrifice:'犠牲'};
  const base=q.plans[0],winner=q.plans[q.recommended];
  const section=(root,text,open=false)=>{const el=node('details');el.open=open;el.append(node('summary',text));root.append(el);return el;};
  pane.append(node('h3',q.recommended?'3対3の比較で推薦が変わりました':'3対3で比較・元の案を維持'));
  pane.append(node('strong',winner.roster.map(label).join(' / ')));
- addLine(pane,(q.keep_species?'6種族維持（同種族の保有個体比較）':q.source==='theory'?'理想の仮案（未所持を含む）':'変更・補完候補は確認済みの手持ち')+' ／ '+(q.target_source==='specified'?'指定相手':'メタの仮想相手')+' ／ '+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'・'+policy[q.tendency]);
+ addLine(pane,(q.keep_species?'6種族維持（同種族の保有個体比較）':q.source==='theory'?'理想の仮案（未所持を含む）':q.selection_history?'手持ちと保有未確認の履歴仮案を分けて表示':'変更・補完候補は確認済みの手持ち')+' ／ '+(q.target_source==='specified'?'指定相手':'メタの仮想相手')+' ／ '+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'・'+policy[q.tendency]);
  if(q.selection_history){
   const sh=q.selection_history;
-  addLine(pane,sh.status==='ok'?'最新厳選履歴から'+sh.species_matched+'種族・'+sh.loaded+'件のIV候補を取得しました。'+(sh.stale_species?.length?'（要再評価の種族あり: '+sh.stale_species.map(partyDisplay).join('・')+'）':''):'最新厳選履歴は取得できませんでした（手入力・台帳のみで比較）。');
+  addLine(pane,sh.status==='ok'?'最新厳選履歴から'+sh.species_matched+'種族・'+sh.loaded+'件のIV候補を取得しました。所持と履歴の鮮度は未照合です。技・PLは仮定です。':'最新厳選履歴は取得できませんでした（手入力・台帳のみで比較）。');
  }
- if((q.keep_species||q.manual_owned_counts?.some(Boolean))&&q.missing_owned_slots?.length){
-  addLine(pane,'注意：枠'+q.missing_owned_slots.map(i=>i+1).join('・')+'は保有IV候補がないため現在入力（未所持/理想）を維持しています。実用可能な保有構成とは区別して判断してください。');
+ if((q.keep_species||q.selection_history||q.manual_owned_counts?.some(Boolean))&&q.missing_owned_slots?.length){
+  addLine(pane,'注意：枠'+q.missing_owned_slots.map(i=>i+1).join('・')+'は現在の保有IV候補が確認できません。現在入力や履歴仮案を、実用可能な保有構成とは分けて判断してください。');
  }
  addLine(pane,'相手の指定順 '+line(q.cases[0])+'。同じ条件で両方が完走した'+winner.paired.common+'戦で、勝ちが'+winner.paired.before.wins+'→'+winner.paired.after.wins+'。実戦勝率ではありません。');
  addLine(pane,'最大'+q.limit+'件中、要求'+q.requested+'、再利用'+q.reused+'、実行'+q.executed+'。追加'+q.total_seconds+'秒。技・IVの別仮説'+q.hypotheses_used+'件、対象外'+q.hypotheses_omitted+'件。');
  if(q.variants_omitted||q.inventory?.has_more||q.inventory?.compared_subset)addLine(pane,'取得または探索の上限があります。候補の一部のみを比較しました。');
  const wins=row=>row.ratings.filter(v=>v!=null&&v>500).length;
  const describe=row=>{const ids=row.ratings.flatMap((v,i)=>v!=null&&v>500?[i+1]:[]);return (ids.length?ids.length+'体（枠'+ids.join('・')+'）':'担当なし')+(row.ratings.includes(null)?' 未計算あり':'');};
- const verdict={baseline:'元の案',incomplete:'完走不足',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
+ const verdict={baseline:'元の案',incomplete:'完走不足',history_hypothesis:'履歴の仮案（保有未確認）',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
  const outcome=c=>({self_ko_win:'勝ち',opponent_ko_win:'負け',simultaneous_ko:'引分'})[c.outcome]||(c.reason==='timeout'?'時間切れ':'未計算');
  for(const [pos,index] of q.ranking.entries()){
   const p=q.plans[index],root=section(pane,(pos===0?'推薦案':'比較案 '+(pos+1))+' ｜ '+verdict[p.decision],pos===0||(q.recommended===0&&p.reason==='owned_combo'));
@@ -161,8 +177,8 @@ function renderPartyQuality(result,still){
    addLine(root,'【動的3対3の増減】同条件完走'+d.common+'/'+(d.total??d.common)+'戦：改善（敗→勝）'+d.rescued+'件、悪化（勝→敗'+d.lost+'・勝→分/分→敗含む計'+(d.regressed??d.lost)+'件）、未計算→敗北'+(d.uncomputed_to_loss||0)+'件、完走→未計算'+d.dropped+'件');
    addLine(root,'【静的2-2の改善】'+fmtStatic(sd.improved));
    addLine(root,'【静的2-2の悪化】'+fmtStatic(sd.worsened));
-   if(p.unowned_slots?.length&&(q.keep_species||q.manual_owned_counts?.some(Boolean))){
-    addLine(root,'【未所持/理想のままの枠】枠'+p.unowned_slots.map(i=>i+1).join('・')+'（保有個体未確認）');
+   if(p.unowned_slots?.length&&(q.keep_species||q.selection_history||q.manual_owned_counts?.some(Boolean))){
+    addLine(root,'【保有未確認の枠】枠'+p.unowned_slots.map(i=>i+1).join('・')+'（保有個体未確認）');
    }
   }
   const s=p.selection;

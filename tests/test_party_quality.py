@@ -45,6 +45,15 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(rank(plans_draw_reg, cells)[0], 0)
         self.assertEqual(plans_draw_reg[1]["paired"]["regressed"], 1)
 
+    def test_unconfirmed_history_is_comparison_only_in_owned_mode(self):
+        cells = [dict(status="completed", outcome=x) for x in (WIN, LOSS)]
+        plans = [dict(runs=[dict(kind="fixed", cell=i)]) for i in (1, 0)]
+        plans[1]["history_hypothesis_only"] = True
+        self.assertEqual(rank(plans, cells)[0], 0)
+        self.assertEqual(plans[1]["decision"], "history_hypothesis")
+        plans[1]["history_hypothesis_only"] = False
+        self.assertEqual(rank(plans, cells)[0], 1)
+
     def test_synthetic_matched_evidence(self):
         data = json.loads((Path(__file__).parent/"fixtures/party_quality_comparison.json").read_text())
         for r in data["sets"]:

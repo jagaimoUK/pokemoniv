@@ -69,6 +69,50 @@ const {chromium}=require("playwright");
    await page.click('#partyLibraryClose');
    assert.deepEqual(await page.evaluate(()=>getMon()),old);
    assert.deepEqual(await page.evaluate(()=>qualityLocks()[0]),{species:true,individual:true,moves:true});
+   await page.locator('#members summary').first().click();
+   const iv=page.locator('#members [data-quality-owned-ivs]').first();
+   await iv.fill('0/15/14; 1/14/15');
+   assert.equal((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0].length,2);
+   await page.evaluate(()=>renderSwapPreservingLocks(getMon()));
+   assert.equal((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0].length,2);
+   // Synthetic comparison response through the actual apply button; alternate form is intentional.
+   await page.evaluate(()=>{
+    const [current]=getMon();
+    const other=current.species==='azumarill'?'skarmory':'azumarill';
+    const configured=partyDefaultMoves(catalog[other],other).moves;
+    const proposed={species:other,ivs:[0,15,15],level:20,
+                     moves:[configured.fast,configured.charged1,configured.charged2]};
+    const result={roster:['old','1','2','3','4','5'],labels:{replace:proposed},
+                  quality:{source:'theory',plans:[]}};
+    const baseline={roster:result.roster}, plan={roster:['replace','1','2','3','4','5']};
+    result.quality.plans=[baseline,plan];
+    const pane=$('partyQualityResult');pane.hidden=false;
+    // The ordinary test above already verifies that saved fine locks survive reload.
+    for(const ck of $('members').firstElementChild.querySelectorAll('[data-quality-lock]'))ck.checked=false;
+    latest=result;
+    qualityApply(pane,result,plan,()=>true);
+   });
+   await page.locator('#partyQualityResult [data-quality-apply]').click();
+   assert.notEqual((await page.evaluate(()=>getMon()))[0].species,old[0].species);
+   assert.deepEqual((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0],[]);
+   await page.getByRole('button',{name:'反映前の入力に戻す'}).click();
+   assert.deepEqual(await page.evaluate(()=>getMon()),old);
+   assert.equal((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0].length,2);
+   await page.locator('#members summary').first().click();
+   const form=page.locator('#members [data-field=species]').first();
+   const distinct=await page.evaluate(()=>{
+    const used=getMon().map(x=>x.species);
+    return Object.keys(catalog).find(k=>k==='azumarill'&&!used.includes(k))||'skarmory';
+   });
+   assert.notEqual(old[0].species,distinct);
+   await form.fill(distinct);
+   await form.press('Enter');
+   assert.equal((await page.evaluate(()=>getMon()))[0].species,distinct);
+   assert.equal(await iv.inputValue(),'');
+   assert.deepEqual((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0],[]);
+   await iv.fill('1/14/15');
+   await page.evaluate(rows=>renderSwapPreservingLocks(rows),old);
+   assert.deepEqual((await page.evaluate(()=>partyQualityOptions())).owned_ivs[0],[]);
    await page.click('#analyze');
    await pane.getByText('選出・方針別の経過と練習',{exact:true}).first().click();
    const practice=pane.getByRole('button',{name:/この順番で最初から練習/,includeHidden:true}).first();
