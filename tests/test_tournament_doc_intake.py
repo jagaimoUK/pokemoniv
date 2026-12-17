@@ -94,6 +94,25 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(group.observed_cps[:3],(None,1499,None))
         self.assertEqual(group.uncertain,((1,"ambiguous_cp_column"),))
 
+    def test_separate_cp_lines_are_scoped_to_slot_opponent_and_page(self):
+        text = (
+            "Opponent: Sample A\n"
+            "CP: 900\n"
+            "1. Clefable | ChArM | マジカルフレイム\n   ＣＰ：１４８８\n\n"
+            "2. Clefable | CP1490\n   CP: 1490\n"
+            "3. Clefable | CP1491\n   CP: 1492\n"
+            "4. Clefable\n   C P: 14O9\n"
+            "5. Clefable\nRound footer\nCP: 1495\n"
+            "6. Clefable\n"
+        )
+        second = "CP: 1496\nOpponent: Sample B\nCP: 1497\n1. Clefable\nCP: 1500\n"
+        a,b = parse(text, second)
+        self.assertEqual(a.observed_cps, (1488,1490,None,None,None,None))
+        self.assertEqual(b.observed_cps, (1500,None,None,None,None,None))
+        self.assertIn((3,"conflicting_cp"), a.uncertain)
+        self.assertIn((4,"unrecognized_cp"), a.uncertain)
+        self.assertEqual(a.slots[0], ("clefable","CHARM","MYSTICAL_FIRE",None))
+
     def test_invalid_candidate_cannot_bypass_using_forged_draft(self):
         opts={"known_species":{"clefable"}, "legal_move":legal}
         for slot in [("clefable","BOGUS_MOVE",None,None),("personal_text",None,None,None)]:
