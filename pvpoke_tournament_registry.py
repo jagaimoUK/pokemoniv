@@ -21,6 +21,15 @@ MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
 MAX_UNASSIGNED = 192
 ID = re.compile(r"[0-9a-f]{32}\Z")
 UNKNOWN = ("", "?", "不明", None)
+OBSERVED_COLUMNS = ("observed1", "observed2", "observed3")
+OBSERVED_SOURCE = "imported_unordered_v1"
+PGTM_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
+
+
+def _pgtm_id(value):
+    if type(value) is not str or not PGTM_ID.fullmatch(value):
+        raise Invalid("PGTMの大会ID・対戦IDを確認してください")
+    return value.lower()
 OUTCOMES = {"win": "win", "勝ち": "win", "勝": "win", "loss": "loss", "負け": "loss",
             "負": "loss", "draw": "draw", "引分": "draw", "引き分け": "draw"}
 
@@ -215,6 +224,51 @@ def _game(lead, bench, outcome):
     return {"lead": lead, "bench": sorted(bench, key=lambda v: 6 if v is None else v), "outcome": outcome}
 
 
+def _observed_game(record, picks, source, source_match=None):
+    if (source != OBSERVED_SOURCE or record["lead"] is not None or record["bench"] != [None, None]
+            or type(picks) is not list or len(picks) != 3
+            or any(type(i) is not int or not 0 <= i < 6 for i in picks)
+            or len(set(picks)) != 3):
+        raise Invalid("順序不明の選出は確認済みの異なる3体を指定してください")
+    result = dict(record, observed_picks=sorted(picks), observed_source=source)
+    if source_match is not None:
+        result["source_match"] = _pgtm_id(source_match)
+    return result
+
+
+def _stored_game(record):
+    base = {"lead", "bench", "outcome"}
+    observed = base | {"observed_picks", "observed_source"}
+    if type(record) is not dict or set(record) not in (base, observed, observed | {"source_match"}):
+        raise Invalid("保存済み試合の入力項目を確認してください")
+    result = _game(record["lead"], record["bench"], record["outcome"])
+    if "observed_picks" in record:
+        result = _observed_game(result, record["observed_picks"], record["observed_source"], record.get("source_match"))
+        if "source_match" in record and result.get("source_match") != record["source_match"]:
+            raise Invalid("保存済みPGTM対戦IDを確認してください")
+        if result["observed_picks"] != record["observed_picks"]:
+            raise Invalid("保存済みの選出順序を確認してください")
+    return result
+
+
+def _record_relation(prior, incoming):
+    """Allow only additive evidence for an otherwise identical unplaced game."""
+    try:
+        prior, incoming = _stored_game(prior), _stored_game(incoming)
+    except Invalid:
+        return "conflict"
+    if prior == incoming:
+        return "same"
+    left,right = ("observed_picks" in row for row in (prior,incoming))
+    base = ("lead", "bench", "outcome")
+    if left == right or any(prior[k] != incoming[k] for k in base):
+        return "conflict"
+    if not left and incoming.get("source_match"):
+        # An unbound legacy row with identical win/loss is not evidence of the same PGTM match.
+        return "conflict"
+    return "same" if left else "enrich"
+
+
 def parse_games(raw, slots, catalog):
     rows = _rows(raw, 65)
     if norm(rows[0][1][0]) in ("先発", "lead", "セット番号", "series", "試合番号", "game"):
@@ -270,6 +324,10 @@ BULK_COLUMNS = {
     "先発":"lead", "lead":"lead",
     "控え1":"bench1", "bench1":"bench1",
     "控え2":"bench2", "bench2":"bench2",
+    "選出確認1":"observed1", "observed1":"observed1",
+    "選出確認2":"observed2", "observed2":"observed2",
+    "選出確認3":"observed3", "observed3":"observed3",
+    "pgtm対戦id":"source_match", "source_match":"source_match",
     "勝敗":"outcome", "outcome":"outcome",
 }
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,40}\Z")
@@ -291,6 +349,8 @@ def _bulk_header(raw):
     if (None in keys or len(keys)!=len(cols) or not {"game","lead","bench1","bench2"}<=keys
         or not ({"opponent","opponent_id","roster_id"}&keys) or not ({"series","series_id"}&keys)):
         raise Invalid("相手名またはID、セット番号またはID、試合番号、先発、控え1、控え2のヘッダーが必要です",lines[0][0])
+    if keys.intersection(OBSERVED_COLUMNS) and not set(OBSERVED_COLUMNS) <= keys:
+        raise Invalid("順序不明の選出は3列すべて必要です",lines[0][0])
     if len(lines)<2:
         raise Invalid("試合行がありません")
     return cols,lines[1:]
@@ -323,6 +383,7 @@ def _bulk_identity(db,owner,fields):
 def _bulk_parse(db,owner,raw,catalog):
     cols,lines=_bulk_header(raw)
     output,errors,seen=[],[],{}
+    source_scopes, scope_sources = {}, {}
     for lineno,values in lines:
         try:
             if len(values)!=len(cols):
@@ -362,6 +423,43 @@ def _bulk_parse(db,owner,raw,catalog):
             if raw_outcome not in UNKNOWN and outcome is None:
                 raise Invalid("勝敗は勝ち・負け・引分・不明で入力してください")
             record=_game(picks[0],picks[1:],outcome)
+            observed=[fields.get(col) for col in OBSERVED_COLUMNS]
+            source_match=fields.get("source_match")
+            if source_match in UNKNOWN:
+                source_match=None
+            else:
+                source_match=_pgtm_id(source_match)
+                event=_pgtm_id(event)
+                if all(pick in UNKNOWN for pick in observed):
+                    raise Invalid("PGTM対戦IDには確認済みの選出3体が必要です")
+            if any(raw_pick not in UNKNOWN for raw_pick in observed):
+                # An explicit versioned roster and event-scoped numbered game
+                # bind the evidence; never resolve it by display name alone.
+                if (fields.get("roster_id") in UNKNOWN or sid is not None or
+                        series is None or game is None or event is None or
+                        any(raw_pick in UNKNOWN for raw_pick in observed)):
+                    raise Invalid("順序不明の選出は編成ID、大会ID、セット・試合番号と3体が必要です")
+                observed_species=[catalog.resolve_species(raw_pick) for raw_pick in observed]
+                if any(species not in selected for species in observed_species):
+                    raise Invalid("選出に登録済み6体以外のポケモンがいます")
+                record=_observed_game(record,[selected[species] for species in observed_species],OBSERVED_SOURCE,source_match)
+                if source_match:
+                    scope=(rid,event,series)
+                    source=(event,source_match)
+                    if source_scopes.get(source,scope)!=scope or scope_sources.get(scope,source)!=source:
+                        raise Invalid("PGTM対戦IDと編成・セットの組み合わせが競合しています")
+                    scope_sources[scope]=source
+                    source_scopes[source]=scope
+                    saved_source=db.execute("""SELECT label.roster,label.source_num,
+                        json_extract(g.record,'$.source_match')
+                        FROM tournament_series_import_labels_v1 label
+                        JOIN tournament_games_v1 g ON g.owner=label.owner AND g.series=label.series_id
+                        WHERE label.owner=? AND label.event=?
+                          AND json_extract(g.record,'$.source_match') IS NOT NULL
+                          AND ((label.roster=? AND label.source_num=?) OR json_extract(g.record,'$.source_match')=?)""",
+                        (owner,event,rid,series,source_match)).fetchall()
+                    if any(tuple(row)!=(rid,series,source_match) for row in saved_source):
+                        raise Invalid("保存済みPGTM対戦IDと編成・セットの組み合わせが一致しません")
             row=dict(row=lineno,opponent_id=oid,name=name,roster_id=rid,series_id=sid,
                      series=series,event=event,game=game,**record)
             if (sid or series is not None) and game is not None:
@@ -382,7 +480,7 @@ def _bulk_parse(db,owner,raw,catalog):
                 if resolved is not None:
                     prior=db.execute("SELECT record FROM tournament_games_v1 WHERE owner=? AND series=? AND game=?",
                                      (owner,resolved,game)).fetchone()
-                    if prior is not None and json.loads(prior[0])!=record:
+                    if prior is not None and _record_relation(json.loads(prior[0]),record)=="conflict":
                         raise Invalid("保存済みの同じ試合と一致しません。既存記録は変更しません")
             output.append(row)
         except Invalid as exc:
@@ -500,8 +598,12 @@ class TournamentRegistry:
             raise Denied("registry_series_full",409)
         raw = _json(row)
         if game in records:
-            if raw != records[game]:
+            relation=_record_relation(json.loads(records[game]),row)
+            if relation=="conflict":
                 raise Denied("registry_game_conflict",409)
+            if relation=="enrich":
+                db.execute("UPDATE tournament_games_v1 SET record=? WHERE owner=? AND series=? AND game=?",
+                           (raw,owner,series,game))
         else:
             db.execute("INSERT INTO tournament_games_v1 VALUES(?,?,?,?)", (owner,series,game,raw))
         return {"series_id":series,"game":game}
@@ -549,7 +651,7 @@ class TournamentRegistry:
             signature=sha256(_json([{k:v for k,v in r.items() if k!="row"} for r in rows]).encode()).hexdigest()
             for index,row in enumerate(rows):
                 rid,series,sid,event,game=(row[k] for k in ("roster_id","series","series_id","event","game"))
-                record={k:row[k] for k in ("lead","bench","outcome")}
+                record={k:row[k] for k in ("lead","bench","outcome","observed_picks","observed_source","source_match") if k in row}
                 if (sid is None and series is None) or game is None:
                     key=f"{signature}:{index}"
                     prior=db.execute("SELECT 1 FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? AND record_key=?",
