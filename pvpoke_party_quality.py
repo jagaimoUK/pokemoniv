@@ -56,9 +56,11 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         raise ValueError("固定枠の指定が正しくありません")
     normalize = lambda rows: builder._normalize(rows, catalog, species, cpms, engine, "比較候補")
     inventory = (result.get("search") or {}).get("inventory")
+    owned_ids = {k for k in original if k not in {initial[i] for i in fixed}} if build else set()
     if source == OWNED and not build:
         candidates, inventory = load_candidates(catalog=catalog, species=species, cpms=cpms,
-            engine=engine, fixed=[], capacity=42, normalize=normalize)
+            engine=engine, fixed=[], capacity=42, normalize=normalize, pages=4)
+        owned_ids = {p['id'] for p in candidates}
         pool = builder._unique(base+candidates)
     elif not build and len(pool) == 6 and source == IDEAL:
         extra = options.get("pool", [])
@@ -67,6 +69,12 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         pool = builder._unique(base+(normalize(extra) if extra else meta[:24]))
     pool = [p for p in pool if not (is_mega_form(p["species"]) or p["species"].startswith("minior")
                                      or p.get("charged3") or p.get("mega_level"))]
+    if not set(initial) <= {p["id"] for p in pool}:
+        return {"status": "unsupported_rules"}
+    from pvpoke_party_variants import expand
+    development = options.get("development") is True
+    pool, variants, omitted = expand(pool, base, meta, species, cpms, normalize,
+        theory=source == IDEAL, development=development, owned_ids=owned_ids)
     # Keep the displayed preset order for reproducibility, and use explicitly
     # entered sixes verbatim. A hypothesis never becomes a confirmed sighting.
     targets, used = [], set()
@@ -94,7 +102,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     aligned = [p["roster"] for p in seeds if set(p["roster"]) <= set(clauses)]
     target_weights = core.weight_rows(targets, args.get("group_weights") if not enemy else None)
     plans, stats = search.shortlist(initial, list(clauses), opponents, matrix, target_weights,
-        clauses, locked=fixed, allowed=allowed, seeds=aligned)
+        clauses, locked=fixed, allowed=allowed, seeds=aligned,
+        origins={key: v["current"] for key, v in variants.items() if v["requires_training"]})
     for p in plans:
         team = p["roster"]
         p["lost_answers"] = search.lost_answers(initial, team, opponents, matrix)
@@ -124,7 +133,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     result["labels"].update(builder._labels_for(cards.values()))
     winner = quality["plans"][quality["recommended"]]
     result["recommended_roster"] = list(winner["roster"])
-    quality.update(source=source, inventory=inventory, search=stats, cache=cache,
+    quality.update(variants=variants, variants_omitted=omitted,
+                   source=source, inventory=inventory, search=stats, cache=cache,
                    targets=opponents, target_source="specified" if enemy else "preset",
                    opponent_groups=len(list(core.legal_triples(opponents))),
                    opponent_orders=len(list(core.legal_triples(opponents))) * 6,

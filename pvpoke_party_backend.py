@@ -443,7 +443,8 @@ class PartyBuilder:
                 # access or discover previously entered rows as owned.
                 carried, owned_build = (
                     owned_build_candidates(catalog=catalog,species=species,cpms=cpms,engine=engine,fixed=fixed,
-                        capacity=MAX_POOL-len(fixed),normalize=lambda rows:self._normalize(
+                        capacity=MAX_POOL-len(fixed),pages=4 if "quality" in args else 1,
+                        normalize=lambda rows:self._normalize(
                             rows,catalog,species,cpms,engine,"手持ち個体"))
                     if needed else ([], {"source":OWNED,"status":"ok","ledger_revision":None,
                                       "eligible_records":0,"compared_configurations":0,"unique_additional_species":0}))

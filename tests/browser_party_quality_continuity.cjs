@@ -3,7 +3,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs"),{spawn}=require
 const {chromium}=require("playwright");
 (async()=>{
  const server=spawn("python",["tests/party_strategy_fixture_server.py"],{
-   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_OWNED_BUILD:"1"}
+   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_OWNED_BUILD:"1",PARTY_TEST_QUALITY_VARIANTS:"1"}
  });
  let browser;
  try {
@@ -42,6 +42,11 @@ const {chromium}=require("playwright");
    try{await page.locator('[data-quality-apply]').first().waitFor();}
    catch(e){console.error((await page.locator('body').innerText()).slice(-750));throw e;}
    assert.equal(last.quality.status,'evaluated');
+   const plans=last.quality.plans;
+   assert.ok(plans.some(p=>p.paired.common>0&&p.paired.win_gain!==0));
+   assert.ok(plans.some(p=>p.roster.filter((id,i)=>id!==last.roster[i]).length===2));
+   assert.ok(plans.every(p=>p.roster.every((id,i)=>last.labels[id].species===last.labels[last.roster[i]].species)));
+   assert.ok(!JSON.stringify(last).includes('quality-test-instance'));
    assert.equal(Object.keys(last.quality.plans[0].by_shield).length,9);
    assert.equal(last.quality.plans[0].selection.orders,120);
    assert.equal(last.quality.plans[0].selection.groups,20);

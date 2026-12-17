@@ -162,6 +162,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <label>相手の先発と控えの枠順<input id="qualityOrder" value="1,2,3" maxlength="12"></label>
 <label>相手の傾向<select id="qualityTendency"><option value="save_shield">盾を残す</option><option value="hold">ゲージ温存</option><option value="stay">対面維持</option><option value="catch">交代受け</option><option value="sacrifice">犠牲</option><option value="farm">通常技を優先</option><option value="standard">標準</option></select></label>
 <label><input type="checkbox" id="qualityObserved">入力した相手について実際に観測した傾向</label>
+<label><input type="checkbox" id="qualityDevelopment">育成後も比較する（確認済みの手持ちから強化・進化・技変更を仮定、費用未確認）</label>
 <label><input type="checkbox" id="qualityExtra">余った予算で追加の方針を比較</label></details>
 <div id="partyQualityResult" aria-live="polite" hidden></div>
 <div id="ownedBuildResult" aria-live="polite"></div>

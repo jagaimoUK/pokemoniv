@@ -22,7 +22,7 @@ def align(base, roster, clauses):
 
 
 def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), seeds=(),
-              allowed=None, limit=MAX_TEAMS):
+              allowed=None, limit=MAX_TEAMS, origins=None):
     """Bounded one/two-slot restarts from the actual static winner or editor six.
 
     Score the same targets for every team. The old beam/local results are seeds,
@@ -39,6 +39,7 @@ def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), see
 
     def valid(team):
         return (len(team) == 6 and len({clauses[x] for x in team}) == 6
+                and (not origins or len({origins.get(x, x) for x in team}) == 6)
                 and all(old == new or (i not in locked and (allowed is None or allowed(i, new)))
                         for i, (old, new) in enumerate(zip(base, team))))
 

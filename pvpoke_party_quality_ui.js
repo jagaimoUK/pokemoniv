@@ -19,7 +19,7 @@ function partyQualityOptions(){
  if(order.length!==3||new Set(order).size!==3||order.some(i=>!Number.isInteger(i)||i<0||i>5))throw Error('相手の枠順は1〜6から異なる3つを入力してください');
  const fine=qualityLocks();
  if(getMon().some((m,i)=>!m.species&&Object.values(fine[i]).some(Boolean)))throw Error('空き枠の種族・個体・技は固定できません');
- return {locks:fine,source:$('partyBuildSource').value,opponent_order:order,tendency:$('qualityTendency').value,
+ return {locks:fine,development:$('qualityDevelopment').checked,source:$('partyBuildSource').value,opponent_order:order,tendency:$('qualityTendency').value,
   evidence:$('qualityObserved').checked?'observed':'hypothesis',more:$('qualityExtra').checked};
 }
 function clearQualityResult(){
@@ -99,7 +99,7 @@ function renderPartyQuality(result,still){
  addLine(pane,(q.source==='theory'?'理想の仮案（未所持を含む）':'変更・補完候補は確認済みの手持ち')+' ／ '+(q.target_source==='specified'?'指定相手':'メタの仮想相手')+' ／ '+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'・'+policy[q.tendency]);
  addLine(pane,'相手の指定順 '+line(q.cases[0])+'。同じ条件で両方が完走した'+winner.paired.common+'戦で、勝ちが'+winner.paired.before.wins+'→'+winner.paired.after.wins+'。実戦勝率ではありません。');
  addLine(pane,'最大'+q.limit+'件中、要求'+q.requested+'、再利用'+q.reused+'、実行'+q.executed+'。追加'+q.total_seconds+'秒。技・IVの別仮説'+q.hypotheses_used+'件、対象外'+q.hypotheses_omitted+'件。');
- if(q.inventory?.has_more||q.inventory?.compared_subset)addLine(pane,'取得または探索の上限があります。手持ちの一部のみを比較しました。');
+ if(q.variants_omitted||q.inventory?.has_more||q.inventory?.compared_subset)addLine(pane,'取得または探索の上限があります。候補の一部のみを比較しました。');
  const wins=row=>row.ratings.filter(v=>v!=null&&v>500).length;
  const describe=row=>{const ids=row.ratings.flatMap((v,i)=>v!=null&&v>500?[i+1]:[]);return (ids.length?ids.length+'体（枠'+ids.join('・')+'）':'担当なし')+(row.ratings.includes(null)?' 未計算あり':'');};
  const verdict={baseline:'元の案',incomplete:'完走不足',static_risk:'担当消失・未計算あり',no_dominance:'改善を確認できず',more_matched_wins:'同条件で勝ちが増加'};
@@ -107,6 +107,11 @@ function renderPartyQuality(result,still){
  for(const [pos,index] of q.ranking.entries()){
   const p=q.plans[index],root=section(pane,(pos===0?'推薦案':'比較案 '+(pos+1))+' ｜ '+verdict[p.decision],pos===0);
   addLine(root,qualitySummary(p.counts)+'（固定した順番と方針）');
+  const kinds={attack:'攻撃重視',defense:'防御重視',rank1:'ステータス積重視',moves:'技変更・必要に応じ強化',evolve:'進化・技選択・必要に応じ強化',power_up:'強化'};
+  for(const id of p.roster){
+   const v=q.variants?.[id];if(!v)continue;
+   addLine(root,kinds[v.kind]+' ／ '+fmt(v.current)+' → '+fmt(id)+(v.requires_training?'。育成後の仮案。費用・進化条件・技の取得可否は要確認。現在の個体には変更を加えません。':'。理想の仮案。'));
+  }
   const changes=p.roster.flatMap((id,i)=>id!==base.roster[i]?[[i+1,fmt(base.roster[i]),fmt(id)]]:[]);
   partyReadableTable(root,'元の案との差',['枠','変更前','変更後'],changes,'元の案と同じ6体です。');
   const s=p.selection;
