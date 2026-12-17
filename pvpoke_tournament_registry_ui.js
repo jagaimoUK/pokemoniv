@@ -127,7 +127,9 @@ function setupTournamentRegistry(){
  if(typeof MutationObserver==='function'&&$('workspace')){
   new MutationObserver(()=>{if($('workspace').hidden)clearCsvReconnect();}).observe($('workspace'),{attributes:true,attributeFilter:['hidden']});
  }
- const invalidateCsv=()=>{approvedCsv=null;commitCsv.hidden=true;cpPreview.replaceChildren();cpPreview.hidden=true;};
+ const selectedCsvRosters=new Map();
+ let approvedGameRosters=[];
+ const invalidateCsv=()=>{approvedCsv=null;approvedGameRosters=[];commitCsv.hidden=true;cpPreview.replaceChildren();cpPreview.hidden=true;};
  function clearRegistered(){
   const alias=$('tournamentPrivateOpponent');
   if(registered&&alias?.value===registered.privateAlias){alias.value='';alias.dispatchEvent(new Event('input',{bubbles:true}));}
@@ -399,37 +401,63 @@ function setupTournamentRegistry(){
   'games-multi':'相手名,セット番号,試合番号,先発,控え1,控え2,勝敗\n見本A,1,1,ヌオー,マリルリ,エアームド,勝ち\n見本B,?, ?,?,マリルリ,ブラッキー,負け',
  };
  function showExample(){
-  pgtmNewRosterActive=false;invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
+  pgtmNewRosterActive=false;selectedCsvRosters.clear();invalidateCsv();csvError.textContent='';$('tourCsvStatus').textContent='';
   $('tourCsvExample').textContent=examples[csvKind.value];
   $('tourCsvHint').textContent=csvKind.value==='rosters'
    ?'1行に相手名と6体。「種名|通常技|ゲージ技1|ゲージ技2|CP」。末尾のCPは任意。CPだけ分かる場合は「マリルリ||||1500」、種名だけでも登録できます。'
-   :csvKind.value==='games-multi'?'複数の登録済み相手をまとめて入力。相手が同名、または編成が複数なら、相手と編成を選んで1人ずつ登録してください。番号不明の試合も記録に残ります。'
+   :csvKind.value==='games-multi'?'複数の登録済み相手をまとめて入力。同名や複数編成で判別できない行は、確認時に編成を選べます。特定できないときは保存せず保留してください。番号不明の試合も記録に残ります。'
    :'1行1試合。相手は上で選択してください。不明は「?」、勝敗は自分視点です。既存の5列形式も使えます。';
  }
  for(const [id,target] of [['tourManualLink','tournamentExport'],['tourVertexLink','tournamentVertexReview'],['tourHistoryLink','tournamentAnalysisHistory']]){
   const link=$(id), panel=$(target);if(!panel)continue;
   link.hidden=false;link.onclick=()=>{panel.querySelector('details')?.setAttribute('open','');};
  }
- showExample();csvKind.onchange=showExample;csv.oninput=()=>{invalidateCsv();csvError.textContent='';csv.removeAttribute('aria-invalid');$('tourCsvStatus').textContent='';};
+ showExample();csvKind.onchange=showExample;csv.oninput=()=>{selectedCsvRosters.clear();invalidateCsv();csvError.textContent='';csv.removeAttribute('aria-invalid');$('tourCsvStatus').textContent='';};
  $('tourCopyExample').onclick=async()=>{
   try{await navigator.clipboard.writeText(examples[csvKind.value]);$('tourCsvStatus').textContent='入力例をコピーしました。';}
   catch{$('tourCsvStatus').textContent='入力例からテキストを選択してコピーしてください。';}
  };
  function csvRequest(){
   const kind=csvKind.value, shared={csv:csv.value,...(kind==='rosters'&&pgtmNewRosterActive?{reject_existing_name:true}:{})};
-  return {kind,args:kind==='games'?{...shared,roster_id:roster()?.id||null,series_id:null}:shared};
+  const bindings=kind==='games-multi'?[...selectedCsvRosters.values()].sort((a,b)=>a.row-b.row):[];
+  return {kind,args:kind==='games'?{...shared,roster_id:roster()?.id||null,series_id:null}:
+   bindings.length?{...shared,roster_bindings:bindings}:shared};
  }
  function showCsvErrors(errors){
   csvError.replaceChildren();
   if(!Array.isArray(errors)||!errors.length){csv.removeAttribute('aria-invalid');return false;}
   csv.setAttribute('aria-invalid','true');
   csvError.append(node('p','次の行を修正して、もう一度内容を確認してください。'));
-  const list=node('ul');errors.forEach(e=>list.append(node('li',(e.row!=null?e.row+'行目：':'')+(e.message||'項目を確認してください。'))));csvError.append(list);
-  csv.focus();return true;
+  const list=node('ul');
+  for(const e of errors){
+   const row=node('li',(e.row!=null?e.row+'行目：':'')+(e.message||'項目を確認してください。'));
+   const choices=Array.isArray(e.roster_choices)?e.roster_choices:[];
+   if(csvKind.value==='games-multi'&&Number.isInteger(e.row)&&choices.length){
+    const select=node('select');select.setAttribute('aria-label',e.row+'行目の保存済み編成');
+    select.append(opt('この行の編成を選ぶ',''));
+    choices.forEach((choice,i)=>{
+     const summary=(choice.slots||[]).map(slot=>display(slot.species)+(slot.cp?' CP'+slot.cp:'')).join('／');
+     select.append(opt((i+1)+'：'+choice.name+'｜'+summary,String(i)));
+    });
+    select.onchange=()=>{
+     const option=select.value===''?null:choices[Number(select.value)];
+     if(option)selectedCsvRosters.set(e.row,{row:e.row,opponent_id:option.opponent_id,roster_id:option.roster_id});
+     else selectedCsvRosters.delete(e.row);
+     invalidateCsv();
+    };
+    row.append(select);
+   }
+   list.append(row);
+  }
+  csvError.append(list);
+  (list.querySelector('select')||csv).focus();return true;
  }
  async function sendCsv(preview){
   const item=csvRequest(), stamp=JSON.stringify(item);
   if(!preview&&approvedCsv!==stamp)return;
+  if(!preview&&item.kind==='games-multi'&&approvedGameRosters.length){
+   item.args.roster_bindings=approvedGameRosters;
+  }
   if(preview)invalidateCsv();
   if(item.kind==='games'&&!item.args.roster_id){showCsvErrors([{message:'先に登録済みの相手と編成を選択してください。'}]);return;}
   const entered=reconnectKey.value.trim();
@@ -444,6 +472,9 @@ function setupTournamentRegistry(){
    if(showCsvErrors(result.errors)){invalidateCsv();return;}
    if(preview){
     approvedCsv=stamp;commitCsv.hidden=false;
+    if(item.kind==='games-multi'&&Array.isArray(result.entries)){
+     approvedGameRosters=result.entries.map(({row,opponent_id,roster_id})=>({row,opponent_id,roster_id}));
+    }
     if(item.kind==='rosters'&&Array.isArray(result.entries)){
      const labels=result.entries.flatMap(r=>{
       const values=(r.slots||[]).filter(s=>Number.isInteger(s.cp)).map(s=>display(s.species)+'：CP '+s.cp);
@@ -454,7 +485,7 @@ function setupTournamentRegistry(){
     $('tourCsvStatus').textContent=result.counts?result.counts.valid+'試合を確認。セット・試合番号が不明：'+result.counts.unassigned+'件。':
      '入力内容を確認しました。登録するには「確認した内容を登録」を押してください。';
    }else{
-    invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';pgtmNewRosterActive=false;
+    invalidateCsv();$('tourCsvStatus').textContent='CSVの内容を登録しました。';csv.value='';selectedCsvRosters.clear();pgtmNewRosterActive=false;
     const saved=Array.isArray(result.saved)?result.saved.at(-1):null;
     try{
      if(item.kind==='rosters')await refreshOpponents(saved?.opponent_id,saved?.roster_id);
@@ -471,6 +502,9 @@ function setupTournamentRegistry(){
     $('tourCsvStatus').textContent='入力は残っています。接続後に「内容を確認」からやり直せます。';
     showCsvErrors([{message:'大会分析の接続キーを確認できません。（HTTP 401）'}]);
     promptCsvReconnect();return;
+   }
+   if(!preview&&item.kind!=='games'&&(!e?.status||e.status>=500)){
+    $('tourCsvStatus').textContent='登録結果は未確認です。自動では再送していません。再実行する場合は、同じ入力と編成で登録ボタンを押してください。';
    }
    showCsvErrors([{message:e?.message||'CSVを登録できませんでした。入力は残っています。'}]);
   }
