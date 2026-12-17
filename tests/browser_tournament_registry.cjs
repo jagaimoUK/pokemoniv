@@ -208,7 +208,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourOpponent').selectOption('synthetic-a');
    await page.locator('#tourRoster option[value=synthetic-r1]').waitFor({state:'attached'});
    releaseList();holdList=null;
-   await page.waitForFunction(()=>document.getElementById('tourNotice').textContent.includes('人の相手を読み込みました'));
+   await page.waitForFunction(()=>document.getElementById('tourNotice').textContent.includes('人の保存済みの相手'));
    assert.equal(await page.locator('#tourOpponent').inputValue(),'synthetic-a');
    assert.equal(await page.locator('#tourRoster').inputValue(),'synthetic-r1');
    await page.locator('#tourHistoryLink').tap();
