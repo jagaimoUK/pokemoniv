@@ -33,7 +33,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const reads=[],sends=[],external=[],jsErrors=[];let denied=0;
+   const reads=[],sends=[],registryReads=[],external=[],jsErrors=[];let denied=0;
    page.on('pageerror',e=>jsErrors.push(e.message));
    const a={species:'azumarill',fast:'BUBBLE',charged1:null,charged2:null,cp:1489};
    const sk={species:'skarmory',fast:'AIR_SLASH',charged1:null,charged2:null};
@@ -53,7 +53,13 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
      return route.fulfill({json:pending([mk('写真の相手C',sk,[1])])});
     }
     if(url.endsWith('/app-api/tournament-analysis')){
-     const out=req.postDataJSON();sends.push(out);
+     const out=req.postDataJSON();
+     if(out.operation==='list-opponents'){
+      assert.equal(req.headers().authorization,'Bearer '+conf.key);
+      registryReads.push(out);
+      return route.fulfill({json:{opponents:[]}});
+     }
+     sends.push(out);
      if(out.operation==='review-document-candidates')return route.fulfill({json:{schema:'pokemoniv-tournament-document-review-v1',status:'complete',flags:[{opponent:1,slot:1}]}});
      return route.fulfill({status:500,json:{error:'unexpected'}});
     }
@@ -87,6 +93,7 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourDocsKey').fill(conf.key);
    await page.locator('#tourDocsScan').tap();
    await page.waitForFunction(()=>document.querySelectorAll('#tourDocsDrafts details').length===3);
+   assert.deepEqual(registryReads,[{operation:'list-opponents'}]);
    assert.equal(sends.length,0);
    assert.equal(await page.locator('#tourDocsKey').inputValue(),'');
    assert.equal(await page.locator('#tourDocsReconnect').isVisible(),false);

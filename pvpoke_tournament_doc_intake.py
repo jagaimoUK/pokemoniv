@@ -23,6 +23,7 @@ _CP_PREFIX = re.compile(r"^"+_CP_TOKEN+r"([^\s()]+)\s+(.+)$", re.I)
 _CP_SUFFIX = re.compile(r"^(.+?)(?:\s*\("+_CP_TOKEN+r"([^\s()]*)\)|\s+"
                         +_CP_TOKEN+r"([^\s()]*))$", re.I)
 _CP_NUMERIC = re.compile(r"[0-9]+\Z")
+_CP_CONTINUATION = re.compile(r"(?:CP|C[ \t]+P)(?:[ \t]*:[ \t]*(.*)|[ \t]+(.+)|(?=[0-9?\-])(.+))?", re.I)
 
 
 class DocumentIntakeError(ValueError):
@@ -181,9 +182,9 @@ def checked_pages(raw, mime, *, run=subprocess.run, image_languages="eng+jpn",
     return pages
 
 
-def _strip_observed_cp(cells):
-    """Separate the observed CP column without shifting move/form positions."""
-    rest, values = [], []
+def _strip_observed_cp(cells, continued_cp=()):
+    """Separate observed CP without shifting move/form positions."""
+    rest, values = [], list(continued_cp)
     i = 0
     while i < len(cells):
         cell = cells[i]
@@ -227,6 +228,21 @@ def _strip_observed_cp(cells):
     return rest,numbers[0],None
 
 
+def _numbered_lines_with_cp(page):
+    """Associate explicit CP-only lines with the preceding numbered row on this page."""
+    lines = [line for raw in page.splitlines() if (line := _normalized(raw))]
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        values = []
+        if _NUMBER.match(line):
+            while i < len(lines) and (match := _CP_CONTINUATION.fullmatch(lines[i])):
+                values.append(next((value for value in match.groups() if value is not None), ""))
+                i += 1
+        yield line, values
+
+
 def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_move=None):
     """Read explicitly marked opponent and six rows; no heading/side guessing."""
     if type(pages) not in (tuple, list) or not pages or len(pages) > MAX_PAGES:
@@ -236,8 +252,7 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
     groups = []
     group = None
     for page_num, page in enumerate(pages, 1):
-        for raw in page.splitlines():
-            line = _normalized(raw)
+        for line, continued_cp in _numbered_lines_with_cp(page):
             header = _HEADER.fullmatch(line)
             if header is None and ":" in line:
                 title,value=line.split(":",1)
@@ -263,7 +278,7 @@ def roster_drafts(pages, *, species_lookup, move_lookup, legal_move, resolve_mov
             cells = [_normalized(x) for x in line[row.end():].split("|")]
             if len(cells)==1:
                 cells=[_normalized(x) for x in re.split(r" {2,}|\t",cells[0])]
-            cells,cp,cp_note=_strip_observed_cp(cells)
+            cells,cp,cp_note=_strip_observed_cp(cells, continued_cp)
             if cp_note:
                 group["notes"].add((idx,cp_note))
             if not 1 <= len(cells) <= 5:

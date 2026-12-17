@@ -388,9 +388,13 @@ class Gateway:
             snap=self.snapshots.take(actor,refs["snapshot_id"],refs["input_digest"])
             if self.before_run is not None:
                 self.before_run(args)
-            return self.service.run(actor,{"schema":API_SCHEMA,"action":args["action"],
+            answer=self.service.run(actor,{"schema":API_SCHEMA,"action":args["action"],
                  "consent":True,"request_id":args["request_id"],"input_digest":refs["input_digest"],
                  "model":model,"thinking":thinking},snap)
+            from pvpoke_tournament_ai import REPORT_SCHEMA_EVENT
+            if args["report"]["schema"]==REPORT_SCHEMA_EVENT:
+                return {**answer,"model":model,"thinking":thinking}
+            return answer
         finally:
             self.run_slot.release()
 

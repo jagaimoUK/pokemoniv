@@ -6,7 +6,7 @@ import secrets
 from threading import Lock
 import time
 
-from pvpoke_tournament_ai import (REPORT_SCHEMA_REGISTERED, Snapshot, _atom, _body, _native_input, _owner,
+from pvpoke_tournament_ai import (REPORT_SCHEMA_REGISTERED, REPORT_SCHEMA_EVENT, Snapshot, _atom, _body, _native_input, _owner,
                                  _report_safe, CASE_ID, REDACT_TOKEN, REQUEST_ID, digest)
 from pvpoke_tournament_budget import Denied
 
@@ -112,7 +112,13 @@ class TournamentSnapshots:
             raise
         except (ValueError,TypeError,RecursionError):
             raise Denied("invalid_input",400) from None
-        if not _report_safe(report) or not _observations_are_consistent(report,catalog_ids):
+        if not _report_safe(report):
+            raise Denied("invalid_input",400)
+        if report["schema"] == REPORT_SCHEMA_EVENT:
+            from pvpoke_tournament_event_analysis import valid_report
+            if type(catalog) is not dict or not valid_report(report,catalog) or approved_cases:
+                raise Denied("invalid_event_projection",400)
+        elif not _observations_are_consistent(report,catalog_ids):
             raise Denied("invalid_input",400)
         if report["schema"] == REPORT_SCHEMA_REGISTERED:
             if type(catalog) is not dict:

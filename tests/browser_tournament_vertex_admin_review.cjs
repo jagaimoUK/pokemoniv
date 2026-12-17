@@ -39,7 +39,13 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   const errors=[],wire=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.request().url().startsWith(conf.url+'/')?route.continue():route.abort());
-  page.on('request',r=>{if(r.url().endsWith('/app-api/tournament-analysis'))wire.push(r.postDataJSON());});
+  const registryReads=[];
+  page.on('request',r=>{
+   if(!r.url().endsWith('/app-api/tournament-analysis'))return;
+   const payload=r.postDataJSON();
+   if(payload.operation==='list-opponents')registryReads.push(payload);
+   else wire.push(payload);
+  });
   await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').click();
   await page.waitForSelector('#workspace:not([hidden])');
   await page.getByRole('button',{name:'パーティ',exact:true}).click();
@@ -63,6 +69,7 @@ with tempfile.TemporaryDirectory() as d, patch.object(g,'metadata_vertex_session
   const privateAlias='対戦相手A';
   await page.locator('#tournamentPrivateOpponent').fill(privateAlias);
   assert.equal(await page.locator('#tournamentSyntheticSmoke').count(),0);
+  assert.deepEqual(registryReads,[{operation:'list-opponents'}]);
   assert.equal(wire.length,0);
   await page.locator('#tournamentVertexPrepare').click();
   await page.locator('#tournamentVertexControls:not([hidden])').waitFor();
