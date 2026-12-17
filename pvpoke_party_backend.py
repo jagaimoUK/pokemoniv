@@ -5,6 +5,7 @@ The public gateway already owns authentication, origin and body-size checks.
 """
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import csv
 import json
 import logging
@@ -51,21 +52,40 @@ class PartyBuilder:
         with self._lock:
             return self._active is not None
 
+    @contextmanager
     def _db(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=5)
-        db.execute("PRAGMA busy_timeout=5000")
-        db.execute("""CREATE TABLE IF NOT EXISTS parties(
-                   id TEXT PRIMARY KEY, revision INTEGER NOT NULL, name TEXT NOT NULL,
-                   content TEXT NOT NULL, updated INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS runs(
-                   id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
-                   updated INTEGER NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS cells(
-                   key TEXT PRIMARY KEY, rating INTEGER NOT NULL,
-                   created INTEGER NOT NULL)""")
-        db.execute("CREATE TABLE IF NOT EXISTS meta_weights(species TEXT PRIMARY KEY, weight REAL NOT NULL)")
-        return db
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("""CREATE TABLE IF NOT EXISTS parties(
+                       id TEXT PRIMARY KEY, revision INTEGER NOT NULL, name TEXT NOT NULL,
+                       content TEXT NOT NULL, updated INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS runs(
+                       id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
+                       updated INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS cells(
+                       key TEXT PRIMARY KEY, rating INTEGER NOT NULL,
+                       created INTEGER NOT NULL)""")
+            db.execute("CREATE TABLE IF NOT EXISTS meta_weights(species TEXT PRIMARY KEY, weight REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS quality_cells(key TEXT PRIMARY KEY, result TEXT NOT NULL)")
+            yield db
+
+    def quality_results(self, keys):
+        if not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        with self._db() as db:
+            return {key: json.loads(value) for key, value in db.execute(
+                f"SELECT key,result FROM quality_cells WHERE key IN ({placeholders})", tuple(keys))}
+
+    def save_quality_results(self, results):
+        if not results:
+            return
+        with self._lock, self._db() as db:
+            db.executemany("INSERT OR REPLACE INTO quality_cells VALUES(?,?)",
+                           ((key, _json(value)) for key, value in results.items()))
+            db.execute("""DELETE FROM quality_cells WHERE rowid IN
+                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET 2048)""")
 
     def meta_weights(self, changes=None):
         """Owner-wide defaults; atomic per-species patches preserve unrelated edits."""
@@ -128,6 +148,17 @@ class PartyBuilder:
         if "quality_locks" in payload:
             from pvpoke_party_quality import locks_for
             content["quality_locks"] = locks_for({"locks": payload["quality_locks"]})
+        if "quality_owned_ivs" in payload:
+            from pvpoke_party_quality import owned_options_for
+            _, _, rows = owned_options_for({"owned_ivs": payload["quality_owned_ivs"]}, preserve_repeated=True)
+            content["quality_owned_ivs"] = [
+                {"species": members[i]["species"], "ivs": entries}
+                if entries and i < len(members) and isinstance(members[i].get("species"), str)
+                and members[i]["species"] else None
+                for i, entries in enumerate(rows)
+            ]
+            if any(entries and not content["quality_owned_ivs"][i] for i, entries in enumerate(rows)):
+                raise ValueError("空き枠の保有IV候補は保存できません")
         serialized = _json(content)
         if len(serialized.encode("utf-8")) > 100_000:
             raise ValueError("保存データが大きすぎます")
@@ -148,6 +179,17 @@ class PartyBuilder:
             else:
                 if current[0] != rev:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
+                if "quality_owned_ivs" not in payload:
+                    prior = json.loads(db.execute(
+                        "SELECT content FROM parties WHERE id=?", (pid,)).fetchone()[0])
+                    if "quality_owned_ivs" in prior:
+                        content["quality_owned_ivs"] = [
+                            item if item and i < len(members) and item["species"] == members[i].get("species")
+                            else None for i, item in enumerate(prior["quality_owned_ivs"])
+                        ]
+                        serialized = _json(content)
+                        if len(serialized.encode("utf-8")) > 100_000:
+                            raise ValueError("保存データが大きすぎます")
                 result = db.execute(
                     f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
                     (rev + 1, name.strip(), serialized, int(time.time()), pid, rev))
@@ -793,10 +835,16 @@ class PartyBuilder:
             from pvpoke_party_quality import compare
             self._record(jid, "running", {"progress": 98, "message": "静的比較が完了。3対3を比較中",
                                          "static_result": report})
+            def quality_progress(partial):
+                self._record(jid, "running", {"progress": 99, "message": "3対3の結果を順次更新中",
+                    "static_result": {"roster": report["roster"], "labels": report["labels"],
+                                      "search": report["search"], "quality": partial}})
+
             try:
                 report["quality"] = compare(self, args, report, pool=pool, enemy=enemy, meta=meta,
                     matrix=matrix, weights=weights, hypotheses=hypotheses, catalog=catalog,
-                    species=species, cpms=cpms, engine=engine, work=work)
+                    species=species, cpms=cpms, engine=engine, work=work,
+                    on_progress=quality_progress if jid else None)
             except Exception as exc:
                 if self._cancel:
                     raise ValueError("cancelled") from exc

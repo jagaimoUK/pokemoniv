@@ -1,15 +1,75 @@
 import json
+import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from pvpoke_party_variants import expand
 import unittest
 
 from pvpoke_party_dynamic import rank, tally, WIN, LOSS, DRAW, settings
-from pvpoke_party_quality import compatible, locks_for, owned_options_for, _static_delta, _owned_combo_seeds
+from pvpoke_party_quality import (compatible, locks_for, owned_options_for, _static_delta,
+    _owned_combo_seeds, MAX_MANUAL_IVS_PER_SLOT)
+from pvpoke_party_backend import PartyBuilder
+from pvpoke_party_dynamic import _native, _run_stage
 import pvpoke_party_core as core
 
 
 class QualityTest(unittest.TestCase):
+    def test_saved_manual_ivs_are_form_bound_and_legacy_overwrite_preserves_them(self):
+        with TemporaryDirectory() as work:
+            party = PartyBuilder(Path(work))
+            manual = [{"atk": 0, "def": 15, "hp": hp} for hp in (*range(7), 6)]
+            draft = {"name": "IV fixture", "members": [{"species": "azumarill"}]}
+            saved = party.save_party({**draft, "quality_owned_ivs": [manual, [], [], [], [], []]})
+            pid = saved["id"]
+            self.assertEqual(party.get_party(pid)["quality_owned_ivs"][0],
+                             {"species": "azumarill", "ivs": manual})
+            party.save_party({**draft, "id": pid, "revision": 1})
+            self.assertEqual(party.get_party(pid)["quality_owned_ivs"][0]["ivs"], manual)
+            party.save_party({**draft, "id": pid, "revision": 2, "members": [{"species": "skarmory"}]})
+            self.assertEqual(party.get_party(pid)["quality_owned_ivs"], [None]*6)
+
+    def test_native_hard_timeout_keeps_completed_prefix(self):
+        finished = json.dumps({"index": 0, "status": "completed", "outcome": WIN}).encode()
+        error = subprocess.TimeoutExpired("node", 2, output=finished + b'\n{"index":1')
+        with patch("pvpoke_party_dynamic.subprocess.run", side_effect=error):
+            rows = _run_stage(Path("fixture"), "digest", [], [[], [], []], 2)
+        self.assertEqual(rows[0]["outcome"], WIN)
+        self.assertEqual([row["reason"] for row in rows[1:]], ["worker_timeout"]*2)
+
+    def test_dynamic_resume_only_runs_missing_cells_and_invalidates_changed_conditions(self):
+        own, foe = ("a", "b", "c"), ("d", "e", "f")
+        keys = [(own, foe, "standard", "standard"), (own, foe, "hold", "standard"),
+                (own, foe, "standard", "stay")]
+        cards = {k: {"species": k} for k in (*own, *foe)}
+        master = {"pokemon": [], "moves": []}
+        winner = {"status": "completed", "outcome": WIN}
+        timed_out = {"status": "uncomputed", "reason": "timeout"}
+        pending = {"status": "uncomputed", "reason": "time_budget"}
+        progress = []
+        with (TemporaryDirectory() as work,
+              patch("pvpoke_party_dynamic.engine_revision", return_value="fixture-engine"),
+              patch("pvpoke_party_dynamic.battle.quick_gamemaster_bytes", return_value=b"{}"),
+              patch("pvpoke_party_dynamic._supported", return_value=True),
+              patch("pvpoke_party_dynamic.battle.prepared_card", side_effect=lambda card: card),
+              patch("pvpoke_party_dynamic._run_stage", side_effect=[[winner, timed_out, pending],
+                                                                  [winner], [winner]]) as worker):
+            cache = PartyBuilder(Path(work))
+            first, executed, cached, _, _ = _native(keys, cards, master, cache=cache,
+                on_progress=lambda cells, *_: progress.append(cells))
+            self.assertEqual((executed, cached), (2, 0))
+            self.assertEqual(first[keys[2]]["reason"], "time_budget")
+            self.assertTrue(all(row["reason"] == "pending" for row in progress[0].values()))
+            cache = PartyBuilder(Path(work))
+            resumed, executed, cached, _, _ = _native(keys, cards, master, cache=cache)
+            self.assertEqual((executed, cached), (1, 2))
+            self.assertEqual(resumed[keys[0]], first[keys[0]])
+            self.assertEqual(resumed[keys[1]]["reason"], "timeout")
+            self.assertEqual(resumed[keys[2]]["outcome"], WIN)
+            changed = [(own, tuple(reversed(foe)), "standard", "standard")]
+            self.assertEqual(_native(changed, cards, master, cache=cache)[1:3], (1, 0))
+            self.assertEqual([len(call.args[3]) for call in worker.call_args_list], [3, 1, 1])
+
     def test_no_promotion_for_missing_or_new_losses(self):
         cells = [dict(status="completed", outcome=x) for x in (WIN, LOSS, DRAW)]
         cells.append(dict(status="uncomputed", reason="timeout"))
@@ -136,8 +196,10 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(len(cleaned[0]), 1)
         with self.assertRaises(ValueError):
             owned_options_for({"owned_ivs": [[{"atk": 16, "def": 0, "hp": 0}], [], [], [], [], []]})
+        inputs = [{"atk": i % 16, "def": i // 16, "hp": 0} for i in range(MAX_MANUAL_IVS_PER_SLOT + 1)]
+        self.assertEqual(owned_options_for({"owned_ivs": [inputs[:-1], [], [], [], [], []]})[2][0], inputs[:-1])
         with self.assertRaises(ValueError):
-            owned_options_for({"owned_ivs": [[{"atk": i, "def": 0, "hp": 0} for i in range(7)], [], [], [], [], []]})
+            owned_options_for({"owned_ivs": [inputs, [], [], [], [], []]})
         # 6-species owned combo seed replaces all 3 slots that have better owned IVs simultaneously.
         base = [f"s{i}_ideal" for i in range(6)]
         per_slot = [[f"s{i}_owned_bad", f"s{i}_owned_good"] if i < 3 else [] for i in range(6)]
