@@ -127,7 +127,35 @@ function terminal(team, result, expectedSha, own) {
     own: side(native.sides[0])};
 }
 
-function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy) {
+// Each policy sees only its own public observation. A policy may change the
+// standard action only when the alternative is available in that observation.
+const INTENTS = new Set(["standard", "hold", "save_shield", "stay", "catch", "sacrifice", "farm"]);
+function intentAction(view, intent, used) {
+  const standard = chooseTeamCpu(view);
+  if (used || intent === "standard" || view.phase === "replace") return standard;
+  const legal = view.legal_actions, member = view.own.team[view.own.active_slot];
+  const target = view.opponent.revealed.find(p => p.species === view.opponent.active_species);
+  const fast = legal.includes("fast");
+  const charged = standard.startsWith("charge_");
+  const swap = legal.find(a => a.startsWith("switch_"));
+  if (intent === "hold" && charged && fast) return "fast";
+  if (intent === "save_shield" && standard === "shield_yes" && legal.includes("shield_no"))
+    return "shield_no";
+  if (intent === "stay" && standard.startsWith("switch_") && fast) return "fast";
+  if (intent === "sacrifice" && standard.startsWith("switch_") && legal.includes("wait") &&
+      member.hp / member.max_hp < 0.15) return "wait";
+  if (intent === "farm" && charged && fast && target?.hp_bucket_5pct <= 4 &&
+      member.energy_points < 90) return "fast";
+  // A public count is only a timing hypothesis. The separate catch observer
+  // proves whether a charge was actually received by the replacement.
+  if (intent === "catch" && swap && view.phase === "turn" &&
+      view.recent_events.filter(e => e.actor === "opponent" && e.kind === "fast" &&
+        e.species === view.opponent.active_species).length >= 5) return swap;
+  return standard;
+}
+
+function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy,
+                 ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard") {
   const team = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
     own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true});
   const opening = team.observe(0);
@@ -145,24 +173,23 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     contributionTarget = null, last = 0, decisions = 0;
   let result = {status:"uncomputed",reason:"decision_budget"}, alternative = null;
   const evidence = {};
+  let foeChanged = false;
   // The observer belongs to exactly this cell and cannot consume another
   // candidate, case, or process's pending prompt. Feed only public views.
   const switchCatch = createSwitchCatchObserver();
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
-    let action = chooseTeamCpu(view);
+    const standard = chooseTeamCpu(view);
+    const action = intentAction(view, ownIntent, alternative);
     const opposing = team.observe(1);
-    // The variant differs once, only on a legal charged/fast choice for the
-    // same active member. No hidden adversary state or new engine action.
-    if (policy === HOLD_POLICY && !alternative && action.startsWith("charge_") &&
-        view.legal_actions.includes("fast")) {
+    if (action !== standard) {
       alternative = {turn:view.turn, species:active(prior).species,
-        available:action, chosen:"fast"};
-      action = "fast";
+        available:standard, chosen:action};
     }
     // The opponent policy uses only its *own* ordinary observation; the
     // selector and returned exercise summary never receive that observation.
-    const cpu = chooseTeamCpu(opposing);
+    const cpu = intentAction(opposing, foeIntent, foeChanged);
+    if (cpu !== chooseTeamCpu(opposing)) foeChanged = true;
     if (!view.legal_actions.includes(action) || !opposing.legal_actions.includes(cpu)) fail("illegal_native_action");
     const move = team.step([action,cpu]);decisions++;
     if (!move.observation) {
@@ -275,17 +302,52 @@ function summary(settings,rows) {
   return {...settings, counts:{requested:rows.length,completed,uncomputed:rows.length-completed},rows};
 }
 
+// Server-internal only. The two-candidate Quick endpoint and its limits stay
+// unchanged. Roster references are resolved from validated cards in one stage.
+function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, cards, trials,
+                               budgetMs = MAX_MS}) {
+  if (rulesetId !== RULESET || seed !== 31 || !int(budgetMs, 1, MAX_MS) ||
+      !Array.isArray(trials) || !int(trials.length, 1, 192) ||
+      !Array.isArray(cards) || !int(cards.length, 1, 64) ||
+      fs.statSync(gamemasterPath).size > BYTE_LIMIT ||
+      crypto.createHash("sha256").update(fs.readFileSync(gamemasterPath)).digest("hex") !== expectedSha256)
+    throw new RangeError("Invalid construction batch");
+  const deadline = performance.now() + budgetMs;
+  function resolve(indices) {
+    if (!Array.isArray(indices) || indices.length !== 3 || !indices.every(i => int(i,0,cards.length-1)))
+      throw new TypeError("Invalid selection");
+    const roster = indices.map(i => cards[i]);
+    return boundedRows([{id:"team",roster}],1,1)[0].roster;
+  }
+  return trials.map(([ours, theirs, self, foe], index) => {
+    if (!INTENTS.has(self) || !INTENTS.has(foe)) throw new TypeError("Invalid policy");
+    if (performance.now() >= deadline) return {index,status:"uncomputed",reason:"time_budget"};
+    try {
+      const row = runCell(gamemasterPath, expectedSha256, seed, resolve(ours), resolve(theirs),
+        deadline, MAX_DECISIONS, STANDARD_POLICY, self, foe);
+      const {opening, ...report} = row;
+      return {index,...report};
+    } catch (error) {
+      return {index,status:"uncomputed",reason:error instanceof ContinuityError ? error.reason : "native_unavailable"};
+    }
+  });
+}
+
 if (require.main === module) {
+  const construction = process.argv[2] === "--construction";
   const chunks=[];
   let size=0;
   process.stdin.on("data", part => {
     size+=part.length;
-    if (size>32768) {process.exit(2);return;}
+    if (size>(construction ? 131072 : 32768)) {process.exit(2);return;}
     chunks.push(part);
   });
   process.stdin.on("end", () => {
-    try {process.stdout.write(JSON.stringify(evaluatePartyContinuity(JSON.parse(Buffer.concat(chunks).toString("utf8")))));}
+    try {
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      process.stdout.write(JSON.stringify(construction ? evaluateConstruction(input) : evaluatePartyContinuity(input)));
+    }
     catch {process.exitCode=2;}
   });
 }
-module.exports={evaluatePartyContinuity};
+module.exports={evaluatePartyContinuity, evaluateConstruction, intentAction};

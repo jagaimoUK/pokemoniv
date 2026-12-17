@@ -38,6 +38,42 @@ mandibuzz SNARL AERIAL_ACE DARK_PULSE
 diggersby MUD_SHOT FIRE_PUNCH SCORCHING_SANDS
 toxapex POISON_JAB BRINE SLUDGE_WAVE
 gastrodon MUD_SLAP BODY_SLAM EARTH_POWER
+venusaur VINE_WHIP FRENZY_PLANT SLUDGE_BOMB
+sandslash_alolan POWDER_SNOW ICE_PUNCH DRILL_RUN
+poliwrath COUNTER SCALD ICE_PUNCH
+machamp KARATE_CHOP CROSS_CHOP ROCK_SLIDE
+dewgong ICE_SHARD ICY_WIND DRILL_RUN
+marowak_alolan FIRE_SPIN BONE_CLUB SHADOW_BONE
+lapras PSYWAVE SURF ICE_BEAM
+snorlax LICK BODY_SLAM EARTHQUAKE
+dragonair DRAGON_BREATH AQUA_TAIL BODY_SLAM
+noctowl WING_ATTACK SKY_ATTACK SHADOW_BALL
+ariados POISON_STING CROSS_POISON LUNGE
+umbreon SNARL FOUL_PLAY LAST_RESORT
+gligar WING_ATTACK AERIAL_ACE DIG
+granbull CHARM CLOSE_COMBAT CRUNCH
+swampert MUD_SHOT HYDRO_CANNON EARTHQUAKE
+swellow WING_ATTACK SKY_ATTACK BRAVE_BIRD
+gardevoir CHARM TRIPLE_AXEL SHADOW_BALL
+vigoroth COUNTER BODY_SLAM ROCK_SLIDE
+medicham COUNTER ICE_PUNCH PSYCHIC
+altaria DRAGON_BREATH SKY_ATTACK MOONBLAST
+whiscash MUD_SHOT MUD_BOMB SCALD
+walrein POWDER_SNOW ICICLE_SPEAR EARTHQUAKE
+registeel LOCK_ON ZAP_CANNON FOCUS_BLAST
+bastiodon SMACK_DOWN STONE_EDGE FLAMETHROWER
+pachirisu VOLT_SWITCH THUNDER_PUNCH THUNDERBOLT
+drifblim ASTONISH ICY_WIND SHADOW_BALL
+toxicroak COUNTER MUD_BOMB SLUDGE_BOMB
+abomasnow POWDER_SNOW WEATHER_BALL_ICE ENERGY_BALL
+serperior VINE_WHIP FRENZY_PLANT AERIAL_ACE
+stunfisk_galarian MUD_SHOT ROCK_SLIDE EARTHQUAKE
+greninja WATER_SHURIKEN NIGHT_SLASH HYDRO_CANNON
+carbink ROCK_THROW ROCK_SLIDE MOONBLAST
+goodra DRAGON_BREATH AQUA_TAIL THUNDER_PUNCH
+charjabug VOLT_SWITCH DISCHARGE X_SCISSOR
+greedent BULLET_SEED BODY_SLAM CRUNCH
+corviknight SAND_ATTACK SKY_ATTACK PAYBACK
 """
 SETS = {
     "tune": (range(8), (0, 1, 2, 3, 4, 5)),
@@ -45,6 +81,11 @@ SETS = {
     "evaluation-b": ((1, 3, 6, 9, 11, 13, 15, 18), tuple(range(12, 18))),
     "evaluation-c": ((2, 4, 7, 8, 12, 15, 17, 19), (18, 19, 16, 13, 10, 9)),
 }
+# Frozen after the first split exposed a loss on crossed opponent orders.
+# Six new test rosters, 36 unseen opponents; no cherry picking individual runs.
+for block in range(6):
+    SETS[f"blind-{block+1}"] = ([(block*3 + j*7) % 20 for j in range(8)],
+                               list(range(20+6*block, 26+6*block)))
 ORDERS = ((0, 1, 2), (3, 4, 5))
 BASE = "69d6620cae3c26746b0614547b7ef8cbf8cc9cfb"
 
@@ -82,14 +123,14 @@ def as_input(row):
     return {k: row[k] for k in engine.HEADER} | {"level_override": row["level"]}
 
 
-def native_baseline(own, foes, master, catalog, cpms):
-    def sets(rows, prefix):
+def native_baseline(own, foes, master, catalog, cpms, enemy_orders=ORDERS):
+    def sets(rows, prefix, orders=ORDERS):
         return [{"id": prefix+str(i), "members": [as_input(rows[k]) for k in order]}
-                for i, order in enumerate(ORDERS)]
+                for i, order in enumerate(orders)]
     trials = []
     for policy in paired.POLICIES:
         result = paired.request(dict(quick_three=True, ruleset_id=paired.battle.RULESET,
-            policy=policy, candidates=sets(own, "lead"), cases=sets(foes, "opponent")),
+            policy=policy, candidates=sets(own, "lead"), cases=sets(foes, "opponent", enemy_orders)),
             game_master=master, catalog=catalog, cpms=cpms, engine=engine)
         trials.extend([[policy, r["candidate_id"], r["case_id"], r.get("outcome", r.get("reason"))]
                        for r in result["rows"]])
@@ -104,7 +145,47 @@ def counts(trials):
                 draws=draws, timeouts=timeouts, other_uncomputed=len(trials)-wins-losses-draws-timeouts)
 
 
-def run(name, work, game):
+def comparison(legacy, by_id, foes, matrix, master, catalog, cpms):
+    import pvpoke_party_dynamic as dynamic
+    import pvpoke_party_search as search
+    start = perf_counter()
+    foe_ids = [row["id"] for row in foes]
+    base = legacy["roster"]
+    plans, work = search.shortlist(base, list(by_id), foe_ids, matrix, core.weight_rows(foes),
+        {k: row["roster_clause_id"] for k, row in by_id.items()},
+        seeds=[p["roster"] for p in legacy["search"]["finalists"]])
+    for plan in plans:
+        plan["lost_answers"] = search.lost_answers(base, plan["roster"], foe_ids, matrix)
+    report = dynamic.evaluate(plans, {**by_id, **{p["id"]: p for p in foes}}, foe_ids, matrix, master, {})
+    summary = []
+    for p in report["plans"]:
+        runs = [r for r in p["runs"] if r["kind"] == "fixed" and r["case"] < 2 and r["self"] in ("standard","hold")]
+        fixed = [report["cells"][r["cell"]] for r in runs]
+        rows = [r.get("outcome", r.get("reason")) for r in fixed]
+        summary.append(dict(roster=[by_id[i]["species"] for i in p["roster"]],
+            reason=p["reason"], paired=p["paired"], decision=p["decision"], best=p["best"],
+            outcomes=rows, counts=counts([[r] for r in rows]), all_fixed=p["counts"],
+            worst_opponents=[i for i in range(2) if
+                all(code == "opponent_ko_win" for r, code in zip(runs, rows) if r["case"] == i)]))
+    elapsed = round(perf_counter()-start, 3)
+    # Held-out orders never enter candidate selection or ranking.
+    holdout = (((2, 4, 0), (5, 1, 3)), ((0, 5, 3), (4, 2, 1)), ((3, 1, 0), (1, 4, 2)))
+    validation = []
+    for i in (0, report["recommended"]):
+        selected = [by_id[x] for x in report["plans"][i]["roster"]]
+        trials = [r for pair in holdout for r in native_baseline(selected, foes, master, catalog, cpms, pair)]
+        validation.append(dict(counts=counts(trials), outcomes=[t[-1] for t in trials]))
+    def paired_metrics(rows):
+        return dynamic._paired(*[[dict(status="completed", outcome=r) if r in
+            (dynamic.WIN, dynamic.LOSS, dynamic.DRAW) else dict(status="uncomputed", reason=r)
+            for r in p["outcomes"]] for p in rows])
+    matched = paired_metrics(validation)
+    return dict(proposals=summary, recommended=report["recommended"], search=work,
+        extra_seconds=elapsed, validation=validation, matched_holdout=matched,
+        **{k: report[k] for k in ("counts","requested","reused","executed","limit","seconds")})
+
+
+def run(name, work, game, improved=False):
     master, species, catalog, cpms = game
     own_ids, foe_ids = SETS[name]
     source = cards()
@@ -132,7 +213,7 @@ def run(name, work, game):
     trials = native_baseline(original, foes, master, catalog, cpms)
     native_s = perf_counter()-started
     names = lambda group: [by_id[i]["species"] for i in group]
-    return dict(name=name, inputs=core.digest([pool, foes, params]), meta=report["meta"]["sha256"],
+    result = dict(name=name, inputs=core.digest([pool, foes, params]), meta=report["meta"]["sha256"],
         matrix_version=report["calculation_version"], candidates=names(by_id),
         opponent_order=[r["species"] for r in foes], roster=names(report["roster"]),
         proposals=[names(r["roster"]) for r in report["search"]["finalists"]],
@@ -140,9 +221,16 @@ def run(name, work, game):
         static_cache=report["cache"], full_reference_cache=reused, trials=trials, counts=counts(trials),
         static_seconds=round(static_s, 3), native_seconds=round(native_s, 3))
 
+    if improved:
+        result["comparison"] = comparison(report, by_id, foes, matrix, master, catalog, cpms)
+        old = result["comparison"]["proposals"][0]["outcomes"]
+        assert old == [t[-1] for t in trials], "Legacy Native row parity failed"
+    return result
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--improved", action="store_true")
     parser.add_argument("--sets", nargs="+", choices=SETS, default=list(SETS))
     opts = parser.parse_args()
     engine.DATA = SEED
@@ -152,7 +240,7 @@ if __name__ == "__main__":
     for name in opts.sets:
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["PVP_ARCHIVE_DIR"] = tmp
-            result = run(name, Path(tmp), game)
+            result = run(name, Path(tmp), game, opts.improved)
             summary["sets"].append(result)
             print(name, result["counts"], file=sys.stderr)
     print(json.dumps(summary, ensure_ascii=False, indent=2))

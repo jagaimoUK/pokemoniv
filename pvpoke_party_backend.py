@@ -253,6 +253,10 @@ class PartyBuilder:
     def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status, release_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
+        if "quality" in args:
+            from pvpoke_party_quality import dynamic, locks_for
+            dynamic.settings(args["quality"])
+            locks_for(args["quality"])
         if args["mode"] == "practice_draw":
             from pvpoke_party_selection_practice import OPPONENT_MODES
             if args.get("opponent_mode") not in OPPONENT_MODES or args.get("opponents"):
@@ -762,7 +766,7 @@ class PartyBuilder:
         if uncertainty:
             not_calculated = [x for x in not_calculated if x != "相手IVの感度分析"]
             not_calculated.append("技・IV感度の未評価条件（標本外を含む）")
-        return {"roster": ids, "meta": {"id": preset_id, "sha256": preset["sha256"],
+        report = {"roster": ids, "meta": {"id": preset_id, "sha256": preset["sha256"],
                 "hypotheses": len(meta), "assumption": "仮説等分は使用率ではありません"},
                 "labels": labels, "team": whole, "scenarios": scenarios,
                 "matchup_brief": {
@@ -779,6 +783,21 @@ class PartyBuilder:
                 "uncertainty": uncertainty, "mega_policy": mega_policy,
                 "calculation_version": version, "evaluation_version": core.EVALUATION_VERSION,
                 "cache": stats, "not_calculated": not_calculated}
+
+        if "quality" in args and args["mode"] in ("build", "analyze"):
+            from pvpoke_party_quality import compare
+            self._record(jid, "running", {"progress": 98, "message": "静的比較が完了。3対3を比較中",
+                                         "static_result": report})
+            try:
+                report["quality"] = compare(self, args, report, pool=pool, enemy=enemy, meta=meta,
+                    matrix=matrix, weights=weights, hypotheses=hypotheses, catalog=catalog,
+                    species=species, cpms=cpms, engine=engine, work=work)
+            except Exception as exc:
+                if self._cancel:
+                    raise ValueError("cancelled") from exc
+                logging.warning("Optional party comparison unavailable: %s", type(exc).__name__)
+                report["quality"] = {"status": "unavailable"}
+        return report
 
     def _strategy(self, jid, args, catalog, species, cpms, engine, work):
         from pvpoke_mega import is_mega_form
