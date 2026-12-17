@@ -714,14 +714,26 @@ class TournamentRegistry:
                 db.execute("BEGIN IMMEDIATE")
                 return self._save_roster(db,owner,name,slots,args.get("opponent_id"))
         if op=="import-rosters":
-            _keys(args, ("csv","preview"))
-            if type(args["preview"]) is not bool:
+            _keys(args, ("csv","preview"), ("reject_existing_name",))
+            reject = args.get("reject_existing_name",False)
+            if type(args["preview"]) is not bool or type(reject) is not bool:
                 raise Invalid("CSV操作を確認してください")
             rows,errors = parse_rosters(args["csv"],RosterCatalog(self.load_catalog()))
-            if args["preview"] or errors:
+            if errors or (args["preview"] and not reject):
                 return {"entries":rows,"errors":errors}
+            if reject and len(rows) != 1:
+                raise Invalid("PGTMからの新規編成は確認した相手1人だけを登録してください")
+            if reject and args["preview"] and not self.history.path.exists():
+                return {"entries":rows,"errors":[]}
             with closing(self._db()) as db, db:
-                db.execute("BEGIN IMMEDIATE")
+                if not args["preview"]:
+                    db.execute("BEGIN IMMEDIATE")
+                if reject:
+                    names = db.execute("SELECT name FROM tournament_opponents_v1 WHERE owner=?",(owner,)).fetchall()
+                    if any(norm(row[0])==norm(rows[0]["name"]) for row in names):
+                        raise Invalid("同名の相手が登録済みです。既存の編成を確認してください")
+                if args["preview"]:
+                    return {"entries":rows,"errors":[]}
                 return {"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
         if op=="list-series":
             _keys(args, ("roster_id",))

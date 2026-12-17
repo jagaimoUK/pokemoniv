@@ -193,11 +193,15 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
     const section=node('section');section.className='tour-pgtm-observation';item.append(section);
     const stageObservation=node('button','確認した選出をCSV下書きに入れる（未保存）');
     stageObservation.type='button';stageObservation.hidden=true;stageObservation.className='tour-pgtm-stage-observation';
+    const stageRoster=node('button','相手の6体を新規編成の下書きに入れる（未保存）');
+    stageRoster.type='button';stageRoster.hidden=true;stageRoster.className='tour-pgtm-stage-roster';
     showPgtmObservedPreview(section,row.observed,packet.expires,()=>{
      stageObservation.hidden=!canStageObserved(row);
+     stageRoster.hidden=false;
     });
+    stageRoster.onclick=()=>stageNewRoster(row,packet);
     stageObservation.onclick=()=>stageObserved(row,packet,stageObservation);
-    section.append(stageObservation);
+    section.append(stageObservation,stageRoster);
    }
    list.append(item);
   }
@@ -209,6 +213,26 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
   panel.scrollIntoView({block:'start'});
  });
  function quote(v){const s=String(v);return /[,"\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;}
+ function stageNewRoster(row,packet){
+  const input=$('tourCsvText'),kind=$('tourCsvKind');
+  if(!input||!kind||!csvPanel||draft!==packet||packet.expires<=Date.now()||
+     trainer(self.value)!==packet.name||source(tournament.value)?.tournament!==packet.tournament||
+     $('workspace')?.hidden)return;
+  if(input.value!==''){status.textContent='既存のCSV下書きは上書きしません。';return;}
+  if(typeof preparePgtmNewRoster!=='function'||typeof guardPgtmNewRosterDraft!=='function')return;
+  const team=row.observed.rosters.find(r=>r.player===row.opponent);
+  const mapped=preparePgtmNewRoster(team);
+  if(!mapped){status.textContent='相手の6体の種・形態を一意に確認できません。プレビューの表示を参照してください。';return;}
+  const csv='相手名,枠1,枠2,枠3,枠4,枠5,枠6\n'+[row.opponent,...mapped.cells].map(quote).join(',');
+  kind.value='rosters';if(kind.value!=='rosters')return;
+  kind.dispatchEvent(new Event('change',{bubbles:true}));
+  input.value=csv;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  if(!guardPgtmNewRosterDraft(csv)){input.value='';return;}
+  csvPanel.open=true;input.focus();
+  status.textContent='相手の新規編成を下書きに入れました。「内容を確認」から進めてください。既存の同名相手は追加できません。未保存です。'+
+   (mapped.unknownMoves?' 種別または技を特定できなかった項目は空欄です。':'');
+ }
  function canStageObserved(row){
   return row.series!==null&&idRE.test(row.match)&&row.observed.games.some(g=>
    row.games.some(formal=>formal.game===g.game)&&
