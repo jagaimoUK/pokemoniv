@@ -297,6 +297,70 @@ class RegistryStore(TestCase):
         self.assertNotIn("source_match",still)
 
 
+    def test_roster_bulk_receipts_are_owner_scoped_and_preserve_distinct_rows(self):
+        operation=dict(operation="import-rosters",csv=PARTY+"\n"+PARTY,preview=False)
+        first=self.store.request(self.owner,operation)["saved"]
+        self.assertEqual(2,len(first))
+        self.assertNotEqual(first[0]["opponent_id"],first[1]["opponent_id"])
+        self.assertEqual(first,self.store.request(self.owner,operation)["saved"])
+        self.assertEqual(first,self.store.request(self.owner,{**operation,"csv":"\ufeff"+operation["csv"]+"\n"})["saved"])
+        second_owner=self.store.request(self.other,operation)["saved"]
+        self.assertTrue({x["roster_id"] for x in first}.isdisjoint(x["roster_id"] for x in second_owner))
+        self.assertEqual(2,len(self.call("list-opponents")["opponents"]))
+
+    def test_roster_batch_rolls_back_precommit_and_concurrent_receipts_are_identical(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        batch=dict(operation="import-rosters",csv=PARTY+"\n"+PARTY.replace("練習相手,A","練習相手,B"),preview=False)
+        original=self.store._save_roster
+        def fail_second(db,owner,name,slots):
+            if name.endswith(",B"):
+                raise Denied("test_precommit",503)
+            return original(db,owner,name,slots)
+        with patch.object(self.store,"_save_roster",side_effect=fail_second):
+            with self.assertRaises(Denied):
+                self.store.request(self.owner,batch)
+        self.assertEqual({"opponents":[]},self.call("list-opponents"))
+        gate=Barrier(2)
+        def simultaneous():
+            gate.wait(timeout=5)
+            return self.store.request(self.owner,batch)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submissions=[pool.submit(simultaneous) for _ in range(2)]
+            first,second=[x.result(timeout=10) for x in submissions]
+        self.assertEqual(first,second)
+        self.assertEqual(2,len(self.call("list-opponents")["opponents"]))
+        self.assertEqual(first,self.store.request(self.owner,batch))
+
+    def test_ambiguous_bulk_bindings_reject_foreign_or_conflicting_rows_atomically(self):
+        first=self.call("save-roster",name="同名",slots=SLOTS)
+        alternate=self.call("save-roster",name="同名",slots=[{**r,"cp":1498} for r in SLOTS],opponent_id=first["opponent_id"])
+        other=self.store.request(self.other,dict(operation="save-roster",name="同名",slots=SLOTS))
+        header="opponent,event,series,game,lead,bench1,bench2,outcome"
+        csv=header+"\n同名,synthetic,1,1,?,skarmory,lanturn,loss\n同名,synthetic,1,2,?,skarmory,lanturn,win"
+        preview=self.call("import-games",csv=csv,preview=True)
+        self.assertEqual([2,3],[e["row"] for e in preview["errors"]])
+        self.assertEqual({first["roster_id"],alternate["roster_id"]},
+                         {r["roster_id"] for r in preview["errors"][0]["roster_choices"]})
+        choice=lambda n,match: dict(row=n,**match)
+        for bindings in ([choice(2,first),choice(3,other)],
+                         [choice(2,first),choice(2,first)],
+                         [choice(2,first),choice(4,first)]):
+            ans=self.call("import-games",csv=csv,preview=False,roster_bindings=bindings)
+            self.assertTrue(ans["errors"])
+            self.assertEqual({"series":[]},self.call("list-series",roster_id=first["roster_id"]))
+        bindings=[choice(2,alternate),choice(3,alternate)]
+        result=self.call("import-games",csv=csv,preview=False,roster_bindings=bindings)
+        self.assertEqual([],result["errors"])
+        self.assertEqual(result,self.call("import-games",csv=csv,preview=False,roster_bindings=bindings))
+        self.assertEqual({"series":[]},self.call("list-series",roster_id=first["roster_id"]))
+        series=self.call("list-series",roster_id=alternate["roster_id"])["series"]
+        self.assertEqual(2,len(series[0]["games"]))
+        self.assertTrue(all(g["lead"] is None for g in series[0]["games"]))
+        competing=csv.replace("lanturn,win","lanturn,loss")
+        self.assertTrue(self.call("import-games",csv=competing,preview=False,roster_bindings=bindings)["errors"])
+        self.assertEqual(series,self.call("list-series",roster_id=alternate["roster_id"])["series"])
+
     def test_guarded_new_roster_does_not_duplicate_owner_name_or_change_legacy(self):
         header="相手名,枠1,枠2,枠3,枠4,枠5,枠6"
         csv=header+"\n"+",".join(["SyntheticNew",*(slot["species"]+"||||1500" for slot in SLOTS)])

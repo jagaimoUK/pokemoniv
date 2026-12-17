@@ -356,10 +356,16 @@ def _bulk_header(raw):
     return cols,lines[1:]
 
 
-def _bulk_identity(db,owner,fields):
+def _bulk_identity(db,owner,fields,binding=None):
     name=fields.get("opponent")
     oid=fields.get("opponent_id")
     rid=fields.get("roster_id")
+    if binding:
+        bound_oid,bound_rid=binding
+        if ((oid not in UNKNOWN and oid!=bound_oid) or
+                (rid not in UNKNOWN and rid!=bound_rid)):
+            raise Invalid("CSV内のIDと選択した相手・編成が一致しません")
+        oid,rid=bound_oid,bound_rid
     where=["r.owner=?"]
     params=[owner]
     for field,value,column,convert in (
@@ -371,17 +377,40 @@ def _bulk_identity(db,owner,fields):
         raise Invalid("相手名か、保存済み相手・編成のIDが必要です")
     rows=db.execute("""SELECT r.id,o.id,o.name,r.slots
         FROM tournament_rosters_v1 r JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
-        WHERE """+" AND ".join(where)+" LIMIT 2",params).fetchall()
+        WHERE """+" AND ".join(where)+" ORDER BY o.rowid DESC,r.rowid DESC LIMIT 13",params).fetchall()
     if not rows:
         raise Invalid("一致する保存済みの相手・編成がありません")
     if len(rows)!=1:
-        raise Invalid("同名の相手または複数の編成があります。対象を選ぶか編成IDを指定してください")
+        error=Invalid("同名の相手または複数の編成があります。対象を選ぶか編成IDを指定してください")
+        if len(rows)<=12:
+            error.candidates=[
+                {"roster_id":r,"opponent_id":o,"name":label,
+                 "slots":[{"species":s["species"],"cp":s.get("cp")} for s in json.loads(raw)]}
+                for r,o,label,raw in rows
+            ]
+        raise error
     rid,oid,name,raw=rows[0]
     return rid,oid,name,json.loads(raw)
 
 
-def _bulk_parse(db,owner,raw,catalog):
+def _bulk_bindings(raw,lines):
+    if raw is None:
+        return {}
+    if type(raw) is not list or len(raw)>len(lines):
+        raise Invalid("確認した行と選択した編成が一致しません")
+    allowed={line for line,_ in lines}
+    result={}
+    for item in raw:
+        if (type(item) is not dict or set(item)!={"row","opponent_id","roster_id"}
+                or type(item["row"]) is not int or item["row"] not in allowed or item["row"] in result):
+            raise Invalid("確認した行と選択した編成が一致しません")
+        result[item["row"]]=(_id(item["opponent_id"]),_id(item["roster_id"]))
+    return result
+
+
+def _bulk_parse(db,owner,raw,catalog,bindings=None):
     cols,lines=_bulk_header(raw)
+    chosen=_bulk_bindings(bindings,lines)
     output,errors,seen=[],[],{}
     source_scopes, scope_sources = {}, {}
     for lineno,values in lines:
@@ -389,7 +418,7 @@ def _bulk_parse(db,owner,raw,catalog):
             if len(values)!=len(cols):
                 raise Invalid("ヘッダーと列数をそろえてください")
             fields=dict(zip(cols,values))
-            rid,oid,name,slots=_bulk_identity(db,owner,fields)
+            rid,oid,name,slots=_bulk_identity(db,owner,fields,chosen.get(lineno))
             sid=fields.get("series_id")
             if sid in UNKNOWN:
                 sid=None
@@ -463,10 +492,6 @@ def _bulk_parse(db,owner,raw,catalog):
             row=dict(row=lineno,opponent_id=oid,name=name,roster_id=rid,series_id=sid,
                      series=series,event=event,game=game,**record)
             if (sid or series is not None) and game is not None:
-                key=(rid,sid,series,event,game)
-                if key in seen and seen[key]!=record:
-                    raise Invalid("同じ編成・セット・試合番号の行が競合しています")
-                seen[key]=record
                 if sid is not None:
                     resolved=sid
                 elif event is not None:
@@ -477,6 +502,10 @@ def _bulk_parse(db,owner,raw,catalog):
                     match=db.execute("SELECT id FROM tournament_series_v1 WHERE owner=? AND roster=? AND source_num=?",
                                      (owner,rid,series)).fetchone()
                     resolved=match[0] if match else None
+                key=(rid,resolved,None,None,game) if resolved else (rid,None,series,event,game)
+                if key in seen and seen[key]!=record:
+                    raise Invalid("同じ編成・セット・試合番号の行が競合しています")
+                seen[key]=record
                 if resolved is not None:
                     prior=db.execute("SELECT record FROM tournament_games_v1 WHERE owner=? AND series=? AND game=?",
                                      (owner,resolved,game)).fetchone()
@@ -484,7 +513,10 @@ def _bulk_parse(db,owner,raw,catalog):
                         raise Invalid("保存済みの同じ試合と一致しません。既存記録は変更しません")
             output.append(row)
         except Invalid as exc:
-            errors.append({"row":lineno,"message":str(exc)})
+            error={"row":lineno,"message":str(exc)}
+            if getattr(exc,"candidates",None):
+                error["roster_choices"]=exc.candidates
+            errors.append(error)
     return output,errors
 
 
@@ -522,6 +554,9 @@ class TournamentRegistry:
                 owner TEXT NOT NULL,id TEXT NOT NULL,opponent TEXT NOT NULL,slots TEXT NOT NULL,
                 PRIMARY KEY(owner,id),UNIQUE(owner,opponent,slots));
               CREATE INDEX IF NOT EXISTS tr_rosters_opponent ON tournament_rosters_v1(owner,opponent);
+              CREATE TABLE IF NOT EXISTS tournament_roster_import_batches_v1(
+                owner TEXT NOT NULL,signature TEXT NOT NULL,result TEXT NOT NULL,
+                PRIMARY KEY(owner,signature));
               CREATE TABLE IF NOT EXISTS tournament_series_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,roster TEXT NOT NULL,
                 source_num INTEGER,PRIMARY KEY(owner,id),UNIQUE(owner,roster,source_num));
@@ -634,13 +669,13 @@ class TournamentRegistry:
             raise Denied("registry_unavailable",503) from None
 
     def _named_import(self,owner,args):
-        _keys(args,("csv","preview"),("roster_id","series_id"))
+        _keys(args,("csv","preview"),("roster_id","series_id","roster_bindings"))
         if type(args["preview"]) is not bool or args.get("series_id") is not None:
             raise Invalid("複数相手CSVではセットをCSV内で指定してください")
         catalog=RosterCatalog(self.load_catalog())
         with closing(self._db()) as db, db:
             db.execute("BEGIN" if args["preview"] else "BEGIN IMMEDIATE")
-            rows,errors=_bulk_parse(db,owner,args["csv"],catalog)
+            rows,errors=_bulk_parse(db,owner,args["csv"],catalog,args.get("roster_bindings"))
             unassigned=sum(not (r["series_id"] or r["series"] is not None) or r["game"] is None for r in rows)
             summary={"valid":len(rows),"invalid":len(errors),"unassigned":unassigned}
             if args["preview"] or errors:
@@ -734,7 +769,19 @@ class TournamentRegistry:
                         raise Invalid("同名の相手が登録済みです。既存の編成を確認してください")
                 if args["preview"]:
                     return {"entries":rows,"errors":[]}
-                return {"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                if reject:
+                    return {"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                # Preserve ordering and multiplicity within a batch. Only a repeat
+                # of the same normalized batch can reuse its write receipt.
+                signature=sha256(("roster-batch-v1:"+_json(rows)).encode()).hexdigest()
+                prior=db.execute("SELECT result FROM tournament_roster_import_batches_v1 WHERE owner=? AND signature=?",
+                                 (owner,signature)).fetchone()
+                if prior:
+                    return json.loads(prior[0])
+                result={"saved":[self._save_roster(db,owner,row["name"],row["slots"]) for row in rows],"errors":[]}
+                db.execute("INSERT INTO tournament_roster_import_batches_v1 VALUES(?,?,?)",
+                           (owner,signature,_json(result)))
+                return result
         if op=="list-series":
             _keys(args, ("roster_id",))
             if not self.history.path.exists():
