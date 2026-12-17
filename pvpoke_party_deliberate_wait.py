@@ -12,7 +12,7 @@ import pvpoke_team_battle as battle
 ROOT = Path(__file__).resolve().parent
 WORKER = ROOT / "pvpoke_deliberate_wait_sample.cjs"
 PRESET = "quagsire-hold-or-swap-fixed-gl-v1"
-ENGINE = "d6d2004ee3c450ee2e8dfe350e7a60534c100945"
+ENGINE = "232ec3678a7a56ef8115dfaf589b2caca4c98942"
 INPUT = {"quick_three", "ruleset_id", "wait_comparison"}
 BASE = {"sample_id": PRESET, "source": "fixed_synthetic_example"}
 REASONS = frozenset(("native_timeout", "native_unavailable", "time_budget", "version_mismatch",
