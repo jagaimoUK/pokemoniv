@@ -1,0 +1,565 @@
+{
+  "baseline": "69d6620cae3c26746b0614547b7ef8cbf8cc9cfb",
+  "seed": 31,
+  "ruleset": "cp1500-lv50-v1",
+  "gm": "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776",
+  "native": "edf775b54859b138b0863dc371c57ec76d1a2788",
+  "sets": [
+    {
+      "name": "tune",
+      "inputs": "7bbe6895210fc5fe70feb6ce1d775152edefb4664b33b2fd4de99c9cb1778037",
+      "meta": "134fc6676b07af24217582e437a678a444fc5ee834b54f9d45ca32dd5b7e0fca",
+      "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+      "candidates": [
+        "quagsire",
+        "clodsire",
+        "azumarill",
+        "fearow",
+        "skarmory",
+        "wigglytuff",
+        "primeape",
+        "sableye"
+      ],
+      "opponent_order": [
+        "quagsire",
+        "clodsire",
+        "azumarill",
+        "fearow",
+        "skarmory",
+        "wigglytuff"
+      ],
+      "roster": [
+        "clodsire",
+        "primeape",
+        "azumarill",
+        "sableye",
+        "fearow",
+        "quagsire"
+      ],
+      "proposals": [
+        [
+          "clodsire",
+          "primeape",
+          "azumarill",
+          "sableye",
+          "fearow",
+          "quagsire"
+        ],
+        [
+          "clodsire",
+          "primeape",
+          "azumarill",
+          "sableye",
+          "fearow",
+          "skarmory"
+        ],
+        [
+          "clodsire",
+          "primeape",
+          "azumarill",
+          "sableye",
+          "fearow",
+          "wigglytuff"
+        ]
+      ],
+      "exact": {
+        "legal": 28,
+        "tied": 9,
+        "rank": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "matches": true
+      },
+      "static_cache": {
+        "hits": 0,
+        "computed": 432
+      },
+      "full_reference_cache": {
+        "hits": 432,
+        "computed": 0
+      },
+      "trials": [
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent0",
+          "timeout"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent0",
+          "timeout"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent1",
+          "opponent_ko_win"
+        ]
+      ],
+      "counts": {
+        "requested": 8,
+        "completed": 6,
+        "wins": 0,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 2,
+        "other_uncomputed": 0
+      },
+      "static_seconds": 2.034,
+      "native_seconds": 0.551
+    },
+    {
+      "name": "evaluation-a",
+      "inputs": "868485ca263b2d202d585d7ccb98f9645089ecd399643a3d2693758d0ec6ed95",
+      "meta": "b613a960e455d3136f7010341a4810b0251fbfcc9d4db0c48be87e389030c747",
+      "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+      "candidates": [
+        "quagsire",
+        "azumarill",
+        "skarmory",
+        "wigglytuff",
+        "feraligatr",
+        "jumpluff",
+        "lanturn",
+        "drapion"
+      ],
+      "opponent_order": [
+        "primeape",
+        "sableye",
+        "feraligatr",
+        "dunsparce",
+        "jumpluff",
+        "talonflame"
+      ],
+      "roster": [
+        "drapion",
+        "jumpluff",
+        "azumarill",
+        "feraligatr",
+        "quagsire",
+        "skarmory"
+      ],
+      "proposals": [
+        [
+          "drapion",
+          "jumpluff",
+          "azumarill",
+          "feraligatr",
+          "quagsire",
+          "skarmory"
+        ],
+        [
+          "drapion",
+          "jumpluff",
+          "azumarill",
+          "feraligatr",
+          "lanturn",
+          "skarmory"
+        ],
+        [
+          "drapion",
+          "jumpluff",
+          "azumarill",
+          "feraligatr",
+          "wigglytuff",
+          "skarmory"
+        ]
+      ],
+      "exact": {
+        "legal": 28,
+        "tied": 12,
+        "rank": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "matches": true
+      },
+      "static_cache": {
+        "hits": 0,
+        "computed": 432
+      },
+      "full_reference_cache": {
+        "hits": 432,
+        "computed": 0
+      },
+      "trials": [
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent1",
+          "timeout"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent1",
+          "timeout"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent1",
+          "opponent_ko_win"
+        ]
+      ],
+      "counts": {
+        "requested": 8,
+        "completed": 6,
+        "wins": 0,
+        "losses": 6,
+        "draws": 0,
+        "timeouts": 2,
+        "other_uncomputed": 0
+      },
+      "static_seconds": 1.824,
+      "native_seconds": 0.532
+    },
+    {
+      "name": "evaluation-b",
+      "inputs": "746f6919d3049e6d5d7063d3375b4a0c3c9f21552457877b13438f1bd83e5d6d",
+      "meta": "42d0b825ee69e6233a4d5ef2a37afbb39246b19dfdc22b3de3673f25ca12c15b",
+      "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+      "candidates": [
+        "clodsire",
+        "fearow",
+        "primeape",
+        "dunsparce",
+        "talonflame",
+        "malamar",
+        "corsola_galarian",
+        "toxapex"
+      ],
+      "opponent_order": [
+        "lanturn",
+        "malamar",
+        "drapion",
+        "corsola_galarian",
+        "mandibuzz",
+        "diggersby"
+      ],
+      "roster": [
+        "clodsire",
+        "corsola_galarian",
+        "primeape",
+        "toxapex",
+        "dunsparce",
+        "fearow"
+      ],
+      "proposals": [
+        [
+          "clodsire",
+          "corsola_galarian",
+          "primeape",
+          "toxapex",
+          "dunsparce",
+          "fearow"
+        ],
+        [
+          "clodsire",
+          "corsola_galarian",
+          "primeape",
+          "toxapex",
+          "fearow",
+          "malamar"
+        ],
+        [
+          "clodsire",
+          "corsola_galarian",
+          "primeape",
+          "toxapex",
+          "fearow",
+          "talonflame"
+        ]
+      ],
+      "exact": {
+        "legal": 28,
+        "tied": 19,
+        "rank": [
+          0.0,
+          0.0,
+          0.0,
+          0.166667,
+          -1.0
+        ],
+        "matches": true
+      },
+      "static_cache": {
+        "hits": 0,
+        "computed": 432
+      },
+      "full_reference_cache": {
+        "hits": 432,
+        "computed": 0
+      },
+      "trials": [
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent1",
+          "self_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent1",
+          "timeout"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent0",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent1",
+          "timeout"
+        ]
+      ],
+      "counts": {
+        "requested": 8,
+        "completed": 6,
+        "wins": 1,
+        "losses": 5,
+        "draws": 0,
+        "timeouts": 2,
+        "other_uncomputed": 0
+      },
+      "static_seconds": 1.77,
+      "native_seconds": 0.552
+    },
+    {
+      "name": "evaluation-c",
+      "inputs": "a3c7dce374aca1da303abdb8d91ade7899d7e2c870020625f67a47492217d90c",
+      "meta": "0044b8e25a099d3e12c2f42ef9f3cf75f4b785d6a8719a347df93205184e2ce2",
+      "matrix_version": "ed0c1871c8171eacb76ec7eaeb713c8f2b73234fd814e6270f7e6de4032b7aa4",
+      "candidates": [
+        "azumarill",
+        "skarmory",
+        "sableye",
+        "feraligatr",
+        "lanturn",
+        "corsola_galarian",
+        "diggersby",
+        "gastrodon"
+      ],
+      "opponent_order": [
+        "toxapex",
+        "gastrodon",
+        "mandibuzz",
+        "malamar",
+        "jumpluff",
+        "dunsparce"
+      ],
+      "roster": [
+        "corsola_galarian",
+        "azumarill",
+        "gastrodon",
+        "sableye",
+        "lanturn",
+        "skarmory"
+      ],
+      "proposals": [
+        [
+          "corsola_galarian",
+          "azumarill",
+          "gastrodon",
+          "sableye",
+          "lanturn",
+          "skarmory"
+        ],
+        [
+          "corsola_galarian",
+          "azumarill",
+          "gastrodon",
+          "lanturn",
+          "skarmory",
+          "diggersby"
+        ],
+        [
+          "azumarill",
+          "gastrodon",
+          "sableye",
+          "lanturn",
+          "skarmory",
+          "diggersby"
+        ]
+      ],
+      "exact": {
+        "legal": 28,
+        "tied": 8,
+        "rank": [
+          0.0,
+          0.0,
+          0.0,
+          0.166667,
+          -1.0
+        ],
+        "matches": true
+      },
+      "static_cache": {
+        "hits": 0,
+        "computed": 414
+      },
+      "full_reference_cache": {
+        "hits": 414,
+        "computed": 18
+      },
+      "trials": [
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent0",
+          "self_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead0",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent0",
+          "self_ko_win"
+        ],
+        [
+          "native-standard-both-v1",
+          "lead1",
+          "opponent1",
+          "timeout"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent0",
+          "self_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead0",
+          "opponent1",
+          "opponent_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent0",
+          "self_ko_win"
+        ],
+        [
+          "native-self-hold-first-charge-once-v1",
+          "lead1",
+          "opponent1",
+          "self_ko_win"
+        ]
+      ],
+      "counts": {
+        "requested": 8,
+        "completed": 7,
+        "wins": 5,
+        "losses": 2,
+        "draws": 0,
+        "timeouts": 1,
+        "other_uncomputed": 0
+      },
+      "static_seconds": 1.599,
+      "native_seconds": 0.555
+    }
+  ]
+}
