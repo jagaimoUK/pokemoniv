@@ -212,5 +212,42 @@
     }
     return {correct,answered,missed,percent:answered?Math.round(100*correct/answered):null};
   }
-  return {DAY,key,studyKey,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,planStudy,select,retryMissed,dueInfo,mergeDecks,gradeSession,sessionResult,normalizeWeakSpecies,MAX_WEAK_SPECIES};
+  const RECALL_MIN_MS=200,RECALL_MAX_MS=120000,RECALL_STEP_MS=100;
+  const RECALL_WINDOW=9,RECALL_MIN_SAMPLES=5;
+  // Attempt IDs are ephemeral render tokens, not card IDs. A rerender never restarts
+  // the same attempt, or turns a hidden/discarded attempt into a fresh measurement.
+  function recallClock(state,{type,token,now,visible=false}){
+    if(typeof token!=='string'||!token)return state;
+    const validTime=Number.isFinite(now)&&now>=0;
+    if(type==='show'&&state?.token!==token)
+      return {token,start:visible&&validTime?now:null,revealMs:null};
+    if(state?.token!==token)return state;
+    if(type==='discard')return {token,start:null,revealMs:null};
+    if(type!=='reveal'||state.start===null)return state;
+    const elapsed=now-state.start;
+    return {
+      token,start:null,
+      revealMs:visible&&validTime&&elapsed>=RECALL_MIN_MS&&elapsed<=RECALL_MAX_MS
+        ?Math.round(elapsed/RECALL_STEP_MS)*RECALL_STEP_MS:null,
+    };
+  }
+  function recallSample(state,token,correct){
+    return state&&state.token===token&&correct===true?state.revealMs:null;
+  }
+  function validRecallSample(ms){
+    return Number.isInteger(ms)&&ms>=RECALL_MIN_MS&&ms<=RECALL_MAX_MS&&ms%RECALL_STEP_MS===0;
+  }
+  function appendRecallSample(history,ms){
+    const recent=Array.isArray(history)?history.slice(-RECALL_WINDOW).filter(validRecallSample):[];
+    if(validRecallSample(ms))recent.push(ms);
+    return recent.slice(-RECALL_WINDOW);
+  }
+  function summarizeRecall(history){
+    const recent=appendRecallSample(history,null);
+    if(recent.length<RECALL_MIN_SAMPLES)return {samples:recent.length,medianMs:null};
+    const sorted=recent.slice().sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);
+    const medianMs=sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;
+    return {samples:sorted.length,medianMs};
+  }
+  return {DAY,key,studyKey,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,planStudy,select,retryMissed,dueInfo,mergeDecks,gradeSession,sessionResult,normalizeWeakSpecies,MAX_WEAK_SPECIES,recallClock,recallSample,appendRecallSample,summarizeRecall};
 });
