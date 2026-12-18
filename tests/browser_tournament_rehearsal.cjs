@@ -125,7 +125,50 @@ if(!process.env.TOURNAMENT_REHEARSAL_TEST_WIDTH){
     await panel.getByRole("button",{name:"この相手で選出を練習"}).tap();
     await page.waitForSelector("#practicePick:not([hidden])");
     assert.equal(calls.length,0);
-    for(let i=0;i<3;i++)await page.locator("#practicePick div.tools > button").nth(i).tap();
+    const thinking=page.locator("#practicePick"), cards=thinking.locator("div.tools > button");
+    assert.equal(await thinking.locator(".think-card").count(),12);
+    assert.equal(await thinking.locator(".think-card .think-types [title]").count()>12,true);
+    assert.equal(await thinking.getByRole("button",{name:"ヒントを見る"}).count(),0);
+    assert.equal(await thinking.getByText(/記録で最多|計算上厳しい/).count(),0);
+    assert.equal(await page.locator("#selectionThinkingComparison").count(),0);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(width===320){
+     await thinking.getByRole("button",{name:"学習モード"}).tap();
+     await thinking.getByRole("button",{name:"ヒントを見る"}).tap();
+     await thinking.getByText("🎯 相手と自分の軸",{exact:true}).waitFor();
+     await thinking.getByRole("button",{name:"選出へスキップ"}).tap();
+     await thinking.getByRole("button",{name:"戻る"}).tap();
+     await thinking.getByRole("button",{name:"戻る"}).tap();
+     await thinking.locator(".think-board").first().getByRole("button").first().tap();
+     await cards.first().tap();
+     await thinking.getByRole("button",{name:"次へ：裏の狙い"}).tap();
+     await thinking.getByRole("button",{name:"誘い出し",exact:true}).tap();
+     await thinking.getByText(/誘い役① → 誘い役② → .*（切り札）/).waitFor();
+     if(process.env.PARTY_THINKING_SCREENSHOTS)
+       await thinking.screenshot({path:process.env.PARTY_THINKING_SCREENSHOTS+"/lure-"+width+".png"});
+     await thinking.getByRole("button",{name:"次へ：自分の選出"}).tap();
+     await thinking.getByRole("button",{name:"ヒントを見る"}).tap();
+     await thinking.getByText("↔ 読み外しにも備える",{exact:true}).waitFor();
+     assert.equal(calls.length,0,"Hints and hypotheses do not submit a calculation");
+    }else{
+     await thinking.getByRole("button",{name:"学習モード"}).tap();
+     await thinking.locator(".think-board").first().getByRole("button").first().tap();
+     await thinking.getByRole("button",{name:"次へ：裏の狙い"}).tap();
+     await thinking.getByRole("button",{name:"軸と補完",exact:true}).tap();
+     await thinking.getByText(/→ 補完① → 補完②/).waitFor();
+     await thinking.getByRole("button",{name:"別の選出",exact:true}).tap();
+     await thinking.getByText("別の先発 → 別の控え → 別の軸",{exact:true}).waitFor();
+     await thinking.getByRole("button",{name:"実戦モード"}).tap();
+     assert.equal(await thinking.getByRole("button",{name:"ヒントを見る"}).count(),0);
+     assert.equal(await thinking.getByText(/→ 別の控え →/).isVisible(),false);
+    }
+    for(let i=0;i<3;i++)await cards.nth(i).tap();
+    await cards.nth(2).tap();
+    assert(await thinking.getByRole("button",{name:"選出を確定して振り返る"}).isDisabled());
+    await cards.nth(2).tap();
+    await thinking.getByText("3/3体を選択。もう一度タップすると解除。",{exact:true}).waitFor();
+    if(process.env.PARTY_THINKING_SCREENSHOTS)
+      await thinking.screenshot({path:process.env.PARTY_THINKING_SCREENSHOTS+"/selection-"+width+".png"});
     const started=page.waitForResponse(r=>r.url().endsWith("/app-api/party/start"));
     await page.getByRole("button",{name:"選出を確定して振り返る"}).tap();
     assert.equal((await started).status(),200);
@@ -137,6 +180,18 @@ if(!process.env.TOURNAMENT_REHEARSAL_TEST_WIDTH){
       assert.equal(calls[0].members.find(row=>row.species==="clodsire").charged2||"", "");
     }
     await page.getByRole("heading",{name:"選出の振り返り"}).waitFor({timeout:50000});
+    const comparison=page.locator("#selectionThinkingComparison");
+    await comparison.getByRole("heading",{name:"想定した相手ごとの選出比較"}).waitFor();
+    assert.equal(await comparison.locator("table tbody tr").count(),3);
+    const headers=await comparison.locator("table thead th").count();
+    assert(headers>=3);
+    assert.deepEqual(await comparison.locator("table tbody tr").evaluateAll(rows=>rows.map(r=>r.cells.length)),[headers,headers,headers]);
+    assert.match(await comparison.textContent(),/実戦勝率ではありません/);
+    assert.match(await comparison.textContent(),/確認できた先発・3体の記録：1\/2試合（不明 1/);
+    if(width===320)assert.match(await comparison.textContent(),/誘い出しの仮説/);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.PARTY_THINKING_SCREENSHOTS)
+      await comparison.screenshot({path:process.env.PARTY_THINKING_SCREENSHOTS+"/comparison-"+width+".png"});
     if(process.env.PARTY_TEST_SINGLE_CHARGED){
       const review=page.locator("#practiceReview");
       assert.equal(await review.getByRole("button",{name:"選んだ3体で最初から練習",exact:true}).count(),0);

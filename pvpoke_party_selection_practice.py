@@ -56,7 +56,18 @@ def review_after_choice(chosen, own_roster, opponent_roster, matrix, *,
                 "complete": complete}, rows
 
     current, patterns = score(choice, "selected")
-    alternates = [score(order, source)[0] for order, source in list(comparisons.items())[1:]]
+    alternatives_scored = [score(order, source) for order, source in list(comparisons.items())[1:]]
+    alternates = [row for row, _ in alternatives_scored]
+    # Return just the already calculated static cells for the user's and two
+    # alternative legal orders. These use the same opposing columns/rules;
+    # sorting each score row independently must not transpose matchups.
+    comparison_scored = [(current, patterns), *sorted(
+        alternatives_scored, key=lambda item: item[0]["source"] != "other_suggestion")[:2]]
+    comparison = [{
+        "selection": row["selection"], "source": row["source"],
+        "cells": [{"selection": entry["selection"], "floor": entry["own_relative_floor"]}
+                  for entry in entries],
+    } for row, entries in comparison_scored]
     for row in alternates:
         row["delta_from_selection"] = (
             round(row["relative_floor"] - current["relative_floor"], 6)
@@ -66,7 +77,8 @@ def review_after_choice(chosen, own_roster, opponent_roster, matrix, *,
         lead, back_a, back_b = row["selection"]
         patterns.append({**row, "selection": [lead, back_b, back_a]})
     return {"kind": "static_relative_comparison", "backline_order_scored": False,
-            "selected": current, "opponent_patterns": patterns, "alternatives": alternates}
+            "selected": current, "opponent_patterns": patterns, "alternatives": alternates,
+            "comparison": comparison}
 
 
 OPPONENT_MODES = ("random", "hard", "even", "easy")
