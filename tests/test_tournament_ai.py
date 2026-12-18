@@ -149,6 +149,96 @@ class TournamentTests(unittest.TestCase):
         self.denied("duplicate_request",self.service().run,self.owner,self.body(2),self.snapshot())
         self.assertEqual(self.factory,1)
 
+    def _paid_hydrogen(self, old=0, *, adaptive=True):
+        cap=1_600_000
+        rate=Rate(1_500_000,7_500_000,1_048_576,3000,("medium",))
+        self.policy=replace(self.policy,caps=(cap,)*4,lifetime_cap=cap,
+                            no_time_limit=adaptive,confirmed_until=0 if adaptive else self.now+60,
+                            prices={"gemini-4-hydrogen":rate})
+        if old:
+            # Standalone already settled operator usage, not a synthetic send.
+            account=self.other.owner
+            self.ledger.start(account,"earlier","earlier",self.now-120,owner_slots=1,global_slots=1,minute=(3,2))
+            self.ledger.reserve(account,"earlier",0,self.now-120,old,self.policy.caps,lifetime_cap=cap)
+            self.ledger.settle(account,"earlier",0,old)
+            self.ledger.close(account,"earlier")
+        return rate
+
+    def test_paid_commentary_budgets_output_and_retries_one_closed_unsent_attempt(self):
+        rate=self._paid_hydrogen(12_479,adaptive=False)
+        self.assertEqual(rate.reservation,1595364)
+        blocked=self.service().run(self.owner,self.body(),self.snapshot())
+        self.assertEqual(blocked["reason"],"budget_limit")
+        self.assertEqual(self.factory,0)
+        self.assertEqual(self.amounts(),[(12_479,1)])
+        self._paid_hydrogen()
+        def see_reservation(_):
+            with sqlite3.connect(self.path) as db:
+                amount,settled=db.execute("SELECT SUM(charge),SUM(settled) FROM tournament_ai_call").fetchone()
+            self.assertEqual((amount,settled),(1_599_998,1))
+        self.hook=see_reservation
+        result=self.service().run(self.owner,self.body(2),self.snapshot())
+        self.assertEqual((result["status"],self.queries[0]["output_tokens"]),("complete",1954))
+        self.assertIs(result["budgeted_output"],True)
+        self.assertEqual(len(self.amounts()),2)
+        self.assertTrue(all(settled for _,settled in self.amounts()))
+        self.denied("duplicate_request",self.service().run,self.owner,self.body(3),self.snapshot())
+        self.assertEqual(self.factory,1)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tournament_ai_run").fetchone()[0],3)
+
+    def test_paid_commentary_budget_below_output_floor_does_not_record_or_send(self):
+        self._paid_hydrogen(20_000)
+        for i in (1,2):
+            result=self.service().run(self.owner,self.body(i),self.snapshot())
+            self.assertEqual((result["status"],result["reason"]),("partial","budget_limit"))
+        self.assertEqual(self.factory,0)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tournament_ai_run").fetchone()[0],1)
+
+    def test_paid_commentary_blocks_unsent_retry_if_old_call_was_ever_reserved(self):
+        self._paid_hydrogen()
+        self.vendor_should_timeout=True
+        result=self.service().run(self.owner,self.body(),self.snapshot())
+        self.assertEqual((result["reason"],self.queries[0]["output_tokens"]),("vendor_unavailable",3000))
+        self.assertEqual(self.amounts(),[(1595364,0)])
+        self.denied("duplicate_request",self.service().run,self.owner,self.body(2),self.snapshot())
+        self.assertEqual(self.factory,1)
+
+    def test_paid_commentary_atomically_limits_simultaneous_first_call_reservations(self):
+        self._paid_hydrogen(12_479)
+        start,entered,release=Barrier(2),Event(),Event()
+        self.hook=lambda _:(entered.set(),self.assertTrue(release.wait(5)))
+        def run(actor,n):
+            separate=self.service(ledger=Ledger(self.path))
+            start.wait(5)
+            return separate.run(actor,self.body(n),self.snapshot(owner=actor.owner))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs=[pool.submit(run,actor,i) for i,actor in enumerate((self.owner,self.other),1)]
+            import concurrent.futures as futures
+            try:
+                self.assertTrue(entered.wait(5))
+                done,waiting=futures.wait(jobs,timeout=5,return_when=futures.FIRST_COMPLETED)
+                self.assertEqual(len(done),1)
+                self.assertEqual(done.pop().result()["reason"],"budget_limit")
+            finally:
+                release.set()
+            self.assertEqual(waiting.pop().result(5)["status"],"complete")
+        self.assertEqual(self.factory,1)
+
+    def test_paid_commentary_never_retries_legacy_zero_dollar_settled_call(self):
+        self._paid_hydrogen(adaptive=False)
+        self.proposals=[dict(usage=dict(input_tokens=10,visible_output_tokens=1,thinking_tokens=0),
+                            calls=[],analysis=self.analysis())]
+        self.assertEqual(self.service().run(self.owner,self.body(),self.snapshot())["status"],"complete")
+        # Reproduce an older, legitimately known settled $0 entry without
+        # creating any real provider activity or editing the live ledger.
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE tournament_ai_call SET charge=0 WHERE settled=1")
+        self._paid_hydrogen()
+        self.denied("duplicate_request",self.service().run,self.owner,self.body(2),self.snapshot())
+        self.assertEqual(self.factory,1)
+
     def test_unknown_references_and_free_text_are_not_factual_results(self):
         bad=self.analysis()
         bad["hypotheses"][0].update(evidence=["M999"])

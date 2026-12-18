@@ -162,9 +162,10 @@ async function scenario(width){
     }
     if(p1&&action==='run-record-vertex-review'){
      mockedRuns.push(payload);
-     const result=denyBudget?{error:'budget_limit',manual_available:true}:{status:'complete',history_saved:true,priority_cards:priorityCards,analysis:{
+     const result=denyBudget==='partial'?{status:'partial',reason:'budget_limit',analysis:null,manual_available:true}:
+      denyBudget?{error:'budget_limit',manual_available:true}:{status:'complete',history_saved:true,budgeted_output:true,priority_cards:priorityCards,analysis:{
       observations:['M001'],calculation_facts:[],hypotheses:[{kind:'lead_pressure',evidence:['M001'],counterexamples:[],confidence:'limited'}]}};
-     return void send('Fetch.fulfillRequest',{requestId,responseCode:denyBudget?429:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:denyBudget===true?429:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
     }
     if(action==='prepare-record-analysis'&&fault){
      fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
@@ -270,9 +271,12 @@ async function scenario(width){
    await tap('#tournamentHistoryDetail .tour-priority-reviews button');
    await has('#tournamentHistoryDetail','保存時点の試合記録');await has('#tournamentHistoryDetail','先発：不明');
    assert.doesNotMatch(await text('#tournamentHistoryDetail'),/範囲外ダミー/);
-   denyBudget=true;await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');await has('#tourEventVertexBudget','予算上限');
-   await tap('#tourCopyEventAnalysis');assert.equal(JSON.parse(await js('window.directP1Copy')).observations.sample.games,12);
-   assert.equal(mockedRuns.length,2);
+   for(const rejection of ['partial',true]){
+    denyBudget=rejection;await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
+    await has('#tourEventVertexBudget','使い切ったとは限りません。今回は送信していません。');
+    await tap('#tourCopyEventAnalysis');assert.equal(JSON.parse(await js('window.directP1Copy')).observations.sample.games,12);
+   }
+   assert.equal(mockedRuns.length,3);
    await select('#tourRecordEventScope',0);await has('#tourRecordCount','表示 18試合');
    assert.match(await text('#tourRecordList'),/Synthetic Cup A.*2026-12-11|Synthetic Cup A｜2026-12-11/);
    assert.match(await text('#tourRecordList'),/Synthetic Cup B.*2026-12-12|Synthetic Cup B｜2026-12-12/);
