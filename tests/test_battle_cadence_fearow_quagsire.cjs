@@ -1,6 +1,7 @@
 "use strict";
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -402,25 +403,48 @@ test("all 25 pairings of 1T-5T fast moves preserve exact cadence, legality, ener
   assert.equal(sCap.observe(0).own.team[0].energy_points, 100);
 });
 
-test("floating 2T-5T fast moves report left=1 on the post-charge turn when they resolve next", () => {
+test("public_observation corrects floating 2T-5T fast left=1 on post-charge turn without carryover", () => {
   const members = {
     2: {...bySpecies.fearow, fast: "PECK"},
     3: {...bySpecies.azumarill, fast: "BUBBLE"},
     4: {...bySpecies.fearow, species: "test_4t", fast: "CONFUSION"},
     5: {...bySpecies.fearow, species: "test_5t", fast: "INCINERATE"},
   };
+  const projectPublic = (view, ft) => JSON.parse(execFileSync("python", ["-B", "-c",
+    "import json, sys, pvpoke_team_battle as b; p=json.loads(sys.stdin.read()); print(json.dumps(b.public_observation(p['view'], p['ft'])))",
+  ], {cwd: ROOT, input: JSON.stringify({view, ft}), encoding: "utf8"}));
+
   for (const t0 of [2, 3, 4, 5]) {
-    const s = createTeamSession(mkHandoff(members[t0], bySpecies.quagsire), {
-      gamemasterPath: OVERLAY_GM, seed: 1, shields: [2, 2], initial: [[], [{energy_points: 35}]],
-    });
-    s.step(["fast", "charge_0"]);
-    s.step(["shield_no", "wait"]);
-    const ft = s.fastTiming();
-    assert.equal(ft.length, 1, `${t0}T floating fast timing present`);
-    assert.equal(ft[0].turns, t0);
-    assert.equal(ft[0].left, 1, `${t0}T floating fast resolves on next turn so left must be 1`);
-    s.step(["wait", "wait"]);
-    assert.ok(s.privateReplay().events.some(e => e.actor === 0 && e.kind === "fast" && e.turn === 2), `${t0}T resolved on T2`);
+    for (const shieldAction of ["shield_no", "shield_yes"]) {
+      const s = createTeamSession(mkHandoff(members[t0], bySpecies.quagsire), {
+        gamemasterPath: OVERLAY_GM, seed: 1, shields: [2, 2], initial: [[], [{energy_points: 35}]],
+      });
+      s.step(["fast", "charge_0"]);
+      // During shield phase, no floating fast_timing is exposed.
+      const shieldPub = projectPublic(s.observe(0), s.fastTiming());
+      assert.equal(shieldPub.phase, "shield");
+      assert.deepEqual(shieldPub.fast_timing, []);
+
+      s.step([shieldAction, "wait"]);
+      const rawFt = s.fastTiming();
+      assert.equal(rawFt.length, 1, `${t0}T (${shieldAction}) floating fast timing present`);
+      const pubPost = projectPublic(s.observe(0), rawFt);
+      assert.equal(pubPost.turn, 2);
+      assert.equal(pubPost.fast_timing.length, 1);
+      assert.equal(pubPost.fast_timing[0].turns, t0);
+      assert.equal(pubPost.fast_timing[0].left, 1, `${t0}T (${shieldAction}) floating fast resolves on T2 so public_observation left must be 1`);
+
+      // T2 resolves the floating fast move.
+      s.step(["wait", "wait"]);
+      assert.ok(s.privateReplay().events.some(e => e.actor === 0 && e.kind === "fast" && e.turn === 2), `${t0}T resolved on T2`);
+
+      // T3 starts a fresh fast move -> on T4 (old charge was on T1, not T3) NO carryover clamping!
+      s.step(["fast", "wait"]);
+      const pubAfter = projectPublic(s.observe(0), s.fastTiming());
+      assert.equal(pubAfter.turn, 4);
+      assert.equal(pubAfter.fast_timing[0].turns, t0);
+      assert.equal(pubAfter.fast_timing[0].left, t0 - 1, `${t0}T (${shieldAction}) must not inherit old T1 charge on T4`);
+    }
   }
 });
 

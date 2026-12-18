@@ -323,9 +323,7 @@ async function runWidth(width, url, backend) {
       const curHref = await evalJs("location.href").catch(() => "about:blank");
       if (curHref !== "about:blank") {
         await evalJs("try { if (typeof stopBattleClock === 'function') stopBattleClock({reset: true}); } catch {}").catch(() => {});
-        const blankEv = waitEvent("Page.loadEventFired");
         await call("Page.navigate", {url: "about:blank"});
-        await blankEv;
         await waitForCondition(`${caseName} teardown to about:blank`, async () => {
           const href = await evalJs("location.href").catch(() => null);
           return {ok: href === "about:blank", href};
@@ -337,9 +335,7 @@ async function runWidth(width, url, backend) {
       // 2. Navigate to a unique per-case URL and wait for the new document + full
       // loadParties/catalog completion (loaded && !busy && setup visible && editors built).
       const expectedUrl = `${url}?case=${++navSeq}&name=${encodeURIComponent(caseName)}`;
-      const loadedEv = waitEvent("Page.loadEventFired");
       await call("Page.navigate", {url: expectedUrl});
-      await loadedEv;
       await waitForCondition(`${caseName} setup readiness`, async () => {
         return await evalJs(`(() => {
           const setup = typeof $ === 'function' ? $('setup') : null;
@@ -543,12 +539,12 @@ async function runWidth(width, url, backend) {
 
     // Case 4: Reload mid-battle does not double-step server revision
     const beforeReload = backend.inspect().rev;
-    const reloadedEv = waitEvent("Page.loadEventFired");
+    await evalJs("window.__preReloadMarker = true");
     await call("Page.reload");
-    await reloadedEv;
     await waitForCondition("case4 reload readiness", async () => {
       return await evalJs(`(() => ({
-        ok: document.readyState === 'complete' && typeof loaded !== 'undefined' && loaded === true && typeof busy !== 'undefined' && busy === false && !$('setup').hidden && $('battle').hidden,
+        ok: window.__preReloadMarker !== true && document.readyState === 'complete' && typeof loaded !== 'undefined' && loaded === true && typeof busy !== 'undefined' && busy === false && !$('setup').hidden && $('battle').hidden,
+        reloaded: window.__preReloadMarker !== true,
         readyState: document.readyState,
         loaded: typeof loaded !== 'undefined' ? loaded : null,
         busy: typeof busy !== 'undefined' ? busy : null,
