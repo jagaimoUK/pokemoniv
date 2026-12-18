@@ -3,7 +3,7 @@
 Caller must provide the existing server authentication result, one authoritative
 input snapshot, an offline vendor factory for CI, and a trusted ledger/policy.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import hmac
 import json
@@ -104,6 +104,15 @@ class Rate:
     @property
     def reservation(self):
         return self.estimate(self.input_token_upper_bound,self.output_tokens)
+
+    def budgeted_commentary(self, available):
+        # Keep the complete configured input-context bound and verified rates.
+        # If the preferred output will not fit, use the largest output budget
+        # that still fits, but never start an intentionally tiny generation.
+        minimum=min(self.output_tokens,1800)
+        remainder=available*1_000_000-self.input_token_upper_bound*self.input_microusd_per_million
+        output=min(self.output_tokens,remainder//self.output_microusd_per_million)
+        return (self.estimate(self.input_token_upper_bound,output),output) if output>=minimum else None
 
 
 @dataclass(frozen=True)
@@ -513,11 +522,25 @@ class AnalysisService:
                 raise Denied("time_budget",408)
 
         active()
-        self.ledger.start(owner,request_id,digest([action,model,thinking,expected,snapshot.version,legal]),now,
-                          owner_slots=policy.owner_slots,global_slots=policy.global_slots,minute=policy.minute)
+        fingerprint=digest([action,model,thinking,expected,snapshot.version,legal])
+        adaptive=(policy.no_time_limit and model=="gemini-4-hydrogen" and
+                  action=="commentary" and not legal)
+        kwargs=dict(owner_slots=policy.owner_slots,global_slots=policy.global_slots,minute=policy.minute)
+        if adaptive:
+            kwargs.update(first_call=(policy.caps,policy.lifetime_cap,rate.budgeted_commentary),
+                          retry_fingerprint=digest(["retry-unsent-once",fingerprint]))
+        try:
+            booked_at=int(self.wall()) if adaptive else now
+            booked_output=self.ledger.start(owner,request_id,fingerprint,booked_at,**kwargs)
+        except Denied as err:
+            if not adaptive or err.reason!="budget_limit":
+                raise
+            return dict(status="partial",reason="budget_limit",calculations=[],analysis=None,manual_available=True)
+        run_rate=replace(rate,output_tokens=booked_output) if adaptive else rate
         calc=[]
         history=[]
         run_vendor=None
+        vendor_started=False
         used=set()
         used_payloads=set()
         def partial(reason):
@@ -527,8 +550,9 @@ class AnalysisService:
                 active()
                 # Cost and cancellation are checked inside the same transaction
                 # before each attempted call, including every tool follow-up.
-                self.ledger.reserve(owner,request_id,i,int(self.wall()),rate.reservation,policy.caps,
-                                    lifetime_cap=policy.lifetime_cap)
+                if not (adaptive and i==0):
+                    self.ledger.reserve(owner,request_id,i,int(self.wall()),run_rate.reservation,policy.caps,
+                                        lifetime_cap=policy.lifetime_cap)
                 self.ledger.ensure_active(owner,request_id)
                 allow=(action=="hypotheses" and i<MAX_TOOL_CALLS and callable(self.compare) and bool(set(legal)-used))
                 try:
@@ -537,15 +561,17 @@ class AnalysisService:
                     remaining=deadline-self.monotonic()
                     if not callable(run_vendor) or remaining<=0:
                         return partial("vendor_unavailable")
-                    reply=run_vendor(model=model,thinking=thinking,output_tokens=rate.output_tokens,
+                    request=dict(model=model,thinking=thinking,output_tokens=run_rate.output_tokens,
                         timeout_seconds=remaining,report=json.loads(_json(report)),
                         history=tuple(json.loads(_json(history))),allow_functions=allow,
                         case_ids=tuple(sorted(set(legal)-used)) if allow else ())
+                    vendor_started=True
+                    reply=run_vendor(**request)
                 except Exception:
                     # An SDK timeout/transport ambiguity may already have cost
                     # money. Preserve reservation; never automatically retry.
                     return partial("vendor_unavailable")
-                charge=_usage(reply.get("usage") if type(reply) is dict else None,rate)
+                charge=_usage(reply.get("usage") if type(reply) is dict else None,run_rate)
                 if charge is None:
                     return partial("usage_unavailable")
                 actual,in_bounds=charge
@@ -596,7 +622,8 @@ class AnalysisService:
                     analysis=_analysis(reply["analysis"],matches,facts)
                 except Denied:
                     return partial("analysis_unverified")
-                return dict(status="complete",reason=None,calculations=calc,analysis=analysis,manual_available=True)
+                return dict(status="complete",reason=None,calculations=calc,analysis=analysis,manual_available=True,
+                            **({"budgeted_output":True} if run_rate.output_tokens<rate.output_tokens else {}))
             return partial("tool_limit")
         except Denied as err:
             if err.reason in ("stale_input","cancelled"):
@@ -604,4 +631,16 @@ class AnalysisService:
                 return dict(status="partial",reason=err.reason,calculations=[],analysis=None,manual_available=True)
             return partial(err.reason)
         finally:
-            self.ledger.close(owner,request_id)
+            try:
+                if adaptive and not vendor_started:
+                    # We did not invoke the provider, so preserve the audit row
+                    # but release this exact hold. Once the call is attempted,
+                    # even an exception or missing reply retains its reservation.
+                    try:
+                        self.ledger.settle(owner,request_id,0,0)
+                    except Denied:
+                        # Remain closed to new spending if the ledger cannot be
+                        # verified. An unsettled row is never ignored.
+                        pass
+            finally:
+                self.ledger.close(owner,request_id)

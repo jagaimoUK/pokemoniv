@@ -1037,7 +1037,7 @@ function setupTournamentRegistry(){
    const result=await request(plan.refs?'run-record-vertex-review':'run-event-vertex-review',{...plan,digest:snapshot.payload.digest,request_id,consent:true,...detailed},credential);
    if(prepared!==snapshot||!scopeValid(credential)||!eqPlan(snapshot.stamp)||
       (detailed.cp_evidence_token&&(snapshot.cp?.token!==detailed.cp_evidence_token||snapshot.cp.stamp!==cpStamp())))return;
-   if(result?.status!=='complete'||!result.analysis)throw Error(result?.reason==='budget_limit'?'Vertexの予算上限に達しました。':'Vertexの分析結果を確認できませんでした。');
+   if(result?.status!=='complete'||!result.analysis)throw Error(result?.reason==='budget_limit'?'budget_limit':'Vertexの分析結果を確認できませんでした。');
    const labels={lead_pressure:'先発への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
    results.replaceChildren();
    tournamentPriorityCards(results,result.priority_cards,id=>{
@@ -1066,11 +1066,12 @@ function setupTournamentRegistry(){
      }
     }
    }
-   budgetStatus.textContent=result.history_saved?'分析を履歴に保存しました。':'分析結果を表示しました。履歴保存は未確認です。';
+   budgetStatus.textContent=(result.history_saved?'分析を履歴に保存しました。':'分析結果を表示しました。履歴保存は未確認です。')+
+    (result.budgeted_output===true?' 予算内に収めるため、回答の長さを抑えました。':'');
    go(facts);
   }catch(e){if(prepared===snapshot&&scopeValid(credential)){
    const reason=e.message==='duplicate_request'?'この条件は分析済みです。履歴を確認してください。':
-    (e.code==='budget_limit'||e.message==='budget_limit')?'Vertexの予算上限に達しました。追加の送信はしていません。':
+    (e.code==='budget_limit'||e.message==='budget_limit')?'Vertexの予算上限内で今回の送信枠を確保できませんでした。使い切ったとは限りません。今回は送信していません。':
     e.status===409?'記録や対面条件を確認できなかったため送信していません。集計し直してください。':
     e.status===429?'送信回数または利用上限に達しました。':e.message||'Vertexを利用できません。';
    budgetStatus.textContent=reason+' 保存済み記録とAPIなし版は利用できます。自動では再送しません。';
