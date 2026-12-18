@@ -1,0 +1,200 @@
+"""Synthetic approved-file fixture and offline native matrix; no provider."""
+from contextlib import ExitStack
+from hashlib import sha256
+import http.client
+from http.server import ThreadingHTTPServer
+from itertools import product
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest import TestCase
+from unittest.mock import patch
+
+from pvpoke_mega import compute_cp, load_cpms
+import pvpoke_tournament_cp_evidence as cp
+import pvpoke_web as web
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ROOT = FIXTURES.parent.parent
+GM = FIXTURES / "strategy_gamemaster.json"
+PK_JS = ROOT / "vendor/pvpoke/src/js/pokemon/Pokemon.js"
+MASTER = json.loads(GM.read_bytes())
+SPECIES = {row["speciesId"]: row for row in MASTER["pokemon"]}
+CPMS = load_cpms(str(PK_JS))
+ROWS = json.loads((FIXTURES / "strategy_rows.json").read_bytes())
+
+
+def known(index=0, **changes):
+    return dict({k: ROWS[index][k] for k in cp.OWN_FIELDS}, **changes)
+
+
+def unknown(index=1, **changes):
+    return dict({k: ROWS[index][k] for k in cp.OPP_FIELDS}, **changes)
+
+
+class TournamentCPTests(TestCase):
+    def test_binary_search_matches_brute_force_with_level_floors(self):
+        for stats, bounds, chosen in (
+                (dict(atk=9, defn=9, hp=9), (1, 5), 10),
+                (dict(atk=152, defn=156, hp=216), (24, 26), 1497),
+                (dict(atk=58, defn=80, hp=87), (48, 50), 300)):
+            with self.subTest(stats=stats, cp=chosen):
+                stats["def"] = stats.pop("defn")
+                species = {"form_test": dict(baseStats=stats, levelFloor=bounds[0], levelCap=bounds[1])}
+                lower, upper = map(lambda level: level*2, bounds)
+                expected = {cp.CPCandidate(half/2, a, d, h)
+                            for half in range(lower, upper+1)
+                            for a, d, h in product(range(16), repeat=3)
+                            if compute_cp(stats, dict(attack=a, defense=d, hp=h), half/2, CPMS) == chosen}
+                actual = set(cp.enumerate_cp_candidates("form_test", chosen, species, CPMS))
+                self.assertEqual(actual, expected)
+                if chosen == 10:
+                    self.assertGreater(len({x.level for x in actual}), 1)
+
+    def test_real_exact_form_distinct_candidates_and_stable_sample(self):
+        row = unknown()
+        species = row["species"]
+        builds = cp.enumerate_cp_candidates(species, row["cp"], SPECIES, CPMS)
+        self.assertGreater(len(builds),cp.SAMPLE_LIMIT)
+        expected = ROWS[1]
+        self.assertIn(cp.CPCandidate(expected["level"], expected["atk"], expected["def"], expected["hp"]), builds)
+        calls = []
+        def engine(a, b, shields):
+            calls.append((a,b,shields))
+            return [[300, 500, 600, 650, 700] for _ in a]
+        payload = dict(own=[known(), known(2)], opponents=[row], pairs=[(0,0),(1,0)])
+        result = cp.build_matchup_evidence(**payload, species=SPECIES, cpms=CPMS, simulate=engine)
+        self.assertEqual(len(calls),3)
+        self.assertEqual(len(calls[0][0]),2)
+        self.assertEqual(len(calls[0][1]),cp.SAMPLE_LIMIT)  # Same unknown sampled once.
+        self.assertEqual(calls[0][0][0]["level"], known()["level"])
+        self.assertEqual(calls[0][0][0]["atk"], known()["atk"])
+        for hypothesis in calls[0][1]:
+            self.assertEqual(hypothesis["species"], species)
+            self.assertEqual(hypothesis["cp"], row["cp"])
+            self.assertEqual(hypothesis["charged2"], row["charged2"])
+            self.assertEqual(compute_cp(SPECIES[species]["baseStats"],
+                                       dict(attack=hypothesis["atk"], defense=hypothesis["def"], hp=hypothesis["hp"]),
+                                       hypothesis["level"], CPMS), row["cp"])
+        for row in result["rows"]:
+            self.assertEqual(row["candidate_count"],len(builds))
+            self.assertEqual(row["sampled_count"],5)
+            self.assertEqual(row["status"],"computed")
+            self.assertIsNone(row["reason"])
+            self.assertEqual([(c["above_500"],c["equal_500"],c["below_500"]) for c in row["conditions"]],[(3,1,1)]*3)
+        text = json.dumps(result)
+        for secret in ('"species"', '"level"', '"atk"', '"cp"', species, "AQUA_TAIL"):
+            self.assertNotIn(secret,text)
+        again = cp.build_matchup_evidence(**payload, species=SPECIES, cpms=CPMS, simulate=engine)
+        self.assertEqual(result,again)
+        self.assertEqual(calls[:3],calls[3:])
+
+    def test_uncertainty_never_replaces_missing_levels_moves_cp_or_forms(self):
+        standard = unknown()
+        own = [known(), known(level=None), known(level=51)]
+        opp = [None, unknown(cp=99999), unknown(species="quagsire_mega"),
+               unknown(charged2=None), unknown(cp=10),
+               unknown(species="clodsire", cp=12)]
+        payload = dict(own=own, opponents=opp+[standard],
+                       pairs=[(0,i) for i in range(len(opp))]+[(1,6),(2,6)])
+        result=cp.build_matchup_evidence(**payload, species=SPECIES, cpms=CPMS,
+                                         simulate=lambda *_: self.fail("Impossible cases must not simulate"))
+        reasons=[r["reason"] for r in result["rows"]]
+        self.assertEqual(reasons,["missing_cp","cp_outside_league","unsupported_form","missing_moves",
+                                  "no_cp_match","no_cp_match","missing_own_build","own_level_outside_rules"])
+        self.assertTrue(all(row["status"]=="uncomputed" and not row["conditions"] for row in result["rows"]))
+
+    def test_malformed_and_partial_matrix_never_counts_missing_scenarios(self):
+        seen=[]
+        def engine(a,b,shields):
+            seen.append(shields)
+            return [[500]*len(b)] if len(seen)==1 else [[True]*len(b)]
+        payload=dict(own=[known()],opponents=[unknown()],pairs=[[0,0]])
+        answer=cp.build_matchup_evidence(**payload,species=SPECIES,cpms=CPMS,simulate=engine)
+        part=answer["rows"][0]
+        self.assertEqual(part["status"],"partial")
+        self.assertEqual(part["reason"],"compute_unavailable")
+        self.assertEqual(len(part["conditions"]),1)
+        self.assertEqual(seen,[(0,0),(1,1)])
+        for bad in ([[0,0],[0,0]],[[True,0]],[[0,1]],[]):
+            with self.assertRaises(ValueError): cp.validate({**payload,"pairs":bad})
+
+    def test_worker_requires_local_token_and_no_network_or_mutation(self):
+        with ExitStack() as s:
+            tmp=Path(s.enter_context(TemporaryDirectory()))
+            assets={"gamemaster.json":GM.read_bytes(),"Pokemon.js":PK_JS.read_bytes()}
+            for name,body in assets.items():
+                (tmp/name).write_bytes(body)
+            checks={name:(name,sha256(body).hexdigest()) for name,body in assets.items()}
+            s.enter_context(patch.object(web.engine, "DATA", tmp))
+            s.enter_context(patch.object(web.engine, "game_data", side_effect=AssertionError("must not fetch")))
+            s.enter_context(patch.object(web, "SNAPSHOT_FILES", checks))
+            s.enter_context(patch.object(web, "CATALOG", {"ready":True}))
+            s.enter_context(patch.object(web, "STATUS", {"state":"idle"}))
+            s.enter_context(patch.object(web, "COMPUTE_OWNER", None))
+            server=ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+            th=Thread(target=server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
+            th.start()
+            s.callback(server.server_close)
+            s.callback(server.shutdown)
+            def call(body, token=None):
+                conn=http.client.HTTPConnection(*server.server_address,timeout=15)
+                try:
+                    headers={"Content-Type":"application/json"}
+                    if token: headers["X-PvPoke-Token"]=token
+                    conn.request("POST",cp.API_PATH,json.dumps(body),headers)
+                    r=conn.getresponse()
+                    return r.status,json.loads(r.read())
+                finally:
+                    conn.close()
+            payload=dict(own=[known()],opponents=[unknown()],pairs=[[0,0]])
+            self.assertEqual(call(payload)[0],403)
+            self.assertEqual(call({**payload,"pairs":[[0,0],[0,0]]},web.TOKEN)[0],400)
+            lease=web.try_reserve_compute("test-existing")
+            try:
+                self.assertEqual(call(payload,web.TOKEN)[0],409)
+            finally:
+                web.release_compute(lease)
+            status,result=call(payload,web.TOKEN)
+            self.assertEqual(status,200,result)
+            self.assertEqual(result["rows"][0]["status"],"computed",result)
+            self.assertEqual(len(result["rows"][0]["conditions"]),3)
+            self.assertIsNone(web.COMPUTE_OWNER)
+            self.assertEqual({p.name:p.read_bytes() for p in tmp.iterdir()},assets)
+            (tmp/"Pokemon.js").write_bytes(b"not a valid snapshot")
+            self.assertEqual(call(payload,web.TOKEN),(503,{"error":"game_data_unavailable"}))
+            self.assertIsNone(web.COMPUTE_OWNER)
+
+
+class CPProjectionTests(unittest.TestCase):
+    def test_windows_prioritize_calculable_slots_and_keep_full_denominator(self):
+        from pvpoke_tournament_cp_projection import plan_pairs
+        slot={"species":"one","fast":"FAST","charged1":"CHARGE","charged2":None}
+        groups=[{"id":f"R{i:03d}","slots":[dict(slot) for _ in range(6)],
+                 "matches":[{"selected":["one"]} for _ in range(6)]} for i in range(1,4)]
+        groups[-1]["slots"][-1]["cp"]=1499
+        opponents, refs, pairs, total=plan_pairs({"groups":groups},[{"level":10},*([None]*5)])
+        self.assertEqual(len(pairs),12)
+        self.assertEqual(total,18)
+        self.assertEqual(opponents[0]["cp"],1499)
+        self.assertEqual(refs[0],("R003",5))
+
+    def test_cache_cannot_return_foreign_expired_or_mutated_evidence(self):
+        from pvpoke_tournament_cp_projection import EvidenceCache
+        from pvpoke_tournament_budget import Denied
+        now=[10]
+        cache=EvidenceCache(now=lambda:now[0])
+        data={"rows":[{"candidate_count":10}]}
+        receipt=cache.put("owner","source",data)
+        data["rows"][0]["candidate_count"]=0
+        self.assertEqual(cache.get("owner",receipt,"source")["rows"][0]["candidate_count"],10)
+        with self.assertRaises(Denied):
+            cache.get("other",receipt,"source")
+        with self.assertRaises(Denied):
+            cache.get("owner",receipt,"other_build")
+        now[0]=611
+        with self.assertRaises(Denied):
+            cache.get("owner",receipt,"source")

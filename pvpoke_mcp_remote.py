@@ -59,7 +59,10 @@ import pvpoke_tournament_gateway as tournament_gateway
 import pvpoke_tournament_doc_intake as tournament_documents
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 from pvpoke_tournament_registry import OPERATIONS as TOURNAMENT_REGISTRY_OPS, TournamentRegistry
-from pvpoke_tournament_ai import REPORT_SCHEMA_EVENT, server_actor as tournament_actor
+from pvpoke_tournament_ai import (REPORT_SCHEMA_EVENT, MAX_REPORT_BYTES, _body as tournament_report_bytes,
+                                  digest as tournament_digest, _owner as tournament_owner,
+                                  server_actor as tournament_actor)
+import pvpoke_tournament_cp_projection as tournament_cp
 import pvpoke_tournament_event_analysis as tournament_event_analysis
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
@@ -1233,6 +1236,53 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             _TOURNAMENT_DOCUMENT_SLOT.release()
 
+    def tournament_cp_evidence(self, actor, args, registry, catalog):
+        required = {"operation","own","own_builds","ruleset","digest"}
+        if (set(args) not in (required | {"refs"}, required | {"event_id"},
+                             required | {"event_id","opponent_id"})
+                or args.get("ruleset") != "cp1500-lv50"):
+            raise TournamentDenied("unsupported_cp_evidence_rules", 422)
+        def current_packet():
+            if "refs" in args:
+                return tournament_event_analysis.prepare_records(registry, tournament_owner(actor), args["refs"], args["own"])
+            return tournament_event_analysis.prepare(registry, actor, event_id=args["event_id"],
+                    own=args["own"], opponent_id=args.get("opponent_id"))
+        packet = current_packet()
+        if type(args["digest"]) is not str or not safe_equal(args["digest"], packet["digest"]):
+            raise TournamentDenied("stale_input", 409)
+        own = tournament_cp.own_builds(args["own_builds"], packet["report"]["own"])
+        opponents, refs, pairs, total_pairs = tournament_cp.plan_pairs(packet, own)
+        if not pairs:
+            raise TournamentDenied("cp_evidence_own_build_required", 422)
+        try:
+            result = backend._request(tournament_cp.API_PATH,
+                {"own":own,"opponents":opponents,"pairs":pairs},
+                headers={"X-PvPoke-Token":backend._token()},timeout=24)
+        except Exception:
+            raise TournamentDenied("cp_evidence_unavailable", 503) from None
+        if not safe_equal(packet["digest"], current_packet()["digest"]):
+            raise TournamentDenied("stale_cp_evidence", 409)
+        fact = tournament_cp.project_worker(result, refs, pairs, total_pairs)
+        report = {**packet["report"], "analysis":{"static":fact,"dynamic":None}}
+        allowed = tournament_cp.has_calculation(fact) and tournament_event_analysis.valid_report(report, catalog.get("species"))
+        if allowed:
+            try:
+                tournament_report_bytes(report, MAX_REPORT_BYTES)
+            except TournamentDenied:
+                allowed = False
+        token = None
+        if allowed:
+            binding = tournament_cp.CACHE.binding(packet, own, self.tournament_cp_catalog_stamp(catalog))
+            token = tournament_cp.CACHE.put(tournament_owner(actor), binding, fact)
+        return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None}
+
+    @staticmethod
+    def tournament_cp_catalog_stamp(catalog):
+        # Invalidated across engine process restarts (receipts are in-memory),
+        # catalog/dataset changes and owner CP/roster revision changes.
+        metadata = catalog.get("game_data_meta", {})
+        return tournament_digest([catalog.get("timestamp"), metadata.get("snapshot_commit"), catalog.get("cpms")])
+
     def tournament_analysis_request(self, token):
         """Exact same-origin, private application-root bearer only. No cookie escalation."""
         global _TOURNAMENT_GATEWAY
@@ -1254,14 +1304,28 @@ class Handler(BaseHTTPRequestHandler):
             private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None
             history_link=None
             event_link=None
+            verified_analysis=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
-            if operation in (tournament_event_analysis.PREPARE,tournament_event_analysis.RUN):
+            if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,tournament_event_analysis.RUN):
                 paid=operation==tournament_event_analysis.RUN
+                detailed=operation==tournament_cp.OPERATION
+                with_cp=paid and "cp_evidence_token" in args
                 expected={"operation","event_id","own"}|({"digest","request_id","consent"} if paid else set())
-                if not expected<=args.keys()<=expected|{"opponent_id"} or (paid and args["consent"] is not True):
+                if with_cp:
+                    expected|={"cp_evidence_token","own_builds","ruleset"}
+                if not detailed and (not expected<=args.keys()<=expected|{"opponent_id"} or
+                                     (paid and args["consent"] is not True)):
                     return self.respond(400,{"error":"invalid_input","manual_available":True})
-                registry=TournamentRegistry(storage,lambda:backend._request("/api/catalog",timeout=8))
+                catalog_cache=None
+                def get_catalog():
+                    nonlocal catalog_cache
+                    if catalog_cache is None:
+                        catalog_cache=backend._request("/api/catalog",timeout=8)
+                    return catalog_cache
+                registry=TournamentRegistry(storage,get_catalog)
+                if detailed:
+                    return self.respond(200,self.tournament_cp_evidence(actor,args,registry,get_catalog()))
                 scope_id=args.get("opponent_id")
                 packet=tournament_event_analysis.prepare(registry,actor,event_id=args["event_id"],own=args["own"],opponent_id=scope_id)
                 if not paid:
@@ -1270,10 +1334,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(409,{"error":"stale_input","manual_available":True})
                 if not packet["vertex_eligible"]:
                     return self.respond(422,{"error":"event_projection_unavailable","manual_available":True})
+                report=packet["report"]
+                if with_cp:
+                    if args["ruleset"]!="cp1500-lv50":
+                        raise TournamentDenied("stale_cp_evidence",409)
+                    verified_own=tournament_cp.own_builds(args["own_builds"],report["own"])
+                    binding=tournament_cp.CACHE.binding(packet,verified_own,self.tournament_cp_catalog_stamp(get_catalog()))
+                    fact=tournament_cp.CACHE.get(tournament_owner(actor),args["cp_evidence_token"],binding)
+                    verified_analysis={"static":fact,"dynamic":None}
+                    report={**report,"analysis":verified_analysis}
+                    tournament_report_bytes(report,MAX_REPORT_BYTES)
                 event_link=(args["event_id"],scope_id)
                 private_alias=packet["groups"][0]["name"] if scope_id is not None else "大会全体"
                 operation=tournament_gateway.REVIEW_OP
-                args=dict(operation=operation,report=packet["report"],request_id=args["request_id"],
+                args=dict(operation=operation,report=report,request_id=args["request_id"],
                           action="commentary",consent=True,fixed_case=None)
             elif type(args.get("report")) is dict and args["report"].get("schema")==REPORT_SCHEMA_EVENT:
                 return self.respond(400,{"error":"server_event_snapshot_required","manual_available":True})
@@ -1301,7 +1375,8 @@ class Handler(BaseHTTPRequestHandler):
                 with _TOURNAMENT_GATEWAY_LOCK:
                     if _TOURNAMENT_GATEWAY is None:
                         _TOURNAMENT_GATEWAY=tournament_gateway.live_gateway(backend,storage=storage)
-            result=_TOURNAMENT_GATEWAY.request(actor,args)
+            result=(_TOURNAMENT_GATEWAY.request(actor,args) if verified_analysis is None else
+                    _TOURNAMENT_GATEWAY.request(actor,args,verified_analysis=verified_analysis))
             if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
                 try:
                     TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link)

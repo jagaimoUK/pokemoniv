@@ -5,8 +5,9 @@ const {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {setTimeout:sleep}=require('node:timers/promises');
 const linked=process.argv.includes('--linked-practice');
+const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
-const evidence=process.argv.includes('--evidence')||hypothesis;
+const evidence=process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'/usr/bin/chromium');
 const fixture=String.raw`
@@ -50,7 +51,16 @@ if os.environ["PARTY_TEST_NATIVE_BATTLE"]=="1":
     PartyBuilder(Path(os.environ["PVP_ARCHIVE_DIR"])).save_party(dict(name="Explicit synthetic levels",
         ruleset="cp1500-lv50",members=[dict(r,level_override=r["level"]) for r in rows]))
 names=["Synthetic "+str(i+1) for i in range(6)]
-rosters="\n".join(",".join([n]+["|".join([p["species"],p["fast"],p["charged1"],p["charged2"],str(1480+i)]) for p in rows]) for i,n in enumerate(names))
+def cp_label(row,i):
+    import re
+    from pvpoke_mega import compute_cp
+    if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
+        return str(1480+i)
+    text=Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text(encoding="utf8")
+    cpms=[float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',text)[1].split(',')]
+    pokemon=next(p for p in gm["pokemon"] if p["speciesId"]==row["species"])
+    return str(compute_cp(pokemon["baseStats"],{"attack":row["atk"],"defense":row["def"],"hp":row["hp"]},5.0,cpms))
+rosters="\n".join(",".join([n]+["|".join([p["species"],p["fast"],p["charged1"],p["charged2"],cp_label(p,i)]) for p in rows]) for i,n in enumerate(names))
 for i in range(2):
     saved=call("import-rosters",csv=rosters,preview=False)
     assert len(saved["saved"])==6
@@ -80,6 +90,7 @@ async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
   PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked)?'1':'0',
+  PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false;
@@ -259,6 +270,45 @@ async function scenario(width){
   assert.deepEqual(matches.map(m=>[m.roster,m.game,m.outcome]),
    [['R001',1,'loss'],['R001',2,'win'],['R001',3,'draw'],['R002',1,'win']]);
   console.log(width,'PASS saved-record selection and single anonymous analysis');
+  if(cpEvidence){
+   await tap('#tourPrepareCpEvidence');
+   await has('#tourCpEvidenceStatus','匿名コピーに計算根拠が入ります。');
+   const exportReport=JSON.parse(await js(find('#tourEventReport')+'.value'));
+   assert.equal(exportReport.analysis.static?.id,'C004');
+   assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
+   assert.ok(exportReport.analysis.static.rows.every(r=>r.sampled_count<=Math.min(5,r.candidate_count)));
+   assert.doesNotMatch(JSON.stringify(exportReport),/Synthetic|level_override|opponent_index|own_builds|"cp"/);
+   await tap('#tourCpEvidence details summary');await has('#tourCpEvidenceRows','実戦勝率ではありません');
+   await layout();
+   // A changed ruleset invalidates the earlier stats and the clipboard snapshot.
+   await js(`(()=>{const r=document.getElementById('partyRuleset');r.value='great_mega';r.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   await has('#tourCpEvidenceStatus','対面を計算し直してください');
+   assert.equal(JSON.parse(await js(find('#tourEventReport')+'.value')).analysis.static,null);
+   assert.equal(await js(find('#tourPrepareCpEvidence')+'.disabled'),true);
+   assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
+   await js(`(()=>{const r=document.getElementById('partyRuleset');r.value='cp1500-lv50';r.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+   await tap('#tourRecordPicker > details > summary');
+   await select('#tourRecordDestination',1);await tap('#tourLinkRecords');await has('#tourRecordStatus','4試合の大会を設定');
+   await select('#tourEventAnalysisScope',0);await select('#tourWorkflowEvent',1);
+   await tap('#tourPrepareEventAnalysis');await has('#tourEventSummary','2人・2編成・4試合');
+   await tap('#tourPrepareCpEvidence');await has('#tourCpEvidenceStatus','同意後のVertex分析に計算根拠が入ります');
+   assert.equal(await js(find('#tourRunEventAnalysis')+'.disabled'),true);
+   await js(`(()=>{
+    const original=api;
+    api=async(path,body,credential)=>{
+     if(path!=='tournament-analysis'||body?.operation!=='run-event-vertex-review')return original(path,body,credential);
+     if(!body.consent||!body.digest||!body.cp_evidence_token||body.report||body.refs)throw Error('unexpected evidence receipt');
+     return {status:'complete',history_saved:false,analysis:{observations:[],calculation_facts:['C004'],hypotheses:[
+      {kind:'lead_pressure',evidence:['C004'],counterexamples:[],confidence:'limited'}]}};
+    };
+   })()`);
+   await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
+   await has('#tourEventAnalysisResults','使われた対面計算を見る');await has('#tourEventAnalysisResults','根拠の対面計算を見る');
+   assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
+   console.log(width,'PASS CP-based native local analysis, anonymous output, rule-change invalidation and explicit consent UI');
+   return;
+  }
+
   if(hypothesis){
    // Exercise the UI with a fixed synthetic response inside this page. No
    // generation request reaches HTTP, the gateway, a provider or a ledger.
@@ -469,7 +519,7 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice'&&x!=='--cp-evidence').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
  assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
  for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});
