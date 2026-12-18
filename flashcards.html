@@ -21,17 +21,18 @@
   <label for="weakSearch">ポケモン名</label><input id="weakSearch" class="wide" placeholder="日本語・English" type="search" autocomplete="off"><div id="weakResults"></div>
   <p id="weakScope" class="quiet"></p><ul id="weakList"></ul>
  </details>
- <details class="panel" id="syncPanel"><summary>同期・復習通知</summary>
+ <details class="panel" id="syncPanel"><summary>同期・復習設定</summary>
   <button id="sync" class="wide">メタ・ランキングを更新</button><p id="syncInfo" class="quiet"></p>
   <div id="login"><p class="quiet">カスタムメタとの同期は、厳選アプリと同じ接続キーで接続します。</p><input id="key" type="password" autocomplete="off" placeholder="接続キー" aria-label="接続キー"><button id="connect" class="wide">接続して同期</button></div>
   <div id="notifications"><label class="check"><input type="checkbox" id="notify">復習日に通知する</label><label>通知する時間 <select id="hour"><option value="9">9時</option><option value="12">12時</option><option value="18">18時</option><option value="21">21時</option></select></label><p id="notifyInfo" class="quiet"></p></div>
+  <label class="check"><input type="checkbox" id="recallEnabled">回答を開くまでの時間をこの端末で記録</label>
   <button id="export" class="wide">学習データを書き出す</button><label class="quiet">バックアップから復元 <input id="restore" type="file" accept="application/json,.json"></label>
  </details>
 </section>
 <section id="study" hidden>
  <div class="row"><p id="progress" class="grow quiet"></p><button id="markWeak" aria-pressed="false" hidden>苦手に登録</button><button id="undo" disabled>ひとつ戻す</button></div>
  <div id="card" role="group" aria-label="技カウントカード"><button id="reveal" aria-label="タップで答えを表示"></button><div id="grades" role="group" aria-label="答えの記録" hidden><button id="again" aria-label="左半分：見直し" disabled>見直し</button><button id="correct" aria-label="右半分：正解" disabled>正解</button></div><span id="species"></span><span id="moveLine"><span id="fast"></span><span aria-hidden="true">→</span><span id="charged"></span></span><span id="answer" hidden></span><span id="turnAnswers" hidden></span><span id="hint">タップで答え</span></div>
- <p id="reason" class="quiet" hidden></p>
+ <p id="reason" class="quiet" hidden></p><p id="recallSummary" class="quiet" hidden></p>
  <div id="completed" hidden><h2>学習結果</h2><div class="resultStats"><p id="sessionScore" role="status" hidden></p><p id="retryScore" class="quiet" hidden></p><p id="eligibleCount" class="quiet"></p></div>
  <button id="retryMissed" class="primary" hidden>誤答だけ復習</button><p id="retryWait" class="quiet" hidden></p>
  <div class="nextStudy"><button id="next10" hidden>次の10問</button><button id="next30" hidden>次の30問</button></div><button id="finishHome">デッキに戻る</button>
