@@ -131,6 +131,77 @@ class RecordSelection(TestCase):
             self.link(refs,b)  # ABA
         self.assertEqual(self.original(),before)
 
+    def test_scoped_paging_all_unassigned_and_foreign_is_read_only(self):
+        a,b = [self.call("save-event", name=name, date=date)["event"]["event_id"]
+               for name,date in (("Cup alpha","2026-12-11"),("Cup beta","2026-12-12"))]
+        same = self.roster(slots=[dict(slot,cp=1499) for slot in SLOTS])
+        reordered = self.roster(opponent_id=same["opponent_id"],
+                                slots=[dict(slot,cp=1499) for slot in reversed(SLOTS)])
+        revised = self.roster(opponent_id=same["opponent_id"],slots=[dict(SLOTS[0],cp=1498),
+                               *[dict(slot,cp=1499) for slot in SLOTS[1:]]])
+        distinct = self.roster()
+        for roster,event in ((same,a),(same,a),(reordered,b),(revised,b),(distinct,None)):
+            self.game(roster, event_id=event)
+        self.game(self.roster(actor=self.other),actor=self.other)
+        before = self.store.history.path.read_bytes()
+        one=self.call("list-records",event_id=a,page_size=1)
+        self.assertTrue(one["more"])
+        two=self.call("list-records",event_id=a,page_size=1,offset=1)
+        self.assertFalse(two["more"])
+        self.assertEqual(len({x["ref"] for x in one["records"]+two["records"]}),2)
+        selected=self.call("list-records",opponent_id=same["opponent_id"])
+        self.assertEqual(len(selected["records"]),4)
+        self.assertEqual({r["roster_id"] for r in selected["rosters"]},
+                         {r["roster_id"] for r in (same,reordered,revised)})
+        self.assertEqual({r["event_id"] for r in selected["records"]},{a,b})
+        self.assertEqual(len(self.call("list-records",event_id=None)["records"]),1)
+        self.assertEqual(self.call("list-records",self.other,event_id=a)["records"],[])
+        self.assertEqual(self.call("list-records",self.other,opponent_id=same["opponent_id"])["records"],[])
+        for bad in (dict(page_size=257),dict(page_size=True),dict(opponent_id="someone"),dict(event_id=[])):
+            with self.assertRaises(Denied) as err:
+                self.call("list-records", **bad)
+            self.assertEqual(err.exception.status,400)
+        self.assertEqual(self.store.history.path.read_bytes(), before)
+
+    def test_scope_over_cap_never_reads_extra_as_selection(self):
+        event=self.call("save-event",name="Over cap")["event"]["event_id"]
+        for j, count in enumerate((52,52,52,52,49)):
+            r=self.roster("Cap fixture "+str(j))
+            for i in range(count):
+                self.game(r,"loss" if i % 2 else "win",event_id=event)
+        before=self.store.history.path.read_bytes()
+        first=self.call("list-records",page_size=256,event_id=event)
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["records"]),256)
+        rest=self.call("list-records",page_size=256,offset=256,event_id=event)
+        self.assertFalse(rest["more"])
+        self.assertEqual(len(rest["records"]),1)
+        self.assertNotIn(rest["records"][0]["ref"],{m["ref"] for m in first["records"]})
+        with self.assertRaises(Denied) as error:
+            self.analyze([m["ref"] for m in first["records"]+rest["records"]])
+        self.assertEqual(error.exception.status,400)
+        self.assertEqual(self.store.history.path.read_bytes(),before)
+
+    def test_rank_prioritizes_supported_observations_not_missing_or_conflicting(self):
+        from pvpoke_tournament_event_analysis import prioritized_reviews
+        saved=self.roster("Synthetic priority")
+        for outcome in ("loss","win","draw"):
+            self.game(saved,outcome)
+        self.call("save-game",roster_id=saved["roster_id"],lead=None,bench=[None,None],outcome=None)
+        p=self.analyze(self.refs())
+        analysis={"hypotheses":[
+          dict(kind="lead_pressure",evidence=["M001","M002","M004","M999","C004"],counterexamples=["M002"]),
+          dict(kind="shield_draw",evidence=["M001","M002","M003"],counterexamples=[]),
+          dict(kind="limited_evidence",evidence=["M003"],counterexamples=[])]}
+        result=prioritized_reviews(p,analysis)
+        self.assertEqual([c["match_id"] for c in result],["M001","M003"])
+        self.assertEqual(result[0]["issues"],["lead_pressure","shield_draw"])
+        self.assertEqual(result[1]["issues"],["shield_draw"])
+        self.assertNotIn("C004",json.dumps(result))
+        self.assertTrue(all(c["opponent"]=="Synthetic priority" for c in result))
+        self.assertEqual(prioritized_reviews(p,dict(hypotheses=[
+            dict(kind="shield_draw",evidence=["M002"],counterexamples=["M002"])])),[])
+
     def test_foreign_stale_duplicates_and_atomic_rollback(self):
         self.game(self.roster())
         self.game(self.roster())

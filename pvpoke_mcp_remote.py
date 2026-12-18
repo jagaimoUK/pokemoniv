@@ -1306,6 +1306,7 @@ class Handler(BaseHTTPRequestHandler):
             event_link=None
             record_selection=False
             verified_analysis=None
+            review_packet=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
             if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,
@@ -1341,6 +1342,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(409,{"error":"stale_input","manual_available":True})
                 if not packet["vertex_eligible"]:
                     return self.respond(422,{"error":"event_projection_unavailable","manual_available":True})
+                review_packet=packet
                 report=packet["report"]
                 if with_cp:
                     if args["ruleset"]!="cp1500-lv50":
@@ -1388,8 +1390,15 @@ class Handler(BaseHTTPRequestHandler):
             result=(_TOURNAMENT_GATEWAY.request(actor,args) if verified_analysis is None else
                     _TOURNAMENT_GATEWAY.request(actor,args,verified_analysis=verified_analysis))
             if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
+                priority_cards = None
+                if review_packet is not None:
+                    try:
+                        priority_cards=tournament_event_analysis.prioritized_reviews(review_packet,result["analysis"])
+                    except (TournamentDenied,KeyError,TypeError,ValueError):
+                        priority_cards=[]
+                    result={**result,"priority_cards":priority_cards}
                 try:
-                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection)
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection,priority_cards=priority_cards)
                     result={**result,"history_saved":True}
                 except (TournamentDenied,KeyError,ValueError,TypeError):
                     # Do not lose a valid paid result or cause a paid retry.

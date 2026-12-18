@@ -195,13 +195,21 @@ class EventHTTP(validators.VertexAdminReviewTests):
             registry.request(stranger,request)
         self.assertEqual(exc.exception.status,404)
         self.vertex.assert_not_called()
-        expected=dict(observations=["M001"],calculation_facts=["C004"],
-                      hypotheses=[dict(kind="lead_pressure",evidence=["C004"],counterexamples=[],confidence="limited")])
+        expected=dict(observations=["M001","M002"],calculation_facts=["C004"],
+                      hypotheses=[
+                        dict(kind="lead_pressure",evidence=["M001","C004"],counterexamples=["M002"],confidence="limited"),
+                        dict(kind="shield_draw",evidence=["M001","M002"],counterexamples=[],confidence="limited")])
         self.fixture.proposals=[dict(usage=self.fixture.usage(),calls=[],analysis=expected)]
         code,result=self._post(run)
         self.assertEqual((code,result.get("status"),result.get("history_saved")),(200,"complete",True),result)
         outbound=self.fixture.queries[0]["report"]
         self.assertEqual(outbound,evidence["copy_report"])
+        ranked=result["priority_cards"]
+        self.assertEqual([card["match_id"] for card in ranked],["M001"])
+        self.assertEqual(ranked[0]["issues"],["lead_pressure","shield_draw"])
+        self.assertIn(ranked[0]["opponent"],NAMES)
+        self.assertNotIn("priority_cards",outbound)
+        self.assertNotIn(ranked[0]["opponent"],json.dumps(outbound))
         exported=json.dumps(outbound)
         for private in [EVENT,"1499","45.5",*NAMES,*unassigned,other]:
             self.assertNotIn(private,exported)
@@ -215,6 +223,7 @@ class EventHTTP(validators.VertexAdminReviewTests):
         self.assertIs(row["record_selection"],True)
         self.assertEqual(row["analysis_record"]["analysis"],expected)
         self.assertEqual(row["analysis_record"]["event_report"],outbound)
+        self.assertEqual(row["analysis_record"]["priority_cards"],ranked)
         self.assertEqual(self._post(dict(operation="list-records"))[1]["records"],data["records"])
 
     def test_event_opponent_scope_and_stale_new_evidence(self):

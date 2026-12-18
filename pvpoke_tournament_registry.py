@@ -829,8 +829,11 @@ class TournamentRegistry:
             if op in ("list-records", "prepare-record-analysis", "link-records", "link-record-material"):
                 from pvpoke_tournament_event_analysis import list_records, prepare_records, link_records, link_material
                 if op == "list-records":
-                    _keys(args, optional=("offset",))
-                    return list_records(self, owner, args.get("offset", 0))
+                    _keys(args, optional=("offset", "event_id", "opponent_id", "page_size"))
+                    return list_records(self, owner, args.get("offset", 0),
+                                        event=args.get("event_id"), opponent=args.get("opponent_id"),
+                                        unassigned_only="event_id" in args and args["event_id"] is None,
+                                        page_size=args.get("page_size", 256))
                 if op == "prepare-record-analysis":
                     _keys(args, ("refs", "own"))
                     return prepare_records(self, owner, args["refs"], args["own"])

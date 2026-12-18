@@ -5,6 +5,7 @@ const {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {setTimeout:sleep}=require('node:timers/promises');
 const linked=process.argv.includes('--linked-practice');
+const p1=process.argv.includes('--direct-p1');
 const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
 const evidence=process.argv.includes('--evidence')||hypothesis||cpEvidence;
@@ -69,8 +70,17 @@ games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
     assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
-for name in ["Synthetic Cup B","Synthetic Cup A"]:
-    call("save-event",name=name)
+event_b=call("save-event",name="Synthetic Cup B",date="2026-12-12")["event"]["event_id"]
+event_a=call("save-event",name="Synthetic Cup A",date="2026-12-11")["event"]["event_id"]
+if os.environ.get("PARTY_TEST_P1")=="1":
+    records=call("list-records")
+    call("link-records",event_id=event_a,refs=[r["ref"] for r in records["records"]])
+    first=records["rosters"][0]
+    reversed_roster=call("save-roster",opponent_id=first["opponent_id"],name=first["name"],slots=list(reversed(first["slots"])))
+    revised=call("save-roster",opponent_id=first["opponent_id"],name=first["name"],slots=[dict(first["slots"][0],cp=1498),*first["slots"][1:]])
+    distinct=call("save-roster",name=first["name"],slots=first["slots"])
+    for r,event in [(reversed_roster,event_b),(revised,event_b),(distinct,None)]:
+        call("save-game",roster_id=r["roster_id"],event_id=event,lead=None,bench=[1,2],outcome=None)
 runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
 `;
 function firstLine(stage,child,stream,re){
@@ -90,10 +100,16 @@ async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
   PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked)?'1':'0',
-  PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',
+  PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',PARTY_TEST_P1:p1?'1':'0',
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
- let browser,ws,send,session,fault=false;
+ let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
+ const mockedRuns=[];
+ const priorityCards=[
+  {match_id:'M001',opponent:'Synthetic 2',round_label:'架空ラウンド',game:1,issues:['lead_pressure','shield_draw']},
+  {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
+ ];
+ const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
  try{
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
@@ -131,7 +147,25 @@ async function scenario(width){
     errors.push('non-local request');return void send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
-    const action=JSON.parse(request.postData).operation;calls.push(action);
+    const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(p1&&action==='list-records'&&limitWhole&&payload.page_size===256){
+     limitWhole=false;return void send('Fetch.continueRequest',{requestId,postData:Buffer.from(JSON.stringify({...payload,page_size:4})).toString('base64')});
+    }
+    if(p1&&action==='list-records'&&shortPage){
+     shortPage=false;return void send('Fetch.continueRequest',{requestId,postData:Buffer.from(JSON.stringify({...payload,page_size:4})).toString('base64')});
+    }
+    if(p1&&(action==='list-history'||action==='read-history')){
+     const result=action==='list-history'?{entries:[savedHistory],has_more:false}:{
+      ...savedHistory,analysis_record:{priority_cards:priorityCards,model:'gemini-4-hydrogen',analysis:{hypotheses:[]},
+       event_report:{observations:{sample:{games:12},matches:[{id:'M001',outcome:'win',lead:null,selected:[]}]}}}};
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
+    }
+    if(p1&&action==='run-record-vertex-review'){
+     mockedRuns.push(payload);
+     const result=denyBudget?{error:'budget_limit',manual_available:true}:{status:'complete',history_saved:true,priority_cards:priorityCards,analysis:{
+      observations:['M001'],calculation_facts:[],hypotheses:[{kind:'lead_pressure',evidence:['M001'],counterexamples:[],confidence:'limited'}]}};
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:denyBudget?429:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
+    }
     if(action==='prepare-record-analysis'&&fault){
      fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
@@ -177,14 +211,79 @@ async function scenario(width){
    const size=await js('[innerWidth,document.documentElement.scrollWidth]');
    assert.deepEqual(size,[width,width]);
   };
+  const showTimeline=async()=>{
+   if(!await js(find('#tourRecordTimeline')+'?.open'))await tap('#tourRecordTimeline > summary');
+  };
+  const captureP1=async name=>{
+   const folder=process.env.P1_SCRATCH_SCREENSHOTS;
+   if(folder){
+    const screenshot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    fs.writeFileSync(path.join(folder,'p1-'+name+'-'+width+'.png'),Buffer.from(screenshot.data,'base64'));
+   }
+  };
   await send('Page.navigate',{url:conf.url+'/app/party'});
   await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
   await tap('#partyLibraryOpen');
   const party=evidence?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
   assert.ok(party>0);await select('#saved',party);await tap('#load');
   await has('#partyLibraryMessage','読み込みました');await tap('#partyLibraryClose');
-  await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
-  await has('#tourRecordCount','15試合中');
+  await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');
+  if(p1){
+   await has('#tourRecordCount','表示 4試合');
+   assert.equal(await js('document.querySelector("#tourRunEventAnalysis").disabled'),true);
+   const a=await js('[...document.querySelector("#tourRecordEventScope").options].findIndex(o=>o.text.includes("Synthetic Cup A"))');
+   assert.ok(a>=2);
+   await select('#tourRecordEventScope',a);await has('#tourRecordCount','表示 15試合');
+   await tap('#tourSelectAllRecords');await has('#tourRecordCount','6人・15試合を選択中');
+   await layout();await captureP1('choose');
+   const first='#tourRecordList article:first-child';
+   await tap(first+' label input');await has('#tourRecordCount','5人・12試合を選択中');
+   await tap(first+' details summary');await tap(first+' details label input');await has('#tourRecordCount','6人・13試合を選択中');
+   await tap('#tourDeselectAllRecords');await has('#tourRecordCount','0人・0試合を選択中');
+   // Starting with a real short first page for this event, all must still collect every record.
+   shortPage=true;await tap('#tourReadRecords');await has('#tourRecordCount','表示 4試合');
+   limitWhole=true;await tap('#tourSelectAllRecords');await has('#tourRecordStatus','全選択していません');
+   await has('#tourRecordCount','0人・0試合を選択中');
+   await tap('#tourSelectAllRecords');await has('#tourRecordCount','6人・15試合を選択中');
+   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.directP1Copy=t}}})');
+   fault=true;await tap('#tourCopyEventAnalysis');await has('#tourEventVertexBudget','送信していません');
+   assert.ok(!await js('window.directP1Copy'));await has('#tourRecordCount','6人・15試合を選択中');
+   await tap('#tourCopyEventAnalysis');await has('#tourEventSummary','6人・6編成・15試合');
+   await has('#tourEventAnalysisStatus','外部APIには送っていません');
+   const exported=await js('window.directP1Copy');assert.equal(JSON.parse(exported).observations.sample.games,15);
+   assert.doesNotMatch(exported,/Synthetic|1480|"event_id"|"roster_id"/);
+   assert.equal(mockedRuns.length,0);await layout();await captureP1('results');
+   await tap(first+' label input');await has('#tourRecordCount','5人・12試合を選択中');
+   await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');await has('#tourEventVertexBudget','分析を履歴に保存しました');
+   assert.equal(mockedRuns.length,1);assert.equal(mockedRuns[0].refs.length,12);
+   assert.equal(mockedRuns[0].consent,true);assert.ok(mockedRuns[0].digest);assert.ok(!mockedRuns[0].report&&!mockedRuns[0].event_id);
+   await has('#tourEventSummary','5人・5編成・12試合');
+   const priority='#tourEventAnalysisResults .tour-priority-reviews';
+   await has(priority,'優先して見返す試合');await has(priority,'Synthetic 2 ｜ 架空ラウンド');
+   await has(priority,'複数の根拠に挙がった');
+   assert.doesNotMatch(await text(priority),/範囲外ダミー/);
+   await captureP1('vertex-priority');
+   await tap(priority+' button');assert.equal(await js('document.querySelector("#tourRecordTimeline").open'),true);
+   await tap('#tourHistoryLink');await has('#tournamentHistoryEntries','観測 12試合');
+   await tap('#tournamentHistoryEntries ul button');
+   await has('#tournamentHistoryDetail','優先して見返す試合');
+   await tap('#tournamentHistoryDetail .tour-priority-reviews button');
+   await has('#tournamentHistoryDetail','保存時点の試合記録');await has('#tournamentHistoryDetail','先発：不明');
+   assert.doesNotMatch(await text('#tournamentHistoryDetail'),/範囲外ダミー/);
+   denyBudget=true;await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');await has('#tourEventVertexBudget','予算上限');
+   await tap('#tourCopyEventAnalysis');assert.equal(JSON.parse(await js('window.directP1Copy')).observations.sample.games,12);
+   assert.equal(mockedRuns.length,2);
+   await select('#tourRecordEventScope',0);await has('#tourRecordCount','表示 18試合');
+   assert.match(await text('#tourRecordList'),/Synthetic Cup A.*2026-12-11|Synthetic Cup A｜2026-12-11/);
+   assert.match(await text('#tourRecordList'),/Synthetic Cup B.*2026-12-12|Synthetic Cup B｜2026-12-12/);
+   const cardCounts=await js('[...document.querySelectorAll("#tourRecordList article")].map(x=>x.querySelectorAll("details").length)');
+   assert.equal(cardCounts.length,7);assert.ok(cardCounts.includes(2)); // exact reordered roster merged visually, real CP revision remains.
+   await select('#tourRecordEventScope',1);await has('#tourRecordCount','表示 1試合');
+   await tap('#tourSelectAllRecords');await has('#tourRecordCount','1人・1試合を選択中 ｜ 不明あり 1試合');
+   await tap('#tourCopyEventAnalysis');await has('#tourEventSummary','1人・1編成・1試合');
+   await layout();assert.deepEqual(errors,[]);console.log(width,'PASS direct P1 all pages, 6/36/15, consent, 502, budget, distinct identities/rosters and unassigned');return;
+  }
+  await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
   assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
   assert.match(await text('#tourRecordList'),/未紐づけ/);
   if(linked){
@@ -202,15 +301,16 @@ async function scenario(width){
     await api('team-battle/close',{battle_id:state.battle_id});
     return {id:saved.saved.battle_id,obs:state.observation};
    })()`);
-   const one='#tourRecordList article:first-child details + label input';
+   const one='#tourRecordList article:first-child details label input';
+   await tap('#tourRecordList article:first-child details summary');
    await tap(one);await has('#tourAnalyzeRecords','選択した1試合');
    await tap('#tourRecordPicker > details:nth-of-type(2) > summary');
    await select('#tourMaterialKind',3);await tap('#tourReadSavedPositions');await select('#tourMaterialChoice',1);
    await tap('#tourLinkMaterial');await has('#tourRecordStatus','練習局面を設定');
    await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
    await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
-   await tap(one);await tap('#tourAnalyzeRecords');
-   await has('#tourRecordTimeline','実戦そのものの再現ではありません');
+   await tap('#tourRecordList article:first-child details summary');await tap(one);await tap('#tourAnalyzeRecords');
+   await showTimeline();await has('#tourRecordTimeline','実戦そのものの再現ではありません');
    await has('#tourRecordTimeline','この局面から練習：未対応');
    const exported=await js(find('#tourEventReport')+'.value');assert.ok(exported&&!exported.includes(prior.id));
    await layout();
@@ -247,14 +347,14 @@ async function scenario(width){
    return;
   }
   await tap('#tourRecordList article:first-child label input');
-  await tap('#tourRecordList article:nth-child(2) label:nth-of-type(2) input');
+  await tap('#tourRecordList article:nth-child(2) details summary');await tap('#tourRecordList article:nth-child(2) details label input');
   await has('#tourAnalyzeRecords','選択した4試合');await layout();
   await tap('#tourAnalyzeRecords');await has('#tourEventSummary','2人・2編成・4試合');
   assert.equal(calls.filter(op=>op==='prepare-record-analysis').length,1);
   await layout();
-  assert.match(await text('#tourEventSummary'),/集計版/);
+  assert.match(await text('#tourEventSummary'),/対象：選択した試合のみ/);
   assert.match(await text('#tourEventSummary'),/実戦勝率の予測ではない/);
-  assert.match(await text('#tourRecordTimeline'),/先発 不明/);
+  await showTimeline();assert.match(await text('#tourRecordTimeline'),/先発 不明/);
   assert.match(await text('#tourRecordTimeline'),/この局面から練習：未対応/);
   assert.match(await text('#tourStepImprove'),/仮説/);
   assert.equal(await js('document.querySelectorAll("#tourRecordTimeline li").length'),4);
@@ -304,7 +404,7 @@ async function scenario(width){
    await has('label[for="tourEventVertexConsent"]','選んだ4試合');
    assert.equal(await js('window.recordVertexCount'),0);
    await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
-   await has('#tourEventAnalysisResults','使われた対面計算を見る');
+   await tap('#tourEventAnalysisResults > details > summary');await has('#tourEventAnalysisResults','使われた対面計算を見る');
    await has('#tourEventVertexBudget','分析を履歴に保存しました');
    assert.equal(await js('window.recordVertexCount'),1);
    await select('#tourWorkflowEvent',1);
@@ -338,7 +438,7 @@ async function scenario(width){
     };
    })()`);
    await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
-   await has('#tourEventAnalysisResults','使われた対面計算を見る');await has('#tourEventAnalysisResults','根拠の対面計算を見る');
+   await tap('#tourEventAnalysisResults > details > summary');await has('#tourEventAnalysisResults','使われた対面計算を見る');await has('#tourEventAnalysisResults','根拠の対面計算を見る');
    assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
    console.log(width,'PASS CP-based native local analysis, anonymous output, rule-change invalidation and explicit consent UI');
    return;
@@ -363,12 +463,13 @@ async function scenario(width){
     };
    })()`);
    await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
+   await tap('#tourEventAnalysisResults > details > summary');
    await has('#tourEventAnalysisResults','反例を検証');
-   await tap('#tourEventAnalysisResults button:nth-of-type(2)');
+   await tap('#tourEventAnalysisResults > details > button:nth-of-type(2)');
    await has('#tourEventPracticeCards','AI仮説「先発への圧力」の反例');
    await has('#tourEventPracticeCards','選出3体を確認できない');
    assert.equal(comparisons.length,0);
-   await tap('#tourEventAnalysisResults button:first-of-type');
+   await tap('#tourEventAnalysisResults > details > button:first-of-type');
    await has('#tourEventPracticeCards','AI仮説「先発への圧力」の根拠');
    console.log(width,'PASS synthetic hypothesis and incomplete counterexample, no generation HTTP');
   }else if(evidence){
@@ -382,14 +483,14 @@ async function scenario(width){
    await tap('#tourUnlinkMaterial');await has('#tourRecordStatus','動画メモを解除');
    await select('#tourMaterialChoice',1);await tap('#tourLinkMaterial');await has('#tourRecordStatus','動画メモを設定');
    await tap('#tourReadRecords');await wait('!document.querySelector("#tourReadRecords").disabled');
-   await tap('#tourAnalyzeRecords');await has('#tourRecordTimeline','Local bookmark（73秒）');
+   await tap('#tourAnalyzeRecords');await showTimeline();await has('#tourRecordTimeline','Local bookmark（73秒）');
    assert.equal((await text('#tourRecordTimeline')).match(/Local bookmark/g)?.length,4);
    await has('#tourRecordTimeline','パーティの控え');await has('#tourRecordTimeline','分析の控え');
    await tap('#tourRecordTimeline li:first-child details > summary');
    await has('#tourRecordTimeline','保存時の観測');
    assert.equal(await js(find('#tourEventReport')+'.value'),raw);
    await layout();console.log(width,'PASS video bookmark, party, analysis, reattach, reload, private metadata excluded');
-   await tap('#tourRecordTimeline article:first-of-type li:first-child button');
+   await showTimeline();await tap('#tourRecordTimeline article:first-of-type li:first-child button');
   }
   if(evidence){
    const box='#tourEventPracticeCards article:first-child .tour-winning-line';
@@ -486,7 +587,7 @@ async function scenario(width){
   }
   fault=true;await tap('#tourAnalyzeRecords');await has('#tourEventAnalysisStatus','前回この条件');
   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
-  await tap('#tourRecordTimeline article:first-of-type li:first-child button');
+  await showTimeline();await tap('#tourRecordTimeline article:first-of-type li:first-child button');
   await has('#tourEventPracticeCards','観測済みの対戦から');await layout();
   for(const order of [[1,0,2],[0,1,2]]){
    await tap('#tourEventPractice0');
@@ -520,11 +621,11 @@ async function scenario(width){
   await has('#tourRecordStatus','復元しました');
   assert.deepEqual(calls.slice(at),['list-records']);
   assert.equal(await js(find('#tourRegistryKey')+'.value'),"");
-  assert.equal((await text('#tourRecordList')).match(/Synthetic Cup B/g)?.length,4);
-  await has('#tourRecordCount','15試合中 0試合');await layout();
+  assert.equal((await text('#tourRecordList')).match(/Synthetic Cup B/g)?.length,2); // two opponent cards; individual games are inside disclosures.
+  await has('#tourRecordCount','0人・0試合を選択中');await layout();
   console.log(width,'PASS real 401 after reload, inline form, one read, 4 links restored');
   await tap('#tourRecordList article:first-child label input');
-  await tap('#tourRecordList article:nth-child(2) label:nth-of-type(2) input');
+  await tap('#tourRecordList article:nth-child(2) details summary');await tap('#tourRecordList article:nth-child(2) details label input');
   await tap('#tourAnalyzeRecords');await has('#tourEventSummary','2人・2編成・4試合');
   const beforeLimit=await js(find('#tourEventReport')+'.value');
   assert.deepEqual(JSON.parse(beforeLimit).observations,JSON.parse(raw).observations);
@@ -554,7 +655,7 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice'&&x!=='--cp-evidence').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice'&&x!=='--cp-evidence').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
  assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
  for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});
