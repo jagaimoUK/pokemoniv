@@ -15,6 +15,7 @@ on:
       - "tests/test_party*"
       - "tests/browser_party_*continuity.cjs"
       - "tests/browser_party_development_flow.cjs"
+      - "tests/browser_party_manual_iv_persistence.cjs"
       - "pvpoke_opponent_paired_analysis.cjs"
       - "pvpoke_deliberate_wait_sample.cjs"
       - "tests/test_team_battle_http.py"
@@ -23,6 +24,14 @@ on:
       - "pvpoke_tournament_winning_line_ui.js"
       - "tests/browser_tournament_winning_line.cjs"
       - "tests/browser_tournament_event_workflow.cjs"
+      - "tests/browser_tournament_record_selection.cjs"
+      - "tests/test_tournament_record_selection.py"
+      - "pvpoke_tournament_cp_*.py"
+      - "tests/test_tournament_cp_evidence.py"
+      - "tests/test_tactical_history.py"
+      - "pvpoke_tactical_history.py"
+      - "pvpoke_tactical_checkpoint_capture.py"
+      - "pvpoke_tactical_replay_eligibility.py"
       - "tests/test_tournament_export.cjs"
       - "tests/browser_tournament_export.cjs"
       - "tests/browser_tournament_vertex_admin_review.cjs"
@@ -47,8 +56,11 @@ on:
       - "pvpoke_tournament_event_analysis.py"
       - "tests/test_tournament_event_analysis.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
+      - "tests/browser_selection_thinking_native.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
+      - "tests/test_battle_cadence_fearow_quagsire.cjs"
+      - "tests/browser_battle_cadence_regression.cjs"
       - "tests/fixtures/strategy*"
       - ".github/workflows/party-builder.yml"
   workflow_dispatch:
@@ -81,6 +93,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
           python -m unittest discover -s tests -p 'test_tournament_rehearsal.py' -v
+          PYTHONPATH=.:tests python -m unittest test_tournament_record_selection test_tournament_cp_evidence test_tactical_history test_tactical_replay_eligibility test_tournament_gateway -v
+          node --test tests/test_battle_sound.cjs tests/test_fast_hit_packets.js tests/test_battle_move_feedback.js tests/test_fast_hit_visual.cjs tests/test_fast_count_battle.js tests/test_battle_cadence_fearow_quagsire.cjs
           python -m unittest discover -s tests -p 'test_tournament_event_analysis.py' -v
           python -m unittest discover -s tests -p 'test_tournament_doc*.py' -v
       - name: Verify embedded Party UI JavaScript syntax
@@ -109,6 +123,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_quality_continuity.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_manual_iv_persistence.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_development_flow.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_vertex_admin_review.cjs
@@ -121,6 +136,9 @@ jobs:
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_rehearsal.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_bulk_roundtrip.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e REQUIRE_LOCAL_OCR=1 --entrypoint python pokemoniv-party-ci -m unittest discover -s tests -p test_tournament_doc_intake_http.py
+      - name: Real mobile turn cadence and recovery with the Native worker
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e CHROME_BIN=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_battle_cadence_regression.cjs
       - name: Isolated saved-party A/B and catch-explanation browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_saved_continuity.cjs
@@ -133,6 +151,21 @@ jobs:
       - name: Tournament evidence to bounded Native comparison and practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_tournament_winning_line.cjs
+      - name: Same-scenario 6-to-3 selection comparison and exact practice handoff
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_selection_thinking_native.cjs
       - name: Tournament workflow from two pastes to owner history and practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_event_workflow.cjs
+      - name: Saved records to anonymous analysis, battle, reflection and rematch
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs 320
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --direct-p1
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --hypothesis --finish-ko 390
+      - name: Linked Quick save, private reconnect and exact replay
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --linked-practice
+
+      - name: CP-constrained tournament analysis and anonymous copy
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --cp-evidence

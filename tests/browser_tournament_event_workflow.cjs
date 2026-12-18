@@ -98,10 +98,21 @@ async function scenario(width,mode){
   assert.deepEqual(counts(),[6,36,15]);assert.equal(pasted,2);
   assert.match(await page.locator('#tourCsvStatus').innerText(),/登録しました/);
   await tap('tourContinueAnalysis');assert.equal(await page.evaluate(()=>document.activeElement.id),'tourStepAnalysisTitle');
-  await tap('tourPrepareEventAnalysis');await page.locator('#tourEventMethods:not([hidden])').waitFor();
+  // The landing screen now defaults to choosing saved records. Exercise the
+  // explicitly selected whole-event mode, preserving legacy event history.
+  const scope=page.locator('#tourEventAnalysisScope');
+  assert.equal(await scope.inputValue(),'records');
+  await scope.selectOption('event');
+  const summary=page.locator('#tourEventSummary');
+  await tap('tourPrepareEventAnalysis');
+  await summary.getByText(/6人・6編成・15試合/).waitFor();
+  await page.locator('#tourEventMethods:not([hidden])').waitFor();
   assert.match(await page.locator('#tourEventSummary').innerText(),/6人・6編成・15試合/);
-  assert.equal(await page.locator('#tourEventSummary table').first().locator('tbody tr').count(),6);
-  assert.equal(await page.locator('#tourEventSummary table').nth(1).locator('tbody tr').count()>0,true);
+  const comparison=page.locator('#tourEventSummary').getByRole('table',{name:'相手ごとの観測比較'});
+  assert.equal(await comparison.locator('tbody tr').count(),6);
+  // The old frequency table is now accessible progress bars with observed denominators.
+  await page.getByText('確認できた相手の先発',{exact:true}).tap();
+  assert.equal(await page.getByRole('progressbar',{name:/マリルリ.*15\/15試合/}).count(),1);
   assert.equal(calls.some(x=>x.operation==='run-event-vertex-review'),false);
   await tap('tourCopyEventAnalysis');
   const out=await page.evaluate(()=>navigator.clipboard.readText()).catch(()=>page.locator('#tourEventReport').inputValue());
@@ -128,6 +139,7 @@ async function scenario(width,mode){
    assert.deepEqual(counts(),[6,36,15]);
   }else{
    assert.match(await page.locator('#tourEventVertexBudget').innerText(),/履歴に保存しました/);
+   await page.locator('#tourEventAnalysisResults > details > summary').tap();
    assert.match(await page.locator('#tourEventAnalysisResults').innerText(),/先発への圧力/);
    assert.match(await page.locator('#tourStepImprove').innerText(),/初手を1枠だけ変えて比較/);
    await tap('tourContinuePractice');assert.equal(await page.evaluate(()=>document.activeElement.id),'tourStepPracticeTitle');
@@ -144,6 +156,7 @@ async function scenario(width,mode){
    await page.locator('#tourRegistryKey').fill(conf.key);await page.getByRole('button',{name:'接続して復元'}).tap();await quiet();
    await page.waitForFunction(()=>document.querySelector('#tourOpponent').options.length===7);
    await page.waitForFunction(id=>document.querySelector('#tourWorkflowEvent').value===id,event);
+   await scope.selectOption('event');
    const lookup=page.waitForRequest(r=>r.url().endsWith('/app-api/tournament-analysis')&&r.postDataJSON().operation==='list-history');
    await tap('tourHistoryLink');assert.equal((await lookup).postDataJSON().event_id,event);
    await page.locator('#tournamentHistoryEntries ul button').first().tap();

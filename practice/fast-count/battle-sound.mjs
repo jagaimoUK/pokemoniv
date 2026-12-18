@@ -9,19 +9,32 @@ const battleSoundNotes={
  loss:[[0,440,425,.10,.21],[.105,348,331,.10,.23],[.210,260,246,.115,.23]],
  draw:[[0,420,420,.10,.22],[.105,419,419,.10,.22]]
 };
+// Original pitch contours for the reference moves. Keep one onset, the
+// same duration and the same gain, so a hit still counts once.
+const hitEndRatio={COUNTER:[.53,.43],FORCE_PALM:[.77,.67],INFESTATION:[.90,.83],CHARM:[.64,.49]};
 function battleToneShape(kind,actor,turns,move){
  const enemy=actor==='opponent';
- if(kind==='fast'){
+ if(kind==='fast'||kind==='windup'){
   if(!Number.isInteger(turns)||turns<1||turns>5)return null;
   let hash=0;
   if(typeof move==='string'){
    for(let i=0;i<Math.min(64,move.length);i++)hash=(hash*31+move.charCodeAt(i))>>>0;
   }
-  const start=(enemy?340:510)*(1-(turns-1)*.092)*(1+(hash%9-4)*.017);
+  const accent=move==='WATER_GUN' ? 1.16 : move==='LICK' ? .98 :
+    move==='DRAGON_BREATH' ? .83 : 1+(hash%23-11)*.014;
+  const pitch=(1-(turns-1)*.092)*accent;
+  // A quiet rising triangle precedes the single descending hit. The move
+  // can still be unknown for a public, in-progress opponent action.
+  if(kind==='windup'){
+   const start=(enemy?195:375)*pitch;
+   return [[0,start,start*(enemy?1.45:1.8),.085,.23]];
+  }
+  const start=(enemy?340:510)*pitch;
   const duration=.062+turns*.013;
   // Every confirmed fast hit has one onset; distinguish move/cadence without
   // suggesting multiple counts via multiple notes.
-  return [[0,start,start*(enemy?.56:.69),duration,enemy?.34:.40]];
+  const ratio=Object.hasOwn(hitEndRatio,move)?hitEndRatio[move][enemy?1:0]:(enemy?.56:.69);
+  return [[0,start,start*ratio,duration,enemy?.34:.40]];
  }
  if(!Object.hasOwn(battleSoundNotes,kind))return null;
  const notes=battleSoundNotes[kind];
@@ -45,7 +58,7 @@ export function createBattleSound(){
    const peak=Math.min(1,volume);
    for(const [delay,start,end,duration,gain] of notes){
     const tone=context.createOscillator(),amp=context.createGain(),at=now+delay;
-    tone.type='sine';
+    tone.type=kind==='windup'?'triangle':'sine';
     tone.frequency.setValueAtTime(start,at);
     tone.frequency.exponentialRampToValueAtTime(end,at+duration);
     amp.gain.setValueAtTime(0,at);

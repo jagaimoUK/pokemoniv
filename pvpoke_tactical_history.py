@@ -55,6 +55,15 @@ def engine_revision():
     return hashlib.sha256(json.dumps(body, separators=(",", ":")).encode()).hexdigest()[:40]
 
 
+def quick_history_enabled():
+    """Opt in only to saved Quick positions, not to any tactical exercise."""
+    return os.environ.get("PVP_QUICK_POSITION_HISTORY_ENABLED") == "1"
+
+
+def native_history_enabled():
+    return history_enabled() or quick_history_enabled()
+
+
 class HistoryStore:
     def __init__(self, root):
         self.path = root / "tactical_native_history.sqlite3"
@@ -85,7 +94,7 @@ class HistoryStore:
             return False
         raise ValueError("Unrecognized replay archive")
 
-    def list(self, owner):
+    def list_native(self, owner):
         items = []
         if self.path.is_file():
             self._check_native_permissions()
@@ -94,6 +103,10 @@ class HistoryStore:
                     items = [{"kind": "native", "battle_id": ident, "saved_at": saved} for ident, saved in db.execute(
                         """SELECT battle_id, saved_at FROM native_checkpoints WHERE owner=?
                            ORDER BY saved_at DESC, battle_id LIMIT ?""", (owner, _LIST_LIMIT))]
+        return items
+
+    def list(self, owner):
+        items = self.list_native(owner)
         if self.legacy.is_file():
             with closing(self._read(self.legacy)) as db:
                 if self._table(db, "match_records_v1"):
@@ -226,8 +239,19 @@ def _replay(sessions, scope, store, owner, kind, ident, gamemaster):
             content = source.read(5 * 1024 * 1024 + 1)
     except OSError:
         return ReplayEligibility("verification_unavailable").summary()
-    if len(content) > 5 * 1024 * 1024 or hashlib.sha256(content).hexdigest() != history["game_data_sha256"]:
+    if len(content) > battle.MAX_QUICK_GAMEMASTER_BYTES:
         return ReplayEligibility("version_mismatch").summary()
+    expected = history["game_data_sha256"]
+    if hashlib.sha256(content).hexdigest() != expected:
+        # Normal Quick pins the server's compact JSON; seeded lessons may pin
+        # the raw file. Try that exact existing serializer, never a semantic or
+        # unchecked substitution for the saved digest.
+        try:
+            content = battle.quick_gamemaster_bytes(json.loads(content))
+        except (ValueError, RecursionError, battle.BattleRequestError):
+            return ReplayEligibility("version_mismatch").summary()
+        if hashlib.sha256(content).hexdigest() != expected:
+            return ReplayEligibility("version_mismatch").summary()
 
     try:
         state = sessions.start(scope, None, own, opponent, None, quick=True, fixed_replay=SavedReplay(content, checkpoint))
@@ -237,23 +261,32 @@ def _replay(sessions, scope, store, owner, kind, ident, gamemaster):
 
 
 def request(sessions, scope, owner, payload, gamemaster):
-    if not history_enabled():
+    quick_allowed = quick_history_enabled() and owner == owner_for()
+    if not history_enabled() and not quick_allowed:
         raise battle.BattleRequestError(404, "Tactical history is unavailable")
     if not (os.environ.get("PVP_ARCHIVE_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")):
         raise battle.BattleRequestError(503, "対戦履歴の保存先を利用できません")
     store = HistoryStore(archive_dir(Path(".")))
     action = payload.get("action")
     if action == "list" and payload.keys() == {"action"}:
-        return {"items": store.list(owner)}
+        return {"items": store.list(owner) if history_enabled() else store.list_native(owner)}
     if action == "save" and payload.keys() == {"action", "battle_id", "revision"}:
         revision = payload["revision"]
         if type(revision) is not int or revision < 0:
             raise battle.BattleRequestError(400, "対戦状態の番号を確認してください")
         saved = capture_checkpoint(sessions, scope, payload["battle_id"], engine_revision=engine_revision(),
-                                   expected_revision=revision)
+                                   expected_revision=revision, allow_quick=quick_allowed,
+                                   allow_generated=history_enabled())
         return {"saved": saved.save_to(store, owner, scope)}
+    if action == "inspect" and payload.keys() == {"action", "battle_id"}:
+        ident = payload["battle_id"]
+        if isinstance(ident, str) and RECORD_ID.fullmatch(ident):
+            kind, checkpoint = store.get(owner, "native", ident)
+            if kind == "native" and checkpoint is not None:
+                return {"items": [{"kind": "native", "battle_id": ident}]}
+            return {"items": []}
     if action == "replay" and payload.keys() == {"action", "kind", "battle_id"}:
         kind, ident = payload["kind"], payload["battle_id"]
-        if kind in ("native", "legacy") and isinstance(ident, str) and RECORD_ID.fullmatch(ident):
+        if (kind == "native" or kind == "legacy" and history_enabled()) and isinstance(ident, str) and RECORD_ID.fullmatch(ident):
             return _replay(sessions, scope, store, owner, kind, ident, gamemaster)
     raise battle.BattleRequestError(400, "対戦履歴の入力を確認してください")

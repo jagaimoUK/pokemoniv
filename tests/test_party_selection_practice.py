@@ -1,5 +1,5 @@
 import unittest
-from pvpoke_party_core import ALL_SHIELDS
+from pvpoke_party_core import ALL_SHIELDS, static_bounds
 from pvpoke_party_selection_practice import review_after_choice
 
 
@@ -24,6 +24,37 @@ class SelectionPracticeTests(unittest.TestCase):
         out = review_after_choice(self.choice, self.own, self.opponents, {})
         self.assertIsNone(out["selected"]["relative_floor"])
         self.assertTrue(all(x["delta_from_selection"] is None for x in out["alternatives"]))
+
+    def test_same_opposing_columns_for_user_and_two_other_legal_choices(self):
+        # Distinct static conditions representing an axis lead, an axis saved
+        # in reserve, and an opponent whose order leaves our predicted axis out.
+        suggested = (tuple("dae"), tuple("fed"))
+        out = review_after_choice(self.choice, self.own, self.opponents, self.matrix,
+                                  suggested=suggested)
+        rows = out["comparison"]
+        self.assertEqual([r["selection"] for r in rows],
+                         [list(self.choice), *map(list, suggested)])
+        scenarios = ("uvw", "wvu", "xyz")
+        for row in rows:
+            actual = {tuple(cell["selection"]): cell["floor"] for cell in row["cells"]}
+            for scenario in scenarios:
+                lead, *backs = scenario
+                ordered = (lead, *sorted(backs))
+                self.assertEqual(actual[ordered], static_bounds(
+                    row["selection"], ordered, self.matrix)[0])
+        self.assertEqual(len({tuple(c["selection"]) for c in rows[0]["cells"]}), 60)
+        self.assertEqual(len(out["opponent_patterns"]), 120)
+
+    def test_matrix_hole_is_unknown_in_every_affected_row(self):
+        matrix = dict(self.matrix)
+        for shields in ALL_SHIELDS:
+            del matrix["b", "u", shields]
+        out = review_after_choice(self.choice, self.own, self.opponents, matrix,
+                                  suggested=[tuple("fed")])
+        actual = {tuple(c["selection"]): c["floor"] for c in
+                  out["comparison"][0]["cells"]}
+        self.assertIsNone(actual[tuple("uvw")])
+        self.assertIsNotNone(actual[tuple("xyz")])
 
     def test_legal_constraints_apply(self):
         with self.assertRaises(ValueError):

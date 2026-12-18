@@ -2,6 +2,27 @@
 HTML = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>パーティ作成</title><style>
+.think-modes,.think-plans>div:first-of-type{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.think-modes button{min-height:44px;padding:6px 10px;font-size:14px}
+.think-modes button[aria-pressed=true],.think-card[aria-pressed=true]{background:#3c6c59;border-color:#a1e6c7}
+.think-steps,.think-roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:0;list-style:none;margin:8px 0}
+.think-steps li{min-width:0;font-size:12px;text-align:center;border-bottom:2px solid #557769;padding:4px 0;color:#adc5bd}
+.think-steps li[data-past]{border-color:#91baaa}.think-steps li[aria-current=step]{color:#ebfff6;border-color:#a1e6c7;font-weight:bold}
+.think-board{margin:6px 0 10px}.think-board h4,.think-plans h4{margin:4px 0 6px;font-size:14px}
+.think-grid,.think-grid.tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;align-items:stretch}
+.think-card{position:relative;display:grid;justify-items:center;align-content:center;gap:4px;padding:5px 2px;border-radius:9px;min-height:56px;min-width:0;font-size:12px;background:#293f40}
+.think-card:disabled{opacity:1;cursor:default}.think-card:disabled:not([aria-pressed=true]){border-color:#597771}
+.think-name{max-width:100%;overflow-wrap:anywhere;text-align:center}
+.think-types{display:flex;justify-content:center;gap:3px}.think-types span{min-width:1.4em;border-radius:4px;font-weight:bold;background:var(--think-type,#a4b8b3);color:#112227;padding:0 2px}
+.think-marker:not(:empty){position:absolute;right:1px;top:1px;font-size:10px;background:#e1faea;color:#213c33;border-radius:3px;padding:0 2px}
+.think-roles{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.think-slot{border:1px solid #53736e;border-radius:8px;padding:4px;text-align:center;min-width:0;overflow-wrap:anywhere}.think-slot strong{display:block;font-size:12px}
+.think-step-text,.think-feedback,.think-tip p,.think-result p{font-size:13px;margin:6px 0}.think-tip{border-left:3px solid #b7d98c;background:#294741;padding:6px 8px;margin:6px 0;font-size:13px}.think-tip p:last-child{margin-bottom:0}.think-feedback:empty{display:none}
+#practicePick .think-modes [hidden],#practicePick .think-steps[hidden]{display:none}
+#practicePick,#practiceReview{scroll-margin-top:8px}#practiceReview .think-result{background:#243f3d;border-radius:11px;padding:8px;margin:8px 0}
+.think-result h4{font-size:15px;margin:2px 0 8px}.think-matrix{width:100%;table-layout:fixed;border-spacing:2px;font-size:12px}
+.think-matrix :is(th,td){padding:4px 2px;text-align:center;word-break:normal;overflow-wrap:anywhere;background:#304b4b;border-radius:4px}
+.think-rating{font-size:17px;font-weight:700}.think-rating[data-rating=余裕],.think-rating[data-rating=拮抗以上]{color:#a3f4c9}
+.think-rating[data-rating=厳しめ]{color:#ffdc9b}.think-rating[data-rating=厳しい]{color:#ffc0bc}.think-rating[data-rating=未計算]{color:#c0cbd0}
+
 .continuity-table{max-width:100%;overflow-x:auto}.continuity-table table{width:100%;min-width:420px}.continuity-table td,.continuity-table th{vertical-align:top}.continuity-table td p{margin:5px 0;font-size:.85em}
 :root{font:16px system-ui,sans-serif;background:#122126;color:#e2f1e9;color-scheme:dark}*{box-sizing:border-box}
 body{margin:0}main{max-width:1040px;margin:auto;padding:16px 14px 110px}h1{margin:9px 0}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
@@ -27,7 +48,45 @@ textarea{min-height:95px;resize:vertical}summary{cursor:pointer;min-height:44px;
 .fields label:first-child{grid-column:1/-1}
 .tabs{margin:14px 0}.tabs button[aria-pressed=true]{background:#638b72}section[hidden],div[hidden]{display:none}
 #status{white-space:pre-wrap;border-radius:14px;background:#2a4140;padding:12px;overflow-wrap:anywhere}
-#swapAdvice,#weakResult,#selectionResult{scroll-margin-top:16px}
+#swapAdvice,#weakResult,#selectionResult,#partyQualityResult{scroll-margin-top:16px}
+.party-field-error{display:block;color:#ffbcb5;font-size:13px;line-height:1.45;margin-top:4px;overflow-wrap:anywhere}
+.party-field-error:empty{display:none}[aria-invalid=true]{border-color:#ffaaa4}
+.quality-board{--quality-up:#a1efd1;--quality-down:#ffc0bb;--quality-mixed:#f8dfa3;color:#edf7f3}
+.quality-board h3{margin:12px 0 4px}.quality-board h4{margin:14px 0 6px}
+.quality-board p{margin:6px 0 10px;font-size:13px;line-height:1.5}
+.quality-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+.quality-board .quality-table :is(th,td){padding:8px 6px;text-align:center;border-inline:0}
+.quality-board .quality-table :is(th,td):first-child{width:clamp(64px,13vw,132px);text-align:left;position:sticky;left:0;background:#1b2d30}
+.quality-board .quality-table thead th{background:#294340}
+.quality-plan-choices{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.quality-plan-choices button{font-size:13px;min-height:44px;padding:7px 9px}
+.quality-plan-choices button[aria-pressed=true]{background:#638b72;color:#101e1d;border-color:#b7e2cf;font-weight:700}
+.quality-battle-bars{display:grid;gap:8px}
+.quality-battle-row{display:grid;grid-template-columns:3.4rem minmax(0,1fr) minmax(6rem,auto);align-items:center;gap:6px;font-size:12px}
+.quality-battle-bar{display:flex;overflow:hidden;min-height:14px;background:#172b2e;border-radius:5px}
+.quality-battle-bar>span{flex-basis:0}
+.quality-battle-win{background:#59b897}.quality-battle-loss{background:#df8584}
+.quality-battle-draw{background:#d7c383}.quality-battle-missing{background:#819492}
+.quality-br{display:block;border-radius:5px;padding:4px 2px;font-variant-numeric:tabular-nums}
+.quality-br-win{background:#31584c;color:#b4f0d9}.quality-br-loss{background:#673f43;color:#ffd4d0}
+.quality-br-tie{background:#566061;color:#edf7f3}
+.quality-stack>span,.quality-stack>strong,.quality-stack>small{display:block;margin:0 0 4px}
+.quality-stack small,.quality-card small{font-size:12px;color:#bed3c9}
+.quality-up{color:var(--quality-up)}.quality-down{color:var(--quality-down)}.quality-mixed{color:var(--quality-mixed)}
+.quality-delta{display:inline-block;font-weight:700;margin-inline-end:.4em;font-variant-numeric:tabular-nums}
+.quality-changes{display:grid;gap:6px}
+.quality-change{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px;align-items:center}
+.quality-card{padding:8px;background:#193034;border:1px solid #537c71;border-radius:8px;overflow-wrap:anywhere}
+.quality-card strong,.quality-card small{display:block}
+.quality-type{display:inline-grid;place-items:center;vertical-align:middle;margin:0 3px 3px 0;width:1.6em;height:1.6em;
+ border:1px solid var(--type-color,#b6c6c2);border-radius:.42em;color:var(--type-color,#b6c6c2);font-size:12px;font-weight:700}
+.quality-shields{table-layout:fixed;text-align:center}.quality-shields th:first-child{width:22%}
+.quality-shields :is(td,th){text-align:center;padding:3px}
+.quality-shields button{width:100%;height:100%;min-height:46px;padding:3px;border-radius:7px;background:#263e40;font-size:12px}
+.quality-shields button[aria-pressed=true]{outline:2px solid #a2e6ca;outline-offset:-2px;background:#365b51}
+.quality-board .quality-detail{margin-top:16px}
+@media(max-width:420px){.quality-board .quality-table{font-size:12px}.quality-board .quality-table :is(th,td){padding:6px 4px}.quality-card{padding:6px}}
+
 #metaWeights{display:flex;flex-direction:column;gap:7px;margin-top:10px}
 .weight-row{display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid #4c6a5f;border-radius:14px;padding:8px 10px;background:#2a4140}
 .weight-row span{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -127,6 +186,13 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 #tournamentRegistry .tour-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:8px 0}
 #tournamentRegistry .tour-controls>*{min-width:0;max-width:100%}
 #tournamentRegistry .tour-controls label>select{display:block;width:100%}
+body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>footer{position:static}
+.tour-priority-card{border:1px solid #638276;border-radius:10px;padding:10px;margin:8px 0}
+.tour-priority-heading{display:flex;gap:9px;align-items:flex-start;overflow-wrap:anywhere}
+.tour-priority-heading h5{margin:0;font-size:1rem}
+.tour-priority-number{flex:none;display:grid;place-items:center;width:1.65em;height:1.65em;border-radius:50%;background:#54d6ad;color:#102324}
+.tour-priority-card p{margin:8px 0}
+
 #tournamentRegistry button,#tournamentRegistry select,#tournamentRegistry summary{min-height:44px;touch-action:manipulation}
 #tournamentRegistry button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:1px;font-weight:bold}
 #tournamentRegistry .tour-slots,#tournamentRegistry .tour-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
@@ -177,15 +243,15 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 <p>自動補完は最大10回の1体交換を繰り返し探索し、最大3案と相性表を表示します。改善が止まっても全対面への完全対応は保証しません。候補欄が空ならメタから最大24種の仮候補を利用（所持・技・IVの確認が必要）。追加探索はシールド2-2の静的比較です。</p></section></div>
 <div id="weakness" hidden>
 <section><h2>自分の6体を分析・改善</h2><p>今の6体をみるか、変更してよい範囲を選びます。</p><div class="tools"><button id="compareIndividuals" type="button">6種族を維持して個体を比較</button><button id="compareReplacements" type="button">種族の入れ替えを探す</button></div></section>
-<section><h2>概要</h2><div id="weakResult">分析後に表示します。</div><div id="partyQualityResult" aria-live="polite" hidden></div>
-<div id="analysisQualityAnchor"></div><h3>相性表・入れ替え提案</h3><div id="swapAdvice"></div></section>
+<section><h2>概要</h2><div id="partyQualityResult" aria-live="polite" hidden></div>
+<div id="analysisQualityAnchor"></div><div id="weakResult">分析後に表示します。</div><h3>相性表・入れ替え提案</h3><div id="swapAdvice"></div></section>
 <details id="analysisAdvanced"><summary>専門的な分析・手動交換</summary><p><button type="button" data-tab="strategy">詳細戦略を比較</button></p>
 <section id="megaImportanceSection"><h2>メガシンカの重要性指数（通常 / シャドウ / メガ比較）</h2><p>パーティ内のメガ候補について、通常・シャドウとの単体差（固有の勝ち筋）と、パーティ全体の補完率・深刻度への貢献を0〜100の指数で表します。</p><div class="tools"><button id="runMegaImportance" type="button">メガ重要性を比較する</button></div><div id="megaImportanceResult">「メガ重要性を比較する」を押すと比較結果を表示します。</div></section>
 <section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠を選び、同種族の別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
 </details></div>
 <div id="selection" hidden><section id="tour3v3Settings"><h4>動的3対3の相手条件</h4><details><summary>3対3の比較条件（任意）</summary>
 <p>相手と選出に6体を入力すると指定順で比較します。空ならメタ先頭の別種族6体を仮定します。通常スーパーリーグ専用です。</p>
-<label>相手の先発と控えの枠順<input id="qualityOrder" value="1,2,3" maxlength="12"></label>
+<label>相手の先発と控えの枠順<input id="qualityOrder" value="1,2,3" maxlength="12" aria-describedby="qualityOrderError"><span id="qualityOrderError" class="party-field-error" aria-live="polite"></span></label>
 <label>相手の傾向<select id="qualityTendency"><option value="save_shield">盾を残す</option><option value="hold">ゲージ温存</option><option value="stay">対面維持</option><option value="catch">交代受け</option><option value="sacrifice">犠牲</option><option value="farm">通常技を優先</option><option value="standard">標準</option></select></label>
 <label><input type="checkbox" id="qualityObserved">入力した相手について実際に観測した傾向</label>
 <label><input type="checkbox" id="qualityExtra">余った予算で追加の方針を比較</label></details></section><section id="tournamentRegistry" aria-labelledby="tournamentRegistryTitle">
@@ -396,7 +462,7 @@ async function api(path,body={},credential=key){
   else if(status>=500)message='大会分析サーバーに接続できません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
   else if(!r.ok)message=(isObject&&typeof data.error==='string'?data.error:'大会分析の入力を確認してください。'+detail);
   else if(!isObject||typeof data.error==='string')message='大会分析の応答形式が正しくありません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
-  if(message)throw Object.assign(Error(message),{status});
+  if(message)throw Object.assign(Error(message),{status,code:isObject&&typeof data.error==='string'&&/^[a-z_]{1,80}$/.test(data.error)?data.error:null});
   return data;
  }
  const data=await r.json().catch(()=>({error:'サーバー応答を読み取れません'}));if(!r.ok)throw Object.assign(Error(data.error||'HTTP '+r.status),{status:r.status});return data;
@@ -449,7 +515,7 @@ function createOwnPartySlot(row,slot){
  const card=createMon(row),clear=node('button','この枠を空にする','secondary');
  clear.type='button';clear.style.gridColumn='1/-1';
  clear.setAttribute('aria-label','この枠を空にする（'+(slot+1)+'枠目）');
- addQualityLocks(card,row.quality_lock,row.owned_ivs_text);
+ addQualityLocks(card,row.quality_lock,row.owned_ivs_text,slot);
  const refreshClear=()=>{clear.disabled=!ownPartySlotHasInput(card)};
  card.querySelector('.fields').prepend(clear);
  card.addEventListener('input',refreshClear);
@@ -468,6 +534,17 @@ function createOwnPartySlot(row,slot){
 }
 function renderMon(rows=[]){clearQualityResult();$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createOwnPartySlot(rows[i]||{},i))}
 function getMon(){return [...$('members').children].map((box,i)=>readPartyCard(box,i))}
+function revealPartyFieldError(error){
+ const field=error.partyField;if(!field)return;
+ if(field.closest('#members')){
+  if($('partyLibrary')?.open)$('partyLibrary').close();
+  tab('compose');
+ }else if(field.closest('#selection'))tab('selection');
+ for(let parent=field.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
+ field.focus();
+ // Focusing a species field refreshes suggestions and clears earlier errors.
+ setPartyFieldError(field,error.message);
+}
 function locks(){return [...$('members').children].flatMap((box,i)=>box.querySelector('[data-field=locked]').checked?[i]:[])}
 function normalizeMetaId(value){
  const s=String(value||'').trim().toLowerCase();
@@ -535,7 +612,7 @@ async function flushMetaWeights(){
  })();
  try{await metaWeightSaving}finally{metaWeightSaving=null;}
 }
-async function loadMetaWeightRows(){
+async function loadMetaWeightRows(mayReport=()=>true){
  const selected=metaItems.find(x=>x.id===$('meta').value),ticket=++metaWeightTicket;
  metaWeightReady=false;metaWeightRows=[];$('metaWeights').replaceChildren();
  $('metaWeightStatus').textContent='メタ登録ポケモンを読み込み中…';
@@ -552,7 +629,7 @@ async function loadMetaWeightRows(){
  }catch(e){
   if(ticket!==metaWeightTicket)return;
   $('metaWeightStatus').textContent='メタの一覧を取得できません: '+e.message;
-  status('重要度一覧の読み込みに失敗: '+e.message);
+  if(mayReport())status('重要度一覧の読み込みに失敗: '+e.message);
  }
 }
 function getWeights(){
@@ -1298,7 +1375,14 @@ function partyCalculationRequest(mode,findSwaps=false,autoComplete=false,selecti
   if(!member.species&&member.raw_name)throw Error((i+1)+'枠目のポケモン名を確認してください');
   if(!member.species&&lockedSlots.includes(i))throw Error((i+1)+'枠目は未選択のため固定できません');
  }
- if(mode!=='build')validatePartyAnalysisMembers(members);
+ if(mode!=='build'){
+  try{validatePartyAnalysisMembers(members)}catch(error){
+   const i=members.findIndex(m=>!m.species||!catalog[m.species]);
+   const field=$('members').children[i]?.querySelector('[data-field=species]');
+   if(field)throw partyFieldFailure(field,error.message);
+   throw error;
+  }
+ }
  const request={mode,members,locked_slots:lockedSlots,meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:mode==='strategy'?{}:getWeights(),...partyRulePayload(),strategy_refinement:$('strategyRefinement').checked};
  if(findSwaps||autoComplete)request.candidate_pool=partyRosterRows('pool');
  if(findSwaps)request.auto_replacements=true;
@@ -1321,7 +1405,7 @@ function partyCalculationRequest(mode,findSwaps=false,autoComplete=false,selecti
  return request;
 }
 let startPending=false,cancelRequestedJob=null;
-async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null){
+async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false,practiceThinking=null){
  await flushMetaWeights();
  function getRequest(){
   if(mode==='practice_draw'){
@@ -1336,27 +1420,36 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   return request;
  }
  const request=getRequest(),submitted=JSON.stringify(request);
+ let qualityProgressKey;
  const submittedRevision=inputRevision;
- function inputsStillMatch(){try{return submittedRevision===inputRevision&&submitted===JSON.stringify(getRequest())}catch(_){return false}}
+ function inputsStillMatch(){try{return submittedRevision===inputRevision&&submitted===JSON.stringify(getRequest())&&(!practiceThinking||practiceThinking.selectionUnchanged())}catch(_){return false}}
  const actualMode=request.mode;
- clearQualityResult();
+ if(!resuming)clearQualityResult();
  const modeTitle=actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
  const {job_id:job}=await api('party/start',request);activeJob=job;$('cancel').disabled=false;$('analyze').disabled=true;status('計算中...');
  dockStart(modeTitle,'準備しています…',true);
  for(;;){await new Promise(resolve=>setTimeout(resolve,2000));const s=await api('party/status',{job_id:job});
- if(s.status==='running'&&s.static_result&&cancelRequestedJob!==job&&inputsStillMatch())previewStaticParty(s.static_result);
- if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch});else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch);}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ if(s.status==='running'&&s.static_result&&cancelRequestedJob!==job&&inputsStillMatch()){
+  const q=s.static_result.quality,key=q?[q.executed,q.cached,q.counts.completed].join('/'):'static';
+  if(key!==qualityProgressKey){
+   if(!qualityProgressKey)tab(actualMode==='build'?'compose':'weakness');
+   if(q)renderPartyQuality(s.static_result,inputsStillMatch);
+   else if(!resuming)previewStaticParty(s.static_result);
+   qualityProgressKey=key;
+  }
+ }
+ if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
  dockUpdate({progress:s.progress,etaSeconds:s.eta_seconds,message:s.message||'対面を計算しています'});}
  activeJob=null;$('cancel').disabled=true;$('analyze').disabled=false;
 }
-async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null){
+async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false,practiceThinking=null){
  if(startPending||activeJob)return;
  startPending=true;$('analyze').disabled=true;
- try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent)}
- catch(e){status(e.message);if(calcDockState.running)dockFinish(false,'計算エラー',e.message);}
+ try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,resuming,practiceThinking)}
+ catch(e){if(e.partyField)revealPartyFieldError(e);else status(e.message);if(calcDockState.running)dockFinish(false,'計算エラー',e.message);}
  finally{startPending=false;activeJob=null;cancelRequestedJob=null;$('cancel').disabled=true;$('analyze').disabled=false;}
 }
 $('analyze').onclick=()=>{if(currentTab==='strategy'){strategyTargets();wrap('strategy');}else wrap('analyze',false,false,null,null,null,'current');};
@@ -1393,40 +1486,143 @@ function openRegisteredSelectionPractice(source){
  const opponents=registeredSelectionOpponents(source);
  return openSelectionPractice(opponents,null,false,source);
 }
+const THINKING_TYPES={normal:['無','ノーマル','#9e9b78'],fire:['炎','ほのお','#e98169'],water:['水','みず','#71baf3'],electric:['電','でんき','#f3d764'],grass:['草','くさ','#78ce85'],ice:['氷','こおり','#84dadd'],fighting:['闘','かくとう','#e8a27e'],poison:['毒','どく','#ce8cdb'],ground:['地','じめん','#d6b77b'],flying:['飛','ひこう','#b8acf1'],psychic:['超','エスパー','#f497bf'],bug:['虫','むし','#bccb72'],rock:['岩','いわ','#cfb56c'],ghost:['霊','ゴースト','#b499d7'],dragon:['竜','ドラゴン','#99a7e9'],dark:['悪','あく','#b49887'],steel:['鋼','はがね','#b4c9d1'],fairy:['妖','フェアリー','#f9aace']};
+const THINKING_PLANS=[['direct','軸と補完','軸に強い相手を、残りの2体で受ける。'],['lure','誘い出し','前の2体で対策役を表に出し、残した切り札を通す。'],['other','別の選出','読みが外れても止められる相手と自分の勝ち筋を考える。']];
+function thinkingCardTone(card,species){
+ const types=(Array.isArray(catalog[species]?.types)?catalog[species].types:[]).filter(x=>Object.hasOwn(THINKING_TYPES,x));
+ const chips=node('span',null,'think-types');
+ for(const type of types){
+  const [glyph,label,color]=THINKING_TYPES[type],chip=node('span',glyph);
+  chip.title=label;chip.setAttribute('aria-label',label);chip.style.setProperty('--think-type',color);chips.append(chip);
+ }
+ if(!types.length)chips.append(node('span','―'));card.append(chips);
+}
 function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=null){
  try {
   if(!Array.isArray(opponents)||opponents.length!==6)throw Error('相手6体を入力してください');
   const selectionInputs=()=>partyCalculationRequest('select',false,false,registeredSource?registeredSelectionOpponents(registeredSource):null);
-  const initial=JSON.stringify(selectionInputs());
-  const initialRevision=inputRevision, members=getMon(), picked=[];
+  const initial=JSON.stringify(selectionInputs()), initialRevision=inputRevision, members=getMon();
+  if(members.length!==6)throw Error('自分の6体を入力してください');
+  const picked=[];
+  let mode='challenge',step=2,axis=null,ownAxis=null,plan=null,hint=false,running=false;
   $('practiceReview').replaceChildren();$('selectionResult').replaceChildren();
-  const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','選出練習（対戦なし）'));
-  pane.append(node('p',(registeredSource?'登録した相手：':'相手：')+opponents.map(row=>partyDisplay(row.species)).join(' ／ ')));
-  if(drawn)pane.append(node('p',({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム'));
-  if(band)pane.append(node('p','見せ合い6体の相性目安です。先発・交代で結果は変わります。'));
-  const summary=node('p'), controls=node('div',null,'tools'), submit=node('button','選出を確定して振り返る');
-  submit.type='button';
-  const label=index=>partyDisplay(members[index].species);
-  const refresh=()=>{
-   summary.textContent=picked.length?picked.map((n,i)=>(i?'控え':'先発')+' '+label(n)).join(' → '):'先発から順に3体を選んでください';
-   submit.disabled=picked.length!==3;
-   [...controls.children].forEach((btn,i)=>{btn.setAttribute('aria-pressed',String(picked.includes(i)));btn.disabled=picked.length===3&&!picked.includes(i);});
+  const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','6→3 選出思考練習'));
+  const context=node('p',registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
+  if(band)context.append(document.createTextNode('。見せ合い相性の目安で、選出・交代で変わります。'));
+  const modeBar=node('div',null,'think-modes'),stepBar=node('ol',null,'think-steps');
+  modeBar.setAttribute('role','group');modeBar.setAttribute('aria-label','練習モード');
+  const mkButton=(label,action)=>{
+   const b=node('button',label);b.type='button';b.onclick=action;return b;
   };
-  members.forEach((m,i)=>{
-   const btn=node('button',label(i));btn.type='button';btn.onclick=()=>{
-    const pos=picked.indexOf(i);if(pos>=0)picked.splice(pos,1);else if(picked.length<3)picked.push(i);refresh();
-   };controls.append(btn);
+  const changeMode=value=>{if(mode!==value&&$('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}mode=value;step=value==='learn'?0:2;hint=false;refresh();};
+  const challenge=mkButton('実戦モード',()=>changeMode('challenge')),learn=mkButton('学習モード',()=>changeMode('learn'));
+  modeBar.append(challenge,learn);
+  for(const title of ['相手の軸','裏の狙い','自分の3体','振り返り'])stepBar.append(node('li',title));
+  const inline=node('p',null,'think-feedback');inline.setAttribute('role','status');
+  const instruction=node('p',null,'think-step-text'), tip=node('div',null,'think-tip');
+  const enemyBlock=node('div',null,'think-board'), ownBlock=node('div',null,'think-board');
+  const enemyList=node('div',null,'think-grid'),controls=node('div',null,'tools think-grid');
+  enemyBlock.append(node('h4','相手の6体'),enemyList);
+  ownBlock.append(node('h4','自分の6体'),controls);
+  const makeCards=(rows,parent,side)=>rows.map((row,i)=>{
+   const name=partyDisplay(row.species), btn=mkButton(null,()=>{
+    inline.textContent='';
+    if($('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}
+    if(side==='enemy'){if(mode==='learn'&&step===0)axis=axis===i?null:i;}
+    else if(mode==='learn'&&step===0)ownAxis=ownAxis===i?null:i;
+    else if(step===2){
+     const pos=picked.indexOf(i);if(pos>=0)picked.splice(pos,1);else if(picked.length<3)picked.push(i);
+    }
+    refresh();
+   });
+   btn.className='think-card'; btn.setAttribute('aria-label',name);
+   const marker=node('span',null,'think-marker');marker.setAttribute('aria-hidden','true');
+   thinkingCardTone(btn,row.species);btn.append(node('span',name,'think-name'),marker);parent.append(btn);
+   return {btn,marker};
   });
-  submit.onclick=async()=>{
+  const enemyCards=makeCards(opponents,enemyList,'enemy'), ownCards=makeCards(members,controls,'own');
+  const slots=node('div',null,'think-roles'),summary=node('p'),plans=node('div',null,'think-plans'),route=node('div',null,'think-tip');
+  summary.setAttribute('aria-live','polite');
+  const planButtons=THINKING_PLANS.map(([id,name])=>mkButton(name,()=>{if($('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}plan=plan===id?null:id;refresh();}));
+  const planChoices=node('div',null,'think-modes');planChoices.append(...planButtons);
+  plans.append(node('h4','相手は軸をどう通す？'),planChoices,route);
+  const nav=node('div',null,'think-modes');
+  const back=mkButton('戻る',()=>{step--;hint=false;refresh();}),
+   skip=mkButton('選出へスキップ',()=>{step=2;hint=false;refresh();}),
+   next=mkButton('',()=>{step++;hint=false;refresh();}),
+   showHint=mkButton('ヒントを見る',()=>{hint=!hint;refresh();});
+  const submit=mkButton('選出を確定して振り返る',async()=>{
    if(activeJob||startPending||picked.length!==3||submit.disabled)return;
    try{
     if(initialRevision!==inputRevision||initial!==JSON.stringify(selectionInputs()))throw Error('編成が変更されました。選出練習を開き直してください。');
-    submit.disabled=true;[...controls.children].forEach(x=>x.disabled=true);
-    await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource);
-   }catch(e){status(e.message);}
-   finally{refresh();}
+    running=true;inline.textContent='同じ条件で選出を比較しています。';refresh();
+    const captured=JSON.stringify([mode,picked,axis,ownAxis,plan]);
+    const practiceThinking={selectionUnchanged:()=>pane.contains(submit)&&captured===JSON.stringify([mode,picked,axis,ownAxis,plan]),mode,axis:mode==='learn'?opponents[axis]?.species:null,
+     ownAxis:mode==='learn'?members[ownAxis]?.species:null,plan:mode==='learn'?plan:null,
+     // Read the bound registry history only in the after-submit view.
+     registeredSource,again:()=>openSelectionPractice(opponents,band,drawn,registeredSource)};
+    await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource,null,false,practiceThinking);
+    inline.textContent=$('practiceReview').firstElementChild?'':$('status').textContent||'比較できませんでした。選出を残しました。';
+   }catch(e){inline.textContent=e.message;status(e.message);}
+   finally{running=false;refresh();}
+  });
+  nav.append(back,skip,next,showHint);
+  const refresh=()=>{
+   const learning=mode==='learn',pick=step===2;
+   challenge.setAttribute('aria-pressed',String(!learning));learn.setAttribute('aria-pressed',String(learning));
+   challenge.disabled=learn.disabled=running;stepBar.hidden=!learning;
+   const stepShown=pick&&$('practiceReview').firstElementChild?3:step;
+   [...stepBar.children].forEach((item,i)=>{
+    item.toggleAttribute('data-past',i<stepShown);
+    if(i===stepShown)item.setAttribute('aria-current','step');else item.removeAttribute('aria-current');
+   });
+   instruction.textContent=!learning?'相手の6体を見て、先発から3体を選びます。確定するまで相手の記録やヒントは表示しません。':
+    ['相手が通したい軸と、自分が通したい軸を各1体タップ（任意）。',
+     '軸と補完、誘い出し、別の選出のどれを警戒するか考えます。',
+     '本命を止める役と控えの対応を考えて、先発から順に3体選びます。'][step];
+   enemyCards.forEach(({btn,marker},i)=>{
+    const selectable=learning&&step===0;
+    btn.disabled=!selectable||running;btn.setAttribute('aria-pressed',String(learning&&axis===i));
+    marker.textContent=learning&&axis===i?'軸':'';
+   });
+   ownCards.forEach(({btn,marker},i)=>{
+    const order=picked.indexOf(i), hypotheses=learning&&step===0;
+    btn.disabled=running||(!pick&&!hypotheses)||(pick&&picked.length===3&&order<0);
+    btn.setAttribute('aria-pressed',String((learning&&ownAxis===i)||order>=0));
+    marker.textContent=order>=0?String(order+1):learning&&ownAxis===i?'軸':'';
+   });
+   const name=axis===null?'相手の軸':partyDisplay(opponents[axis].species);
+   const ours=ownAxis===null?'自分の勝ち筋':partyDisplay(members[ownAxis].species);
+   plans.hidden=!learning||step!==1;
+   planButtons.forEach((b,i)=>{b.disabled=running;b.setAttribute('aria-pressed',String(THINKING_PLANS[i][0]===plan));});
+   route.replaceChildren();
+   const routeText=plan==='lure'?['誘い役①','誘い役②',name+'（切り札）']:plan==='direct'?[name,'補完①','補完②']:plan==='other'?['別の先発','別の控え','別の軸']:null;
+   if(routeText)route.append(node('strong',routeText.join(' → ')),node('p',THINKING_PLANS.find(row=>row[0]===plan)[2]+' 実際にその順で出すとは限りません。'));
+   route.hidden=!routeText;
+   const sharedType=axis===null?null:(catalog[opponents[axis].species]?.types||[]).find(type=>
+    Object.hasOwn(THINKING_TYPES,type)&&opponents.some((m,i)=>i!==axis&&catalog[m.species]?.types?.includes(type)));
+   const overlap=sharedType?opponents.filter((m,i)=>i!==axis&&catalog[m.species]?.types?.includes(sharedType))
+    .map(m=>partyDisplay(m.species)).join('・'):null;
+   tip.hidden=!learning||!hint;
+   tip.replaceChildren(node('strong',['🎯 相手と自分の軸','⚠ 裏の狙い','↔ 読み外しにも備える'][step]),node('p',[
+    name+'は誰に止められますか。'+ours+'を通すのに邪魔になる相手も見てみます。',
+    name+'を先発にするとは限りません。こちらの対策を前の2体で誘うなら、その代役を残せますか。',
+    name+'と別の先発を想定し、'+ours+'をあきらめなくてよい並びを考えます。対策役が1体だけになっていないか確認します。'][step]));
+   if(overlap&&(step===1||step===2))tip.append(node('p',name+'と同じ'+THINKING_TYPES[sharedType][1]+'タイプを持つ '+overlap+
+    ' にも注意。タイプが同じだけでは相性や相手の戦術は決まりません。'));
+   summary.hidden=slots.hidden=!pick;
+   summary.textContent=picked.length+'/3体を選択。もう一度タップすると解除。';
+   slots.replaceChildren(...['先発','控え①','控え②'].map((role,i)=>{
+    const card=node('div',null,'think-slot');card.append(node('small',role),node('strong',picked[i]===undefined?'―':partyDisplay(members[picked[i]].species)));return card;
+   }));
+   next.hidden=!learning||pick;next.textContent=step===0?'次へ：裏の狙い':'次へ：自分の選出';
+   next.disabled=running;back.hidden=!learning||step===0;back.disabled=running;
+   skip.hidden=!learning||pick;skip.disabled=running;showHint.hidden=!learning;showHint.disabled=running;
+   showHint.textContent=hint?'ヒントを閉じる':'ヒントを見る';showHint.setAttribute('aria-expanded',String(hint));
+   submit.hidden=!pick;submit.disabled=running||picked.length!==3;
   };
-  pane.append(summary,controls,submit);refresh();return true;
+  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline);
+  refresh();return true;
  }catch(e){status(e.message);return false;}
 }
 function selectPracticeGroups(patterns){
@@ -1898,13 +2094,165 @@ function showFixedWaitComparison(pane){
   finally{run.disabled=false;}
  };
 }
-function showSelectOnlyPractice(result,handoff=null){
+// Expensive ordering/rules were already evaluated by the existing select job.
+function showSelectionThinkingReview(pane,result,handoff,thinking){
+ const review=result.review, rows=review.comparison;
+ if(!thinking||!Array.isArray(rows)||!rows.length)return;
+ const names=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
+ const keyed=ids=>JSON.stringify([ids[0],...ids.slice(1).sort()]);
+ const own=rows.find(r=>r.source==='selected');
+ if(!own||!Array.isArray(own.cells))return;
+ const scopes=new Map(own.cells.map(c=>[keyed(c.selection),c]));
+ const chosen=new Map();
+ const use=(id,title,detail,cell)=>{
+  const key=cell&&keyed(cell.selection);
+  if(!key||chosen.has(key)||chosen.size>=3)return;
+  chosen.set(key,{id,title,detail,selection:cell.selection});
+ };
+ const byDanger=[...own.cells].sort((a,b)=>(a.floor===null)-(b.floor===null)||
+  (a.floor??0)-(b.floor??0)||keyed(a.selection).localeCompare(keyed(b.selection)));
+ let observed=0,unknown=0,historyTotal=0,otherVersion=0;
+ const observations=new Map(),registered=thinking.registeredSource,source=registered?.history;
+ const enemyMap=new Map(Object.entries(result.labels).filter(([id])=>own.cells.some(cell=>cell.selection.includes(id)))
+  .map(([id,name])=>[name,id]));
+ // Opponent identities and observations remain bound to the registered roster,
+ // never guessed from draft CSV or species names across roster versions.
+ if(source&&typeof globalThis.TournamentExport?.parseTournamentHistory==='function'){
+  try{
+   for(const record of TournamentExport.parseTournamentHistory(source,catalog)){
+    historyTotal++;
+    const ids=[record.lead,...record.bench];
+    if(ids.some(x=>x===null)){unknown++;continue;}
+    const mapped=ids.map(x=>enemyMap.get(x)), k=keyed(mapped);
+    if(!scopes.has(k)){otherVersion++;continue;}
+    observations.set(k,(observations.get(k)||0)+1);observed++;
+   }
+  }catch(_){historyTotal=0;observed=0;unknown=0;otherVersion=0;observations.clear();}
+ }
+ const [most,nextMost]=[...observations].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+ if(most)use('observed',nextMost?.[1]===most[1]?'記録で最多（同数あり）':'記録で最多',most[1]+'/'+observed+'試合（先発・控え判明）。限られた記録から次戦の選出は断定できません。',scopes.get(most[0]));
+ const danger=byDanger.find(c=>c.floor!==null);
+ if(danger&&chosen.has(keyed(danger.selection))){
+  const item=chosen.get(keyed(danger.selection));item.title='記録最多・計算上厳しい';item.detail+=' 選んだ3体への既存静的比較でも最も厳しい候補です。';
+ }else use('danger','計算上厳しい','選んだ3体への既存静的比較で最も厳しい候補。相手が選ぶ頻度とは別です。',danger);
+ const axis=enemyMap.get(thinking.axis), exclude=c=>!chosen.has(keyed(c.selection));
+ if(axis&&thinking.plan==='lure')use('lure','誘い出しの仮説','軸を控えに置いた仮候補。誘い出しや控えの登場順を計算・観測したものではありません。',byDanger.find(c=>exclude(c)&&c.selection.slice(1).includes(axis)));
+ else if(axis&&thinking.plan==='direct')use('direct','軸＋補完の仮説','選んだ軸が先発の仮候補。控えが補完する意図を断定しません。',byDanger.find(c=>exclude(c)&&c.selection[0]===axis));
+ const other=byDanger.find(c=>exclude(c)&&(!axis||!c.selection.includes(axis)));
+ use('other','別の選出（仮）',axis?'考えた軸を含まない候補。':'未観測の候補。ここから相手の選出頻度は推定しません。',other);
+ if(chosen.size<3)use('hypothetical','別条件（仮）','他の候補と同じ計算条件の仮の選出。',byDanger.find(exclude));
+ if(!chosen.size)return;
+ const table=node('table',null,'think-matrix'),top=node('div',null,'think-result');
+ top.id='selectionThinkingComparison';
+ top.append(node('h4','想定した相手ごとの選出比較'));
+ top.append(node('p',historyTotal?'確認できた先発・3体の記録：'+observed+'/'+historyTotal+'試合（不明 '+unknown+'・現在の編成で照合できない '+otherVersion+'）。':
+  'この編成で照合できる観測記録がないため、相手が選ぶ可能性は不明です。'));
+ if(thinking.axis||thinking.ownAxis)top.append(node('p',
+  (thinking.axis?'相手の軸（自分の仮説）：'+partyDisplay(thinking.axis)+'。':'')+
+  (thinking.ownAxis?'自分の軸：'+partyDisplay(thinking.ownAxis)+'。':'')));
+ const columns=[...chosen.values()],hdr=node('tr'),rowTitle=node('th','自分の選出');rowTitle.scope='col';hdr.append(rowTitle);
+ for(const column of columns){const cell=node('th',column.title);cell.scope='col';hdr.append(cell);}
+ const thead=node('thead');thead.append(hdr);table.append(thead);
+ const body=node('tbody'),details=node('details');details.append(node('summary','相手3体・数値・未計算の理由'));
+ for(const col of columns){
+  const area=node('div');area.append(node('p',col.title+'：'+names(col.selection)+'。'+col.detail));
+  const launchBar=node('div',null,'think-modes');
+  const buttons=[rows[0],rows[1]].filter(Boolean).map((line,i)=>selectionPracticeLaunchButton(
+   pane,(i?'推薦Aで練習：':'自分の選出で練習：')+col.title,handoff,result,line.selection,col.selection
+  )).filter(Boolean);
+  if(buttons.length){launchBar.append(...buttons);area.append(launchBar);}
+  details.append(area);
+ }
+ details.append(node('p','練習は指定の順番・技・個体条件で始める仮の対戦です。未記録のHPや実戦の控え順を再現しません。'));
+ const symbol=n=>!Number.isFinite(n)?['―','未計算']:n>=0.10?['◎','余裕']:n>=0?['○','拮抗以上']:n>=-0.10?['△','厳しめ']:['×','厳しい'];
+ const ownRows=rows.slice(0,3);
+ ownRows.forEach((line,i)=>{
+  const row=node('tr'),h=node('th',i===0?'自分の回答':'推薦 '+['A','B'][i-1]);h.scope='row';row.append(h);
+  const byCase=new Map(line.cells.map(c=>[keyed(c.selection),c.floor]));
+  const context=node('p',(i===0?'自分の回答':'推薦 '+['A','B'][i-1])+'：'+names(line.selection)+' ／ ');
+  const counts=[];
+  for(const col of columns){
+   const n=byCase.get(keyed(col.selection)),[mark,label]=symbol(n);
+   const cell=node('td',mark,'think-rating');cell.dataset.rating=label;
+   cell.setAttribute('aria-label',label);
+   row.append(cell);counts.push(col.title+' '+(Number.isFinite(n)?n.toFixed(3):'未計算（必要な対面の値が不足）'));
+  }
+  context.append(document.createTextNode(counts.join(' ／ ')));details.append(context);
+  body.append(row);
+ });
+ table.append(body); top.append(table);
+ if(ownRows.length<3)top.append(node('p','条件内の別案が足りないため、比較できる案だけ表示しています。'));
+ top.append(node('p','◎ 余裕 ／ ○ 拮抗以上 ／ △ 厳しめ ／ × 厳しい ／ ― 未計算。対面を組み合わせた静的指数で、3対3の結果・実戦勝率ではありません。'));
+ details.append(node('p','全行とも同じ各対面の盾条件・先発を使用。既存の静的下限が 0.100以上＝◎、0以上＝○、−0.100以上＝△、それ未満＝×。未計算は判定なし。控えの前後は評価しません。'));
+ const follow=node('div',null,'think-modes');
+ const repeat=node('button','同じ6体で選び直す');repeat.type='button';
+ repeat.onclick=()=>{
+  if(!pane.isConnected||!handoff?.inputsStillMatch()){status('編成が変わりました。選出練習を開き直してください。');return;}
+  if(thinking.again())$('practicePick').scrollIntoView({block:'start'});
+ };
+ follow.append(repeat);
+ top.append(details,follow);
+ pane.append(top);
+ addThinkingNative(top,handoff,result,ownRows,columns,names);
+}
+function addThinkingNative(panel,handoff,result,rows,columns,names){
+ if(!handoff||rows.length<2)return;
+ const section=node('details');section.append(node('summary','動的3対3試算（自分の回答と推薦A）'));
+ const cases=[], unavailable=[];
+ let candidates=null;
+ for(const col of columns){
+  if(cases.length===2){unavailable.push(col.title+'：2条件の計算上限');continue;}
+  const own=selectionPracticeQuickRequest(handoff.request,result,rows[0].selection,col.selection);
+  const alt=selectionPracticeQuickRequest(handoff.request,result,rows[1].selection,col.selection);
+  if(!own||!alt){unavailable.push(col.title+'：対面未計算または通常GLで技構成を引き継げない');continue;}
+  if(!candidates)candidates=[{id:'A',members:own.own_members},{id:'B',members:alt.own_members}];
+  cases.push({wire:{id:'case'+cases.length,members:own.opponent_members},col});
+ }
+ panel.append(section);
+ section.append(node('p','同じ初期状態・自分と相手に同じ標準CPU方針・同じ固定乱数で比較します。途中のHP・ゲージ・盾・能力・交代時計は対戦エンジンが引き継ぎます。実戦勝率ではありません。'));
+ if(cases.some(({wire})=>wire.members.some(m=>[m.atk,m.def,m.hp,m.level_override].some(v=>v==null)))||
+    candidates?.some(({members})=>members.some(m=>[m.atk,m.def,m.hp,m.level_override].some(v=>v==null))))
+  section.append(node('p','個体値・レベルの未指定欄は既存エンジンの仮設定を使用。実際の個体は特定していません。'));
+ if(unavailable.length)section.append(node('p','試算の対象外：'+unavailable.join(' ／ ')));
+ if(!cases.length)return;
+ const statusLine=node('p');statusLine.setAttribute('role','status');
+ statusLine.textContent='未計算 0/'+(cases.length*2)+'件。推薦Bは静的比較のみ。';
+ const run=node('button','この条件で3対3を試算');run.type='button';
+ const data=node('div');section.append(run,statusLine,data);
+ run.onclick=async()=>{
+  if(run.disabled||!handoff.inputsStillMatch())return;
+  run.disabled=true;data.replaceChildren();statusLine.textContent='3対3を試算しています。';
+  const sent={quick_three:true,ruleset_id:'cp1500-lv50-v1',policy:'native-standard-both-v1',candidates,cases:cases.map(x=>x.wire)};
+  try{
+   const verified=verifyContinuityReply(await api('team-battle/party-continuity',sent),sent);
+   if(!section.isConnected||!handoff.inputsStillMatch())return;
+   if(!verified)throw Error('試算結果と送信した条件が一致しません。');
+   const count=[...verified.values()].filter(x=>x.status==='completed').length;
+   statusLine.textContent='完走 '+count+'/'+verified.size+'件。未完走は負けに含めません。';
+   const list=node('ul');
+   for(const {wire,col} of cases){
+    const scores=sent.candidates.map(x=>{
+     const row=verified.get(x.id+'/'+wire.id), who=x.id==='A'?'自分の回答':'推薦A';
+     const score=row.status==='completed'?PAIR_OUTCOMES[row.outcome]:
+      '未完走（'+(({timeout:'対戦が時間切れ',native_timeout:'試算が時間切れ',time_budget:'待ち時間の上限',decision_budget:'手数の上限'})[row.reason]||'処理を完了できませんでした')+'）';
+     return who+'：'+score;
+    });
+    list.append(node('li',col.title+'（'+names(col.selection)+'） ／ '+scores.join(' ／ ')));
+   }
+   data.append(list);
+  }catch(e){
+   if(section.isConnected&&handoff.inputsStillMatch())statusLine.textContent='未計算 '+(cases.length*2)+'件。'+e.message;
+  }finally{run.disabled=false;}
+ };
+}
+function showSelectOnlyPractice(result,handoff=null,practiceThinking=null){
  rememberTournamentStatic(result,handoff);
  partyAutoSelectedSwap.forgetSelection();
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
  const score=n=>n==null?'未計算':n.toFixed(3);
  pane.replaceChildren(node('h3','選出の振り返り'));
+ showSelectionThinkingReview(pane,result,handoff,practiceThinking);
  addLine(pane,'選んだ順：'+team(review.selected.selection)+' ／ 保守的な静的比較値 '+score(review.selected.relative_floor));
  addLine(pane,'相手が選ぶ確率や勝率ではありません。控えの逆順は同じ比較値です。');
  const groups=selectPracticeGroups(review.opponent_patterns);
@@ -1967,8 +2315,10 @@ function showSelectOnlyPractice(result,handoff=null){
  }));
  if(selectedForContrast)showOpponentChargeContrast(pane,selectedForContrast,handoff);
  if(handoff)showFixedWaitComparison(pane);
- const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
- for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
+ pane.append(selectPracticeDetails('別の先発・別の選出の一覧',panel=>{
+  const alts=node('ul');panel.append(alts);
+  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
+ }));
  pane.scrollIntoView({block:'nearest'});
 }
 $('cancel').onclick=async()=>{
@@ -2036,7 +2386,7 @@ async function setup(){
  populatePartyMetaSelect(metaItems,presets.default_id);syncPartyMetaControls();
  populateSaved(saved.items);renderMon();await loadMetaWeightRows();if(!rosterEditors.enemy){rosterEditors.enemy=partyRosterEditor('enemy',6);rosterEditors.pool=partyRosterEditor('pool',48);rosterEditors.strategyEnemy=partyRosterEditor('strategyEnemy',6);rosterEditors.hypotheses=partyRosterEditor('hypotheses',8);}$('workspace').hidden=false;$('auth').hidden=true;$('partyLibraryOpen').hidden=false;$('analyze').disabled=false;status('6体を入力して分析できます。すべて空なら候補から提案します');consumePartyHandoff();if(location.hash==='#select-only-practice')tab('selection');}
 $('login').onclick=async()=>{key=$('key').value.trim();try{await setup();if(key)await api('session',{}).catch(()=>{})}catch(e){$('workspace').hidden=false;status(e.message)}};
-let savingParty=false,savedBattleSnapshot=null;
+let savingParty=false,savingPartyTarget=null,pendingPartyLoad=null,savedBattleSnapshot=null,partyLoadTicket=0,appliedPartyLoad=0;
 function partyBattleState(members=getMon(),rules=partyRulePayload()){
  return JSON.stringify([members.map(({species,fast,charged1,charged2,charged3,atk,def,hp,level_override,mega_level})=>[
   species,fast,charged1,charged2,charged3,atk,def,hp,level_override,mega_level]),rules]);
@@ -2057,34 +2407,56 @@ function updatePartyBattleLink(){
  return matches;
 }
 $('partyBattleLink').addEventListener('click',e=>{if(!updatePartyBattleLink())e.preventDefault();});
-async function saveParty(asNew=false,feedback=null){
- if(savingParty){if(feedback)feedback.textContent='別の保存処理が進行中です。';return false;}
- savingParty=true;
- try{
- const obj={id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members:getMon(),locked_slots:locks(),quality_locks:qualityLocks(),
+function partySavePayload(asNew){
+ const members=getMon();
+ return {id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members,locked_slots:locks(),quality_locks:qualityLocks(),
+  manual_iv_candidates:partyManualIvSnapshot(members),
   meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),
   ...partyRulePayload(),
   strategy:{...getStrategy(),enemy_csv:$('strategyEnemy').value},strategy_refinement:$('strategyRefinement').checked,opponents:partyRosterRows('enemy'),candidate_pool:partyRosterRows('pool'),
   opponent_uncertainty:$('opponentUncertainty').checked,opponent_hypotheses:partyRosterRows('hypotheses')};
- const snapshotId=partyId,snapshotRevision=revision;
- await flushMetaWeights();
- const r=await api('party/save',obj);
+}
+// Compare raw draft fields too: pending edits may be partial/invalid and cannot be parsed.
+function partyLoadDraftStamp(){
+ return JSON.stringify([inputRevision,$('partyName').value,
+  [...$('members').querySelectorAll('input,select,textarea')].map(x=>[x.value,x.checked,x.dataset.species])]);
+}
+async function saveParty(asNew=false,feedback=null){
+ if(savingParty){if(feedback)feedback.textContent='別の保存処理が進行中です。';return false;}
+ savingParty=true;
+ const snapshotId=partyId,snapshotRevision=revision,loaded=appliedPartyLoad;
+ try{
+ const obj=partySavePayload(asNew),sent=JSON.stringify(obj);
+ let r;
+ savingPartyTarget=obj.id;
+ if(obj.id&&pendingPartyLoad?.id===obj.id)pendingPartyLoad.saveConflict=true;
+ try{await flushMetaWeights();r=await api('party/save',obj);}
+ finally{savingPartyTarget=null;}
  if(!r.saved||!r.id)throw Error('保存を確認できませんでした。');
+ if(loaded!==appliedPartyLoad)return true;
+ let dirty=true;try{dirty=sent!==JSON.stringify(partySavePayload(asNew));}catch(_){}
  if(partyId===snapshotId&&revision===snapshotRevision){
   partyId=r.id;revision=r.revision;
   savedBattleSnapshot={id:partyId,revision,state:partyBattleState(obj.members,{ruleset:obj.ruleset,...(obj.mega_rules?{mega_rules:obj.mega_rules}:{})})};
   updatePartyBattleLink();
   $('partyState').textContent='保存中のパーティ: '+obj.name+'（revision '+revision+'）';
  }
- status('保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
- if(feedback)feedback.textContent=feedback===$('partyLibraryMessage')
+ const unsaved='送信時点の内容を保存しました。以降の編集は未保存です。';
+ status(dirty?unsaved:'保存済み。自分・相手・詳細戦略を記録しました。revision '+r.revision);
+ if(feedback)feedback.textContent=dirty?unsaved:feedback===$('partyLibraryMessage')
   ?'保存しました。':'保存しました。右上の「パーティ」から読み込めます。';
- try{populateSaved((await api('party/list')).items,partyId)}catch(e){
-  const message='保存は完了しましたが一覧の更新に失敗: '+e.message;
-  status(message);if(feedback)feedback.textContent=message;
+ const refreshTicket=partyLoadTicket,refreshSelection=$('saved').value;
+ try{
+  const items=(await api('party/list')).items;
+  if(loaded===appliedPartyLoad&&refreshTicket===partyLoadTicket&&refreshSelection===$('saved').value)populateSaved(items,partyId);
+ }catch(e){
+  if(loaded===appliedPartyLoad&&refreshTicket===partyLoadTicket){
+   const message=(dirty?unsaved+' ':'保存は完了しましたが')+'一覧の更新に失敗: '+e.message;
+   status(message);if(feedback)feedback.textContent=message;
+  }
  }
  return true;
- }catch(e){status(e.message);if(feedback)feedback.textContent=e.message;return false;}
+ }catch(e){if(loaded===appliedPartyLoad){if(e.partyField)revealPartyFieldError(e);else{status(e.message);if(feedback)feedback.textContent=e.message;}}return false;}
  finally{savingParty=false;}
 }
 $('partyLibraryOpen').onclick=()=>{
@@ -2102,13 +2474,28 @@ $('partyLibrary').onclose=()=>{
 };
 $('save').onclick=()=>saveParty(false,$('partyLibraryMessage'));
 $('saveAs').onclick=()=>saveParty(true,$('partyLibraryMessage'));
-$('load').onclick=async()=>{try{
- const id=$('saved').value;if(!id)throw Error('読み込むパーティを選んでください');
- const p=await api('party/get',{id});partyId=p.id;revision=p.revision;$('partyName').value=p.name;
+$('load').onclick=async()=>{
+ const id=$('saved').value,messageBox=$('partyLibraryMessage'),loading='読み込み中…';
+ if(id&&id===savingPartyTarget){
+  messageBox.textContent='このパーティを保存中です。保存結果を確認してから読み込んでください。';
+  return;
+ }
+ const ticket=++partyLoadTicket,draft=partyLoadDraftStamp(),attempt={id,saveConflict:false};
+ const current=()=>ticket===partyLoadTicket&&!attempt.saveConflict&&draft===partyLoadDraftStamp();
+ let committing=false;
+ try{
+ if(!id)throw Error('読み込むパーティを選んでください');
+ pendingPartyLoad=attempt;messageBox.textContent=loading;
+ const p=await api('party/get',{id});
+ if(!current()||id===savingPartyTarget)return;
+ committing=true;++appliedPartyLoad;
+ partyId=p.id;revision=p.revision;$('partyName').value=p.name;
+ megaFormOverrides={};manualSwapEditedRow=null;
  restorePartyRules(p.ruleset,p.mega_rules);
- clearQualityResult();renderMon((p.members||[]).map((m,i)=>({...m,quality_lock:p.quality_locks?.[i],locked:(p.locked_slots||[]).includes(i)})));
+ clearQualityResult();renderMon((p.members||[]).map((m,i)=>({...m,quality_lock:p.quality_locks?.[i],locked:(p.locked_slots||[]).includes(i),
+  owned_ivs_text:partyManualIvText(p.manual_iv_candidates,m,i)})));
  if(metaItems.some(x=>x.id===p.meta_preset_id))$('meta').value=p.meta_preset_id;
- restoreMetaWeightValues(p.group_weights);await loadMetaWeightRows();
+ restoreMetaWeightValues(p.group_weights);
  const csv=rows=>(rows||[]).map(x=>[x.species,x.fast,x.charged1,x.charged2,...(['atk','def','hp'].every(k=>k in x)?[x.atk,x.def,x.hp]:[])].join(',')).join('\n');
  $('enemy').value=csv(p.opponents);$('pool').value=csv(p.candidate_pool);
  rosterEditors.enemy.refresh(p.opponents||[]);rosterEditors.pool.refresh(p.candidate_pool||[]);
@@ -2121,9 +2508,16 @@ $('load').onclick=async()=>{try{
  inputRevision++;savedBattleSnapshot={id:partyId,revision,state:partyBattleState()};updatePartyBattleLink();$('partyState').textContent='保存中のパーティ: '+p.name+'（revision '+revision+'）';
  const message='読み込みました。自分・相手・詳細戦略を復元しました';
  status(message);$('partyLibraryMessage').textContent=message;
-}catch(e){status(e.message);$('partyLibraryMessage').textContent=e.message}};
+ // Apply the whole saved snapshot in one turn. Metadata may finish later but never writes the draft.
+ const loadedDraft=partyLoadDraftStamp();
+ void loadMetaWeightRows(()=>ticket===partyLoadTicket&&loadedDraft===partyLoadDraftStamp());
+}catch(e){if(committing||current()){status(e.message);messageBox.textContent=e.message;}}
+ finally{
+  if(pendingPartyLoad===attempt)pendingPartyLoad=null;
+  if(ticket===partyLoadTicket&&messageBox.textContent===loading)messageBox.textContent='読み込み結果は反映されませんでした。';
+ }
+};
  let megaFormOverrides={},manualSwapEditedRow=null;
- $('load').addEventListener('click',()=>{megaFormOverrides={};manualSwapEditedRow=null;});
  $('workspace').addEventListener('input',e=>{
   if(e.target&&e.target.closest&&e.target.closest('#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview,#tournamentRegistry'))return;
   clearQualityResult();inputRevision++;$('partyCurrentTable').hidden=true;
@@ -3154,11 +3548,25 @@ function setupTournamentSavedHistory(){
    const h=saved.analysis_record,a=h.analysis;
    if(h.event_report){
     const record=h.event_report,sample=record.observations?.sample||{};
+    const scope=saved.record_selection?'選択した試合の分析':'大会分析';
     const lines=[(saved.private_alias||'大会全体')+' / '+jdate(saved.created_at)+' / '+h.model,
-     '保存済みの大会分析（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
+     '保存済みの'+scope+'（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
      '観測に基づく仮説で、選出確率や勝率ではありません。'];
     for(const item of a?.hypotheses||[])lines.push((titles[item.kind]||'仮説')+'／根拠：'+ref(item.evidence)+'／反例：'+ref(item.counterexamples));
-    detail.textContent=lines.join('\n');message.textContent='保存済みの大会分析を表示しています。';return;
+    tournamentPriorityCards(detail,h.priority_cards,id=>{
+     const recordMatch=record.observations?.matches?.find(x=>x.id===id);
+     if(!recordMatch)return null;
+     return {label:'分析時点の保存試合を開く',action:()=>{
+      const outcome={win:'勝ち',loss:'負け',draw:'引き分け'}[recordMatch.outcome]||'勝敗不明';
+      const stamp=node('p','この分析を保存した '+jdate(saved.created_at)+' 時点の観測です。現在の編成を上書きしません。');
+      const selected=recordMatch.selected?.map(partyDisplay).join('・')||'選出不明';
+      const box=node('section');box.tabIndex=-1;
+      box.append(node('h5','保存時点の試合記録'),stamp,node('p','先発：'+(recordMatch.lead?partyDisplay(recordMatch.lead):'不明')+' ｜ 選出：'+selected+' ｜ '+outcome));
+      detail.querySelector('[data-tournament-review-match]')?.remove();box.dataset.tournamentReviewMatch='true';
+      detail.append(box);box.focus();
+     }};
+    });
+    detail.append(node('p',lines.join('\n')));message.textContent='保存済みの'+scope+'を表示しています。';return;
    }
    const lines=[(saved.private_alias||'相手未指定')+' / '+jdate(saved.created_at)+' / '+h.model+' / '+h.thinking,roster(h.opponent),
     '観測 '+h.sample.matches+'試合（先発 '+h.sample.lead_known+'、選出3体 '+h.sample.trio_known+'）',
@@ -3193,11 +3601,11 @@ function setupTournamentSavedHistory(){
       item.opponent_id?{opponent_id:item.opponent_id}:{private_alias:item.private_alias||''});
      li.append(choice,nested);list.append(li);groups.set(group,nested);
     }
-    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+(item.event_id?label:roster(item.opponent))+'｜観測 '+item.observations+'試合');
+    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+(item.event_id||item.record_selection?label:roster(item.opponent))+'｜観測 '+item.observations+'試合');
     b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(group).append(li);
    }
    prev.hidden=page===0;next.hidden=!data.has_more;
-   message.textContent=data.entries.length?'日時と相手の編成を選ぶと結果を表示できます。':'保存された分析はまだありません。';
+   message.textContent=data.entries.length?'分析の行を選ぶと結果を表示できます。':'保存された分析はまだありません。';
   }catch{if(stamp===op){list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}}
   finally{if(stamp===op){loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}}
  }
@@ -3226,7 +3634,10 @@ from pathlib import Path
 from pvpoke_app_ui import SHARED_META_EDITOR_CSS, SHARED_META_EDITOR_JS
 HTML = HTML.replace('/*SHARED_META_EDITOR_CSS*/', SHARED_META_EDITOR_CSS)
 HTML = HTML.replace('/*SHARED_META_EDITOR_JS*/', SHARED_META_EDITOR_JS)
-HTML = HTML.replace('/*PARTY_QUALITY*/', Path(__file__).with_name('pvpoke_party_quality_ui.js').read_text(encoding='utf-8'))
+from pvpoke_party_quality import MAX_MANUAL_IVS_PER_SLOT
+
+HTML = HTML.replace('/*PARTY_QUALITY*/', Path(__file__).with_name('pvpoke_party_quality_ui.js')
+                    .read_text(encoding='utf-8').replace('/*MAX_MANUAL_IVS_PER_SLOT*/24', str(MAX_MANUAL_IVS_PER_SLOT)))
 HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_strategy_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_input.js').read_text(encoding='utf-8'))

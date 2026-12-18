@@ -1,0 +1,451 @@
+"""Synthetic private registry. No provider or application credentials."""
+from copy import deepcopy
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from pvpoke_rl_team_env import ThreeVThreeEnvironment
+from pvpoke_tactical_replay_eligibility import CHECKPOINT_SCHEMA
+from pvpoke_tournament_ai import server_actor
+from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_event_analysis import (
+    EXACT_RESUME_REQUIRED,
+    EXACT_RESUME_SCHEMA,
+    assess_exact_resume,
+    prepare,
+    valid_report,
+)
+from pvpoke_tournament_registry import TournamentRegistry
+from test_rl_team_env import GAME_DATA, action_for, rosters
+from test_tournament_registry import CAT, SLOTS
+
+
+class RecordSelection(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory()))
+        self.catalog = deepcopy(CAT)
+        self.store = TournamentRegistry(self.path, lambda: self.catalog)
+        self.owner = server_actor(private_root_key=True)
+        self.other = server_actor(verified_subject="second", authorized_admin_subject="second")
+        self.own = [None]*6
+
+    def call(self, op, actor=None, **args):
+        data = self.store.request(actor or self.owner, dict(operation=op, **args))
+        self.assertFalse(data.get("errors"), data)
+        return data
+
+    def roster(self, name="合成同名", actor=None, **extra):
+        return self.call("save-roster", actor, name=name, slots=extra.pop("slots", SLOTS), **extra)
+
+    def game(self, roster, outcome="loss", actor=None, **kwargs):
+        return self.call("save-game", actor, roster_id=roster["roster_id"], outcome=outcome,
+                         lead=0, bench=[1,2], **kwargs)
+
+    def refs(self, actor=None):
+        return [r["ref"] for r in self.call("list-records", actor)["records"]]
+
+    def analyze(self, refs, actor=None):
+        return self.call("prepare-record-analysis", actor, refs=refs, own=self.own)
+
+    def link(self, refs, event):
+        return self.call("link-records", refs=refs, event_id=event)
+
+    def original(self):
+        with closing(sqlite3.connect(self.store.history.path.as_uri()+"?mode=ro",uri=True)) as db:
+            tables = [t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                      if t not in ("tournament_record_events_v1","tournament_record_materials_v1","tournament_materials_v1")]
+            return {t: db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
+
+    def test_no_event_same_name_multiple_versions_and_readonly_snapshot(self):
+        self.assertEqual(self.refs(), [])
+        self.assertEqual(list(self.path.iterdir()), [])
+        old, other = self.roster(), self.roster()
+        new = self.roster(opponent_id=old["opponent_id"], slots=[dict(SLOTS[0], cp=1497), *SLOTS[1:]])
+        self.game(old)
+        self.game(old, "win")
+        self.game(new, "draw")
+        self.game(other, None)
+        before = self.store.history.path.read_bytes()
+        refs = self.refs()
+        self.assertEqual(len(set(refs)), 4)
+        data = self.analyze([refs[3],refs[0],refs[2]])
+        self.assertEqual(data, self.analyze([refs[0],refs[2],refs[3]]))
+        self.assertTrue(data["vertex_eligible"])
+        self.assertTrue(valid_report(data["report"],self.catalog["species"]))
+        self.assertEqual([data["summary"][k] for k in ("games","opponents","roster_versions","wins","losses","draws","outcome_unknown")],
+                         [3,2,3,0,1,1,1])
+        self.assertEqual({g["roster_id"] for g in data["groups"]},{r["roster_id"] for r in (old,new,other)})
+        exported = json.dumps(data["report"],ensure_ascii=False)
+        for private in ["合成同名","1497",*refs,*old.values(),*other.values(),*new.values()]:
+            self.assertNotIn(private,exported)
+        self.assertEqual(self.store.history.path.read_bytes(), before)
+        self.assertTrue(all(not task["selection_practice_ready"] for task in data["practice"]))
+
+    def test_identical_unknown_rows_distinct_and_reimport_idempotent(self):
+        self.roster("Synthetic")
+        args=dict(csv="Synthetic,?,?,?,registeel,?,?\n"*2, preview=False)
+        self.call("import-games", **args)
+        refs = self.refs()
+        self.assertEqual(len(set(refs)),2)
+        one, two = [self.analyze([ref]) for ref in refs]
+        self.assertEqual(one["report"], two["report"])
+        self.assertNotEqual(one["digest"], two["digest"])
+        self.assertEqual(self.analyze(refs)["summary"]["lead_known"],0)
+        event = self.call("save-event", name="杯")["event"]["event_id"]
+        self.link(refs[1:],event)
+        self.call("import-games", **args)
+        self.assertEqual(len(self.refs()),2)
+        self.assertEqual(self.analyze(refs[:1]),one)
+        self.assertEqual(prepare(self.store,self.owner,event_id=event,own=self.own)["summary"]["unassigned"],1)
+        self.assertEqual(self.call("rehearsal-read",event_id=event)["unassigned_rows"],1)
+
+    def test_move_one_in_bo3_replay_detach_old_digest_and_no_mutation(self):
+        a,b = [self.call("save-event", name=name)["event"]["event_id"] for name in ("First","Next")]
+        r = self.roster()
+        series = self.game(r,event_id=a,round_label="予選",played_on="2026-12-17")
+        self.game(r,"win",series_id=series["series_id"],game=2)
+        before = self.original()
+        refs = self.refs()
+        prior = self.analyze(refs)
+        moved = self.link(refs[:1],b)
+        self.assertEqual(moved["changed"],1)
+        self.assertEqual(self.link(refs[:1],b),dict(moved,changed=0))
+        self.assertEqual(self.link(moved["refs"],b),dict(moved,changed=0))
+        self.assertEqual(self.analyze(self.refs())["report"],prior["report"])
+        self.assertNotEqual(self.analyze(self.refs())["digest"],prior["digest"])
+        self.assertEqual(self.call("rehearsal-events")["event_ids"],sorted([a,b]))
+        for event, outcome in ((a,"win"),(b,"loss")):
+            snap = prepare(self.store,self.owner,event_id=event,own=self.own)
+            self.assertEqual([m["outcome"] for m in snap["report"]["observations"]["matches"]],[outcome])
+            self.assertEqual(self.call("rehearsal-read",event_id=event)["sample"]["games"],1)
+        self.link(moved["refs"],None)
+        self.assertEqual(self.call("rehearsal-events")["event_ids"],[a])
+        self.assertEqual([r["event_id"] for r in self.call("list-records")["records"]],[None,a])
+        with self.assertRaises(Denied):
+            prepare(self.store,self.owner,event_id=b,own=self.own)
+        self.link(self.refs(),a)
+        with self.assertRaises(Denied):
+            self.link(refs,b)  # ABA
+        self.assertEqual(self.original(),before)
+
+    def test_scoped_paging_all_unassigned_and_foreign_is_read_only(self):
+        a,b = [self.call("save-event", name=name, date=date)["event"]["event_id"]
+               for name,date in (("Cup alpha","2026-12-11"),("Cup beta","2026-12-12"))]
+        same = self.roster(slots=[dict(slot,cp=1499) for slot in SLOTS])
+        reordered = self.roster(opponent_id=same["opponent_id"],
+                                slots=[dict(slot,cp=1499) for slot in reversed(SLOTS)])
+        revised = self.roster(opponent_id=same["opponent_id"],slots=[dict(SLOTS[0],cp=1498),
+                               *[dict(slot,cp=1499) for slot in SLOTS[1:]]])
+        distinct = self.roster()
+        for roster,event in ((same,a),(same,a),(reordered,b),(revised,b),(distinct,None)):
+            self.game(roster, event_id=event)
+        self.game(self.roster(actor=self.other),actor=self.other)
+        before = self.store.history.path.read_bytes()
+        one=self.call("list-records",event_id=a,page_size=1)
+        self.assertTrue(one["more"])
+        two=self.call("list-records",event_id=a,page_size=1,offset=1)
+        self.assertFalse(two["more"])
+        self.assertEqual(len({x["ref"] for x in one["records"]+two["records"]}),2)
+        selected=self.call("list-records",opponent_id=same["opponent_id"])
+        self.assertEqual(len(selected["records"]),4)
+        self.assertEqual({r["roster_id"] for r in selected["rosters"]},
+                         {r["roster_id"] for r in (same,reordered,revised)})
+        self.assertEqual({r["event_id"] for r in selected["records"]},{a,b})
+        self.assertEqual(len(self.call("list-records",event_id=None)["records"]),1)
+        self.assertEqual(self.call("list-records",self.other,event_id=a)["records"],[])
+        self.assertEqual(self.call("list-records",self.other,opponent_id=same["opponent_id"])["records"],[])
+        for bad in (dict(page_size=257),dict(page_size=True),dict(opponent_id="someone"),dict(event_id=[])):
+            with self.assertRaises(Denied) as err:
+                self.call("list-records", **bad)
+            self.assertEqual(err.exception.status,400)
+        self.assertEqual(self.store.history.path.read_bytes(), before)
+
+    def test_scope_over_cap_never_reads_extra_as_selection(self):
+        event=self.call("save-event",name="Over cap")["event"]["event_id"]
+        for j, count in enumerate((52,52,52,52,49)):
+            r=self.roster("Cap fixture "+str(j))
+            for i in range(count):
+                self.game(r,"loss" if i % 2 else "win",event_id=event)
+        before=self.store.history.path.read_bytes()
+        first=self.call("list-records",page_size=256,event_id=event)
+        self.assertTrue(first["more"])
+        self.assertEqual(len(first["records"]),256)
+        rest=self.call("list-records",page_size=256,offset=256,event_id=event)
+        self.assertFalse(rest["more"])
+        self.assertEqual(len(rest["records"]),1)
+        self.assertNotIn(rest["records"][0]["ref"],{m["ref"] for m in first["records"]})
+        with self.assertRaises(Denied) as error:
+            self.analyze([m["ref"] for m in first["records"]+rest["records"]])
+        self.assertEqual(error.exception.status,400)
+        self.assertEqual(self.store.history.path.read_bytes(),before)
+
+    def test_rank_prioritizes_supported_observations_not_missing_or_conflicting(self):
+        from pvpoke_tournament_event_analysis import prioritized_reviews
+        saved=self.roster("Synthetic priority")
+        for outcome in ("loss","win","draw"):
+            self.game(saved,outcome)
+        self.call("save-game",roster_id=saved["roster_id"],lead=None,bench=[None,None],outcome=None)
+        p=self.analyze(self.refs())
+        analysis={"hypotheses":[
+          dict(kind="lead_pressure",evidence=["M001","M002","M004","M999","C004"],counterexamples=["M002"]),
+          dict(kind="shield_draw",evidence=["M001","M002","M003"],counterexamples=[]),
+          dict(kind="limited_evidence",evidence=["M003"],counterexamples=[])]}
+        result=prioritized_reviews(p,analysis)
+        self.assertEqual([c["match_id"] for c in result],["M001","M003"])
+        self.assertEqual(result[0]["issues"],["lead_pressure","shield_draw"])
+        self.assertEqual(result[1]["issues"],["shield_draw"])
+        self.assertNotIn("C004",json.dumps(result))
+        self.assertTrue(all(c["opponent"]=="Synthetic priority" for c in result))
+        self.assertEqual(prioritized_reviews(p,dict(hypotheses=[
+            dict(kind="shield_draw",evidence=["M002"],counterexamples=["M002"])])),[])
+
+    def test_foreign_stale_duplicates_and_atomic_rollback(self):
+        self.game(self.roster())
+        self.game(self.roster())
+        self.game(self.roster(actor=self.other),actor=self.other)
+        a = self.call("save-event",name="owner")["event"]["event_id"]
+        b = self.call("save-event",self.other,name="other")["event"]["event_id"]
+        mine, foreign = self.refs(), self.refs(self.other)
+        for bad in ([], mine*2, [None], ["Synthetic"], mine+foreign, [mine[0][:-1]+"!"], [mine[0]]*257):
+            with self.assertRaises(Denied):
+                self.analyze(bad)
+            with self.assertRaises(Denied):
+                self.link(bad,a)
+        with self.assertRaises(Denied):
+            self.link(mine,b)
+        with self.assertRaises(Denied):
+            self.analyze(mine,self.other)
+        self.link(mine[1:],a)
+        for operation in (lambda:self.analyze(mine),lambda:self.link(mine,None)):
+            with self.assertRaises(Denied) as err:
+                operation()
+            self.assertEqual(err.exception.status,409)
+        self.assertEqual(self.refs()[0],mine[0])
+        self.assertEqual(self.refs(self.other),foreign)
+        self.assertEqual(self.call("rehearsal-events",self.other)["event_ids"],[])
+
+    def test_confirmed_moves_and_partial_selection_do_not_fill_unknowns(self):
+        slots=deepcopy(SLOTS)
+        for s in slots:
+            self.catalog["species"][s["species"]].update(fastMoves=["BUBBLE"],chargedMoves=["PLAY_ROUGH"])
+            s.update(fast="BUBBLE",charged1="PLAY_ROUGH")
+        r=self.roster(slots=slots)
+        self.call("save-game",roster_id=r["roster_id"],lead=None,bench=[None,2],outcome="draw")
+        data=self.analyze(self.refs())
+        self.assertTrue(data["practice"][0]["selection_practice_ready"])
+        self.assertEqual(data["practice"][0]["opponent_selected_unordered"],["lanturn"])
+        self.assertIsNone(data["practice"][0]["opponent_lead"])
+        self.assertEqual(data["practice"][0]["dynamic_status"],"uncomputed")
+        self.catalog["species"]["azumarill"]["chargedMoves"].append("ICE_BEAM")
+        self.assertFalse(self.analyze(self.refs())["practice"][0]["selection_practice_ready"])
+
+    def test_private_material_copy_replay_release_and_anonymous_projection(self):
+        for _ in range(3):
+            self.game(self.roster())
+        event=self.call("save-event",name="Private cup")["event"]["event_id"]
+        self.link(self.refs(),event)
+        source=self.original()
+        a,b,c=self.refs()
+        untouched=self.analyze([c])
+        before=self.analyze([a,b])
+        def attach(refs,kind,value):
+            return self.call("link-record-material",refs=refs,kind=kind,material=value)
+        bookmark=dict(label="Private recording",seconds=73,nonce="a"*32)
+        linked=attach([b,a],"video",bookmark)
+        self.assertEqual(linked["refs"],self.refs()[1::-1])
+        self.assertEqual(attach([b,a],"video",bookmark),dict(linked,changed=0))
+        with self.assertRaises(Denied):
+            attach([a,c],"video",bookmark)
+        key=linked["material_id"]
+        selection=self.refs()[:2]
+        party=attach(selection,"party",dict(own=SLOTS))
+        with self.assertRaises(Denied):
+            attach(selection,"video",None)
+        after=self.analyze(party["refs"])
+        self.assertEqual(after["report"],before["report"])
+        self.assertNotEqual(after["digest"],before["digest"])
+        self.assertEqual(after["timeline"][0]["materials"][0]["seconds"],73)
+        self.assertEqual(after["timeline"][1]["materials"][1]["own"],SLOTS)
+        with self.assertRaises(Denied):
+            attach(party["refs"],"analysis",dict(digest=before["digest"],own=self.own))
+        saved=dict(digest=after["digest"],own=self.own)
+        result=attach(party["refs"],"analysis",saved)
+        self.assertEqual(self.call("read-record-analysis",id=result["material_id"])["report"],after["report"])
+        with self.assertRaises(Denied):
+            self.call("read-record-analysis",self.other,id=result["material_id"])
+        with self.assertRaises(Denied):
+            self.call("read-record-analysis",id=key)
+        self.assertEqual(attach(party["refs"],"analysis",saved),dict(result,changed=0))
+        self.assertEqual(self.analyze(result["refs"])["report"],before["report"])
+        detached=attach(result["refs"],"video",None)
+        restored=attach(detached["refs"],"video",dict(id=key))
+        with self.assertRaises(Denied):
+            attach(result["refs"],"party",None)
+        for kind in ("analysis","video","party"):
+            restored=attach(restored["refs"],kind,None)
+        self.assertEqual(self.call("read-record-analysis",id=result["material_id"])["report"],after["report"])
+        self.assertEqual(self.analyze([c]),untouched)
+        self.assertEqual(self.original(),source)
+        self.assertEqual([r["event_id"] for r in self.call("list-records")["records"]],[event]*3)
+        self.assertEqual(prepare(self.store,self.owner,event_id=event,own=self.own)["summary"]["games"],3)
+
+    def test_material_rejects_foreign_ids_and_malformed_claims(self):
+        self.game(self.roster())
+        self.game(self.roster(actor=self.other),actor=self.other)
+        refs=self.refs()
+        link="link-record-material"
+        foreign=self.call(link,self.other,refs=self.refs(self.other),kind="party",material=dict(own=SLOTS))
+        for kind,material in [
+                ("party",dict(id=foreign["material_id"])),("party",dict(own=SLOTS,party_id="x")),
+                ("video",dict(label="x/y",seconds=0,nonce="0"*32)),
+                ("video",dict(label="Test",seconds=True,nonce="0"*32)),
+                ("video",dict(label="Test",seconds=2,nonce="0"*32,seed=1)),
+                ("analysis",{"report":{}}),("battle",None)]:
+            with self.assertRaises(Denied):
+                self.call(link,refs=refs,kind=kind,material=material)
+        self.assertEqual(self.call("list-records")["materials"],[])
+        self.assertEqual(self.refs(),refs)
+
+    def test_analysis_material_replay_is_order_independent(self):
+        for _ in range(2):
+            self.game(self.roster())
+        a, b = self.refs()
+        snap = self.analyze([a, b])
+        saved = dict(digest=snap["digest"], own=self.own)
+        first = self.call("link-record-material", refs=[a, b], kind="analysis", material=saved)
+        replayed = self.call(
+            "link-record-material",
+            refs=[b, a],
+            kind="analysis",
+            material=saved,
+        )
+        self.assertEqual(replayed["changed"], 0)
+        self.assertEqual(replayed["material_id"], first["material_id"])
+        self.assertEqual(replayed["refs"], list(reversed(first["refs"])))
+        self.assertEqual(len(self.call("list-records")["materials"]), 1)
+
+    def test_exact_resume_gap_on_records_and_verified_native_reuse(self):
+        event = self.call("save-event", name="Resume gap cup")["event"]["event_id"]
+        roster = self.roster()
+        self.game(roster, event_id=event)
+        refs = self.refs()
+        for snap in (self.analyze(refs), prepare(self.store, self.owner, event_id=event, own=self.own)):
+            self.assertNotIn("exact_resume", snap["report"])
+            self.assertTrue(snap["timeline"])
+            self.assertTrue(snap["practice"])
+            for entry in (*snap["timeline"], *snap["practice"]):
+                gap = entry["exact_resume"]
+                self.assertEqual(gap["schema"], EXACT_RESUME_SCHEMA)
+                self.assertFalse(gap["eligible"])
+                self.assertEqual(gap["status"], "missing_data")
+                self.assertEqual(gap["fallback"], "from_start_practice_only")
+                self.assertIsNone(gap["reusable_replay_id"])
+                self.assertEqual(gap["missing"], list(EXACT_RESUME_REQUIRED[1:]))
+
+        own, _, cpu, _, _ = rosters()
+        handoff = {
+            "schema": "rl-private-3v3-handoff-v1",
+            "ruleset_id": "cp1500-lv50-v1",
+            "own_team": own[:3],
+            "opponent_team": cpu[3:],
+        }
+        revision = "b" * 40
+        with ThreeVThreeEnvironment(GAME_DATA, web_ui=True) as env:
+            view, _ = env.reset(handoff, seed=73)
+            actions = []
+            for _ in range(12):
+                actions.append(action_for(view))
+                view, _, end, stop, _ = env.step(actions[-1])
+                self.assertFalse(end or stop)
+            checkpoint = {
+                "schema": CHECKPOINT_SCHEMA,
+                "battle_id": "demo",
+                "engine_revision": revision,
+                "elapsed_ms": view["elapsed_ms"],
+                "player_actions": actions,
+                "history": env.private_replay(),
+            }
+        record = {"battle_id": "demo", "source": "simulation"}
+        owner_id = self.owner.owner
+        other_id = self.other.owner
+        data_hash = checkpoint["history"]["game_data_sha256"]
+
+        reused = assess_exact_resume(
+            owner_id,
+            record,
+            trusted_checkpoint=checkpoint,
+            checkpoint_owner=owner_id,
+            engine_revision=revision,
+            game_data_sha256=data_hash,
+            gamemaster=GAME_DATA,
+        )
+        self.assertEqual(
+            reused,
+            {
+                "schema": EXACT_RESUME_SCHEMA,
+                "eligible": True,
+                "status": "verified_native_exact",
+                "missing": [],
+                "fallback": "exact_resume_available",
+                "reusable_replay_id": "demo",
+            },
+        )
+        self.assertNotIn("73", json.dumps(reused))
+
+        mismatch_owner = assess_exact_resume(
+            owner_id,
+            record,
+            trusted_checkpoint=checkpoint,
+            checkpoint_owner=other_id,
+            engine_revision=revision,
+            game_data_sha256=data_hash,
+            gamemaster=GAME_DATA,
+        )
+        self.assertFalse(mismatch_owner["eligible"])
+        self.assertEqual(mismatch_owner["status"], "owner_mismatch")
+        self.assertEqual(mismatch_owner["missing"], ["owner_scope"])
+        self.assertEqual(mismatch_owner["fallback"], "from_start_practice_only")
+        self.assertIsNone(mismatch_owner["reusable_replay_id"])
+
+        for kwargs, expected_status, expected_key in (
+            ({"engine_revision": "c" * 40}, "version_mismatch", "data_version_ids"),
+            ({"game_data_sha256": "0" * 64}, "version_mismatch", "data_version_ids"),
+            ({"gamemaster": None}, "verification_unavailable", "legal_actions"),
+        ):
+            res = assess_exact_resume(
+                owner_id,
+                record,
+                trusted_checkpoint=checkpoint,
+                checkpoint_owner=owner_id,
+                **{"engine_revision": revision, "game_data_sha256": data_hash, "gamemaster": GAME_DATA, **kwargs},
+            )
+            self.assertFalse(res["eligible"])
+            self.assertEqual(res["status"], expected_status)
+            self.assertIn(expected_key, res["missing"])
+            self.assertEqual(res["fallback"], "from_start_practice_only")
+
+        for missing_key, mutator in (
+            ("seed", lambda c: c["history"].__setitem__("seed", None)),
+            ("shields", lambda c: c["history"]["state"]["sides"][0].__setitem__("shields", None)),
+            ("switch_clock", lambda c: c["history"]["state"]["sides"][0].__setitem__("switch_timer_ms", None)),
+            ("hp", lambda c: c["history"]["state"]["sides"][1]["team"][0].__setitem__("hp", None)),
+            ("energy", lambda c: c["history"]["state"]["sides"][1]["team"][0].__setitem__("energy_points", None)),
+        ):
+            broken = deepcopy(checkpoint)
+            mutator(broken)
+            res = assess_exact_resume(
+                owner_id,
+                record,
+                trusted_checkpoint=broken,
+                checkpoint_owner=owner_id,
+                engine_revision=revision,
+                game_data_sha256=data_hash,
+                gamemaster=GAME_DATA,
+            )
+            self.assertFalse(res["eligible"])
+            self.assertEqual(res["status"], "missing_data")
+            self.assertIn(missing_key, res["missing"])
+            self.assertEqual(res["fallback"], "from_start_practice_only")

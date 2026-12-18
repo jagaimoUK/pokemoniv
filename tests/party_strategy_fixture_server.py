@@ -68,7 +68,7 @@ js = js_path.read_text()
 engine.DATA = work
 cpms = [float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',js,re.S)[1].split(',') if x.strip()]
 species = {p['speciesId']:p for p in gm['pokemon']}
-catalog = {sid:{'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
+catalog = {sid:{'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'types':p.get('types',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
 from pvpoke_app_catalog import enrich_catalog
 from pvpoke_flashcards import public_catalog
 enrich_catalog(catalog, species)
@@ -162,6 +162,12 @@ genuine = None
 if NATIVE:
     import pvpoke_web as real_worker
     real_worker.CATALOG={'ready':True,'species':catalog,'presets':[]}
+    if os.environ.get("PARTY_TEST_CP_EVIDENCE")=="1" and not approved:
+        # The browser smoke is intentionally network-free and synthetic. The
+        # dedicated worker test verifies the production pinned-data guard.
+        real_worker.SNAPSHOT_FILES={n: (src,hashlib.sha256((work/n).read_bytes()).hexdigest())
+                                    for n,(src,_) in real_worker.SNAPSHOT_FILES.items()}
+
     real_worker.PARTY=party
     real_worker.engine.game_data=lambda: (gm, cpms, species)
     genuine=ThreadingHTTPServer(('127.0.0.1',0),real_worker.Handler)
@@ -170,7 +176,7 @@ if NATIVE:
     network_request=gateway.backend._request
 
 def request(path, payload=None, **kwargs):
-    if NATIVE and path.startswith('/api/team-battle/'):
+    if NATIVE and (path.startswith('/api/team-battle/') or path=='/api/tournament/cp-matchups'):
         return network_request(path,payload,**kwargs)
     args = payload or {}
     if path == '/api/catalog':return {'ready':True,'species':catalog,'moves':{

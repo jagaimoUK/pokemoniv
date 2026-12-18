@@ -12,11 +12,13 @@ import argparse
 import csv
 from collections import deque
 from datetime import datetime
+from hashlib import sha256
 import io
 import json
 import logging
 import math
 import os
+import re
 import signal
 import sqlite3
 import tempfile
@@ -49,6 +51,7 @@ import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
 import pvpoke_tactical_history as tactical_history
+import pvpoke_tournament_cp_evidence as tournament_cp
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -65,7 +68,7 @@ from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_child_env import iv_worker_environment
 from pvpoke_app_input import app_presets
 from pvpoke_app_catalog import enrich_catalog, load_pvpoke_gl_update_info, MOVE_JA_FALLBACKS
-from pvpoke_data_snapshot import snapshot_metadata
+from pvpoke_data_snapshot import FILES as SNAPSHOT_FILES, snapshot_metadata
 from pvpoke_flashcards import public_catalog
 
 HOST = '127.0.0.1'
@@ -1040,6 +1043,67 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(503, {'error': 'Team battle service unavailable'})
         return self.respond(200, result)
 
+    def tournament_cp_matchups(self, payload):
+        # Internal route: shared request guards require the existing worker
+        # token before calling here. Never fetch data or persist a tournament.
+        with LOCK:
+            ready = CATALOG.get("ready")
+        if not ready or not (engine.DATA / "gamemaster.json").is_file() or not (engine.DATA / "Pokemon.js").is_file():
+            return self.respond(503, {"error": "game_data_unavailable"})
+        token = try_reserve_compute("tournament_cp_matchups")
+        if token is None:
+            return self.respond(409, {"error": "compute_busy"})
+        try:
+            response = self._calculate_tournament_cp_matchups(payload)
+        finally:
+            release_compute(token)
+        return self.respond(*response)
+
+    def _calculate_tournament_cp_matchups(self, payload):
+        client = None
+        try:
+            # Read the approved installed files, with no download/fallback.
+            data = {}
+            for name, limit in (("gamemaster.json", 5*1024*1024), ("Pokemon.js", 1024*1024)):
+                with (engine.DATA / name).open("rb") as source:
+                    body = source.read(limit + 1)
+                if len(body) > limit or sha256(body).hexdigest() != SNAPSHOT_FILES[name][1]:
+                    return 503, {"error": "game_data_unavailable"}
+                data[name] = body
+            stats = json.loads(data["gamemaster.json"])
+            species = {row["speciesId"]: row for row in stats["pokemon"]}
+            match = re.search(rb'var\s+cpms\s*=\s*\[([^\]]+)\]', data["Pokemon.js"])
+            if not match:
+                return 503, {"error": "game_data_unavailable"}
+            cpms = tuple(float(value) for value in match[1].split(b','))
+            deadline = time.monotonic() + tournament_cp.COMPUTE_BUDGET
+            with tempfile.TemporaryDirectory(prefix="tournament-cp-") as logs:
+                pinned = Path(logs) / "gamemaster.json"
+                pinned.write_bytes(data["gamemaster.json"])
+                def simulate(own, opponents, shields):
+                    nonlocal client
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    if client is None:
+                        client = DirectMatrixClient(
+                            gamemaster=pinned, log_dir=Path(logs),
+                            gamemaster_sha256=SNAPSHOT_FILES["gamemaster.json"][1],
+                            timeout_seconds=min(remaining, tournament_cp.ENGINE_TIMEOUT),
+                        )
+                    client.timeout_seconds = min(remaining, tournament_cp.ENGINE_TIMEOUT)
+                    matrix = client.simulate(own, opponents, shields, cp_cap=tournament_cp.CP_CAP)
+                    return [row[1:1+len(opponents)] for row in matrix[1:]]
+                try:
+                    result = tournament_cp.build_matchup_evidence(
+                        **payload, species=species, cpms=cpms, simulate=simulate, deadline=deadline)
+                finally:
+                    if client is not None:
+                        client.close()
+            return 200, result
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            return 503, {"error": "local_evidence_unavailable"}
+
     def do_POST(self):
         global CANCEL_REQUESTED, BATTLE_RUNNING
         if not self._trusted_local_host():
@@ -1050,7 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
                         '/api/party/list','/api/party/get','/api/party/save',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
-                         '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH):
+                         '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH,
+                         tournament_cp.API_PATH):
             return self.respond(404, {'error': '見つかりません'})
         # Only same-origin JS with the random session token can start a job.
         origin = self.headers.get('Origin','')
@@ -1068,7 +1133,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get('Content-Length','0'))
             limit = {MISSING_API_PATH: MAX_MISSING_REQUEST_BYTES,
-                     purification.API_PATH: purification.MAX_REQUEST_BYTES}.get(
+                     purification.API_PATH: purification.MAX_REQUEST_BYTES,
+                     tournament_cp.API_PATH: tournament_cp.MAX_REQUEST_BYTES}.get(
                 path, MAX_BATTLE_REQUEST_BYTES if common_battle else MAX_APP_REQUEST_BYTES)
             if is_team_battle:
                 limit = team_battle.MAX_REQUEST_BYTES
@@ -1081,6 +1147,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if is_team_battle:
                 return self.team_battle_request(path.removeprefix(team_battle.API_PATH), payload)
+            if path == tournament_cp.API_PATH:
+                tournament_cp.validate(payload)
+                return self.tournament_cp_matchups(payload)
             if path == purification.API_PATH:
                 preview = purification.decode(payload)
                 with LOCK:

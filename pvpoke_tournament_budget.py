@@ -59,12 +59,30 @@ class Ledger:
         except (sqlite3.Error, OSError):
             raise Denied("budget_unavailable",503) from None
 
-    def start(self, owner, request_id, fingerprint, now, *, owner_slots, global_slots, minute):
+    def start(self, owner, request_id, fingerprint, now, *, owner_slots, global_slots, minute,
+              first_call=None, retry_fingerprint=None):
+        # Optional scoped first-call admission: check the remaining budget and
+        # book the actual full-context reservation with the run atomically.
+        # There is no provider activity inside this transaction.
         with self._write() as db:
             self._not_stopped(db)
-            if db.execute("SELECT 1 FROM tournament_ai_run WHERE owner=? AND (request_id=? OR fingerprint=?)",
-                          (owner,request_id,fingerprint)).fetchone():
+            if db.execute("SELECT 1 FROM tournament_ai_run WHERE owner=? AND request_id=?",
+                          (owner,request_id)).fetchone():
                 raise Denied("duplicate_request",409)
+            prior=db.execute("SELECT request_id,state FROM tournament_ai_run WHERE owner=? AND fingerprint=?",
+                             (owner,fingerprint)).fetchone()
+            if prior:
+                # Old budget denials left a closed run even though no vendor call
+                # could be made. Allow one explicit retry with an independent
+                # fingerprint only if there was never a reservation, even a $0
+                # settled one. Keep the previous audit row and rate limits.
+                if (first_call is None or retry_fingerprint is None or prior[1]!="closed"
+                    or db.execute("SELECT 1 FROM tournament_ai_call WHERE owner=? AND request_id=?",
+                                  (owner,prior[0])).fetchone()
+                    or db.execute("SELECT 1 FROM tournament_ai_run WHERE owner=? AND fingerprint=?",
+                                  (owner,retry_fingerprint)).fetchone()):
+                    raise Denied("duplicate_request",409)
+                fingerprint=retry_fingerprint
             active = db.execute("SELECT COUNT(*),COALESCE(SUM(owner=?),0) FROM tournament_ai_run WHERE state IN ('active','cancelled')",
                                 (owner,)).fetchone()
             if active[0] >= global_slots or active[1] >= owner_slots:
@@ -73,7 +91,21 @@ class Ledger:
                               (owner,now-60)).fetchone()
             if recent[0] >= minute[0] or recent[1] >= minute[1]:
                 raise Denied("rate_limit",429)
+            admission=None
+            if first_call is not None:
+                caps,lifetime_cap,select=first_call
+                available=self._available(db,owner,now,caps,lifetime_cap)
+                admission=select(available)
+                if admission is None:
+                    raise Denied("budget_limit",429)
+                cost,output=admission
+                if type(cost) is not int or not 0<cost<=available or type(output) is not int:
+                    raise Denied("budget_unavailable",503)
             db.execute("INSERT INTO tournament_ai_run VALUES(?,?,?,?,'active')",(owner,request_id,fingerprint,now))
+            if admission is not None:
+                db.execute("INSERT INTO tournament_ai_call(owner,request_id,sequence,started,charge) VALUES(?,?,?,?,?)",
+                           (owner,request_id,0,now,admission[0]))
+                return admission[1]
 
     def _active(self, db, owner, request_id):
         row=db.execute("SELECT state FROM tournament_ai_run WHERE owner=? AND request_id=?",(owner,request_id)).fetchone()
@@ -87,24 +119,29 @@ class Ledger:
     def reserve(self, owner, request_id, sequence, now, cost, caps, *, lifetime_cap=None):
         if type(cost) is not int or cost<=0 or not 0<=sequence<=3:
             raise Denied("budget_unavailable",503)
-        stamp=datetime.fromtimestamp(now,timezone.utc)
-        day=int(stamp.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
-        month=int(stamp.replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp())
         with self._write() as db:
             self._not_stopped(db)
             self._active(db,owner,request_id)
-            if lifetime_cap is not None:
-                used=db.execute("SELECT COALESCE(SUM(charge),0) FROM tournament_ai_call").fetchone()[0]
-                if used+cost>lifetime_cap:
-                    raise Denied("budget_limit",429)
-            for bound,global_limit,owner_limit in ((day,caps[0],caps[1]),(month,caps[2],caps[3])):
-                used,personal=db.execute(
-                    "SELECT COALESCE(SUM(charge),0),COALESCE(SUM(CASE WHEN owner=? THEN charge ELSE 0 END),0) "
-                    "FROM tournament_ai_call WHERE started>=?",(owner,bound)).fetchone()
-                if used+cost>global_limit or personal+cost>owner_limit:
-                    raise Denied("budget_limit",429)
+            if cost>self._available(db,owner,now,caps,lifetime_cap):
+                raise Denied("budget_limit",429)
             db.execute("INSERT INTO tournament_ai_call(owner,request_id,sequence,started,charge) VALUES(?,?,?,?,?)",
                        (owner,request_id,sequence,now,cost))
+
+    @staticmethod
+    def _available(db,owner,now,caps,lifetime_cap):
+        stamp=datetime.fromtimestamp(now,timezone.utc)
+        day=int(stamp.replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+        month=int(stamp.replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp())
+        remaining=[]
+        if lifetime_cap is not None:
+            used=db.execute("SELECT COALESCE(SUM(charge),0) FROM tournament_ai_call").fetchone()[0]
+            remaining.append(lifetime_cap-used)
+        for bound,global_limit,owner_limit in ((day,caps[0],caps[1]),(month,caps[2],caps[3])):
+            used,personal=db.execute(
+                "SELECT COALESCE(SUM(charge),0),COALESCE(SUM(CASE WHEN owner=? THEN charge ELSE 0 END),0) "
+                "FROM tournament_ai_call WHERE started>=?",(owner,bound)).fetchone()
+            remaining += [global_limit-used,owner_limit-personal]
+        return min(remaining)
 
     def settle(self, owner, request_id, sequence, actual, *, in_policy=True):
         if type(actual) is not int or actual<0:
