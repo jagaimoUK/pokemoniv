@@ -19,6 +19,7 @@ from pvpoke_tournament_rehearsal import _snapshot
 SCHEMA = REPORT_SCHEMA_EVENT
 PREPARE = "prepare-event-analysis"
 RUN = "run-event-vertex-review"
+RUN_RECORDS = "run-record-vertex-review"
 MAX_GAMES = 256
 MOVE = re.compile(r"[A-Z0-9_]{1,100}\Z")
 EXACT_RESUME_SCHEMA = "tournament-exact-resume-v1"
@@ -709,4 +710,4 @@ def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_
                 event=dict(event_id=event_id,name=event_meta[0] if event_meta else None,date=event_meta[1] if event_meta else None),
                 digest=digest([event_id,opponent_id,[r.ref(owner) for r in rows],
                                [(g["opponent_id"],g["roster_id"],g["slots"]) for g in groups.values()],ignored,report]),
-                vertex_eligible=event_id is not None and not ignored and len(_json(report)) <= MAX_REPORT_BYTES)
+                vertex_eligible=not ignored and len(_json(report)) <= MAX_REPORT_BYTES)

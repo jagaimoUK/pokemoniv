@@ -82,7 +82,7 @@ function setupTournamentRegistry(){
  stageRoster.append(mainRosterControls,notice,rosterControls,editor,setupCsv,rosterCsvDock,rosterImports);
  stageRecord.append(record,gamesCsv,gameCsvDock,recovery,recoveryHint,nextOpponent,jumpAnalysis);
  $('tourPastGames').before(slotsStatus);
- const analysisHint=node('p','大会未設定でも相手や試合を選んでまとめて分析できます。大会を指定した集計ではVertex版も使えます。');
+ const analysisHint=node('p','大会を登録しなくても、保存済みの試合を選んで集計・Vertex分析ができます。');
  const historyTitle=node('h4','保存済みの分析を見る');
  const history=$('tournamentAnalysisHistory');history?.prepend(historyTitle);
  const historyLink=$('tourHistoryLink');
@@ -233,7 +233,7 @@ function setupTournamentRegistry(){
  const detachMaterial=makeButton('tourUnlinkMaterial','この種類の紐づけを解除');
  sourceTools.append(readPractice,materialHint,saveMaterial,detachMaterial);
  sources.append(node('p','同じ種類の紐づけだけを差し替えます。解除しても元の資料や練習局面は残ります。匿名出力には含めません。'),sourceTools);
- const runRecords=makeButton('tourAnalyzeRecords','選択した0試合を分析へ送る');
+ const runRecords=makeButton('tourAnalyzeRecords','選択した0試合を集計');
  const editRecords=makeButton('tourEditRecords','選択・紐づけに戻る');
  editRecords.onclick=()=>go(readRecords);
  picker.append(recordList,more,count,runRecords,links,sources,recordStatus);
@@ -267,7 +267,7 @@ function setupTournamentRegistry(){
  function renderCp(fact,sendable){
   const evaluated=fact.rows.filter(r=>r.conditions.length).length;
   cpStatus.textContent='自分の入力済み '+cpOwn().filter(Boolean).length+'/6枠。'+fact.total_pairs+'対面中 '+evaluated+'対面を計算。候補は各対面で最大5件。'+
-    (sendable?(picking()?'匿名コピーに計算根拠が入ります。':'匿名コピーと、同意後のVertex分析に計算根拠が入ります。'):
+    (sendable?(prepared.payload.vertex_eligible?'匿名コピーと、同意後のVertex分析に計算根拠が入ります。':'匿名コピーに計算根拠が入ります。'):
      '送信・匿名コピーには計算根拠を含めません。元の集計は引き続き使えます。');
   cpRows.replaceChildren(node('p','通常GL・PL50まで、相棒ブーストなし。技を固定した1対1です。評価500を基準に比較し、実戦勝率ではありません。'));
   const reason={missing_own_build:'自分の個体値・PLが未確認',missing_cp:'相手のCPが未記録',
@@ -299,10 +299,10 @@ function setupTournamentRegistry(){
    if(cpRule()!=='cp1500-lv50')cpStatus.textContent='対面の候補計算は通常GLのみです。試合の集計は使えます。';
    else if(!cpOwn().some(Boolean))cpStatus.textContent='自分の個体値・PL・技が入力された枠が必要です。';
   }
-  consentLabel.lastChild.textContent=prepared?.cp?.token?
-   '匿名の大会データと対面の計算結果をVertexに送ることに同意':'匿名の大会データをVertexに送ることに同意';
+  const subject=picking()?'選んだ'+numeric(prepared?.payload.summary?.games)+'試合の匿名データ':'匿名の大会データ';
+  consentLabel.lastChild.textContent=subject+(prepared?.cp?.token?'と対面の計算結果':'')+'をVertexに送ることに同意';
   const n=selectedRefs.size,invalid=n===0||n>256;
-  runRecords.textContent='選択した'+n+'試合を分析へ送る';
+  runRecords.textContent='選択した'+n+'試合を集計';
   runRecords.disabled=eventWorking||recordWorking||invalid;
   attach.disabled=recordWorking||invalid||!destination.value;
   detach.disabled=recordWorking||invalid||!savedRecords.some(r=>selectedRefs.has(r.ref)&&r.event_id);
@@ -602,7 +602,7 @@ function setupTournamentRegistry(){
   snapshot.drills=new Map();
   const data=payload.summary||{},groups=Array.isArray(payload.groups)?payload.groups:[],tasks=Array.isArray(payload.practice)?payload.practice:[];
   const digestTag=typeof payload.digest==='string'?payload.digest.slice(0,12):'未発行';
-  const scopeLabel=picking()?'大会未設定の選択試合':(payload.event?.name||payload.event?.event_id||'大会記録');
+  const scopeLabel=picking()?'選択した試合のみ':(payload.event?.name||payload.event?.event_id||'大会記録');
   const evidenceStrip=node('p','集計版 '+digestTag+' ｜ 対象：'+scopeLabel+' ｜ 先発判明 '+numeric(data.lead_known)+'/'+numeric(data.games)+'・3体判明 '+numeric(data.trio_known)+'/'+numeric(data.games)+'・勝敗不明 '+numeric(data.outcome_unknown)+' ｜ 実戦勝率の予測ではない','note tour-evidence-strip');
   facts.replaceChildren(node('p',numeric(data.opponents)+'人・'+numeric(data.roster_versions)+'編成・'+numeric(data.games)+'試合。結果不明 '+numeric(data.outcome_unknown)+'、観測できた先発 '+numeric(data.lead_known)+'。'),evidenceStrip);
   const matches=groups.flatMap(g=>g.matches||[]);
@@ -783,10 +783,10 @@ function setupTournamentRegistry(){
    if(typeof payload?.digest!=='string'||typeof payload.report!=='object'||!payload.report)throw Error('大会の集計を確認できませんでした。');
    if(registered?.recordSnapshot)clearRegistered();
    prepared={payload,stamp};clearCp();rawArea.value=JSON.stringify(payload.report,null,2);raw.hidden=false;methods.hidden=false;
-   consentLabel.hidden=ai.hidden=picking();
+   consentLabel.hidden=ai.hidden=false;
    renderFacts(payload);
    eventAnalysisStatus.textContent='この集計は登録された試合だけが対象です。勝率の予測ではありません。';
-   budgetStatus.textContent=picking()?'選択した試合のAPIなし版です。外部送信はありません。':payload.vertex_eligible===true?'Vertexは同意して押したときだけ送信します。':'この集計はVertexで送信できません。APIなし版は引き続き使えます。';
+   budgetStatus.textContent=payload.vertex_eligible===true?'Vertexは同意して押したときだけ送信します。':'この集計はVertexで送信できません。APIなし版は引き続き使えます。';
    if(picking()){facts.tabIndex=-1;go(facts);}
   }catch(e){if(version===eventRunVersion&&scopeValid(credential)){
    if(plan.refs&&[401,403,404,409].includes(e?.status))recordError(e);
@@ -846,7 +846,8 @@ function setupTournamentRegistry(){
   eventWorking=true;consent.checked=false;paintButtons();budgetStatus.textContent='同意したデータを1回分析中…';
   try{
    const detailed=snapshot.cp?.token?{cp_evidence_token:snapshot.cp.token,own_builds:cpOwn(),ruleset:cpRule()}:{};
-   const result=await request('run-event-vertex-review',{...wholePlan(),digest:snapshot.payload.digest,request_id,consent:true,...detailed},credential);
+   const plan=wholePlan();
+   const result=await request(plan.refs?'run-record-vertex-review':'run-event-vertex-review',{...plan,digest:snapshot.payload.digest,request_id,consent:true,...detailed},credential);
    if(prepared!==snapshot||!scopeValid(credential)||!eqPlan(snapshot.stamp)||
       (detailed.cp_evidence_token&&(snapshot.cp?.token!==detailed.cp_evidence_token||snapshot.cp.stamp!==cpStamp())))return;
    if(result?.status!=='complete'||!result.analysis)throw Error(result?.reason==='budget_limit'?'Vertexの予算上限に達しました。':'Vertexの分析結果を確認できませんでした。');
@@ -871,7 +872,12 @@ function setupTournamentRegistry(){
     }
    }
    budgetStatus.textContent=result.history_saved?'分析を履歴に保存しました。':'分析結果を表示しました。履歴保存は未確認です。';
-  }catch(e){if(prepared===snapshot&&scopeValid(credential))budgetStatus.textContent=(e.message||'Vertexを利用できません。')+' 保存済み記録とAPIなし版は利用できます。自動では再送しません。';}
+  }catch(e){if(prepared===snapshot&&scopeValid(credential)){
+   const reason=e.message==='duplicate_request'?'この条件は分析済みです。履歴を確認してください。':
+    e.status===409?'記録や対面条件を確認できなかったため送信していません。集計し直してください。':
+    e.status===429?'送信回数または利用上限に達しました。':e.message||'Vertexを利用できません。';
+   budgetStatus.textContent=reason+' 保存済み記録とAPIなし版は利用できます。自動では再送しません。';
+  }}
   finally{eventWorking=false;paintButtons();}
  };
  paintButtons();
@@ -1412,7 +1418,8 @@ function setupTournamentRegistry(){
   const link=$(id), panel=$(target);if(!panel)continue;
   link.hidden=false;link.onclick=()=>{
    if(id==='tourHistoryLink'){
-    panel.dispatchEvent(new CustomEvent('tournament:history-filter',{detail:selectedEvent()?{event_id:selectedEvent(),...(mode.value==='opponent'&&who.value?{opponent_id:who.value}:{})}:memoryId(opponent()?.id)}));
+    const detail=picking()?null:selectedEvent()?{event_id:selectedEvent(),...(mode.value==='opponent'&&who.value?{opponent_id:who.value}:{})}:memoryId(opponent()?.id);
+    panel.dispatchEvent(new CustomEvent('tournament:history-filter',{detail}));
    }else if(seriesReady&&roster()&&registered?.identity!==roster().id){
     applyRegistered(id==='tourManualLink');
    }

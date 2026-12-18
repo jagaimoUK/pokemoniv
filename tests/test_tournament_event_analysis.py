@@ -10,7 +10,7 @@ import pvpoke_tournament_gateway as gateway
 import test_tournament_vertex_admin_review as validators
 from pvpoke_tournament_ai import server_actor
 from pvpoke_tournament_budget import Denied
-from pvpoke_tournament_event_analysis import PREPARE, RUN
+from pvpoke_tournament_event_analysis import PREPARE, RUN, RUN_RECORDS
 from pvpoke_tournament_history import TournamentHistory
 from pvpoke_tournament_registry import TournamentRegistry
 from test_tournament_registry import CAT
@@ -142,6 +142,81 @@ class EventHTTP(validators.VertexAdminReviewTests):
         loaded=self._post(dict(operation="read-history",id=entries[0]["id"]))[1]
         self.assertEqual(loaded["analysis_record"]["event_report"],outbound)
 
+    def test_selected_records_without_event_real_http_and_private_history(self):
+        from pvpoke_tournament_cp_projection import API_PATH, METHOD, OPERATION
+        for idx in (0,1):
+            code,saved=self._post(dict(operation="save-game",roster_id=self.rosters[idx]["roster_id"],
+                                       lead=0,bench=[1,2],outcome="loss"))
+            self.assertEqual(code,200,saved)
+        data=self._post(dict(operation="list-records"))[1]
+        unassigned=[r["ref"] for r in data["records"] if r["event_id"] is None]
+        self.assertEqual(len(unassigned),2)
+        other=next(r["ref"] for r in data["records"] if r["event_id"]==EVENT)
+        request=dict(operation="prepare-record-analysis",refs=unassigned,own=OWN)
+        code,packet=self._post(request)
+        self.assertEqual(code,200,packet)
+        self.assertEqual(packet["summary"]["games"],2)
+        self.assertTrue(packet["vertex_eligible"])
+        self.assertIsNone(packet["event"]["event_id"])
+        self.assertEqual(len(packet["report"]["opponents"]),2)
+        def backend_result(path,payload=None,**kwargs):
+            if path=="/api/catalog":
+                return CAT
+            self.assertEqual(path,API_PATH)
+            rows=[]
+            for own_idx,opp_idx in payload["pairs"]:
+                cp=payload["opponents"][opp_idx]["cp"]
+                rows.append(dict(own_slot=own_idx,opponent_index=opp_idx,candidate_count=5 if cp else 0,
+                                 sampled_count=5 if cp else 0,status="computed" if cp else "uncomputed",
+                                 reason=None if cp else "missing_cp",conditions=[
+                    dict(own_shields=n,opponent_shields=n,above_500=5,equal_500=0,below_500=0)
+                    for n in range(3)] if cp else []))
+            return {"method":METHOD,"rows":rows}
+        remote.backend._request.side_effect=backend_result
+        builds=[dict(OWN[0],atk=1,**{"def":12},hp=15,level=45.5),*([None]*5)]
+        code,evidence=self._post(dict(request,operation=OPERATION,digest=packet["digest"],
+                                      own_builds=builds,ruleset="cp1500-lv50"))
+        self.assertEqual(code,200,evidence)
+        self.assertTrue(evidence["sendable"])
+        run=dict(request,operation=RUN_RECORDS,consent=True,digest=packet["digest"],request_id="2"*32,
+                 cp_evidence_token=evidence["token"],own_builds=builds,ruleset="cp1500-lv50")
+        self.assertEqual(self._post(run,Authorization="")[0],401)
+        self.assertEqual(self._post(run,Origin="https://foreign.example")[0],403)
+        self.assertEqual(self._post(dict(run,consent=False))[0],400)
+        self.assertEqual(self._post(dict(run,event_id=EVENT))[0],400)
+        self.assertEqual(self._post(dict(run,report=evidence["copy_report"]))[0],400)
+        shifted=[unassigned[0],other]
+        self.assertEqual(self._post(dict(run,refs=shifted))[0],409)
+        current=self._post(dict(request,refs=shifted))[1]
+        self.assertEqual(self._post(dict(run,refs=shifted,digest=current["digest"]))[0],409)
+        stranger=server_actor(verified_subject="another-owner",authorized_admin_subject="another-owner")
+        registry=TournamentRegistry(Path(self.storage),lambda:CAT)
+        with self.assertRaises(Denied) as exc:
+            registry.request(stranger,request)
+        self.assertEqual(exc.exception.status,404)
+        self.vertex.assert_not_called()
+        expected=dict(observations=["M001"],calculation_facts=["C004"],
+                      hypotheses=[dict(kind="lead_pressure",evidence=["C004"],counterexamples=[],confidence="limited")])
+        self.fixture.proposals=[dict(usage=self.fixture.usage(),calls=[],analysis=expected)]
+        code,result=self._post(run)
+        self.assertEqual((code,result.get("status"),result.get("history_saved")),(200,"complete",True),result)
+        outbound=self.fixture.queries[0]["report"]
+        self.assertEqual(outbound,evidence["copy_report"])
+        exported=json.dumps(outbound)
+        for private in [EVENT,"1499","45.5",*NAMES,*unassigned,other]:
+            self.assertNotIn(private,exported)
+        self.assertEqual(self._post(dict(run,request_id="3"*32))[1]["error"],"duplicate_request")
+        self.assertEqual(len(self.fixture.queries),1)
+        rows=self._post(dict(operation="list-history",page=0))[1]["entries"]
+        self.assertEqual(len(rows),1)
+        self.assertNotIn("event_id",rows[0])
+        self.assertIs(rows[0]["record_selection"],True)
+        row=self._post(dict(operation="read-history",id=rows[0]["id"]))[1]
+        self.assertIs(row["record_selection"],True)
+        self.assertEqual(row["analysis_record"]["analysis"],expected)
+        self.assertEqual(row["analysis_record"]["event_report"],outbound)
+        self.assertEqual(self._post(dict(operation="list-records"))[1]["records"],data["records"])
+
     def test_event_opponent_scope_and_stale_new_evidence(self):
         oid=self.rosters[-1]["opponent_id"]
         code,a=self._post(dict(self.menu,opponent_id=oid))
@@ -171,6 +246,25 @@ class EventHTTP(validators.VertexAdminReviewTests):
         self.assertEqual((code,res.get("status"),res.get("reason")),(200,"partial","budget_limit"),res)
         self.vertex.assert_not_called()
         self.assertEqual(self._post(self.menu)[1]["report"],a["report"])
+
+    def test_no_event_budget_limit_preserves_manual_copy_without_vertex(self):
+        status,created=self._post(dict(operation="save-game",roster_id=self.rosters[0]["roster_id"],
+                                       lead=0,bench=[1,2],outcome="win"))
+        self.assertEqual(status,200,created)
+        records=self._post(dict(operation="list-records"))[1]["records"]
+        refs=[r["ref"] for r in records if r["event_id"] is None]
+        request=dict(operation="prepare-record-analysis",refs=refs,own=OWN)
+        code,packet=self._post(request)
+        self.assertEqual(code,200,packet)
+        policy=deepcopy(self.policy)
+        policy["caps"]=[1000]*4
+        run=dict(request,operation=RUN_RECORDS,request_id="f"*32,digest=packet["digest"],consent=True)
+        with patch.dict(os.environ,{"PVP_TOURNAMENT_AI_VERIFIED_POLICY":json.dumps(policy)}):
+            code,res=self._post(run)
+        self.assertEqual((code,res.get("status"),res.get("reason")),(200,"partial","budget_limit"),res)
+        self.vertex.assert_not_called()
+        self.assertEqual(self._post(request)[1]["report"],packet["report"])
+        self.assertEqual(self._post(dict(operation="list-history",page=0))[1]["entries"],[])
 
     def test_large_complete_manual_snapshot_refuses_paid_instead_of_sampling(self):
         header=self.games.splitlines()[0]

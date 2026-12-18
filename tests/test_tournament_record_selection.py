@@ -73,7 +73,7 @@ class RecordSelection(TestCase):
         self.assertEqual(len(set(refs)), 4)
         data = self.analyze([refs[3],refs[0],refs[2]])
         self.assertEqual(data, self.analyze([refs[0],refs[2],refs[3]]))
-        self.assertFalse(data["vertex_eligible"])
+        self.assertTrue(data["vertex_eligible"])
         self.assertTrue(valid_report(data["report"],self.catalog["species"]))
         self.assertEqual([data["summary"][k] for k in ("games","opponents","roster_versions","wins","losses","draws","outcome_unknown")],
                          [3,2,3,0,1,1,1])

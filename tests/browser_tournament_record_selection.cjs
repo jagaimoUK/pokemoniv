@@ -258,7 +258,8 @@ async function scenario(width){
   assert.match(await text('#tourRecordTimeline'),/この局面から練習：未対応/);
   assert.match(await text('#tourStepImprove'),/仮説/);
   assert.equal(await js('document.querySelectorAll("#tourRecordTimeline li").length'),4);
-  assert.equal(await js(find('#tourRunEventAnalysis')+'.getClientRects().length'),0);
+  assert.ok(await js(find('#tourRunEventAnalysis')+'.getClientRects().length'));
+  assert.equal(await js(find('#tourRunEventAnalysis')+'.disabled'),true);
   assert.equal(starts.length,0);
   // Only the synthetic copy payload is needed. Keep the system clipboard untouched.
   await js('void Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>{window.testCopy=value}}})');
@@ -272,7 +273,7 @@ async function scenario(width){
   console.log(width,'PASS saved-record selection and single anonymous analysis');
   if(cpEvidence){
    await tap('#tourPrepareCpEvidence');
-   await has('#tourCpEvidenceStatus','匿名コピーに計算根拠が入ります。');
+   await has('#tourCpEvidenceStatus','同意後のVertex分析に計算根拠が入ります');
    const exportReport=JSON.parse(await js(find('#tourEventReport')+'.value'));
    assert.equal(exportReport.analysis.static?.id,'C004');
    assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
@@ -280,6 +281,40 @@ async function scenario(width){
    assert.doesNotMatch(JSON.stringify(exportReport),/Synthetic|level_override|opponent_index|own_builds|"cp"/);
    await tap('#tourCpEvidence details summary');await has('#tourCpEvidenceRows','実戦勝率ではありません');
    await layout();
+   await js(`(()=>{
+    window.recordVertexCount=0;
+    window.originalRecordApi=api;
+    const entry={id:'d'.repeat(32),created_at:'2026-12-18T06:00:00Z',observations:4,
+                 opponent:[],private_alias:'選択した試合',record_selection:true};
+    api=async(path,body,credential)=>{
+     if(path==='tournament-analysis'&&body?.operation==='list-history'){
+      window.recordHistoryQuery=body;
+      return {entries:[entry],has_more:false};
+     }
+     if(path==='tournament-analysis'&&body?.operation==='read-history')return {...entry,
+      analysis_record:{model:'gemini-4-hydrogen',event_report:{observations:{sample:{games:4}}},
+                       analysis:{hypotheses:[]}}};
+     if(path!=='tournament-analysis'||body?.operation!=='run-record-vertex-review')return window.originalRecordApi(path,body,credential);
+     if(!body.consent||!body.digest||!body.cp_evidence_token||!Array.isArray(body.refs)||body.refs.length!==4||body.report||body.event_id)throw Error('invalid selected-record scope');
+     window.recordVertexCount++;
+     return {status:'complete',history_saved:true,analysis:{observations:['M001'],calculation_facts:['C004'],hypotheses:[
+      {kind:'lead_pressure',evidence:['C004'],counterexamples:[],confidence:'limited'}]}};
+    };
+   })()`);
+   await has('label[for="tourEventVertexConsent"]','選んだ4試合');
+   assert.equal(await js('window.recordVertexCount'),0);
+   await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
+   await has('#tourEventAnalysisResults','使われた対面計算を見る');
+   await has('#tourEventVertexBudget','分析を履歴に保存しました');
+   assert.equal(await js('window.recordVertexCount'),1);
+   await select('#tourWorkflowEvent',1);
+   await tap('#tourHistoryLink');
+   await has('#tournamentHistoryEntries','選択した試合｜観測 4試合');
+   assert.deepEqual(await js('window.recordHistoryQuery'),{operation:'list-history',page:0});
+   await tap('#tournamentHistoryEntries ul button');
+   await has('#tournamentHistoryDetail','保存済みの選択した試合の分析（4試合）');
+   await js('api=window.originalRecordApi');
+
    // A changed ruleset invalidates the earlier stats and the clipboard snapshot.
    await js(`(()=>{const r=document.getElementById('partyRuleset');r.value='great_mega';r.dispatchEvent(new Event('change',{bubbles:true}));})()`);
    await has('#tourCpEvidenceStatus','対面を計算し直してください');
