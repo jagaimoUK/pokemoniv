@@ -1438,7 +1438,18 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
    qualityProgressKey=key;
   }
  }
- if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent'){
+ const composition=selectionCompositionKey(s.result.opponents);
+ const differentBand=practiceThinking?.expectedBand&&practiceThinking.expectedBand!==s.result.band;
+ if(!composition||differentBand||(practiceThinking?.lastComposition===composition)){
+  const msg=differentBand?'前と同じ難度の別編成を引けませんでした。前の結果を残しました。':composition?'同じ6種・形態でした。前の結果を残しました。':'相手の編成を確認できません。前の結果を残しました。';
+  status(msg);dockFinish(false,'別編成なし',msg);break;
+ }
+ if(!openSelectionPractice(s.result.opponents,s.result.band,true,null,request.opponent_mode)){
+  const msg=$('status').textContent||'選出練習を開けませんでした。';
+  dockFinish(false,'練習を開けません',msg);break;
+ }
+ }else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
@@ -1497,7 +1508,14 @@ function thinkingCardTone(card,species){
  }
  if(!types.length)chips.append(node('span','―'));card.append(chips);
 }
-function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=null){
+// Six canonical species/form IDs from the approved catalog, irrespective of slot order or moves.
+function selectionCompositionKey(rows){
+ if(!Array.isArray(rows)||rows.length!==6)return null;
+ const ids=rows.map(r=>r?.species);
+ if(ids.some(id=>typeof id!=='string'||!Object.hasOwn(catalog,id)))return null;
+ return JSON.stringify(ids.sort());
+}
+function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=null,requestedMode=null){
  try {
   if(!Array.isArray(opponents)||opponents.length!==6)throw Error('相手6体を入力してください');
   const selectionInputs=()=>partyCalculationRequest('select',false,false,registeredSource?registeredSelectionOpponents(registeredSource):null);
@@ -1509,6 +1527,8 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
   const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','6→3 選出思考練習'));
   const context=node('p',registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
   if(band)context.append(document.createTextNode('。見せ合い相性の目安で、選出・交代で変わります。'));
+  if(requestedMode==='hard')context.append(document.createTextNode(' 過去の苦手傾向ではなく、今の6体との計算上の相性で出題しています。'));
+  if(!registeredSource)context.append(document.createTextNode(' 実際の大会選出は記録なし。'));
   const modeBar=node('div',null,'think-modes'),stepBar=node('ol',null,'think-steps');
   modeBar.setAttribute('role','group');modeBar.setAttribute('aria-label','練習モード');
   const mkButton=(label,action)=>{
@@ -1560,7 +1580,10 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
     const practiceThinking={selectionUnchanged:()=>pane.contains(submit)&&captured===JSON.stringify([mode,picked,axis,ownAxis,plan]),mode,axis:mode==='learn'?opponents[axis]?.species:null,
      ownAxis:mode==='learn'?members[ownAxis]?.species:null,plan:mode==='learn'?plan:null,
      // Read the bound registry history only in the after-submit view.
-     registeredSource,again:()=>openSelectionPractice(opponents,band,drawn,registeredSource)};
+     registeredSource,again:()=>openSelectionPractice(opponents,band,drawn,registeredSource,requestedMode),
+     nextDraw:drawn&&requestedMode&&selectionCompositionKey(opponents)?()=>wrap('practice_draw',false,false,null,null,null,null,true,
+       {lastComposition:selectionCompositionKey(opponents),expectedBand:requestedMode==='random'?null:band,selectionUnchanged:()=>pane.contains(submit)&&
+         captured===JSON.stringify([mode,picked,axis,ownAxis,plan])&&$('practiceOpponentMode').value===requestedMode}):null};
     await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource,null,false,practiceThinking);
     inline.textContent=$('practiceReview').firstElementChild?'':$('status').textContent||'比較できませんでした。選出を残しました。';
    }catch(e){inline.textContent=e.message;status(e.message);}
@@ -2191,6 +2214,25 @@ function showSelectionThinkingReview(pane,result,handoff,thinking){
   if(thinking.again())$('practicePick').scrollIntoView({block:'start'});
  };
  follow.append(repeat);
+ if(thinking.nextDraw){
+  const next=node('button','同じ出題条件で別の6体を引く');next.type='button';
+  const feedback=node('p');feedback.setAttribute('role','status');
+  next.onclick=async()=>{
+   if(activeJob||startPending)return;
+   if(!next.isConnected||!handoff?.inputsStillMatch()){feedback.textContent='編成が変わりました。選出練習を開き直してください。';return;}
+   next.disabled=true;feedback.textContent='同じ出題条件で抽選しています…';
+   try{await thinking.nextDraw();if(next.isConnected)feedback.textContent=$('status').textContent;}
+   finally{next.disabled=false;}
+  };
+  follow.append(next,feedback);
+ }
+ const sources=node('button',thinking.registeredSource?'大会の別の相手を選ぶ':'出題元を変更');sources.type='button';
+ sources.onclick=()=>{
+  const target=thinking.registeredSource?$('selectionTournamentSources'):$('practiceOpponentMode');
+  if(!target)return;
+  tab('selection');target.focus({preventScroll:true});target.scrollIntoView({block:'center'});
+ };
+ follow.append(sources);
  top.append(details,follow);
  pane.append(top);
  addThinkingNative(top,handoff,result,ownRows,columns,names);

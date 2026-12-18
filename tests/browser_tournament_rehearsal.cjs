@@ -198,6 +198,9 @@ if(!process.env.TOURNAMENT_REHEARSAL_TEST_WIDTH){
       if(process.env.PARTY_TEST_REQUIRE_SINGLE_CHARGED_GUIDANCE)
         await review.getByText(/ゲージ技が1つ.*選出の振り返り/).waitFor({timeout:3000});
     }
+    await page.locator("#practiceReview").getByRole("button",{name:"大会の別の相手を選ぶ",exact:true}).tap();
+    assert.equal(await page.evaluate(()=>document.activeElement?.id),"selectionTournamentSources");
+    assert.equal(calls.length,1,"returning to the tournament chooser must not start a job");
     const changed=response("Fixture_C");
     await select.selectOption("Fixture_C");
     const combined=await (await changed).json();

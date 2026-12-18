@@ -3,6 +3,7 @@ function setupTournamentRehearsal(){
  if(!anchor||typeof anchor.before!=='function')return;
  const panel=node('section'),title=node('h3','大会のおすすめ練習'),button=node('button','大会一覧を読む');
  const label=node('label','大会：'),event=node('select'),status=node('p'),cards=node('div');
+ button.id='selectionTournamentSources';
  panel.setAttribute('aria-label','大会のおすすめ練習');status.setAttribute('role','status');
  button.type='button';event.disabled=true;label.append(event);
  panel.append(title,button,label,status,cards);if($('tourStepPractice'))$('tourStepPractice').append(panel);else anchor.before(panel);
