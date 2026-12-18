@@ -400,8 +400,11 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         if (action.type !== "fast") return [];
         const poke = pokemon[action.actor], total = poke.fastMove.cooldown / TURN_MS;
         if (!Number.isInteger(total) || total < 1 || total > 5) return [];
+        // Battle.js resolves any floating fast attack on the post-charge turn.
+        const remaining = lastCharged && action.turn < battle.getTurns()
+          ? 1 : total - (battle.getTurns() - action.turn);
         return [{actor: action.actor === 0 ? "self" : "opponent",
-          turns: total, left: Math.min(total, Math.max(1, total - (battle.getTurns() - action.turn))),
+          turns: total, left: Math.min(total, Math.max(1, remaining)),
           started_turn: action.turn}];
       }) : [];
   }
