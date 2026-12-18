@@ -112,12 +112,22 @@ async function checkMotifs(){
     return [node.dataset.visible,node.dataset.seq,node.textContent,node.dataset.fastStyle,
       getComputedStyle(node,'::after').content,node.getAnimations().length];
   });
+  const tail=['hit-spark','hit-own'].map(id=>{
+    const node=$(id),animation=node.getAnimations()[0];
+    if(!animation)return null;
+    const currentTime=animation.currentTime;
+    animation.pause();
+    const sample=t=>{animation.currentTime=t;return Number(getComputedStyle(node).opacity);};
+    const result=[animation.effect.getTiming().duration,sample(36),sample(120)];
+    animation.currentTime=currentTime;animation.play();
+    return result;
+  });
   present(structuredClone(packet));
   await sleep(430);
   const after=document.querySelectorAll('.hit-spark[data-visible=true]').length;
   const audio=trace.sounds.slice(before).map(x=>x.slice(0,2));
   current=opening;
-  return {early,visuals,after,audio};
+  return {early,visuals,after,audio,tail};
 }
 // The HTTP contract has no terminal observation. Feed the last visible
 // packet (with a public faint boundary), then the real terminal shape.
@@ -355,10 +365,17 @@ async function browserTest(send,width){
   await tap('#quick-start');await wait("!$('battle').hidden&&!busy");
   const motifs=await evaluate('('+checkMotifs+')()');
   const animations=reduced?0:1;
-  assert.deepEqual(motifs,{early:0,after:0,visuals:[
+  const {tail,...cues}=motifs;
+  assert.deepEqual(cues,{early:0,after:0,visuals:[
     ['true','1','◉','pulse','"✧"',animations],['true','2','∴','swarm','"∵"',animations]],
     audio:[['windup','self'],['windup','opponent'],['fast','self'],['fast','opponent']]});
-  console.log(width+'px pulse/swarm and duplicate packets PASS');
+  if(reduced)assert.deepEqual(tail,[null,null]);
+  else{
+    assert.equal(tail[0][0],240);assert.equal(tail[1][0],240);
+    assert.ok(tail.every(sample=>sample[1]>.90),JSON.stringify(tail));
+    assert.ok(tail[0][2]<.80&&tail[1][2]>.85,JSON.stringify(tail));
+  }
+  console.log(width+'px pulse/swarm, tails and duplicate packets PASS');
   await verifyCount();
   await send('Target.closeTarget',{targetId});
 }
