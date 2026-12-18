@@ -49,10 +49,12 @@ const kind='owner_fixture_fixed_event';
    const games=await request('tournament-analysis',{operation:'import-games',csv,preview:false});
    assert.equal(games.counts.valid,1);
    await page.locator('[data-tab=selection]').tap();
-   // Use the published event workflow, not a fixture-only opener.
+   // Use the published whole-event mode, not the default record chooser or
+   // a fixture-only opener.
    await page.locator('#tourReadEvents').tap();
    await page.waitForFunction(value=>[...document.getElementById('tourWorkflowEvent').options].some(o=>o.value===value),kind);
    await page.locator('#tourWorkflowEvent').selectOption(kind);
+   await page.locator('#tourEventAnalysisScope').selectOption('event');
    await page.locator('#tourPrepareEventAnalysis').tap();
    await page.getByRole('button',{name:'観測済みの対戦を開く'}).tap();
    const panel=page.locator('#tourEventPracticeCards .tour-winning-line'),a=panel.getByRole('group',{name:'A 今回比べる自分の3体'}).getByRole('combobox'),

@@ -165,6 +165,13 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 #tournamentRegistry .tour-controls{display:flex;flex-wrap:wrap;align-items:end;gap:8px;margin:8px 0}
 #tournamentRegistry .tour-controls>*{min-width:0;max-width:100%}
 #tournamentRegistry .tour-controls label>select{display:block;width:100%}
+body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>footer{position:static}
+.tour-priority-card{border:1px solid #638276;border-radius:10px;padding:10px;margin:8px 0}
+.tour-priority-heading{display:flex;gap:9px;align-items:flex-start;overflow-wrap:anywhere}
+.tour-priority-heading h5{margin:0;font-size:1rem}
+.tour-priority-number{flex:none;display:grid;place-items:center;width:1.65em;height:1.65em;border-radius:50%;background:#54d6ad;color:#102324}
+.tour-priority-card p{margin:8px 0}
+
 #tournamentRegistry button,#tournamentRegistry select,#tournamentRegistry summary{min-height:44px;touch-action:manipulation}
 #tournamentRegistry button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:1px;font-weight:bold}
 #tournamentRegistry .tour-slots,#tournamentRegistry .tour-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
@@ -434,7 +441,7 @@ async function api(path,body={},credential=key){
   else if(status>=500)message='大会分析サーバーに接続できません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
   else if(!r.ok)message=(isObject&&typeof data.error==='string'?data.error:'大会分析の入力を確認してください。'+detail);
   else if(!isObject||typeof data.error==='string')message='大会分析の応答形式が正しくありません。入力は残っています。登録中だった場合は、再登録の前に登録済み一覧を確認してください。'+detail;
-  if(message)throw Object.assign(Error(message),{status});
+  if(message)throw Object.assign(Error(message),{status,code:isObject&&typeof data.error==='string'&&/^[a-z_]{1,80}$/.test(data.error)?data.error:null});
   return data;
  }
  const data=await r.json().catch(()=>({error:'サーバー応答を読み取れません'}));if(!r.ok)throw Object.assign(Error(data.error||'HTTP '+r.status),{status:r.status});return data;
@@ -3268,7 +3275,20 @@ function setupTournamentSavedHistory(){
      '保存済みの'+scope+'（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
      '観測に基づく仮説で、選出確率や勝率ではありません。'];
     for(const item of a?.hypotheses||[])lines.push((titles[item.kind]||'仮説')+'／根拠：'+ref(item.evidence)+'／反例：'+ref(item.counterexamples));
-    detail.textContent=lines.join('\n');message.textContent='保存済みの'+scope+'を表示しています。';return;
+    tournamentPriorityCards(detail,h.priority_cards,id=>{
+     const recordMatch=record.observations?.matches?.find(x=>x.id===id);
+     if(!recordMatch)return null;
+     return {label:'分析時点の保存試合を開く',action:()=>{
+      const outcome={win:'勝ち',loss:'負け',draw:'引き分け'}[recordMatch.outcome]||'勝敗不明';
+      const stamp=node('p','この分析を保存した '+jdate(saved.created_at)+' 時点の観測です。現在の編成を上書きしません。');
+      const selected=recordMatch.selected?.map(partyDisplay).join('・')||'選出不明';
+      const box=node('section');box.tabIndex=-1;
+      box.append(node('h5','保存時点の試合記録'),stamp,node('p','先発：'+(recordMatch.lead?partyDisplay(recordMatch.lead):'不明')+' ｜ 選出：'+selected+' ｜ '+outcome));
+      detail.querySelector('[data-tournament-review-match]')?.remove();box.dataset.tournamentReviewMatch='true';
+      detail.append(box);box.focus();
+     }};
+    });
+    detail.append(node('p',lines.join('\n')));message.textContent='保存済みの'+scope+'を表示しています。';return;
    }
    const lines=[(saved.private_alias||'相手未指定')+' / '+jdate(saved.created_at)+' / '+h.model+' / '+h.thinking,roster(h.opponent),
     '観測 '+h.sample.matches+'試合（先発 '+h.sample.lead_known+'、選出3体 '+h.sample.trio_known+'）',

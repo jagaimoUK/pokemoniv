@@ -151,6 +151,7 @@ jobs:
       - name: Saved records to anonymous analysis, battle, reflection and rematch
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs 320
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --direct-p1
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --hypothesis --finish-ko 390
       - name: Linked Quick save, private reconnect and exact replay
         run: |

@@ -62,7 +62,9 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
     }
     else if(data.operation==='save-roster'){
      assert.equal(data.slots.length,6);assert.equal(data.slots[0].charged2,null);assert.equal(data.slots[0].cp,'1498');
-     saved.push({id:'synthetic-b',name:data.name,rosters:[{id:'synthetic-r2',slots:data.slots}]});
+     // list-opponents returns the registry's parsed CP, not the editor's text.
+     const slots=data.slots.map((slot,i)=>i===0?{...slot,cp:Number(slot.cp)}:slot);
+     saved.push({id:'synthetic-b',name:data.name,rosters:[{id:'synthetic-r2',slots}]});
      reply={opponent_id:'synthetic-b',roster_id:'synthetic-r2'};
     }else if(data.operation==='save-game'){
      assert.equal(data.roster_id,'synthetic-r1');
@@ -198,8 +200,18 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.locator('#tourCp0').fill('1498');
    await page.locator('#tourSaveRoster').tap();
    await page.waitForFunction(()=>document.querySelector('#tourOpponent option[value=synthetic-b]'));
-   assert.match(await page.locator('#tourOpponent option[value=synthetic-a]').textContent(),/同名 1/);
-   assert.match(await page.locator('#tourOpponent option[value=synthetic-b]').textContent(),/同名 2/);
+   // Same-name players remain separate, and the visible CP/roster evidence
+   // differentiates them without ordinal labels or internal IDs.
+   const labelA=await page.locator('#tourOpponent option[value=synthetic-a]').textContent();
+   const labelB=await page.locator('#tourOpponent option[value=synthetic-b]').textContent();
+   for(const label of [labelA,labelB]){
+    assert.match(label,/^見本選手（同名・別記録｜大会・開催日未確認｜/);
+    assert.match(label,/マリルリ/);
+    assert.doesNotMatch(label,/synthetic-/);
+   }
+   assert.match(labelA,/CP1497/); assert.doesNotMatch(labelA,/CP1498/);
+   assert.match(labelB,/CP1498/); assert.doesNotMatch(labelB,/CP1497/);
+   assert.notEqual(labelA,labelB);
    // A delayed list response must not override a newer selection among same-name opponents.
    let releaseList;
    holdList=new Promise(r=>{releaseList=r;});

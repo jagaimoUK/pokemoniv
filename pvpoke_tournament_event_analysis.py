@@ -307,7 +307,7 @@ class _Record:
         return digest([ref, event, self.slots, self.raw])
 
 
-def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, limit=MAX_GAMES+1, events_only=False):
+def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, limit=MAX_GAMES+1, events_only=False, unassigned_only=False):
     """One effective relationship per original game, even before the first write.
 
     An explicit NULL overrides an imported event. A missing relation inherits it.
@@ -321,6 +321,7 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
                WHERE m.owner=r.owner AND m.roster=r.id AND m.source_key=g.source AND m.material_id IS NOT NULL
             )""" if "tournament_record_materials_v1" in tables else "'{}'"
     bindings = dict(owner=owner, event=event, opponent=opponent, limit=limit, offset=offset,
+                    unassigned_only=unassigned_only,
                     rosters=json.dumps(rosters) if rosters else None)
     sql = f"""
         WITH games AS (
@@ -344,6 +345,7 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
         WHERE (:opponent IS NULL OR r.opponent=:opponent)
           AND (:rosters IS NULL OR r.id IN (SELECT value FROM json_each(:rosters)))
           AND (:event IS NULL OR {effective}=:event)
+          AND (NOT :unassigned_only OR {effective} IS NULL)
         ORDER BY o.rowid,r.rowid,g.series IS NULL,g.seq,g.game,g.source LIMIT :limit OFFSET :offset"""
     if events_only:
         return [key for key, in db.execute(f"SELECT DISTINCT event_id FROM ({sql}) WHERE event_id IS NOT NULL ORDER BY event_id",
@@ -380,24 +382,39 @@ def _read_game(row):
     return _stored_game(record)
 
 
-def list_records(registry, owner, offset):
-    if type(offset) is not int or not 0 <= offset <= 1_000_000:
+def _list_slots(raw):
+    try:
+        slots = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return slots if (type(slots) is list and len(slots) == 6 and
+                     all(type(slot) is dict and set(slot) == {*FIELDS, "cp"} for slot in slots)) else []
+
+
+def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
+                 opponent=None, page_size=MAX_GAMES):
+    if (type(offset) is not int or not 0 <= offset <= 1_000_000
+            or type(page_size) is not int or not 1 <= page_size <= MAX_GAMES
+            or (event is not None and not _atom(event, EVENT_ID))
+            or (opponent is not None and not _atom(opponent, ID))
+            or type(unassigned_only) is not bool or (event is not None and unassigned_only)):
         raise Denied("invalid_input", 400)
     with _snapshot(registry) as db:
         if db is None:
             return dict(records=[], events=[], rosters=[], materials=[], more=False)
-        rows = list(_records(db, owner, offset=offset))
+        rows = list(_records(db, owner, event=event, opponent=opponent, offset=offset,
+                             limit=page_size+1, unassigned_only=unassigned_only))
         materials = _materials(db, owner)
         events = [dict(event_id=k, name=n, date=d) for k,n,d in db.execute(
             "SELECT event_id,name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? ORDER BY rowid DESC",
             (owner,))] if db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_workflow_events_v1'").fetchone() else []
     records, rosters = [], {}
-    for row in rows[:MAX_GAMES]:
+    for row in rows[:page_size]:
         if row.roster not in rosters:
             rosters[row.roster] = dict(roster_id=row.roster, opponent_id=row.opponent,
-                                       name=row.name, slots=json.loads(row.slots))
+                                       name=row.name, slots=_list_slots(row.slots))
         try:
-            game = _read_game(row)
+            game = _read_game(row) if rosters[row.roster]["slots"] else None
         except (ValueError, TypeError, KeyError, AttributeError):
             game = None
         ref=row.ref(owner)
@@ -407,7 +424,7 @@ def list_records(registry, owner, offset):
                             outcome=game and game["outcome"], lead=game and game["lead"],
                             picks=(game.get("observed_picks") or game["bench"]) if game else [],
                             unverified=game is None, materials=json.loads(row.materials)))
-    return dict(records=records, rosters=list(rosters.values()), events=events, materials=materials, more=len(rows)>MAX_GAMES)
+    return dict(records=records, rosters=list(rosters.values()), events=events, materials=materials, more=len(rows)>page_size)
 
 
 def _selected(db, owner, refs, *, target=None, writing=False):
@@ -591,6 +608,37 @@ def link_material(registry, owner, refs, kind, value):
             raise Denied("registry_not_found",404)
         result = link_records(db, owner, refs, None, material=(kind,key))
         return dict(**result, materials=materials, material_id=key)
+
+
+
+REVIEW_KINDS = ("lead_pressure", "shield_draw", "switch_timing")
+
+
+def prioritized_reviews(packet, analysis):
+    """Order verifiable saved observations by issues cited, not by causal impact."""
+    matches = {m["id"]: m for m in packet["report"]["observations"]["matches"]}
+    owners = {m["id"]: group for group in packet["groups"] for m in group["matches"]}
+    timeline = {e["match_id"]: e for e in packet["timeline"]}
+    issues, opposed = defaultdict(set), set()
+    for item in analysis.get("hypotheses", ()):
+        opposed.update(key for key in item["counterexamples"] if key in matches)
+        if item["kind"] in REVIEW_KINDS:
+            for key in item["evidence"]:
+                if key in matches:
+                    issues[key].add(item["kind"])
+    candidates = []
+    for key in sorted(issues, key=lambda m: (-len(issues[m]), m)):
+        row, group, saved = matches[key], owners.get(key), timeline.get(key)
+        if key in opposed or group is None or saved is None:
+            continue
+        name = validate_alias(group["name"])
+        if not name or not row["selected"]:
+            continue
+        candidates.append(dict(match_id=key, opponent=name, game=row["game"],
+                               round_label=saved["round_label"], played_on=saved["played_on"],
+                               set_number=saved["set_number"],
+                               issues=[k for k in REVIEW_KINDS if k in issues[key]]))
+    return candidates[:3]
 
 
 def prepare_records(registry, owner, refs, own):

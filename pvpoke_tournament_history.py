@@ -63,7 +63,7 @@ class TournamentHistory:
             raise
 
     def save_completed(self, actor, request_id, report, result, *, private_alias="", registry_link=None, event_link=None,
-                       record_selection=False):
+                       record_selection=False, priority_cards=None):
         owner, key = _owner(actor), _request_id(request_id)
         alias=validate_alias(private_alias)
         if registry_link is not None:
@@ -104,6 +104,10 @@ class TournamentHistory:
                        sample=counts, observations=matches, analysis=analysis, calculations=calculations)
         if event_report:
             payload["event_report"]=report
+            # Produced exclusively after provider response from the private
+            # owner-scoped snapshot; never a provider or client input field.
+            if priority_cards:
+                payload["priority_cards"]=priority_cards
         if record_selection:
             payload["record_selection"]=True
         if "opponent_moves" in report:
