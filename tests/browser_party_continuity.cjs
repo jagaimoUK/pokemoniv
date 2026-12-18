@@ -89,6 +89,54 @@ function ids(rows){return rows.map(r=>r.species)}
    assert.equal(result.review.opponent_patterns.length,120);
    return {request,result};
   }
+  if(process.argv.includes("--b05")){
+   // Start with a fresh fixture gateway, not an already used compute-rate window.
+   const switchEntry=page.getByRole("button",{name:"相手の交代直後を練習",exact:true});
+   for(const width of [320,390]){
+    const before=started.length,selection=await reviewed(width,width===320,true);
+    await Promise.all([page.waitForURL("**/app/team-battle"),switchEntry.click()]);
+    const start=page.getByRole("button",{name:"この3体で交代直後から開始",exact:true});
+    await start.waitFor();
+    assert.equal(started.length,before,"No automatic battle on arrival");
+    if(width===320){
+     const field=page.locator("#quick-own-slots .slot-c1").first();
+     const original=await field.inputValue();
+     const replacement=await field.evaluate(select=>Array.from(select.options).find(o=>o.value&&o.value!==select.value&&o.value!==select.closest(".builder-slot").querySelector(".slot-c2").value&&!o.disabled)?.value);
+     assert(replacement,"Fixture must support a different legal charged move");
+     await field.selectOption(replacement);
+     assert(await start.isDisabled(),"Edited lineup cannot start a stale switch fixture");
+     assert.equal(started.length,before);
+     await field.selectOption(original);
+     assert(await start.isEnabled());
+    }
+    const incoming=await page.evaluate(k=>({incoming:window.__selectionEntry,left:sessionStorage.getItem(k),hash:location.hash}),KEY);
+    assert.equal(incoming.left,null);assert.equal(incoming.hash,"");
+    const {payload,intent}=JSON.parse(incoming.incoming.packet);
+    assert.equal(intent,"switch-opening");
+    assert.deepEqual(payload.own_members,selection.request.practice_slots.map(i=>project(selection.request.members[i])));
+    const reply=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/start"));
+    await start.click();
+    const received=await reply,body=await received.text();
+    assert.equal(received.status(),200,'Selected B05 start: HTTP '+received.status()+' '+body.slice(0,300));
+    const state=JSON.parse(body);
+    assert.deepEqual(started.at(-1),{tactical_problem:"opponent-switch-selected-opening-v1",own_members:payload.own_members,opponent_members:payload.opponent_members});
+    assert.deepEqual(state.observation.own.team.map(x=>x.species),ids(payload.own_members));
+    assert.equal(state.observation.opponent.active_species,payload.opponent_members[1].species);
+    assert(state.observation.recent_events.some(e=>e.actor==="opponent"&&e.kind==="switch"&&e.turn===1&&!e.forced));
+    assert.equal(await page.locator("#save-practice-position").isVisible(),false);
+    await page.locator("#close").click();
+    await start.waitFor();
+    await page.reload();
+    await page.locator("#setup").waitFor();
+    assert.equal(await start.isVisible(),false,"Handoff cannot be reused after reload");
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   }
+   assert.equal(started.length,2);
+   assert.deepEqual(partyWrites,[]);
+   assert.deepEqual(pageErrors,[]);
+   console.log("PASS: 320/390 selection to B05, exact rosters, explicit start, editing guard and one-use transfer");
+   return;
+  }
   const initial=await reviewed(390,true);
   assert.equal(await page.getByRole("button",{name:"相手の交代直後を練習",exact:true}).count(),0);
   assert.match(await page.locator("#practiceReview").textContent(),/双方3体の個体値とレベルが必要/);
@@ -308,46 +356,6 @@ function ids(rows){return rows.map(r=>r.species)}
   badMoves.at=Date.now();badMoves.payload.own_members[0].fast="DO_NOT_FALL_BACK";
   await bad(badMoves);
   assert.equal(started.length,2);
-  const switchEntry=page.getByRole("button",{name:"相手の交代直後を練習",exact:true});
-  for(const width of [320,390]){
-   const before=started.length,selection=await reviewed(width,false,true);
-   await Promise.all([page.waitForURL("**/app/team-battle"),switchEntry.click()]);
-   const start=page.getByRole("button",{name:"この3体で交代直後から開始",exact:true});
-   await start.waitFor();
-   assert.equal(started.length,before,"No automatic battle on arrival");
-   if(width===320){
-    const field=page.locator("#quick-own-slots .slot-c1").first();
-    const original=await field.inputValue();
-    const replacement=await field.evaluate(select=>Array.from(select.options).find(o=>o.value&&o.value!==select.value&&o.value!==select.closest(".builder-slot").querySelector(".slot-c2").value&&!o.disabled)?.value);
-    assert(replacement,"Fixture must support a different legal charged move");
-    await field.selectOption(replacement);
-    assert(await start.isDisabled(),"Edited lineup cannot start a stale switch fixture");
-    assert.equal(started.length,before);
-    await field.selectOption(original);
-    assert(await start.isEnabled());
-   }
-   const incoming=await page.evaluate(k=>({incoming:window.__selectionEntry,left:sessionStorage.getItem(k),hash:location.hash}),KEY);
-   assert.equal(incoming.left,null);assert.equal(incoming.hash,"");
-   const {payload,intent}=JSON.parse(incoming.incoming.packet);
-   assert.equal(intent,"switch-opening");
-   assert.deepEqual(payload.own_members,selection.request.practice_slots.map(i=>project(selection.request.members[i])));
-   const reply=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/start"));
-   await start.click();
-   const received=await reply,state=await received.json();
-   assert.equal(received.status(),200,JSON.stringify(state));
-   assert.deepEqual(started.at(-1),{tactical_problem:"opponent-switch-selected-opening-v1",own_members:payload.own_members,opponent_members:payload.opponent_members});
-   assert.deepEqual(state.observation.own.team.map(x=>x.species),ids(payload.own_members));
-   assert.equal(state.observation.opponent.active_species,payload.opponent_members[1].species);
-   assert(state.observation.recent_events.some(e=>e.actor==="opponent"&&e.kind==="switch"&&e.turn===1&&!e.forced));
-   assert.equal(await page.locator("#save-practice-position").isVisible(),false);
-   await page.locator("#close").click();
-   await start.waitFor();
-   await page.reload();
-   await page.locator("#setup").waitFor();
-   assert.equal(await start.isVisible(),false,"Handoff cannot be reused after reload");
-   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  }
-  assert.equal(started.length,4);
   assert.deepEqual(partyWrites,[]);
   assert.deepEqual(pageErrors,[]);
   console.log("Native scenarios: "+native.counts.completed+"/4; uncomputed "+native.counts.uncomputed+"/4. Stale and explicit timeout controls passed.");
