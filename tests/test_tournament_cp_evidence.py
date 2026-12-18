@@ -135,7 +135,13 @@ class TournamentCPTests(TestCase):
             s.enter_context(patch.object(web, "CATALOG", {"ready":True}))
             s.enter_context(patch.object(web, "STATUS", {"state":"idle"}))
             s.enter_context(patch.object(web, "COMPUTE_OWNER", None))
-            server=ThreadingHTTPServer(("127.0.0.1",0),web.Handler)
+            owners_at_response=[]
+            class CheckedHandler(web.Handler):
+                def respond(self, status, value):
+                    if self.path==cp.API_PATH and status in (200,503):
+                        owners_at_response.append(web.COMPUTE_OWNER is not None)
+                    return super().respond(status,value)
+            server=ThreadingHTTPServer(("127.0.0.1",0),CheckedHandler)
             th=Thread(target=server.serve_forever,kwargs={"poll_interval":.05},daemon=True)
             th.start()
             s.callback(server.server_close)
@@ -167,6 +173,7 @@ class TournamentCPTests(TestCase):
             (tmp/"Pokemon.js").write_bytes(b"not a valid snapshot")
             self.assertEqual(call(payload,web.TOKEN),(503,{"error":"game_data_unavailable"}))
             self.assertIsNone(web.COMPUTE_OWNER)
+            self.assertEqual(owners_at_response,[False,False],"release the lease before writing either terminal response")
 
 
 class CPProjectionTests(unittest.TestCase):

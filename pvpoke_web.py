@@ -1053,6 +1053,13 @@ class Handler(BaseHTTPRequestHandler):
         token = try_reserve_compute("tournament_cp_matchups")
         if token is None:
             return self.respond(409, {"error": "compute_busy"})
+        try:
+            response = self._calculate_tournament_cp_matchups(payload)
+        finally:
+            release_compute(token)
+        return self.respond(*response)
+
+    def _calculate_tournament_cp_matchups(self, payload):
         client = None
         try:
             # Read the approved installed files, with no download/fallback.
@@ -1061,13 +1068,13 @@ class Handler(BaseHTTPRequestHandler):
                 with (engine.DATA / name).open("rb") as source:
                     body = source.read(limit + 1)
                 if len(body) > limit or sha256(body).hexdigest() != SNAPSHOT_FILES[name][1]:
-                    return self.respond(503, {"error": "game_data_unavailable"})
+                    return 503, {"error": "game_data_unavailable"}
                 data[name] = body
             stats = json.loads(data["gamemaster.json"])
             species = {row["speciesId"]: row for row in stats["pokemon"]}
             match = re.search(rb'var\s+cpms\s*=\s*\[([^\]]+)\]', data["Pokemon.js"])
             if not match:
-                return self.respond(503, {"error": "game_data_unavailable"})
+                return 503, {"error": "game_data_unavailable"}
             cpms = tuple(float(value) for value in match[1].split(b','))
             deadline = time.monotonic() + tournament_cp.COMPUTE_BUDGET
             with tempfile.TemporaryDirectory(prefix="tournament-cp-") as logs:
@@ -1093,11 +1100,9 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     if client is not None:
                         client.close()
-            return self.respond(200, result)
+            return 200, result
         except (OSError, RuntimeError, ValueError, TypeError, KeyError):
-            return self.respond(503, {"error": "local_evidence_unavailable"})
-        finally:
-            release_compute(token)
+            return 503, {"error": "local_evidence_unavailable"}
 
     def do_POST(self):
         global CANCEL_REQUESTED, BATTLE_RUNNING
