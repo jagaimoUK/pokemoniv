@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {setTimeout:sleep}=require('node:timers/promises');
+const linked=process.argv.includes('--linked-practice');
 const hypothesis=process.argv.includes('--hypothesis');
 const evidence=process.argv.includes('--evidence')||hypothesis;
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
@@ -78,7 +79,8 @@ function firstLine(stage,child,stream,re){
 async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
-  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:evidence?'1':'0'};
+  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked)?'1':'0',
+  ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false;
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
@@ -174,6 +176,65 @@ async function scenario(width){
   await has('#tourRecordCount','15試合中');
   assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
   assert.match(await text('#tourRecordList'),/未紐づけ/);
+  if(linked){
+   const fixtureRows=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json','utf8')).slice(0,6)
+    .map(({species,fast,charged1,charged2,atk,def,hp,level})=>({species,fast,charged1,charged2,atk,def,hp,level_override:level}));
+   const prior=await js(`(async()=>{
+    const rows=${JSON.stringify(fixtureRows)};
+    let state=await api('team-battle/start',{quick_three:true,own_members:rows.slice(0,3),opponent_members:rows.slice(3)});
+    for(let i=0;i<4;i++){
+     const legal=state.observation.legal_actions;
+     const action=legal.includes('fast')?'fast':legal.includes('wait')?'wait':legal[0];
+     state=await api('team-battle/step',{battle_id:state.battle_id,revision:state.revision,action});
+    }
+    const saved=await api('team-battle/history',{action:'save',battle_id:state.battle_id,revision:state.revision});
+    await api('team-battle/close',{battle_id:state.battle_id});
+    return {id:saved.saved.battle_id,obs:state.observation};
+   })()`);
+   const one='#tourRecordList article:first-child details + label input';
+   await tap(one);await has('#tourAnalyzeRecords','選択した1試合');
+   await tap('#tourRecordPicker > details:nth-of-type(2) > summary');
+   await select('#tourMaterialKind',3);await tap('#tourReadSavedPositions');await select('#tourMaterialChoice',1);
+   await tap('#tourLinkMaterial');await has('#tourRecordStatus','練習局面を設定');
+   await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+   await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
+   await tap(one);await tap('#tourAnalyzeRecords');
+   await has('#tourRecordTimeline','実戦そのものの再現ではありません');
+   await has('#tourRecordTimeline','この局面から練習：未対応');
+   const exported=await js(find('#tourEventReport')+'.value');assert.ok(exported&&!exported.includes(prior.id));
+   await layout();
+   await tap('#tourRecordTimeline a[href*="saved-practice-positions"]');
+   await wait('location.pathname==="/app/team-battle"');
+   await send('Page.reload');
+   await wait('location.hash.includes("position=")');
+   async function openHistory(){
+    await wait(find('#key')+'?.getClientRects().length>0 || '+find('#practice-history')+'?.open');
+    if(!await js(find('#practice-history')+'?.open')){
+     // A cookie probe can briefly display the sign-in form during page boot.
+     await wait('typeof busy==="boolean"&&!busy');
+     await js(`(()=>{if(!document.querySelector('#practice-history').open){
+       document.querySelector('#key').value=${JSON.stringify(conf.key)};
+       document.querySelector('#login-form').requestSubmit();
+     }})()`);
+    }
+    await wait(find('#practice-history')+'?.open');
+    await js(`document.querySelector('#history-key').value=${JSON.stringify(conf.key)}`);
+    await tap('#history-load');
+   }
+   await openHistory();await wait(find('#history-select')+'?.options.length===1');
+   assert.equal(await js(find('#history-select')+'.value'),'native:'+prior.id);
+   assert.equal(await js('!current'),true);
+   await tap('#history-replay');await wait('current?.mode==="saved_tactical_replay"');
+   assert.deepEqual(await js('current.observation'),prior.obs);
+   assert.deepEqual(errors,[]);
+   assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
+   await tap('#close');await wait('!current&&!busy');
+   await js('location.hash="saved-practice-positions=&position=not-a-record"');
+   await openHistory();await has('#history-status','別の局面は開きません');
+   assert.equal(await js('!current'),true);
+   console.log(width,'PASS linked stored Quick position, refresh, exact replay, missing does not fall back, no Vertex');
+   return;
+  }
   await tap('#tourRecordList article:first-child label input');
   await tap('#tourRecordList article:nth-child(2) label:nth-of-type(2) input');
   await has('#tourAnalyzeRecords','選択した4試合');await layout();
@@ -408,7 +469,7 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
  assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
  for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

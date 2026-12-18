@@ -368,7 +368,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
 <!--SWITCH_CLOCK_START-->
-<details class="subbox" id="practice-history" hidden>
+<details class="subbox" id="practice-history" hidden data-quick-history="0" data-generated-history="0">
 <summary id="history-title">保存済みの対戦局面</summary>
 <p id="saved-practice-note" hidden>以前にこのアプリで練習して保存した局面です。今回の選出比較とは別です。選ぶだけでは始まらず、再現を押した時に版と局面を確認します。</p>
 <label id="history-key-label" for="history-key">接続キーで履歴を確認</label>
@@ -2539,7 +2539,7 @@ function render(){
   if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
   renderFixedLesson();
-  $('save-practice-position').hidden=current?.mode!=='generated_shield'||current.status!=='battle'||!key||$('practice-history').hidden;
+  $('save-practice-position').hidden=!(current?.mode==='generated_shield'&&$('practice-history').dataset.generatedHistory==='1'||current?.mode==='quick_three'&&$('practice-history').dataset.quickHistory==='1')||current.status!=='battle'||!key||$('practice-history').hidden;
   $('save-practice-position').disabled=busy||stale;
   $('history-load').disabled=busy;
   $('history-replay').disabled=busy||!$('history-select').value;
@@ -2736,14 +2736,25 @@ async function acceptSelectionPracticeTransfer(packet){
   message(t('選出の仮の相手を設定しました。通常GLを最初から練習します。','Hypothetical lineups loaded. Practice begins from the start in Great League.'));
 }
 const SAVED_PRACTICE_ENTRY='saved-practice-positions';
-let fromSavedPracticeLink=false;
+let fromSavedPracticeLink=false, linkedPracticePosition=null;
+function practiceLinkStillTargets(ident){
+  if(!ident)return true;
+  const params=new URLSearchParams(location.hash.slice(1));
+  return [...params.keys()].length===2&&params.get(SAVED_PRACTICE_ENTRY)===''&&params.get('position')===ident;
+}
 function focusSavedPractice(){
   const fragment=new URLSearchParams(location.hash.slice(1));
   if(!fragment.has(SAVED_PRACTICE_ENTRY))return false;
-  // No roster, record ID or credential is accepted from this navigation marker.
-  const exact=location.hash==='#'+SAVED_PRACTICE_ENTRY;
-  history.replaceState(history.state,'',location.pathname+location.search);
+  // The optional opaque ID only preselects an owner-authorized history item.
+  // Replay is always an explicit action and verified again by the engine.
+  const params=[...fragment.keys()];
+  const raw=fragment.get('position');
+  const exact=location.hash==='#'+SAVED_PRACTICE_ENTRY||
+    (params.length===2&&new Set(params).size===2&&fragment.get(SAVED_PRACTICE_ENTRY)===''&&
+     typeof raw==='string'&&/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,79}$/.test(raw));
+  if(!exact||raw===null)history.replaceState(history.state,'',location.pathname+location.search);
   if(!exact){
+    linkedPracticePosition=null;clearHistoryLinkSelection();
     message(t('保存局面へのリンクが正しくありません。','The saved-position link is invalid.'));
     return true;
   }
@@ -2752,7 +2763,8 @@ function focusSavedPractice(){
     message(t('この環境では保存した対戦局面を開けません。','Saved battle positions are not available in this environment.'));
     return true;
   }
-  fromSavedPracticeLink=true;
+  if(!fromSavedPracticeLink||linkedPracticePosition!==raw)clearHistoryLinkSelection();
+  fromSavedPracticeLink=true;linkedPracticePosition=raw;
   $('practice-format').value='quick';
   $('saved-practice-note').hidden=false;
   updateSetupControls();
@@ -3250,26 +3262,35 @@ const historyFields={
   clock:['時計','clock'], engine_provenance:['エンジンと技データの版','engine and data version'],
   events:['連続したイベント','continuous events'],
 };
-$('history-key').addEventListener('input',()=>{
+let historyLoadVersion=0;
+function clearHistoryLinkSelection(){
+  historyLoadVersion++;historyCredential='';
   learning?.savedHistory(null);
   historySelect.replaceChildren();
   historySelect.hidden=true;
   $('history-select-label').hidden=true;
   $('history-replay').hidden=true;
   historyStatus.textContent='';
-});
+}
+$('history-key').addEventListener('input',clearHistoryLinkSelection);
 $('history-load').addEventListener('click',()=>perform(async()=>{
   historyCredential=$('history-key').value.trim()||key;
+  const target=linkedPracticePosition,credential=historyCredential,version=++historyLoadVersion;
+  const valid=()=>version===historyLoadVersion&&target===linkedPracticePosition&&credential===historyCredential&&practiceLinkStillTargets(target);
   historyStatus.textContent='';
   historySelect.replaceChildren();
   historySelect.hidden=true;
   $('history-select-label').hidden=true;
   $('history-replay').hidden=true;
   try{
-    const {items}=await api(route+'history',{action:'list'},historyCredential);
-    learning?.savedHistory(historyCredential===key?items:null);
+    const {items}=await api(route+'history',target
+      ?{action:'inspect',battle_id:target}:{action:'list'},credential);
+    if(!valid())return;
+    if(!linkedPracticePosition)learning?.savedHistory(historyCredential===key?items:null);
     $('history-key').value='';
-    const candidates=fromSavedPracticeLink?items.filter(row=>row.kind==='native'):items;
+    const candidates=linkedPracticePosition
+      ?items.filter(row=>row.kind==='native'&&row.battle_id===linkedPracticePosition)
+      :fromSavedPracticeLink?items.filter(row=>row.kind==='native'):items;
     // A native record is only a candidate; existing replay verification still checks
     // engine, game data and continuous public state when explicitly started.
     for(const [index,{kind,battle_id,saved_at}] of candidates.entries()){
@@ -3281,11 +3302,13 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
     historySelect.hidden=!candidates.length;
     $('history-select-label').hidden=historySelect.hidden;
     $('history-replay').hidden=historySelect.hidden;
-    if(!candidates.length) historyStatus.textContent=fromSavedPracticeLink
+    if(!candidates.length) historyStatus.textContent=linkedPracticePosition
+      ?t('指定した練習局面を確認できません。照合できない別の局面は開きません。','The linked practice position was not found. No substitute was selected.')
+      :fromSavedPracticeLink
       ?t('自分が保存した練習局面はありません。手入力の記録は再現できません。','No saved practice positions. Manual records cannot be replayed.')
       :t('自分の保存済み記録がありません。','No saved records for this owner.');
   }catch(error){
-    historyStatus.textContent=error.message;
+    if(valid())historyStatus.textContent=error.message;
   }
 }));
 historySelect.addEventListener('change',()=>{historyStatus.textContent='';});
@@ -3293,10 +3316,17 @@ $('history-replay').addEventListener('click',()=>perform(async()=>{
   historyStatus.textContent='';
   const value=historySelect.value;
   const delimiter=value.indexOf(':');
-  if(delimiter<0) return;
+  if(delimiter<0)return;
+  if(linkedPracticePosition&&(!practiceLinkStillTargets(linkedPracticePosition)||value!=='native:'+linkedPracticePosition)){
+    clearHistoryLinkSelection();focusSavedPractice();return;
+  }
   try{
     const answer=await api(route+'history',{action:'replay',kind:value.slice(0,delimiter),battle_id:value.slice(delimiter+1)},historyCredential);
     if(answer.status==='verified_native_exact'){
+      if(linkedPracticePosition){
+        linkedPracticePosition=null;
+        history.replaceState(history.state,'',location.pathname+location.search);
+      }
       if(historyCredential&&historyCredential!==key){
         learning?.reset();
         key=historyCredential;

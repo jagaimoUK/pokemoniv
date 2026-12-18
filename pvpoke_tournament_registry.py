@@ -18,7 +18,7 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
-                        "read-record-analysis"})
+                        "read-record-analysis", "list-practice-positions"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -818,6 +818,10 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op == "list-practice-positions":
+                from pvpoke_tournament_event_analysis import list_practice_positions
+                _keys(args)
+                return list_practice_positions(owner)
             if op == "read-record-analysis":
                 from pvpoke_tournament_event_analysis import read_saved_analysis
                 _keys(args, ("id",))

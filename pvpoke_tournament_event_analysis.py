@@ -5,10 +5,12 @@ import base64
 from contextlib import closing
 import hmac
 import json
+import os
+from pathlib import Path
 import re
 
 from pvpoke_tactical_replay_eligibility import NATIVE_SCHEMA, assess_past_replay, inspect_past_replay
-from pvpoke_tournament_ai import MAX_REPORT_BYTES, REDACT_TOKEN, REPORT_SCHEMA_EVENT, _atom, _json, _owner, digest, SPECIES
+from pvpoke_tournament_ai import MAX_REPORT_BYTES, REDACT_TOKEN, REPORT_SCHEMA_EVENT, _atom, _json, _owner, digest, server_actor, SPECIES
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import validate_alias
 from pvpoke_tournament_registry import EVENT_ID, ID, FIELDS, RosterCatalog, _stored_game
@@ -477,16 +479,69 @@ def read_saved_analysis(registry, owner, key):
     return dict(report=report)
 
 
+def _practice_store():
+    # The tournament gateway accepts only the private application root key.
+    # Its battle-history principal is therefore the existing instance owner,
+    # not the browser OAuth principal. Never accept an owner from the client.
+    from pvpoke_archive import archive_dir
+    from pvpoke_tactical_history import HistoryStore, native_history_enabled
+    if not native_history_enabled() or not (os.environ.get("PVP_ARCHIVE_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")):
+        raise Denied("practice_history_unavailable", 503)
+    return HistoryStore(archive_dir(Path(".")))
+
+
+def _practice_owner(owner):
+    from pvpoke_tactical_history import owner_for
+    if not hmac.compare_digest(owner, _owner(server_actor(private_root_key=True))):
+        raise Denied("admin_required", 403)
+    return owner_for()
+
+
+def list_practice_positions(owner):
+    principal = _practice_owner(owner)
+    try:
+        return {"positions": _practice_store().list_native(principal)}
+    except ValueError:
+        raise Denied("practice_history_unavailable", 503) from None
+
+
+def _practice_material(owner, value):
+    from pvpoke_tactical_history import engine_revision
+    from pvpoke_tactical_replay_eligibility import RECORD_ID
+    ident = value["battle_id"]
+    if type(ident) is not str or not RECORD_ID.fullmatch(ident):
+        raise Denied("invalid_input", 400)
+    principal = _practice_owner(owner)
+    try:
+        saved_kind, checkpoint = _practice_store().get(principal, "native", ident)
+    except ValueError:
+        raise Denied("practice_history_unavailable", 503) from None
+    if saved_kind == "missing":
+        raise Denied("registry_not_found", 404)
+    if saved_kind != "native" or checkpoint is None:
+        raise Denied("practice_checkpoint_unverified", 422)
+    status = inspect_past_replay({"battle_id": ident, "source": "simulation"},
+                                trusted_checkpoint=checkpoint, engine_revision=engine_revision())
+    if status.status != "ready":
+        raise Denied("practice_checkpoint_" + status.status, 422)
+    return {"battle_id": ident}
+
+
 def link_material(registry, owner, refs, kind, value):
     """Attach an immutable registry copy or an owner-verified local reference.
 
     Video bookmarks are manual metadata. No URL, file, external party ID or
-    battle checkpoint is accepted as evidence of a played game.
+    battle checkpoint is accepted as evidence of a played game. A private
+    practice reference only bookmarks a separate simulation.
     """
-    if kind not in ("video","party","analysis") or (value is not None and type(value) is not dict):
+    if kind not in ("video","party","analysis","practice") or (value is not None and type(value) is not dict):
         raise Denied("invalid_input",400)
     summary = content = key = None
-    if value is None:
+    if kind == "practice" and value is not None:
+        if type(refs) is not list or len(refs) != 1 or set(value) != {"battle_id"}:
+            raise Denied("invalid_input", 400)
+        summary = content = _practice_material(owner, value)
+    elif value is None:
         pass
     elif set(value) == {"id"} and _atom(value["id"],ID):
         key = value["id"]

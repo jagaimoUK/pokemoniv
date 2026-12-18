@@ -19,8 +19,20 @@ RECORD_SOURCES = frozenset(("manual", "video", "public", "simulation"))
 RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:.-]{0,79}")
 ENGINE_REVISION = re.compile(r"[a-f0-9]{40}")
 DATA_SHA256 = re.compile(r"[a-f0-9]{64}")
-ACTIONS = frozenset(("wait", "fast", "charge_0", "charge_1", "shield_yes", "shield_no",
+ACTIONS = frozenset(("wait", "fast", "charge_0", "charge_1", "charge_2", "shield_yes", "shield_no",
                      "switch_0", "switch_1", "switch_2"))
+SWIPE = re.compile(r"(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])\Z")
+
+
+def _action_base(action):
+    if type(action) is not str:
+        return None
+    if action in ACTIONS:
+        return action
+    match = SWIPE.fullmatch(action)
+    return match[1] if match else None
+
+
 PHASES = frozenset(("turn", "shield", "replace"))
 MISSING_FIELDS = ("turn", "actions", "hp", "energy", "clock", "engine_provenance", "events")
 MAX_ACTIONS = 900
@@ -69,7 +81,7 @@ def _check_fields(checkpoint, history):
     if ui_actions is None:
         missing.add("actions")
     elif (type(ui_actions) is not list or len(ui_actions) > MAX_ACTIONS or
-          any(type(action) is not str or action not in ACTIONS for action in ui_actions)):
+          any(_action_base(action) is None for action in ui_actions)):
         invalid = True
     decisions = history.get("decisions")
     if decisions is None:
@@ -186,7 +198,7 @@ def restore_verified_checkpoint(environment, checkpoint, reset):
         for action in checkpoint["player_actions"]:
             if monotonic() >= deadline:
                 return ReplayEligibility("verification_unavailable"), None
-            if action not in view["legal_actions"]:
+            if _action_base(action) not in view["legal_actions"]:
                 return ReplayEligibility("replay_mismatch"), None
             view, _, terminated, truncated, _ = environment.step(action)
             if terminated or truncated or view is None:
