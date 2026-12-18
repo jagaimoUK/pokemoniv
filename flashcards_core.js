@@ -42,9 +42,10 @@
     return [...groups.values()];
   }
   const baseSpecies=id=>id.replace(/_shadow$/,'');
+  const studyKey=(c,moves)=>[baseSpecies(c.species),c.fast,path(c),signature(c,moves)].join('|');
   function deduplicate(items,moves){
     const map=new Map();for(const c of items){
-      const k=[baseSpecies(c.species),c.fast,path(c),signature(c,moves)].join('|');
+      const k=studyKey(c,moves);
       const old=map.get(k);if(!old||old.species.endsWith('_shadow')&&!c.species.endsWith('_shadow'))map.set(k,c);
     }return [...map.values()];
   }
@@ -104,13 +105,20 @@
     valid.sort((a,b)=>(b.last||0)-(a.last||0));
     return stateFor(card,valid[0],moves);
   }
+  function latestMissed(state,knownGrade){
+    // Before lastCorrect existed, a recorded miss reset reps and incremented lapses.
+    if(!state.seen)return false;
+    if(typeof state.lastCorrect==='boolean')return !state.lastCorrect;
+    if(typeof knownGrade==='boolean')return !knownGrade;
+    return state.reps===0&&state.lapses>0;
+  }
   function review(state,correct,now=Date.now()){
     if(typeof correct!=='boolean'||!Number.isFinite(now))throw Error('評価が不正です');
-    const s={...state,seen:state.seen+1,last:now};
+    const s={...state,seen:state.seen+1,last:now,lastCorrect:correct};
     // Two-button adaptation of SM-2: correct=q4, review=q2, plus a 10min relearning step.
     const q=correct?4:2;
     s.ease=Math.max(1.3,state.ease+0.1-(5-q)*(0.08+(5-q)*0.02));
-    if(correct&&state.seen&&state.due>now)return s; // Early practice never postpones a scheduled review.
+    if(correct&&state.seen&&state.due>now&&!latestMissed(state))return s; // Early practice never postpones a scheduled review.
     if(correct){s.reps++;s.interval=s.reps===1?1:s.reps===2?6:Math.ceil(state.interval*state.ease);s.due=now+s.interval*DAY;}
     else{s.reps=0;s.interval=0;s.lapses++;s.due=now+600000;}
     return s;
@@ -125,17 +133,55 @@
     }
     return [...ids];
   }
-  function select(items,stored,moves,limit,now=Date.now(),{weakSpecies=[],weakOnly=false}={}){
+  function planStudy(items,stored,moves,now=Date.now(),{weakSpecies=[],weakOnly=false,previousSession=null}={}){
+    // Old results could mark an early retry correct without changing the review's reps/due.
+    // Use the last retained session grade when present; never rewrite stored histories on load.
+    const knownGrades=new Map();
+    for(let i=0;i<Math.min(previousSession?.index||0,previousSession?.cards?.length||0);i++){
+      const grade=previousSession.grades?.[i];
+      if(typeof grade==='boolean')knownGrades.set(studyKey(previousSession.cards[i],moves),grade);
+    }
     const weak=new Set(normalizeWeakSpecies(weakSpecies));
     const weakFirst=(a,b)=>Number(weak.has(b.c.species))-Number(weak.has(a.c.species));
-    if(![10,30,50].includes(limit))throw Error('10・30・50問から選択してください');
-    const buckets=[[],[],[]];
-    for(const c of items){if(weakOnly&&!weak.has(c.species))continue;const s=reviewState(c,stored,moves);const group=s.seen?(s.due<=now?0:2):1;buckets[group].push({c,s});}
-    // Keep due/new/future buckets. A manual flag takes precedence within each bucket.
-    buckets[0].sort((a,b)=>weakFirst(a,b)||b.s.lapses-a.s.lapses||a.s.due-b.s.due||key(a.c).localeCompare(key(b.c)));
-    buckets[1].sort((a,b)=>weakFirst(a,b)||key(a.c).localeCompare(key(b.c)));
-    buckets[2].sort((a,b)=>weakFirst(a,b)||b.s.lapses-a.s.lapses||a.s.due-b.s.due);
-    return buckets.flat().slice(0,limit).map(x=>x.c);
+    const groups=['missed','learning','due','new'];
+    const counts={missed:0,learning:0,due:0,new:0};
+    const buckets=groups.map(()=>[]),reasons=Object.create(null);
+    let nextDue=null;
+    const scoped=weakOnly?items.filter(c=>weak.has(c.species)):items;
+    for(const c of deduplicate(scoped,moves)){
+      const id=key(c);
+      const s=reviewState(c,stored,moves);
+      const group=latestMissed(s,knownGrades.get(studyKey(c,moves)))?0:!s.seen?3:s.due>now?-1:s.reps<2?1:2;
+      if(group<0){
+        // Capacity is an upper bound; early correct cards never fill it.
+        if(nextDue===null||s.due<nextDue)nextDue=s.due;
+        continue;
+      }
+      buckets[group].push({c,s,id});
+      counts[groups[group]]++;
+      reasons[id]=groups[group];
+    }
+    for(const bucket of buckets)bucket.sort((a,b)=>weakFirst(a,b)||
+      b.s.lapses-a.s.lapses||a.s.due-b.s.due||a.id.localeCompare(b.id));
+    return {cards:buckets.flat().map(x=>x.c),counts,reasons,nextDue};
+  }
+  function select(items,stored,moves,limit,now=Date.now(),options={}){
+    if(![10,30].includes(limit))throw Error('10・30問から選択してください');
+    return planStudy(items,stored,moves,now,options).cards.slice(0,limit);
+  }
+  function retryMissed(session,items,stored,moves,now=Date.now()){
+    const offered=new Set((session?.cards||[]).map(c=>studyKey(c,moves)));
+    const plan=planStudy(items,stored,moves,now,{previousSession:session});
+    const cards=plan.cards.filter(c=>offered.has(studyKey(c,moves))&&plan.reasons[key(c)]==='missed');
+    const last=session?.cards[Math.min(session.index,session.cards.length)-1];
+    if(last&&cards[0]&&studyKey(last,moves)===studyKey(cards[0],moves)){
+      if(cards.length>1)cards.push(cards.shift());
+      else {
+        const state=reviewState(cards[0],stored,moves);
+        if(state.due>now)return {cards:[],waitUntil:state.due};
+      }
+    }
+    return {cards,waitUntil:null};
   }
   function dueInfo(decks,catalog,stored,now=Date.now()){
     const all=new Map();for(const d of decks)for(const c of deckCards(d,catalog).items)all.set(key(c),c);
@@ -166,5 +212,5 @@
     }
     return {correct,answered,missed,percent:answered?Math.round(100*correct/answered):null};
   }
-  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks,gradeSession,sessionResult,normalizeWeakSpecies,MAX_WEAK_SPECIES};
+  return {DAY,key,studyKey,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,planStudy,select,retryMissed,dueInfo,mergeDecks,gradeSession,sessionResult,normalizeWeakSpecies,MAX_WEAK_SPECIES};
 });
