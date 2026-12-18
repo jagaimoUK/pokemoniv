@@ -191,7 +191,14 @@ function setupTournamentRegistry(){
  const consentLabel=node('label','匿名の大会データをVertexに送ることに同意'),consent=node('input');consent.id='tourEventVertexConsent';consent.type='checkbox';consentLabel.htmlFor=consent.id;consentLabel.prepend(consent);
  const budgetStatus=node('p');budgetStatus.id='tourEventVertexBudget';budgetStatus.setAttribute('role','status');
  const methods=node('div');methods.id='tourEventMethods';methods.hidden=true;
- methods.append(copy,raw,consentLabel,ai,budgetStatus,results);optGroup.append(modeLabel,review);
+ const cpPanel=node('section');cpPanel.id='tourCpEvidence';
+ const cpStart=makeButton('tourPrepareCpEvidence','CPに合う個体を使って対面を計算');
+ const cpStatus=node('p');cpStatus.id='tourCpEvidenceStatus';cpStatus.setAttribute('role','status');
+ const cpDetail=node('details');cpDetail.hidden=true;
+ cpDetail.append(node('summary','対面の結果を見る'));
+ const cpRows=node('div');cpRows.id='tourCpEvidenceRows';cpDetail.append(cpRows);
+ cpPanel.append(cpStart,cpStatus,cpDetail);
+ methods.append(cpPanel,copy,raw,consentLabel,ai,budgetStatus,results);optGroup.append(modeLabel,review);
  const readRecords=makeButton('tourReadRecords','保存した相手・試合から選ぶ（大会不要）');
  const picker=node('div');picker.id='tourRecordPicker';picker.hidden=true;
  const recordStatus=node('p');recordStatus.setAttribute('role','status');recordStatus.id='tourRecordStatus';
@@ -233,6 +240,7 @@ function setupTournamentRegistry(){
  batch.append(readRecords,optGroup,picker,eventAnalysisStatus,facts,methods);stageAnalysis.insertBefore(batch,historyLink);
  const practiceCards=node('div');practiceCards.id='tourEventPracticeCards';stagePractice.append(practiceCards);
  let prepared=null,eventRunVersion=0,eventWorking=false;
+ let cpWorking=false,cpVersion=0;
  const selectedRefs=new Set(),recordRosters=new Map();
  let savedRecords=[],materials=[],videoNonce='',recordVersion=0,recordWorking=false;
  const picking=()=>mode.value==='records';
@@ -241,10 +249,58 @@ function setupTournamentRegistry(){
   own:Array.from({length:6},(_,i)=>{const m=getMon()[i];return m?.species?{species:m.species,fast:m.fast||null,charged1:m.charged1||null,charged2:m.charged2||null}:null;})});
  const preparePlan=(plan,credential)=>request(plan.refs?'prepare-record-analysis':'prepare-event-analysis',plan,credential);
  const eqPlan=state=>state===JSON.stringify(wholePlan());
+ const cpOwn=()=>getMon().map(m=>{
+  if(!m?.species||!m.fast||!m.charged1||m.charged3||m.mega_level!=null||
+     ![m.atk,m.def,m.hp].every(n=>Number.isInteger(n)&&n>=0&&n<=15)||
+     typeof m.level_override!=='number'||m.level_override<1||m.level_override>50||!Number.isInteger(m.level_override*2))return null;
+  return {species:m.species,fast:m.fast,charged1:m.charged1,charged2:m.charged2||null,
+          atk:m.atk,def:m.def,hp:m.hp,level:m.level_override};
+ });
+ const cpRule=()=>$('partyRuleset')?.value||'cp1500-lv50';
+ const cpStamp=()=>JSON.stringify([cpRule(),cpOwn()]);
+ const cpCopy=()=>prepared?.cp?.report??prepared?.payload.report;
+ function clearCp(message=''){
+  cpVersion++;cpWorking=false;if(prepared)delete prepared.cp;
+  cpDetail.hidden=true;cpDetail.open=false;cpRows.replaceChildren();cpStatus.textContent=message;
+  consent.checked=false;rawArea.value=prepared?JSON.stringify(prepared.payload.report,null,2):'';
+ }
+ function renderCp(fact,sendable){
+  const evaluated=fact.rows.filter(r=>r.conditions.length).length;
+  cpStatus.textContent='自分の入力済み '+cpOwn().filter(Boolean).length+'/6枠。'+fact.total_pairs+'対面中 '+evaluated+'対面を計算。候補は各対面で最大5件。'+
+    (sendable?(picking()?'匿名コピーに計算根拠が入ります。':'匿名コピーと、同意後のVertex分析に計算根拠が入ります。'):
+     '送信・匿名コピーには計算根拠を含めません。元の集計は引き続き使えます。');
+  cpRows.replaceChildren(node('p','通常GL・PL50まで、相棒ブーストなし。技を固定した1対1です。評価500を基準に比較し、実戦勝率ではありません。'));
+  const reason={missing_own_build:'自分の個体値・PLが未確認',missing_cp:'相手のCPが未記録',
+   cp_outside_league:'CPが対象外',unsupported_form:'形態が対象外',missing_moves:'技構成が未確認',
+   own_level_outside_rules:'自分のPLが対象外',no_cp_match:'条件内に一致する候補なし',compute_unavailable:'一部または全部の計算を確認できませんでした',unsupported_stats:'対面計算の条件が対象外'};
+  for(const row of fact.rows){
+   const me=prepared.payload.report.own[row.own_slot]?.species;
+   const them=prepared.payload.report.opponents.find(r=>r.id===row.roster)?.slots[row.opponent_slot]?.species;
+   if(!me||!them)continue;
+   const box=node('article');box.append(node('h5',partyDisplay(me)+' 対 '+partyDisplay(them)));
+   if(!row.conditions.length)box.append(node('p',reason[row.reason]||'未計算'));
+   else{
+    box.append(node('p',row.candidate_count+'候補のうち '+row.sampled_count+'件を検証'+(row.status==='partial'?'（一部の盾条件のみ）':'')));
+    for(const c of row.conditions)box.append(node('p','盾 '+c.own_shields+'対'+c.opponent_shields+'：有利側 '+c.above_500+'・同値 '+c.equal_500+'・不利側 '+c.below_500));
+    if(row.sampled_count<row.candidate_count)box.append(node('p','未検証の候補では結論が変わる場合があります。','note'));
+   }
+   cpRows.append(box);
+  }
+  cpDetail.hidden=false;
+ }
+
  const paintButtons=()=>{
   const eligibility=prepared?.payload.vertex_eligible===true;
   ai.disabled=eventWorking||!prepared||!consent.checked||!eligibility;
-  consent.disabled=eventWorking||!eligibility;review.disabled=eventWorking;copy.disabled=!prepared;
+  consent.disabled=eventWorking||cpWorking||!eligibility;review.disabled=eventWorking||cpWorking;copy.disabled=!prepared||cpWorking;
+  ai.disabled=ai.disabled||cpWorking;
+  cpStart.disabled=eventWorking||cpWorking||!prepared||cpRule()!=='cp1500-lv50'||!cpOwn().some(Boolean);
+  if(prepared&&!prepared.cp&&!cpWorking&&!cpStatus.textContent){
+   if(cpRule()!=='cp1500-lv50')cpStatus.textContent='対面の候補計算は通常GLのみです。試合の集計は使えます。';
+   else if(!cpOwn().some(Boolean))cpStatus.textContent='自分の個体値・PL・技が入力された枠が必要です。';
+  }
+  consentLabel.lastChild.textContent=prepared?.cp?.token?
+   '匿名の大会データと対面の計算結果をVertexに送ることに同意':'匿名の大会データをVertexに送ることに同意';
   const n=selectedRefs.size,invalid=n===0||n>256;
   runRecords.textContent='選択した'+n+'試合を分析へ送る';
   runRecords.disabled=eventWorking||recordWorking||invalid;
@@ -258,7 +314,7 @@ function setupTournamentRegistry(){
  };
  function dropPrepared(message=''){
   if(registered?.recordSnapshot)clearRegistered();
-  ++eventRunVersion;prepared=null;methods.hidden=true;raw.hidden=true;rawArea.value='';
+  ++eventRunVersion;prepared=null;clearCp();methods.hidden=true;raw.hidden=true;rawArea.value='';
   consent.checked=false;results.replaceChildren();facts.replaceChildren();practiceCards.replaceChildren();
   practiceAdvice.textContent='相手・試合を集計すると、ここに練習への入口が出ます。';
   jumpPractice.hidden=true;eventAnalysisStatus.textContent=message;paintButtons();
@@ -726,7 +782,7 @@ function setupTournamentRegistry(){
    if(version!==eventRunVersion||!scopeValid(credential)||!eqPlan(stamp))return;
    if(typeof payload?.digest!=='string'||typeof payload.report!=='object'||!payload.report)throw Error('大会の集計を確認できませんでした。');
    if(registered?.recordSnapshot)clearRegistered();
-   prepared={payload,stamp};rawArea.value=JSON.stringify(payload.report,null,2);raw.hidden=false;methods.hidden=false;
+   prepared={payload,stamp};clearCp();rawArea.value=JSON.stringify(payload.report,null,2);raw.hidden=false;methods.hidden=false;
    consentLabel.hidden=ai.hidden=picking();
    renderFacts(payload);
    eventAnalysisStatus.textContent='この集計は登録された試合だけが対象です。勝率の予測ではありません。';
@@ -739,28 +795,74 @@ function setupTournamentRegistry(){
   }}
   finally{eventWorking=false;paintButtons();}
  };
+ cpStart.onclick=async()=>{
+  if(cpStart.disabled||!prepared||!eqPlan(prepared.stamp))return;
+  const snapshot=prepared,credential=key,stamp=cpStamp(),plan=wholePlan();
+  clearCp('登録CPに一致する相手の候補を絞り、対面を計算中…');
+  const version=cpVersion;cpWorking=true;paintButtons();
+  const current=()=>version===cpVersion&&prepared===snapshot&&scopeValid(credential)&&eqPlan(snapshot.stamp)&&cpStamp()===stamp;
+  try{
+   const value=await request('prepare-cp-matchup-evidence',{...plan,digest:snapshot.payload.digest,
+     own_builds:cpOwn(),ruleset:cpRule()},credential);
+   if(!current())return;
+   if(value?.evidence?.id!=='C004'||!Array.isArray(value.evidence.rows))throw Error('確認できる対面結果がありません。');
+   snapshot.cp={stamp,token:value.sendable&&typeof value.token==='string'?value.token:null,
+     report:value.sendable&&value.copy_report?.analysis?.static?.id==='C004'?value.copy_report:null};
+   rawArea.value=JSON.stringify(cpCopy(),null,2);
+   renderCp(value.evidence,!!snapshot.cp.report);
+  }catch(e){
+   if(current())cpStatus.textContent=(e.status===429?rateNotice:e.status===409?'記録が変更されました。集計からやり直してください。':'対面を計算できませんでした。')+' 集計とAPIなし版はそのまま利用できます。';
+  }finally{
+   if(version===cpVersion){
+    cpWorking=false;
+    if(prepared===snapshot&&!current())clearCp('編成または分析対象が変わりました。対面を計算し直してください。');
+    paintButtons();
+   }
+  }
+ };
+ const requireCurrentCp=()=>{
+  if(!prepared?.cp||prepared.cp.stamp===cpStamp())return true;
+  clearCp('個体値、PL、またはルールが変わりました。対面を計算し直してください。');
+  results.replaceChildren();budgetStatus.textContent='変更前の対面結果は現在の編成には使いません。';
+  paintButtons();return false;
+ };
+ const cpInputsChanged=()=>{if(requireCurrentCp())paintButtons();};
+ for(const id of ['members','partyRuleset']){
+  $(id)?.addEventListener('input',cpInputsChanged);$(id)?.addEventListener('change',cpInputsChanged);
+ }
+ if($('members')&&typeof MutationObserver==='function')
+  new MutationObserver(cpInputsChanged).observe($('members'),{childList:true});
  copy.onclick=async()=>{
   if(!prepared||!eqPlan(prepared.stamp)){dropPrepared('自分のパーティ・大会・相手が変わりました。集計し直してください。');return;}
+  if(!requireCurrentCp())return;
   try{await navigator.clipboard.writeText(rawArea.value);eventAnalysisStatus.textContent='匿名の大会分析データをコピーしました。';}
   catch{raw.open=true;rawArea.focus();rawArea.select();eventAnalysisStatus.textContent='表示した匿名データを手動でコピーしてください。';}
  };
  ai.onclick=async()=>{
   if(ai.disabled||!prepared||!consent.checked)return;
   if(!eqPlan(prepared.stamp)){dropPrepared('自分のパーティ・大会・相手が変わりました。送信していません。');return;}
+  if(!requireCurrentCp())return;
   const snapshot=prepared,credential=key,request_id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
   eventWorking=true;consent.checked=false;paintButtons();budgetStatus.textContent='同意したデータを1回分析中…';
   try{
-   const result=await request('run-event-vertex-review',{...wholePlan(),digest:snapshot.payload.digest,request_id,consent:true},credential);
-   if(prepared!==snapshot||!scopeValid(credential)||!eqPlan(snapshot.stamp))return;
+   const detailed=snapshot.cp?.token?{cp_evidence_token:snapshot.cp.token,own_builds:cpOwn(),ruleset:cpRule()}:{};
+   const result=await request('run-event-vertex-review',{...wholePlan(),digest:snapshot.payload.digest,request_id,consent:true,...detailed},credential);
+   if(prepared!==snapshot||!scopeValid(credential)||!eqPlan(snapshot.stamp)||
+      (detailed.cp_evidence_token&&(snapshot.cp?.token!==detailed.cp_evidence_token||snapshot.cp.stamp!==cpStamp())))return;
    if(result?.status!=='complete'||!result.analysis)throw Error(result?.reason==='budget_limit'?'Vertexの予算上限に達しました。':'Vertexの分析結果を確認できませんでした。');
    const labels={lead_pressure:'先発への圧力',shield_draw:'シールド消費',switch_timing:'交代のタイミング',limited_evidence:'根拠不足'};
    results.replaceChildren(node('h4','Vertexの仮説'),node('p','根拠と反例の試合を開き、条件を指定して検証できます。推定だけでは勝敗を確定しません。'));
+   if(snapshot.cp?.token&&result.analysis.calculation_facts?.includes('C004')){
+    const show=makeButton('', '使われた対面計算を見る');show.onclick=()=>{cpDetail.open=true;go(cpDetail);};results.append(show);
+   }
    for(const h of result.analysis.hypotheses||[]){
     const label=labels[h.kind]||'仮説';
     results.append(node('h4',label+'（未検証）'));
     for(const [role,ids] of [['根拠',h.evidence],['反例',h.counterexamples]]){
      const items=(ids||[]).map(id=>snapshot.drills.get(id)).filter(Boolean);
-     if(!items.length)results.append(node('p',role+'の試合は未確認'));
+     const cpFact=ids?.includes('C004')&&snapshot.cp?.token;
+     if(cpFact){const link=makeButton('',role+'の対面計算を見る');link.onclick=()=>{cpDetail.open=true;go(cpDetail);};results.append(link);}
+     if(!items.length&&!cpFact)results.append(node('p',role+'の試合は未確認'));
      for(const entry of items){
       const button=node('button',role+'を検証 ｜ '+entry.label);button.type='button';
       button.onclick=()=>entry.drill({kind:h.kind,label,role});

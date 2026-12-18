@@ -334,7 +334,7 @@ class Gateway:
         self.before_run=before_run
         self.ordinary_review=ordinary_review
 
-    def request(self,actor,args):
+    def request(self,actor,args,*,verified_analysis=None):
         _owner(actor)
         op=args.get("operation")
         if op=="get-settings":
@@ -384,7 +384,8 @@ class Gateway:
         try:
             catalog=_candidate_catalog(self.catalog())
             cases=_cases(args["fixed_case"],catalog)
-            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases,catalog=catalog)
+            refs=self.snapshots.capture(actor,args["report"],catalog_ids=catalog.keys(),approved_cases=cases,
+                                        catalog=catalog,verified_analysis=verified_analysis)
             snap=self.snapshots.take(actor,refs["snapshot_id"],refs["input_digest"])
             if self.before_run is not None:
                 self.before_run(args)
