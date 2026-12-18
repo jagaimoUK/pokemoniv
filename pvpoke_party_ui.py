@@ -2,6 +2,27 @@
 HTML = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>パーティ作成</title><style>
+.think-modes,.think-plans>div:first-of-type{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.think-modes button{min-height:44px;padding:6px 10px;font-size:14px}
+.think-modes button[aria-pressed=true],.think-card[aria-pressed=true]{background:#3c6c59;border-color:#a1e6c7}
+.think-steps,.think-roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:0;list-style:none;margin:8px 0}
+.think-steps li{min-width:0;font-size:12px;text-align:center;border-bottom:2px solid #557769;padding:4px 0;color:#adc5bd}
+.think-steps li[data-past]{border-color:#91baaa}.think-steps li[aria-current=step]{color:#ebfff6;border-color:#a1e6c7;font-weight:bold}
+.think-board{margin:6px 0 10px}.think-board h4,.think-plans h4{margin:4px 0 6px;font-size:14px}
+.think-grid,.think-grid.tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;align-items:stretch}
+.think-card{position:relative;display:grid;justify-items:center;align-content:center;gap:4px;padding:5px 2px;border-radius:9px;min-height:56px;min-width:0;font-size:12px;background:#293f40}
+.think-card:disabled{opacity:1;cursor:default}.think-card:disabled:not([aria-pressed=true]){border-color:#597771}
+.think-name{max-width:100%;overflow-wrap:anywhere;text-align:center}
+.think-types{display:flex;justify-content:center;gap:3px}.think-types span{min-width:1.4em;border-radius:4px;font-weight:bold;background:var(--think-type,#a4b8b3);color:#112227;padding:0 2px}
+.think-marker:not(:empty){position:absolute;right:1px;top:1px;font-size:10px;background:#e1faea;color:#213c33;border-radius:3px;padding:0 2px}
+.think-roles{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.think-slot{border:1px solid #53736e;border-radius:8px;padding:4px;text-align:center;min-width:0;overflow-wrap:anywhere}.think-slot strong{display:block;font-size:12px}
+.think-step-text,.think-feedback,.think-tip p,.think-result p{font-size:13px;margin:6px 0}.think-tip{border-left:3px solid #b7d98c;background:#294741;padding:6px 8px;margin:6px 0;font-size:13px}.think-tip p:last-child{margin-bottom:0}.think-feedback:empty{display:none}
+#practicePick .think-modes [hidden],#practicePick .think-steps[hidden]{display:none}
+#practicePick,#practiceReview{scroll-margin-top:8px}#practiceReview .think-result{background:#243f3d;border-radius:11px;padding:8px;margin:8px 0}
+.think-result h4{font-size:15px;margin:2px 0 8px}.think-matrix{width:100%;table-layout:fixed;border-spacing:2px;font-size:12px}
+.think-matrix :is(th,td){padding:4px 2px;text-align:center;word-break:normal;overflow-wrap:anywhere;background:#304b4b;border-radius:4px}
+.think-rating{font-size:17px;font-weight:700}.think-rating[data-rating=余裕],.think-rating[data-rating=拮抗以上]{color:#a3f4c9}
+.think-rating[data-rating=厳しめ]{color:#ffdc9b}.think-rating[data-rating=厳しい]{color:#ffc0bc}.think-rating[data-rating=未計算]{color:#c0cbd0}
+
 .continuity-table{max-width:100%;overflow-x:auto}.continuity-table table{width:100%;min-width:420px}.continuity-table td,.continuity-table th{vertical-align:top}.continuity-table td p{margin:5px 0;font-size:.85em}
 :root{font:16px system-ui,sans-serif;background:#122126;color:#e2f1e9;color-scheme:dark}*{box-sizing:border-box}
 body{margin:0}main{max-width:1040px;margin:auto;padding:16px 14px 110px}h1{margin:9px 0}h2{font-size:19px;margin:0 0 12px}h3{font-size:16px}
@@ -1384,7 +1405,7 @@ function partyCalculationRequest(mode,findSwaps=false,autoComplete=false,selecti
  return request;
 }
 let startPending=false,cancelRequestedJob=null;
-async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false){
+async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false,practiceThinking=null){
  await flushMetaWeights();
  function getRequest(){
   if(mode==='practice_draw'){
@@ -1401,7 +1422,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  const request=getRequest(),submitted=JSON.stringify(request);
  let qualityProgressKey;
  const submittedRevision=inputRevision;
- function inputsStillMatch(){try{return submittedRevision===inputRevision&&submitted===JSON.stringify(getRequest())}catch(_){return false}}
+ function inputsStillMatch(){try{return submittedRevision===inputRevision&&submitted===JSON.stringify(getRequest())&&(!practiceThinking||practiceThinking.selectionUnchanged())}catch(_){return false}}
  const actualMode=request.mode;
  if(!resuming)clearQualityResult();
  const modeTitle=actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
@@ -1417,17 +1438,17 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
    qualityProgressKey=key;
   }
  }
- if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch});else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='practice_opponent')openSelectionPractice(s.result.opponents,s.result.band,true);else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
  dockUpdate({progress:s.progress,etaSeconds:s.eta_seconds,message:s.message||'対面を計算しています'});}
  activeJob=null;$('cancel').disabled=true;$('analyze').disabled=false;
 }
-async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false){
+async function wrap(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false,practiceThinking=null){
  if(startPending||activeJob)return;
  startPending=true;$('analyze').disabled=true;
- try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,resuming)}
+ try{await run(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,resuming,practiceThinking)}
  catch(e){if(e.partyField)revealPartyFieldError(e);else status(e.message);if(calcDockState.running)dockFinish(false,'計算エラー',e.message);}
  finally{startPending=false;activeJob=null;cancelRequestedJob=null;$('cancel').disabled=true;$('analyze').disabled=false;}
 }
@@ -1465,40 +1486,143 @@ function openRegisteredSelectionPractice(source){
  const opponents=registeredSelectionOpponents(source);
  return openSelectionPractice(opponents,null,false,source);
 }
+const THINKING_TYPES={normal:['無','ノーマル','#9e9b78'],fire:['炎','ほのお','#e98169'],water:['水','みず','#71baf3'],electric:['電','でんき','#f3d764'],grass:['草','くさ','#78ce85'],ice:['氷','こおり','#84dadd'],fighting:['闘','かくとう','#e8a27e'],poison:['毒','どく','#ce8cdb'],ground:['地','じめん','#d6b77b'],flying:['飛','ひこう','#b8acf1'],psychic:['超','エスパー','#f497bf'],bug:['虫','むし','#bccb72'],rock:['岩','いわ','#cfb56c'],ghost:['霊','ゴースト','#b499d7'],dragon:['竜','ドラゴン','#99a7e9'],dark:['悪','あく','#b49887'],steel:['鋼','はがね','#b4c9d1'],fairy:['妖','フェアリー','#f9aace']};
+const THINKING_PLANS=[['direct','軸と補完','軸に強い相手を、残りの2体で受ける。'],['lure','誘い出し','前の2体で対策役を表に出し、残した切り札を通す。'],['other','別の選出','読みが外れても止められる相手と自分の勝ち筋を考える。']];
+function thinkingCardTone(card,species){
+ const types=(Array.isArray(catalog[species]?.types)?catalog[species].types:[]).filter(x=>Object.hasOwn(THINKING_TYPES,x));
+ const chips=node('span',null,'think-types');
+ for(const type of types){
+  const [glyph,label,color]=THINKING_TYPES[type],chip=node('span',glyph);
+  chip.title=label;chip.setAttribute('aria-label',label);chip.style.setProperty('--think-type',color);chips.append(chip);
+ }
+ if(!types.length)chips.append(node('span','―'));card.append(chips);
+}
 function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=null){
  try {
   if(!Array.isArray(opponents)||opponents.length!==6)throw Error('相手6体を入力してください');
   const selectionInputs=()=>partyCalculationRequest('select',false,false,registeredSource?registeredSelectionOpponents(registeredSource):null);
-  const initial=JSON.stringify(selectionInputs());
-  const initialRevision=inputRevision, members=getMon(), picked=[];
+  const initial=JSON.stringify(selectionInputs()), initialRevision=inputRevision, members=getMon();
+  if(members.length!==6)throw Error('自分の6体を入力してください');
+  const picked=[];
+  let mode='challenge',step=2,axis=null,ownAxis=null,plan=null,hint=false,running=false;
   $('practiceReview').replaceChildren();$('selectionResult').replaceChildren();
-  const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','選出練習（対戦なし）'));
-  pane.append(node('p',(registeredSource?'登録した相手：':'相手：')+opponents.map(row=>partyDisplay(row.species)).join(' ／ ')));
-  if(drawn)pane.append(node('p',({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム'));
-  if(band)pane.append(node('p','見せ合い6体の相性目安です。先発・交代で結果は変わります。'));
-  const summary=node('p'), controls=node('div',null,'tools'), submit=node('button','選出を確定して振り返る');
-  submit.type='button';
-  const label=index=>partyDisplay(members[index].species);
-  const refresh=()=>{
-   summary.textContent=picked.length?picked.map((n,i)=>(i?'控え':'先発')+' '+label(n)).join(' → '):'先発から順に3体を選んでください';
-   submit.disabled=picked.length!==3;
-   [...controls.children].forEach((btn,i)=>{btn.setAttribute('aria-pressed',String(picked.includes(i)));btn.disabled=picked.length===3&&!picked.includes(i);});
+  const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','6→3 選出思考練習'));
+  const context=node('p',registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
+  if(band)context.append(document.createTextNode('。見せ合い相性の目安で、選出・交代で変わります。'));
+  const modeBar=node('div',null,'think-modes'),stepBar=node('ol',null,'think-steps');
+  modeBar.setAttribute('role','group');modeBar.setAttribute('aria-label','練習モード');
+  const mkButton=(label,action)=>{
+   const b=node('button',label);b.type='button';b.onclick=action;return b;
   };
-  members.forEach((m,i)=>{
-   const btn=node('button',label(i));btn.type='button';btn.onclick=()=>{
-    const pos=picked.indexOf(i);if(pos>=0)picked.splice(pos,1);else if(picked.length<3)picked.push(i);refresh();
-   };controls.append(btn);
+  const changeMode=value=>{if(mode!==value&&$('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}mode=value;step=value==='learn'?0:2;hint=false;refresh();};
+  const challenge=mkButton('実戦モード',()=>changeMode('challenge')),learn=mkButton('学習モード',()=>changeMode('learn'));
+  modeBar.append(challenge,learn);
+  for(const title of ['相手の軸','裏の狙い','自分の3体','振り返り'])stepBar.append(node('li',title));
+  const inline=node('p',null,'think-feedback');inline.setAttribute('role','status');
+  const instruction=node('p',null,'think-step-text'), tip=node('div',null,'think-tip');
+  const enemyBlock=node('div',null,'think-board'), ownBlock=node('div',null,'think-board');
+  const enemyList=node('div',null,'think-grid'),controls=node('div',null,'tools think-grid');
+  enemyBlock.append(node('h4','相手の6体'),enemyList);
+  ownBlock.append(node('h4','自分の6体'),controls);
+  const makeCards=(rows,parent,side)=>rows.map((row,i)=>{
+   const name=partyDisplay(row.species), btn=mkButton(null,()=>{
+    inline.textContent='';
+    if($('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}
+    if(side==='enemy'){if(mode==='learn'&&step===0)axis=axis===i?null:i;}
+    else if(mode==='learn'&&step===0)ownAxis=ownAxis===i?null:i;
+    else if(step===2){
+     const pos=picked.indexOf(i);if(pos>=0)picked.splice(pos,1);else if(picked.length<3)picked.push(i);
+    }
+    refresh();
+   });
+   btn.className='think-card'; btn.setAttribute('aria-label',name);
+   const marker=node('span',null,'think-marker');marker.setAttribute('aria-hidden','true');
+   thinkingCardTone(btn,row.species);btn.append(node('span',name,'think-name'),marker);parent.append(btn);
+   return {btn,marker};
   });
-  submit.onclick=async()=>{
+  const enemyCards=makeCards(opponents,enemyList,'enemy'), ownCards=makeCards(members,controls,'own');
+  const slots=node('div',null,'think-roles'),summary=node('p'),plans=node('div',null,'think-plans'),route=node('div',null,'think-tip');
+  summary.setAttribute('aria-live','polite');
+  const planButtons=THINKING_PLANS.map(([id,name])=>mkButton(name,()=>{if($('practiceReview').firstElementChild){$('practiceReview').replaceChildren();partyAutoSelectedSwap.forgetSelection();}plan=plan===id?null:id;refresh();}));
+  const planChoices=node('div',null,'think-modes');planChoices.append(...planButtons);
+  plans.append(node('h4','相手は軸をどう通す？'),planChoices,route);
+  const nav=node('div',null,'think-modes');
+  const back=mkButton('戻る',()=>{step--;hint=false;refresh();}),
+   skip=mkButton('選出へスキップ',()=>{step=2;hint=false;refresh();}),
+   next=mkButton('',()=>{step++;hint=false;refresh();}),
+   showHint=mkButton('ヒントを見る',()=>{hint=!hint;refresh();});
+  const submit=mkButton('選出を確定して振り返る',async()=>{
    if(activeJob||startPending||picked.length!==3||submit.disabled)return;
    try{
     if(initialRevision!==inputRevision||initial!==JSON.stringify(selectionInputs()))throw Error('編成が変更されました。選出練習を開き直してください。');
-    submit.disabled=true;[...controls.children].forEach(x=>x.disabled=true);
-    await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource);
-   }catch(e){status(e.message);}
-   finally{refresh();}
+    running=true;inline.textContent='同じ条件で選出を比較しています。';refresh();
+    const captured=JSON.stringify([mode,picked,axis,ownAxis,plan]);
+    const practiceThinking={selectionUnchanged:()=>pane.contains(submit)&&captured===JSON.stringify([mode,picked,axis,ownAxis,plan]),mode,axis:mode==='learn'?opponents[axis]?.species:null,
+     ownAxis:mode==='learn'?members[ownAxis]?.species:null,plan:mode==='learn'?plan:null,
+     // Read the bound registry history only in the after-submit view.
+     registeredSource,again:()=>openSelectionPractice(opponents,band,drawn,registeredSource)};
+    await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource,null,false,practiceThinking);
+    inline.textContent=$('practiceReview').firstElementChild?'':$('status').textContent||'比較できませんでした。選出を残しました。';
+   }catch(e){inline.textContent=e.message;status(e.message);}
+   finally{running=false;refresh();}
+  });
+  nav.append(back,skip,next,showHint);
+  const refresh=()=>{
+   const learning=mode==='learn',pick=step===2;
+   challenge.setAttribute('aria-pressed',String(!learning));learn.setAttribute('aria-pressed',String(learning));
+   challenge.disabled=learn.disabled=running;stepBar.hidden=!learning;
+   const stepShown=pick&&$('practiceReview').firstElementChild?3:step;
+   [...stepBar.children].forEach((item,i)=>{
+    item.toggleAttribute('data-past',i<stepShown);
+    if(i===stepShown)item.setAttribute('aria-current','step');else item.removeAttribute('aria-current');
+   });
+   instruction.textContent=!learning?'相手の6体を見て、先発から3体を選びます。確定するまで相手の記録やヒントは表示しません。':
+    ['相手が通したい軸と、自分が通したい軸を各1体タップ（任意）。',
+     '軸と補完、誘い出し、別の選出のどれを警戒するか考えます。',
+     '本命を止める役と控えの対応を考えて、先発から順に3体選びます。'][step];
+   enemyCards.forEach(({btn,marker},i)=>{
+    const selectable=learning&&step===0;
+    btn.disabled=!selectable||running;btn.setAttribute('aria-pressed',String(learning&&axis===i));
+    marker.textContent=learning&&axis===i?'軸':'';
+   });
+   ownCards.forEach(({btn,marker},i)=>{
+    const order=picked.indexOf(i), hypotheses=learning&&step===0;
+    btn.disabled=running||(!pick&&!hypotheses)||(pick&&picked.length===3&&order<0);
+    btn.setAttribute('aria-pressed',String((learning&&ownAxis===i)||order>=0));
+    marker.textContent=order>=0?String(order+1):learning&&ownAxis===i?'軸':'';
+   });
+   const name=axis===null?'相手の軸':partyDisplay(opponents[axis].species);
+   const ours=ownAxis===null?'自分の勝ち筋':partyDisplay(members[ownAxis].species);
+   plans.hidden=!learning||step!==1;
+   planButtons.forEach((b,i)=>{b.disabled=running;b.setAttribute('aria-pressed',String(THINKING_PLANS[i][0]===plan));});
+   route.replaceChildren();
+   const routeText=plan==='lure'?['誘い役①','誘い役②',name+'（切り札）']:plan==='direct'?[name,'補完①','補完②']:plan==='other'?['別の先発','別の控え','別の軸']:null;
+   if(routeText)route.append(node('strong',routeText.join(' → ')),node('p',THINKING_PLANS.find(row=>row[0]===plan)[2]+' 実際にその順で出すとは限りません。'));
+   route.hidden=!routeText;
+   const sharedType=axis===null?null:(catalog[opponents[axis].species]?.types||[]).find(type=>
+    Object.hasOwn(THINKING_TYPES,type)&&opponents.some((m,i)=>i!==axis&&catalog[m.species]?.types?.includes(type)));
+   const overlap=sharedType?opponents.filter((m,i)=>i!==axis&&catalog[m.species]?.types?.includes(sharedType))
+    .map(m=>partyDisplay(m.species)).join('・'):null;
+   tip.hidden=!learning||!hint;
+   tip.replaceChildren(node('strong',['🎯 相手と自分の軸','⚠ 裏の狙い','↔ 読み外しにも備える'][step]),node('p',[
+    name+'は誰に止められますか。'+ours+'を通すのに邪魔になる相手も見てみます。',
+    name+'を先発にするとは限りません。こちらの対策を前の2体で誘うなら、その代役を残せますか。',
+    name+'と別の先発を想定し、'+ours+'をあきらめなくてよい並びを考えます。対策役が1体だけになっていないか確認します。'][step]));
+   if(overlap&&(step===1||step===2))tip.append(node('p',name+'と同じ'+THINKING_TYPES[sharedType][1]+'タイプを持つ '+overlap+
+    ' にも注意。タイプが同じだけでは相性や相手の戦術は決まりません。'));
+   summary.hidden=slots.hidden=!pick;
+   summary.textContent=picked.length+'/3体を選択。もう一度タップすると解除。';
+   slots.replaceChildren(...['先発','控え①','控え②'].map((role,i)=>{
+    const card=node('div',null,'think-slot');card.append(node('small',role),node('strong',picked[i]===undefined?'―':partyDisplay(members[picked[i]].species)));return card;
+   }));
+   next.hidden=!learning||pick;next.textContent=step===0?'次へ：裏の狙い':'次へ：自分の選出';
+   next.disabled=running;back.hidden=!learning||step===0;back.disabled=running;
+   skip.hidden=!learning||pick;skip.disabled=running;showHint.hidden=!learning;showHint.disabled=running;
+   showHint.textContent=hint?'ヒントを閉じる':'ヒントを見る';showHint.setAttribute('aria-expanded',String(hint));
+   submit.hidden=!pick;submit.disabled=running||picked.length!==3;
   };
-  pane.append(summary,controls,submit);refresh();return true;
+  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline);
+  refresh();return true;
  }catch(e){status(e.message);return false;}
 }
 function selectPracticeGroups(patterns){
@@ -1970,13 +2094,165 @@ function showFixedWaitComparison(pane){
   finally{run.disabled=false;}
  };
 }
-function showSelectOnlyPractice(result,handoff=null){
+// Expensive ordering/rules were already evaluated by the existing select job.
+function showSelectionThinkingReview(pane,result,handoff,thinking){
+ const review=result.review, rows=review.comparison;
+ if(!thinking||!Array.isArray(rows)||!rows.length)return;
+ const names=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
+ const keyed=ids=>JSON.stringify([ids[0],...ids.slice(1).sort()]);
+ const own=rows.find(r=>r.source==='selected');
+ if(!own||!Array.isArray(own.cells))return;
+ const scopes=new Map(own.cells.map(c=>[keyed(c.selection),c]));
+ const chosen=new Map();
+ const use=(id,title,detail,cell)=>{
+  const key=cell&&keyed(cell.selection);
+  if(!key||chosen.has(key)||chosen.size>=3)return;
+  chosen.set(key,{id,title,detail,selection:cell.selection});
+ };
+ const byDanger=[...own.cells].sort((a,b)=>(a.floor===null)-(b.floor===null)||
+  (a.floor??0)-(b.floor??0)||keyed(a.selection).localeCompare(keyed(b.selection)));
+ let observed=0,unknown=0,historyTotal=0,otherVersion=0;
+ const observations=new Map(),registered=thinking.registeredSource,source=registered?.history;
+ const enemyMap=new Map(Object.entries(result.labels).filter(([id])=>own.cells.some(cell=>cell.selection.includes(id)))
+  .map(([id,name])=>[name,id]));
+ // Opponent identities and observations remain bound to the registered roster,
+ // never guessed from draft CSV or species names across roster versions.
+ if(source&&typeof globalThis.TournamentExport?.parseTournamentHistory==='function'){
+  try{
+   for(const record of TournamentExport.parseTournamentHistory(source,catalog)){
+    historyTotal++;
+    const ids=[record.lead,...record.bench];
+    if(ids.some(x=>x===null)){unknown++;continue;}
+    const mapped=ids.map(x=>enemyMap.get(x)), k=keyed(mapped);
+    if(!scopes.has(k)){otherVersion++;continue;}
+    observations.set(k,(observations.get(k)||0)+1);observed++;
+   }
+  }catch(_){historyTotal=0;observed=0;unknown=0;otherVersion=0;observations.clear();}
+ }
+ const [most,nextMost]=[...observations].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+ if(most)use('observed',nextMost?.[1]===most[1]?'記録で最多（同数あり）':'記録で最多',most[1]+'/'+observed+'試合（先発・控え判明）。限られた記録から次戦の選出は断定できません。',scopes.get(most[0]));
+ const danger=byDanger.find(c=>c.floor!==null);
+ if(danger&&chosen.has(keyed(danger.selection))){
+  const item=chosen.get(keyed(danger.selection));item.title='記録最多・計算上厳しい';item.detail+=' 選んだ3体への既存静的比較でも最も厳しい候補です。';
+ }else use('danger','計算上厳しい','選んだ3体への既存静的比較で最も厳しい候補。相手が選ぶ頻度とは別です。',danger);
+ const axis=enemyMap.get(thinking.axis), exclude=c=>!chosen.has(keyed(c.selection));
+ if(axis&&thinking.plan==='lure')use('lure','誘い出しの仮説','軸を控えに置いた仮候補。誘い出しや控えの登場順を計算・観測したものではありません。',byDanger.find(c=>exclude(c)&&c.selection.slice(1).includes(axis)));
+ else if(axis&&thinking.plan==='direct')use('direct','軸＋補完の仮説','選んだ軸が先発の仮候補。控えが補完する意図を断定しません。',byDanger.find(c=>exclude(c)&&c.selection[0]===axis));
+ const other=byDanger.find(c=>exclude(c)&&(!axis||!c.selection.includes(axis)));
+ use('other','別の選出（仮）',axis?'考えた軸を含まない候補。':'未観測の候補。ここから相手の選出頻度は推定しません。',other);
+ if(chosen.size<3)use('hypothetical','別条件（仮）','他の候補と同じ計算条件の仮の選出。',byDanger.find(exclude));
+ if(!chosen.size)return;
+ const table=node('table',null,'think-matrix'),top=node('div',null,'think-result');
+ top.id='selectionThinkingComparison';
+ top.append(node('h4','想定した相手ごとの選出比較'));
+ top.append(node('p',historyTotal?'確認できた先発・3体の記録：'+observed+'/'+historyTotal+'試合（不明 '+unknown+'・現在の編成で照合できない '+otherVersion+'）。':
+  'この編成で照合できる観測記録がないため、相手が選ぶ可能性は不明です。'));
+ if(thinking.axis||thinking.ownAxis)top.append(node('p',
+  (thinking.axis?'相手の軸（自分の仮説）：'+partyDisplay(thinking.axis)+'。':'')+
+  (thinking.ownAxis?'自分の軸：'+partyDisplay(thinking.ownAxis)+'。':'')));
+ const columns=[...chosen.values()],hdr=node('tr'),rowTitle=node('th','自分の選出');rowTitle.scope='col';hdr.append(rowTitle);
+ for(const column of columns){const cell=node('th',column.title);cell.scope='col';hdr.append(cell);}
+ const thead=node('thead');thead.append(hdr);table.append(thead);
+ const body=node('tbody'),details=node('details');details.append(node('summary','相手3体・数値・未計算の理由'));
+ for(const col of columns){
+  const area=node('div');area.append(node('p',col.title+'：'+names(col.selection)+'。'+col.detail));
+  const launchBar=node('div',null,'think-modes');
+  const buttons=[rows[0],rows[1]].filter(Boolean).map((line,i)=>selectionPracticeLaunchButton(
+   pane,(i?'推薦Aで練習：':'自分の選出で練習：')+col.title,handoff,result,line.selection,col.selection
+  )).filter(Boolean);
+  if(buttons.length){launchBar.append(...buttons);area.append(launchBar);}
+  details.append(area);
+ }
+ details.append(node('p','練習は指定の順番・技・個体条件で始める仮の対戦です。未記録のHPや実戦の控え順を再現しません。'));
+ const symbol=n=>!Number.isFinite(n)?['―','未計算']:n>=0.10?['◎','余裕']:n>=0?['○','拮抗以上']:n>=-0.10?['△','厳しめ']:['×','厳しい'];
+ const ownRows=rows.slice(0,3);
+ ownRows.forEach((line,i)=>{
+  const row=node('tr'),h=node('th',i===0?'自分の回答':'推薦 '+['A','B'][i-1]);h.scope='row';row.append(h);
+  const byCase=new Map(line.cells.map(c=>[keyed(c.selection),c.floor]));
+  const context=node('p',(i===0?'自分の回答':'推薦 '+['A','B'][i-1])+'：'+names(line.selection)+' ／ ');
+  const counts=[];
+  for(const col of columns){
+   const n=byCase.get(keyed(col.selection)),[mark,label]=symbol(n);
+   const cell=node('td',mark,'think-rating');cell.dataset.rating=label;
+   cell.setAttribute('aria-label',label);
+   row.append(cell);counts.push(col.title+' '+(Number.isFinite(n)?n.toFixed(3):'未計算（必要な対面の値が不足）'));
+  }
+  context.append(document.createTextNode(counts.join(' ／ ')));details.append(context);
+  body.append(row);
+ });
+ table.append(body); top.append(table);
+ if(ownRows.length<3)top.append(node('p','条件内の別案が足りないため、比較できる案だけ表示しています。'));
+ top.append(node('p','◎ 余裕 ／ ○ 拮抗以上 ／ △ 厳しめ ／ × 厳しい ／ ― 未計算。対面を組み合わせた静的指数で、3対3の結果・実戦勝率ではありません。'));
+ details.append(node('p','全行とも同じ各対面の盾条件・先発を使用。既存の静的下限が 0.100以上＝◎、0以上＝○、−0.100以上＝△、それ未満＝×。未計算は判定なし。控えの前後は評価しません。'));
+ const follow=node('div',null,'think-modes');
+ const repeat=node('button','同じ6体で選び直す');repeat.type='button';
+ repeat.onclick=()=>{
+  if(!pane.isConnected||!handoff?.inputsStillMatch()){status('編成が変わりました。選出練習を開き直してください。');return;}
+  if(thinking.again())$('practicePick').scrollIntoView({block:'start'});
+ };
+ follow.append(repeat);
+ top.append(details,follow);
+ pane.append(top);
+ addThinkingNative(top,handoff,result,ownRows,columns,names);
+}
+function addThinkingNative(panel,handoff,result,rows,columns,names){
+ if(!handoff||rows.length<2)return;
+ const section=node('details');section.append(node('summary','動的3対3試算（自分の回答と推薦A）'));
+ const cases=[], unavailable=[];
+ let candidates=null;
+ for(const col of columns){
+  if(cases.length===2){unavailable.push(col.title+'：2条件の計算上限');continue;}
+  const own=selectionPracticeQuickRequest(handoff.request,result,rows[0].selection,col.selection);
+  const alt=selectionPracticeQuickRequest(handoff.request,result,rows[1].selection,col.selection);
+  if(!own||!alt){unavailable.push(col.title+'：対面未計算または通常GLで技構成を引き継げない');continue;}
+  if(!candidates)candidates=[{id:'A',members:own.own_members},{id:'B',members:alt.own_members}];
+  cases.push({wire:{id:'case'+cases.length,members:own.opponent_members},col});
+ }
+ panel.append(section);
+ section.append(node('p','同じ初期状態・自分と相手に同じ標準CPU方針・同じ固定乱数で比較します。途中のHP・ゲージ・盾・能力・交代時計は対戦エンジンが引き継ぎます。実戦勝率ではありません。'));
+ if(cases.some(({wire})=>wire.members.some(m=>[m.atk,m.def,m.hp,m.level_override].some(v=>v==null)))||
+    candidates?.some(({members})=>members.some(m=>[m.atk,m.def,m.hp,m.level_override].some(v=>v==null))))
+  section.append(node('p','個体値・レベルの未指定欄は既存エンジンの仮設定を使用。実際の個体は特定していません。'));
+ if(unavailable.length)section.append(node('p','試算の対象外：'+unavailable.join(' ／ ')));
+ if(!cases.length)return;
+ const statusLine=node('p');statusLine.setAttribute('role','status');
+ statusLine.textContent='未計算 0/'+(cases.length*2)+'件。推薦Bは静的比較のみ。';
+ const run=node('button','この条件で3対3を試算');run.type='button';
+ const data=node('div');section.append(run,statusLine,data);
+ run.onclick=async()=>{
+  if(run.disabled||!handoff.inputsStillMatch())return;
+  run.disabled=true;data.replaceChildren();statusLine.textContent='3対3を試算しています。';
+  const sent={quick_three:true,ruleset_id:'cp1500-lv50-v1',policy:'native-standard-both-v1',candidates,cases:cases.map(x=>x.wire)};
+  try{
+   const verified=verifyContinuityReply(await api('team-battle/party-continuity',sent),sent);
+   if(!section.isConnected||!handoff.inputsStillMatch())return;
+   if(!verified)throw Error('試算結果と送信した条件が一致しません。');
+   const count=[...verified.values()].filter(x=>x.status==='completed').length;
+   statusLine.textContent='完走 '+count+'/'+verified.size+'件。未完走は負けに含めません。';
+   const list=node('ul');
+   for(const {wire,col} of cases){
+    const scores=sent.candidates.map(x=>{
+     const row=verified.get(x.id+'/'+wire.id), who=x.id==='A'?'自分の回答':'推薦A';
+     const score=row.status==='completed'?PAIR_OUTCOMES[row.outcome]:
+      '未完走（'+(({timeout:'対戦が時間切れ',native_timeout:'試算が時間切れ',time_budget:'待ち時間の上限',decision_budget:'手数の上限'})[row.reason]||'処理を完了できませんでした')+'）';
+     return who+'：'+score;
+    });
+    list.append(node('li',col.title+'（'+names(col.selection)+'） ／ '+scores.join(' ／ ')));
+   }
+   data.append(list);
+  }catch(e){
+   if(section.isConnected&&handoff.inputsStillMatch())statusLine.textContent='未計算 '+(cases.length*2)+'件。'+e.message;
+  }finally{run.disabled=false;}
+ };
+}
+function showSelectOnlyPractice(result,handoff=null,practiceThinking=null){
  rememberTournamentStatic(result,handoff);
  partyAutoSelectedSwap.forgetSelection();
  const pane=$('practiceReview'), review=result.review;
  const team=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join(' → ');
  const score=n=>n==null?'未計算':n.toFixed(3);
  pane.replaceChildren(node('h3','選出の振り返り'));
+ showSelectionThinkingReview(pane,result,handoff,practiceThinking);
  addLine(pane,'選んだ順：'+team(review.selected.selection)+' ／ 保守的な静的比較値 '+score(review.selected.relative_floor));
  addLine(pane,'相手が選ぶ確率や勝率ではありません。控えの逆順は同じ比較値です。');
  const groups=selectPracticeGroups(review.opponent_patterns);
@@ -2039,8 +2315,10 @@ function showSelectOnlyPractice(result,handoff=null){
  }));
  if(selectedForContrast)showOpponentChargeContrast(pane,selectedForContrast,handoff);
  if(handoff)showFixedWaitComparison(pane);
- const alts=node('ul');pane.append(node('h4','別の先発・別の選出'),alts);
- for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
+ pane.append(selectPracticeDetails('別の先発・別の選出の一覧',panel=>{
+  const alts=node('ul');panel.append(alts);
+  for(const row of review.alternatives)alts.append(node('li',team(row.selection)+' ／ 静的比較値 '+score(row.relative_floor)+' ／ 選んだ案との差 '+score(row.delta_from_selection)));
+ }));
  pane.scrollIntoView({block:'nearest'});
 }
 $('cancel').onclick=async()=>{

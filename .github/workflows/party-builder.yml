@@ -56,6 +56,7 @@ on:
       - "pvpoke_tournament_event_analysis.py"
       - "tests/test_tournament_event_analysis.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
+      - "tests/browser_selection_thinking_native.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
       - "tests/test_battle_cadence_fearow_quagsire.cjs"
@@ -150,6 +151,9 @@ jobs:
       - name: Tournament evidence to bounded Native comparison and practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_tournament_winning_line.cjs
+      - name: Same-scenario 6-to-3 selection comparison and exact practice handoff
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_selection_thinking_native.cjs
       - name: Tournament workflow from two pastes to owner history and practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_event_workflow.cjs

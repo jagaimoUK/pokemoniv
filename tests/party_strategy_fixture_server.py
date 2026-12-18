@@ -68,7 +68,7 @@ js = js_path.read_text()
 engine.DATA = work
 cpms = [float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',js,re.S)[1].split(',') if x.strip()]
 species = {p['speciesId']:p for p in gm['pokemon']}
-catalog = {sid:{'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
+catalog = {sid:{'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'types':p.get('types',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
 from pvpoke_app_catalog import enrich_catalog
 from pvpoke_flashcards import public_catalog
 enrich_catalog(catalog, species)
