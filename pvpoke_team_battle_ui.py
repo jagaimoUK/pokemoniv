@@ -1613,7 +1613,7 @@ function updateFighters(view,active,seen){
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
     maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isSafeInteger(e.seq)?Math.max(max,e.seq):max,-1),
     ownFainted:view.own?.team?.filter(e=>e.hp===0).length, enemyFainted:view.opponent?.revealed?.filter(e=>e.fainted).length,
-    announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
+    announcedSeq:view.recent_events.reduce((max,e)=>e.kind==='charge_announced'&&Number.isSafeInteger(e.seq)&&(max===undefined||e.seq>max)?e.seq:max,undefined)
   };
   const previous=lastVisual;
   if(previous?.battle===snapshot.battle&&
@@ -1622,7 +1622,19 @@ function updateFighters(view,active,seen){
   fighterIdentity('enemy',view.opponent.active_species);
   if(previous?.battle===snapshot.battle)
     snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
-  snapshot.starts=publicFastStarts(view,previous?.battle===snapshot.battle?previous.starts:null);
+  const changed=previous?.battle===snapshot.battle?[
+    ...(snapshot.ownKey!==previous.ownKey?['self']:[]),
+    ...(snapshot.enemyKey!==previous.enemyKey?['opponent']:[]),
+  ]:[];
+  const priorStarts=previous?.battle===snapshot.battle?{...previous.starts}:null;
+  if(priorStarts){
+    for(const who of changed) delete priorStarts[who];
+    for(const e of view.recent_events){
+      if(Number.isInteger(e.seq)&&e.seq>previous.maxSeq&&['switch','forced_switch'].includes(e.kind))
+        delete priorStarts[e.actor];
+    }
+  }
+  snapshot.starts=publicFastStarts(view,priorStarts);
   lastVisual=snapshot;
   if(document.hidden||pausedAt!==null) return;
   if(!previous||previous.battle!==snapshot.battle){
@@ -1646,10 +1658,6 @@ function updateFighters(view,active,seen){
   }
   for(const [prop,who] of [['ownFainted','self'],['enemyFainted','opponent']])
     if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
-  const changed=[
-    ...(snapshot.ownKey!==previous.ownKey?['self']:[]),
-    ...(snapshot.enemyKey!==previous.enemyKey?['opponent']:[]),
-  ];
   // Faint can arrive in a later response while the same defender is still
   // on screen. Retire pending impacts only when a switch rebinds the sprite.
   if(changed.length||fresh.some(e=>['switch','forced_switch'].includes(e.kind)))clearFastImpact();
@@ -1661,7 +1669,7 @@ function updateFighters(view,active,seen){
     const own=who==='self',target=own?'opponent':'self',hp=own?'enemyHp':'ownHp';
     if(changed.includes(who))showFighterEffect(own?'own':'enemy','enter',snapshot.revision);
     const key=snapshot.battle+':'+openingAudioCycle+':windup:'+who+':';
-    const start=snapshot.starts[who],prior=previous.starts[who];
+    const start=snapshot.starts[who],prior=priorStarts?.[who];
     const hits=fast.filter(e=>e.actor===who&&e.species===species[who]).slice(0,3).reverse();
     for(const hit of hits){
       const turns=fastTurns(hit.move_id);
@@ -1929,6 +1937,23 @@ for(const event of ['pointerup','pointercancel','lostpointercapture']){
   }
  });
 }
+let queuedInputSeq=0;
+function canQueueDuringTurn(view,action){
+  if(view?.phase!=='turn') return false;
+  if(view.legal_actions.includes(action)||action==='fast') return true;
+  if(!view.legal_actions.includes('wait')) return false;
+  const own=view.own, active=own?.team?.[own.active_slot];
+  if(!active) return false;
+  if(/^charge_[0-2]$/.test(action)){
+    const move=active.charged_moves?.[Number(action.at(-1))];
+    return Boolean(move&&Number.isSafeInteger(move.energy_cost)&&move.energy_cost>0&&active.energy_points>=move.energy_cost);
+  }
+  if(/^switch_[0-2]$/.test(action)){
+    const slot=Number(action.at(-1));
+    return slot!==own.active_slot&&own.team?.[slot]?.hp>0&&own.switch_timer_ms<=TURN_MS;
+  }
+  return false;
+}
 function chooseBattleAction(action){
   const view=current?.observation;
   if(current?.status!=='battle'||stale||document.hidden||pausedAt!==null||swipeSession) return;
@@ -1936,9 +1961,9 @@ function chooseBattleAction(action){
     if(!busy&&view.legal_actions.includes(action)) step(action,true);
     return;
   }
-  if(view.phase!=='turn'||!(view.legal_actions.includes(action)||action==='fast')) return;
+  if(!canQueueDuringTurn(view,action)) return;
   if(action==='fast'&&queuedInput&&queuedInput.action!=='fast'&&queuedInput.active===activeKey(view)) return;
-  queuedInput={action,active:activeKey(view)};
+  queuedInput={action,active:activeKey(view),seq:++queuedInputSeq};
   diagnosticGuard(()=>{if(diagEpoch)diag?.acceptInput(diagEpoch,action);});
   $('battle-tap').dataset.queued=String(action==='fast');
   if(action==='fast') $('tap-caption').textContent=t('技1を入力済み','Fast attack queued');
@@ -2001,8 +2026,8 @@ function scheduleBattle(){
     const action=legal.includes(requested)?requested
       : view.phase==='turn'&&$('autotap').checked&&legal.includes('fast')?'fast'
       : legal.includes('wait')?'wait':null;
-    // A fast tap during its cooldown is retained for the next legal window.
-    if(action===requested||requested!=='fast') queuedInput=null;
+    // Retain a queued turn action across cooldown/post-charge turns until legal.
+    if(action===requested||!canQueueDuringTurn(view,requested)) queuedInput=null;
     if(action&&!beginChargeSwipe(action,view))step(action,true);
   },Math.max(0,nextTickAt-now));
 }
@@ -2390,7 +2415,7 @@ function renderBattle(view){
     const isPromptAction=kind==='shield'?action.startsWith('shield_'):kind==='replace'?action.startsWith('switch_'):false;
     button.hidden=!labels[action]||(kind?!isPromptAction:action.startsWith('shield_'));
     button.disabled=stale||(kind?busy||!view.legal_actions.includes(action)
-      : action!=='fast'&&!view.legal_actions.includes(action));
+      : !canQueueDuringTurn(view,action));
     if(action.startsWith('shield_')&&button.textContent!==labels[action]) button.textContent=labels[action]||'';
     button.dataset.queued=String(queuedInput?.action===action);
   }
@@ -2818,7 +2843,12 @@ async function syncState(battle_id,reason='manual'){
   const recorder=diag,token=diagEpoch;
   const receipt=diagnosticGuard(()=>recorder?.beginRecovery(token,reason));
   try{
-    current=await api(route+'state',{battle_id});
+    const priorRevision=current?.battle_id===battle_id&&Number.isSafeInteger(current.revision)?current.revision:-1;
+    const recovered=await api(route+'state',{battle_id});
+    if(recovered?.battle_id!==battle_id||!Number.isSafeInteger(recovered.revision)||recovered.revision<priorRevision){
+      throw Error('古い対戦状態を受信しました。');
+    }
+    current=recovered;
     diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'ok',projectDiagnosticState(current)));
     fastSyncBoundary={battle:current.battle_id,revision:current.revision};
     stale=false;
@@ -2841,22 +2871,30 @@ function step(action,paced=false){
   perform(async()=>{
     const {battle_id,revision}=current;
     const before=current.status,recorder=diag,token=diagEpoch;
+    const inputSeqAtSend=queuedInputSeq;
     const receipt=diagnosticGuard(()=>recorder?.beginStep(token,action));
     try{
-      current=await api(route+'step',{battle_id,revision,action});
+      const next=await api(route+'step',{battle_id,revision,action});
+      if(next?.battle_id!==battle_id||!Number.isSafeInteger(next.revision)||next.revision<=revision){
+        const duplicate=Error('重複または古い対戦応答を受信しました。');
+        duplicate.status=409;
+        throw duplicate;
+      }
+      current=next;
       if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,'ok',projectDiagnosticState(current)));
       else observeDiagnostics(current);
     }
     catch(error){
       const reason=diagnosticOutcome(error);
       if(receipt)diagnosticGuard(()=>recorder.finishStep(token,receipt,reason));
-      queuedInput=null;
+      if(!queuedInput||queuedInput.seq<=inputSeqAtSend) queuedInput=null;
       if(error.status!==409 && error.status && error.status<500) {
         if(error.status===404) clearBattle();
         else if(paced) stale=true;
         throw error;
       }
       await syncState(battle_id,reason);
+      if(!current?.observation||current.status!=='battle') queuedInput=null;
       if(current?.observation) message('対戦状態を更新しました。現在の操作を選んでください。');
     }
     if(before==='select_three'&&current?.status==='battle'){recordPartyUsage();beginOpening();}
