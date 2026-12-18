@@ -1230,11 +1230,26 @@ def public_observation(view, fast_timing=(), hit_effects=()):
             defender = "opponent" if event["actor"] == "self" else "self"
             if target in targets[defender]:
                 event["ui_hit_effect"] = {"target_species": target, "kind": effect}
+    turn = view["turn"]
+    charged_prev_turn = (
+        view["phase"] == "turn"
+        and type(turn) is int
+        and any(
+            event.get("kind") == "charged" and event.get("turn") == turn - 1
+            for event in public_events
+        )
+    )
+    fast_rows = []
+    for row in fast_timing:
+        item = pick(row, "actor turns left started_turn")
+        # Battle.js resolves any floating fast attack on the immediate post-charge turn.
+        if charged_prev_turn and type(item.get("started_turn")) is int and item["started_turn"] < turn:
+            item["left"] = 1
+        fast_rows.append(item)
     return {**base, **pick(view, "turn elapsed_ms"),
             "own": {**pick(own, "active_slot shields switch_timer_ms"), "team": team},
             "opponent": enemy_out,
-            "fast_timing": [pick(row, "actor turns left started_turn")
-                            for row in fast_timing],
+            "fast_timing": fast_rows,
             "recent_events": public_events}
 
 
