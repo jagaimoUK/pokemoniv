@@ -53,11 +53,11 @@ class SavedHistoryTests(unittest.TestCase):
         self.assertIn('href="/app/team-battle#saved-practice-positions"', party)
         self.assertIn('href="/app/team-battle"', party)
         self.assertNotIn("action:'replay'", party)
-        self.assertIn('id="practice-history">', get("/app/team-battle"))
-        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0"}):
+        self.assertIn('id="practice-history" data-quick-history="0" data-generated-history="1">', get("/app/team-battle"))
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED": "0", "PVP_QUICK_POSITION_HISTORY_ENABLED": "0"}):
             self.assertNotIn('href="/app/team-battle#saved-practice-positions"', get("/app/party"))
             disabled = get("/app/team-battle")
-            self.assertIn('id="practice-history" hidden>', disabled)
+            self.assertIn('id="practice-history" hidden data-quick-history="0" data-generated-history="0">', disabled)
             self.assertIn("この環境では保存した対戦局面を開けません。", disabled)
         self.assertFalse(self.app.sessions._sessions)
         self.assertFalse(self.store.path.exists())
@@ -107,6 +107,133 @@ class SavedHistoryTests(unittest.TestCase):
         self.assertEqual(self.store.legacy.read_bytes(), legacy_before)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
+
+    def test_narrow_quick_history_keeps_legacy_and_other_owners_off(self):
+        self.add_legacy("instance", "manual-mine")
+        args = {"action":"list"}
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED":"0",
+                                     "PVP_TACTICAL_FIXED_LESSONS_ENABLED":"0",
+                                     "PVP_QUICK_POSITION_HISTORY_ENABLED":"0"}):
+            self.assertEqual(self.app.request("history", args)[0],404)
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED":"0",
+                                     "PVP_TACTICAL_FIXED_LESSONS_ENABLED":"0",
+                                     "PVP_QUICK_POSITION_HISTORY_ENABLED":"1"}):
+            self.assertEqual(self.app.request("history", args), (200, {"items":[]}))
+            self.assertFalse(generated_tests.generated.enabled())
+            self.assertEqual(self.app.request("history", {"action":"replay","kind":"legacy",
+                                                          "battle_id":"manual-mine"})[0],400)
+            self.assertEqual(self.app.request("history", args, headers={})[0],401)
+            with self.assertRaises(battle.BattleRequestError) as denied:
+                history.request(self.app.sessions, "b"*64, "oauth:"+"c"*64, args, self.app.master)
+            self.assertEqual(denied.exception.status,404)
+
+    def test_narrow_gate_does_not_make_default_generated_drill_writable(self):
+        env = {**os.environ, "PVP_QUICK_POSITION_HISTORY_ENABLED":"1"}
+        env.pop("PVP_TACTICAL_TRIAL_ENABLED",None)
+        env.pop("PVP_TACTICAL_FIXED_LESSONS_ENABLED",None)
+        with patch.dict(os.environ,env,clear=True):
+            self.assertTrue(generated_tests.generated.enabled())  # Existing opt-in behavior unchanged.
+            self.assertFalse(history.history_enabled())
+            result=self.generated.start()
+            code,_=self.app.request("history", {"action":"save","battle_id":result["battle_id"],
+                                                 "revision":result["revision"]})
+            self.assertEqual(code,422)
+            self.assertFalse(self.store.path.exists())
+            self.assertEqual(self.app.request("close",self.app.reference(result))[0],200)
+            self.app.battles.pop()
+
+    def test_quick_saved_replay_preserves_supplied_swipe_damage(self):
+        with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED":"0","PVP_TACTICAL_FIXED_LESSONS_ENABLED":"0",
+                                     "PVP_QUICK_POSITION_HISTORY_ENABLED":"1"}):
+            status, state = self.app.request("start", {"quick_three":True, "own_members":self.app.rows[:3],
+                                                        "opponent_members":self.app.rows[3:6]})
+            self.assertEqual(status,200,state)
+            self.app.battles.append((state["battle_id"],None))
+            for _ in range(25):
+                view=state["observation"]
+                legal=view["legal_actions"]
+                actor=view["own"]["team"][view["own"]["active_slot"]]
+                move = next((f"charge_{i}" for i,m in enumerate(actor["charged_moves"])
+                             if m.get("swipe_profile") and f"charge_{i}" in legal),None)
+                if move:
+                    state=self.app.step(state,move+":17")
+                    break
+                action = next((a for a in ("shield_no","fast","wait") if a in legal),legal[0])
+                state=self.app.step(state,action)
+            else:
+                self.fail("No swipe-capable charge reached in the synthetic battle")
+            saved_status, result = self.app.request("history", {"action":"save", "battle_id":state["battle_id"],
+                                                                 "revision":state["revision"]})
+            self.assertEqual(saved_status,200,result)
+            saved=result["saved"]
+            _, checkpoint=self.store.get("instance","native",saved["battle_id"])
+            self.assertTrue(checkpoint["player_actions"][-1].endswith(":17"))
+            self.assertTrue(any(d.get("swipe_hits")==17 for d in checkpoint["history"]["decisions"]))
+            self.assertEqual(self.app.request("close",self.app.reference(state))[0],200)
+            self.app.battles.pop()
+            code, reply=self.app.request("history",{"action":"replay",**saved})
+            self.assertEqual(code,200,reply)
+            self.assertEqual(reply["status"],"verified_native_exact")
+            continued=reply["session"]
+            self.assertEqual(continued["observation"],state["observation"])
+            self.assertEqual(self.app.request("close",self.app.reference(continued))[0],200)
+
+    def test_tournament_link_keeps_exact_saved_practice_separate_from_observations(self):
+        from pvpoke_tournament_ai import server_actor
+        from pvpoke_tournament_budget import Denied
+        from pvpoke_tournament_registry import TournamentRegistry
+        from test_tournament_registry import CAT, SLOTS
+
+        owner = server_actor(private_root_key=True)
+        other = server_actor(verified_subject="other", authorized_admin_subject="other")
+        registry = TournamentRegistry(self.app.work, lambda: CAT)
+        def call(op, **args):
+            return registry.request(owner, dict(operation=op, **args))
+        before, record = self.save_native()
+        self.assertEqual(call("list-practice-positions")["positions"][0]["battle_id"], record["battle_id"])
+        self.assertEqual(self.app.request("history", {"action":"inspect","battle_id":record["battle_id"]})[1],
+                         {"items":[record]})
+        _, checkpoint = self.store.get("instance", "native", record["battle_id"])
+        self.store.save_native("oauth:" + "a"*64, json.dumps({**checkpoint,"battle_id":"foreign-scene"}).encode())
+        self.store.save_native("instance", json.dumps({**checkpoint,"battle_id":"old-scene","engine_revision":"a"*40}).encode())
+        damaged = {**checkpoint, "battle_id":"bad-scene", "history":{**checkpoint["history"],"events":[{"seq":999}]}}
+        self.store.save_native("instance", json.dumps(damaged).encode())
+        roster = call("save-roster", name="Synthetic", slots=SLOTS)
+        call("save-game", roster_id=roster["roster_id"], lead=0, bench=[1,2], outcome="loss")
+        ref, = [row["ref"] for row in call("list-records")["records"]]
+        base = call("prepare-record-analysis", refs=[ref], own=[None]*6)
+        raw = registry.history.path.read_bytes()
+        for ident, code in (("missing-scene",404),("foreign-scene",404),("old-scene",422),("bad-scene",422)):
+            with self.subTest(ident=ident):
+                with self.assertRaises(Denied) as error:
+                    call("link-record-material", refs=[ref], kind="practice", material={"battle_id":ident})
+                self.assertEqual(error.exception.status,code)
+        with self.assertRaises(Denied) as error:
+            registry.request(other, {"operation":"list-practice-positions"})
+        self.assertEqual(error.exception.status,403)
+        with patch.dict("os.environ", {"PVP_TACTICAL_TRIAL_ENABLED": "0", "PVP_QUICK_POSITION_HISTORY_ENABLED": "0"}):
+            with self.assertRaises(Denied) as error:
+                call("link-record-material", refs=[ref], kind="practice", material={"battle_id":record["battle_id"]})
+            self.assertEqual(error.exception.status,503)
+        self.assertEqual(registry.history.path.read_bytes(),raw)
+        linked = call("link-record-material", refs=[ref], kind="practice", material={"battle_id":record["battle_id"]})
+        self.assertEqual(linked["changed"],1)
+        again = call("link-record-material", refs=linked["refs"], kind="practice", material={"battle_id":record["battle_id"]})
+        self.assertEqual(again["changed"],0)
+        data = call("prepare-record-analysis", refs=linked["refs"], own=[None]*6)
+        self.assertEqual(data["report"],base["report"])
+        self.assertNotIn(record["battle_id"],json.dumps(data["report"]))
+        self.assertFalse(data["timeline"][0]["exact_resume"]["eligible"])
+        self.assertEqual(data["timeline"][0]["materials"][0]["battle_id"],record["battle_id"])
+        status, replay = self.app.request("history", {"action":"replay",**record})
+        self.assertEqual(status,200)
+        self.assertEqual(replay["session"]["observation"],before["observation"])
+        self.assertEqual(self.app.request("close", self.app.reference(replay["session"]))[0], 200)
+        detached = call("link-record-material", refs=linked["refs"], kind="practice", material=None)
+        data = call("prepare-record-analysis", refs=detached["refs"], own=[None]*6)
+        self.assertEqual(data["timeline"][0]["materials"],[])
+        self.assertEqual(data["report"],base["report"])
+        self.assertEqual(self.store.get("instance","native",record["battle_id"])[0],"native")
 
     def test_auth_and_owner_boundaries_hide_existing_record_ids(self):
         _, record = self.save_native()

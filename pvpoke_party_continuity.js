@@ -305,7 +305,7 @@ function summary(settings,rows) {
 // Server-internal only. The two-candidate Quick endpoint and its limits stay
 // unchanged. Roster references are resolved from validated cards in one stage.
 function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, cards, trials,
-                               budgetMs = MAX_MS}) {
+                               budgetMs = MAX_MS}, onRow = () => {}) {
   if (rulesetId !== RULESET || seed !== 31 || !int(budgetMs, 1, MAX_MS) ||
       !Array.isArray(trials) || !int(trials.length, 1, 192) ||
       !Array.isArray(cards) || !int(cards.length, 1, 64) ||
@@ -319,7 +319,7 @@ function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, 
     const roster = indices.map(i => cards[i]);
     return boundedRows([{id:"team",roster}],1,1)[0].roster;
   }
-  return trials.map(([ours, theirs, self, foe], index) => {
+  function evaluateTrial([ours, theirs, self, foe], index) {
     if (!INTENTS.has(self) || !INTENTS.has(foe)) throw new TypeError("Invalid policy");
     if (performance.now() >= deadline) return {index,status:"uncomputed",reason:"time_budget"};
     try {
@@ -330,11 +330,17 @@ function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, 
     } catch (error) {
       return {index,status:"uncomputed",reason:error instanceof ContinuityError ? error.reason : "native_unavailable"};
     }
+  }
+  return trials.map((trial,index)=>{
+    const row=evaluateTrial(trial,index);
+    onRow(row);
+    return row;
   });
 }
 
 if (require.main === module) {
-  const construction = process.argv[2] === "--construction";
+  const stream = process.argv[2] === "--construction-stream";
+  const construction = stream || process.argv[2] === "--construction";
   const chunks=[];
   let size=0;
   process.stdin.on("data", part => {
@@ -345,7 +351,8 @@ if (require.main === module) {
   process.stdin.on("end", () => {
     try {
       const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      process.stdout.write(JSON.stringify(construction ? evaluateConstruction(input) : evaluatePartyContinuity(input)));
+      if (stream) evaluateConstruction(input,row=>process.stdout.write(JSON.stringify(row)+"\n"));
+      else process.stdout.write(JSON.stringify(construction ? evaluateConstruction(input) : evaluatePartyContinuity(input)));
     }
     catch {process.exitCode=2;}
   });

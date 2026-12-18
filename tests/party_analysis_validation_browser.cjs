@@ -231,7 +231,15 @@ const assert=require('node:assert/strict');
   await page.locator('#members details.mon').nth(1).evaluate(e=>e.open=true);
   await speciesInputs.nth(1).fill('メガ存在しないポケモン');
   await page.click('#analyze');
-  await page.waitForFunction(()=>document.getElementById('status').textContent.includes('2枠目'));
+  const invalidSpecies=speciesInputs.nth(1);
+  const inlineError=invalidSpecies.locator('..').locator('.party-field-error');
+  await inlineError.waitFor({state:'visible'});
+  await page.waitForFunction(()=>{
+    const species=document.querySelectorAll('#members [data-field=species]')[1];
+    return species.parentElement.querySelector('.party-field-error').textContent.includes('2枠目');
+  });
+  assert.match(await inlineError.textContent(),/メガ形態IDの変換に失敗/);
+  assert.equal(await invalidSpecies.evaluate(el=>document.activeElement===el),true);
   assert.equal(requests.length,0,'Invalid name in slot 2 must suppress POST');
 
   // Restore the original six via the existing saved-party UI.

@@ -15,7 +15,10 @@ from pvpoke_tournament_ai import _owner
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 
-OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games", "rehearsal-events", "rehearsal-read", "list-events", "save-event"})
+OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
+                        "rehearsal-events", "rehearsal-read", "list-events", "save-event",
+                        "list-records", "prepare-record-analysis", "link-records", "link-record-material",
+                        "read-record-analysis", "list-practice-positions"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -624,6 +627,15 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_workflow_event_rosters_v1(
                 owner TEXT NOT NULL,event_id TEXT NOT NULL,roster TEXT NOT NULL,
                 PRIMARY KEY(owner,event_id,roster));
+              CREATE TABLE IF NOT EXISTS tournament_record_events_v1(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,event_id TEXT,revision TEXT NOT NULL,
+                PRIMARY KEY(owner,roster,source_key));
+              CREATE TABLE IF NOT EXISTS tournament_materials_v1(
+                owner TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,summary TEXT NOT NULL,content TEXT NOT NULL,
+                PRIMARY KEY(owner,id));
+              CREATE TABLE IF NOT EXISTS tournament_record_materials_v1(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,kind TEXT NOT NULL,material_id TEXT,
+                PRIMARY KEY(owner,roster,source_key,kind));
               CREATE TABLE IF NOT EXISTS tournament_workflow_series_details_v1(
                 owner TEXT NOT NULL,series_id TEXT NOT NULL,round_label TEXT,played_on TEXT,
                 PRIMARY KEY(owner,series_id));
@@ -806,11 +818,37 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op == "list-practice-positions":
+                from pvpoke_tournament_event_analysis import list_practice_positions
+                _keys(args)
+                return list_practice_positions(owner)
+            if op == "read-record-analysis":
+                from pvpoke_tournament_event_analysis import read_saved_analysis
+                _keys(args, ("id",))
+                return read_saved_analysis(self, owner, _id(args["id"]))
+            if op in ("list-records", "prepare-record-analysis", "link-records", "link-record-material"):
+                from pvpoke_tournament_event_analysis import list_records, prepare_records, link_records, link_material
+                if op == "list-records":
+                    _keys(args, optional=("offset",))
+                    return list_records(self, owner, args.get("offset", 0))
+                if op == "prepare-record-analysis":
+                    _keys(args, ("refs", "own"))
+                    return prepare_records(self, owner, args["refs"], args["own"])
+                if op == "link-record-material":
+                    _keys(args, ("refs", "kind", "material"))
+                    return link_material(self, owner, args["refs"], args["kind"], args["material"])
+                _keys(args, ("refs", "event_id"))
+                with closing(self._db()) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    event = args["event_id"]
+                    if event is not None:
+                        _require_event(db, owner, event)
+                    return link_records(db, owner, args["refs"], event)
             if op in ("rehearsal-events", "rehearsal-read"):
-                from pvpoke_tournament_rehearsal import list_events, read_event
+                from pvpoke_tournament_event_analysis import rehearsal
                 fields = () if op == "rehearsal-events" else ("event_id",)
                 _keys(args, fields)
-                return list_events(self, actor) if not fields else read_event(self, actor, args["event_id"])
+                return rehearsal(self, owner, _event_id(args["event_id"]) if fields else None)
             return self._request(owner,args,op)
         except Invalid as exc:
             return {"errors":[{"row":exc.row,"message":str(exc)}]}

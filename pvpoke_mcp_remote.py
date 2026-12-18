@@ -717,8 +717,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404, {'error': 'Not found'})
             from pvpoke_team_battle_ui import HTML as battle_html
             page = battle_html
-            if tactical_history.history_enabled():
+            if tactical_history.native_history_enabled():
                 page = page.replace('id="practice-history" hidden', 'id="practice-history"')
+            if tactical_history.quick_history_enabled():
+                page = page.replace('data-quick-history="0"', 'data-quick-history="1"')
+            if tactical_history.history_enabled():
+                page = page.replace('data-generated-history="0"', 'data-generated-history="1"')
             if fixed_lessons.banked_enabled():
                 page = page.replace('<!--BANKED_CHARGE_START-->',
                     '<button class="ghost" id="banked-charge-start" type="button">ゲージ温存を練習</button>')
@@ -763,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
                     '<button id="tournamentVertexRun" type="button" disabled>この内容で分析する</button></div>'
                     '<p id="tournamentVertexStatus" role="status"></p>'
                     '<pre id="tournamentVertexResult" class="note" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details></section>')
-            if not (link and tactical_history.history_enabled()):
+            if not (link and tactical_history.native_history_enabled()):
                 start, end = '<!--SAVED_PRACTICE_NAV_START-->', '<!--SAVED_PRACTICE_NAV_END-->'
                 before, found, rest = page.partition(start)
                 if found:
@@ -1393,6 +1397,8 @@ class Handler(BaseHTTPRequestHandler):
         authenticated = bearer_ok or cookie_ok
         record_owner = None
         if record_request and strong_auth:
+            if not is_api_key and not tactical_history.history_enabled():
+                return self.unauthorized()
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
 

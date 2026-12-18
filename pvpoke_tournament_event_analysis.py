@@ -1,10 +1,18 @@
-"""Read-only, owner-scoped event evidence and canonical provider projection."""
+"""Owner-scoped record snapshots and canonical event projection."""
 from collections import defaultdict
+from dataclasses import dataclass, replace
+import base64
+from contextlib import closing
+import hmac
 import json
+import os
+from pathlib import Path
 import re
 
-from pvpoke_tournament_ai import MAX_REPORT_BYTES, REPORT_SCHEMA_EVENT, _atom, _json, _owner, digest, SPECIES
+from pvpoke_tactical_replay_eligibility import NATIVE_SCHEMA, assess_past_replay, inspect_past_replay
+from pvpoke_tournament_ai import MAX_REPORT_BYTES, REDACT_TOKEN, REPORT_SCHEMA_EVENT, _atom, _json, _owner, digest, server_actor, SPECIES
 from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_history import validate_alias
 from pvpoke_tournament_registry import EVENT_ID, ID, FIELDS, RosterCatalog, _stored_game
 from pvpoke_tournament_rehearsal import _snapshot
 
@@ -13,6 +21,148 @@ PREPARE = "prepare-event-analysis"
 RUN = "run-event-vertex-review"
 MAX_GAMES = 256
 MOVE = re.compile(r"[A-Z0-9_]{1,100}\Z")
+EXACT_RESUME_SCHEMA = "tournament-exact-resume-v1"
+EXACT_RESUME_REQUIRED = (
+    "owner_scope",
+    "data_version_ids",
+    "turn",
+    "hp",
+    "energy",
+    "shields",
+    "switch_clock",
+    "seed",
+    "legal_actions",
+    "events",
+)
+_REPLAY_FIELD_MAP = {
+    "actions": "legal_actions",
+    "clock": "switch_clock",
+    "engine_provenance": "data_version_ids",
+}
+
+
+def assess_exact_resume(
+    owner,
+    record,
+    *,
+    trusted_checkpoint=None,
+    checkpoint_owner=None,
+    engine_revision=None,
+    game_data_sha256=None,
+    gamemaster=None,
+):
+    """Gate exact mid-battle resume on one owner, data/engine versions, and full legal state."""
+    def reject(status, missing=(), reusable_replay_id=None):
+        ordered = [k for k in EXACT_RESUME_REQUIRED if k in missing]
+        return {
+            "schema": EXACT_RESUME_SCHEMA,
+            "eligible": False,
+            "status": status,
+            "missing": ordered,
+            "fallback": "from_start_practice_only",
+            "reusable_replay_id": reusable_replay_id,
+        }
+
+    if not _atom(owner, REDACT_TOKEN):
+        return reject("owner_mismatch", ("owner_scope",))
+    if trusted_checkpoint is not None:
+        if (
+            type(checkpoint_owner) is not str
+            or not _atom(checkpoint_owner, REDACT_TOKEN)
+            or not hmac.compare_digest(owner, checkpoint_owner)
+        ):
+            return reject("owner_mismatch", ("owner_scope",))
+
+    base = inspect_past_replay(record, trusted_checkpoint=trusted_checkpoint, engine_revision=engine_revision)
+    if trusted_checkpoint is None:
+        return reject(base.status, EXACT_RESUME_REQUIRED[1:] if base.status == "missing_data" else ())
+
+    missing = {_REPLAY_FIELD_MAP.get(k, k) for k in base.missing}
+    history = trusted_checkpoint.get("history") if type(trusted_checkpoint) is dict else None
+    invalid_shields = False
+    missing_seed_only = False
+    missing_shields_only = False
+    if type(history) is dict:
+        if history.get("seed") is None:
+            missing.add("seed")
+            missing_seed_only = True
+        if history.get("starting_shields") is None:
+            missing.add("shields")
+            missing_shields_only = (
+                history.get("initial_conditions") == [[], []]
+                and "studied_entry" not in history
+            )
+        state = history.get("state")
+        if type(state) is dict:
+            sides = state.get("sides")
+            if sides is None or (type(sides) is list and len(sides) < 2):
+                missing.add("shields")
+            elif type(sides) is list and len(sides) == 2:
+                for side in sides:
+                    if type(side) is dict:
+                        sh = side.get("shields")
+                        if sh is None:
+                            missing.add("shields")
+                        elif type(sh) is not int or not 0 <= sh <= 2:
+                            invalid_shields = True
+        if (
+            engine_revision is None
+            or trusted_checkpoint.get("engine_revision") is None
+            or history.get("game_data_sha256") is None
+        ):
+            missing.add("data_version_ids")
+    elif engine_revision is None:
+        missing.add("data_version_ids")
+
+    if base.status == "ready":
+        if invalid_shields:
+            return reject("invalid_checkpoint", missing)
+        if missing:
+            return reject("missing_data", missing)
+        if game_data_sha256 is not None and (
+            type(game_data_sha256) is not str or history.get("game_data_sha256") != game_data_sha256
+        ):
+            return reject("version_mismatch", ("data_version_ids",))
+        if gamemaster is None:
+            return reject("verification_unavailable", ("legal_actions",))
+        verified = assess_past_replay(
+            record,
+            trusted_checkpoint=trusted_checkpoint,
+            gamemaster=gamemaster,
+            engine_revision=engine_revision,
+        )
+        if verified.status == "verified_native_exact":
+            return {
+                "schema": EXACT_RESUME_SCHEMA,
+                "eligible": True,
+                "status": "verified_native_exact",
+                "missing": [],
+                "fallback": "exact_resume_available",
+                "reusable_replay_id": record["battle_id"],
+            }
+        extra = set(missing)
+        if verified.status == "version_mismatch":
+            extra.add("data_version_ids")
+        elif verified.status == "verification_unavailable":
+            extra.add("legal_actions")
+        return reject(verified.status, extra)
+
+    status = base.status
+    if status == "version_mismatch":
+        missing.add("data_version_ids")
+    elif status == "invalid_checkpoint" and missing_seed_only and not base.missing and not invalid_shields:
+        if (
+            type(history) is dict
+            and history.get("schema") == NATIVE_SCHEMA
+            and type(history.get("handoff")) is dict
+            and "result" in history
+            and type(history.get("horizon")) is int
+            and 1 <= history["horizon"] <= 500
+        ):
+            status = "missing_data"
+    elif status == "unsupported_checkpoint" and missing_shields_only and not base.missing and not invalid_shields:
+        status = "missing_data"
+    return reject(status, missing)
 
 
 def _ids(own, catalog):
@@ -122,6 +272,328 @@ def valid_report(report, catalog=None):
     return obs["sample"] == _sample(matches) and obs["frequencies"] == _frequencies(rosters,matches)
 
 
+@dataclass(frozen=True)
+class _Record:
+    opponent: str
+    name: str
+    roster: str
+    slots: str
+    series: str | None
+    game: int | None
+    raw: str
+    source: str
+    event: str | None
+    revision: str | None
+    set_number: int | None
+    round_label: str | None
+    played_on: str | None
+    materials: str
+
+    def ref(self, owner):
+        # 64 URL-safe characters, including the roster index. 256 references
+        # plus own party fit the existing gateway limit. Never trust the index.
+        # 30 bytes of immutable identity = 40 base64 characters, then the version.
+        identity = digest([owner, self.roster, self.source])[:28]
+        version = digest([identity, self.slots, self.raw, self.event, self.revision])[:36]
+        return base64.urlsafe_b64encode(bytes.fromhex(self.roster + identity + version)).decode("ascii")
+
+    def next_revision(self, ref, event):
+        return digest([ref, event, self.slots, self.raw])
+
+
+def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, limit=MAX_GAMES+1, events_only=False):
+    """One effective relationship per original game, even before the first write.
+
+    An explicit NULL overrides an imported event. A missing relation inherits it.
+    The source key is scoped by owner and immutable roster in both namespaces.
+    """
+    tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    relation = "tournament_record_events_v1" in tables
+    effective = "CASE WHEN b.revision IS NULL THEN g.original ELSE b.event_id END" if relation else "g.original"
+    details = "tournament_workflow_series_details_v1" in tables
+    links = """(SELECT json_group_object(m.kind,m.material_id) FROM tournament_record_materials_v1 m
+               WHERE m.owner=r.owner AND m.roster=r.id AND m.source_key=g.source AND m.material_id IS NOT NULL
+            )""" if "tournament_record_materials_v1" in tables else "'{}'"
+    bindings = dict(owner=owner, event=event, opponent=opponent, limit=limit, offset=offset,
+                    rosters=json.dumps(rosters) if rosters else None)
+    sql = f"""
+        WITH games AS (
+          SELECT s.roster,s.id series,g.game,g.record,'bo3:'||s.id||':'||g.game source,
+                 l.event original,coalesce(l.source_num,s.source_num) number,s.rowid seq
+          FROM tournament_games_v1 g JOIN tournament_series_v1 s ON s.owner=g.owner AND s.id=g.series
+          LEFT JOIN tournament_series_import_labels_v1 l ON l.owner=s.owner AND l.roster=s.roster AND l.series_id=s.id
+          WHERE g.owner=:owner
+          UNION ALL
+          SELECT u.roster,NULL,NULL,u.record,'unordered:'||u.record_key,
+                 CASE WHEN json_valid(u.record) THEN json_extract(u.record,'$.event') END,NULL,u.rowid
+          FROM tournament_unassigned_games_v1 u WHERE u.owner=:owner
+        )
+        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,g.record,g.source,
+               {effective} AS event_id,{"b.revision" if relation else "NULL"},
+               g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links}
+        FROM games g JOIN tournament_rosters_v1 r ON r.owner=:owner AND r.id=g.roster
+        JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
+        {"LEFT JOIN tournament_record_events_v1 b ON b.owner=r.owner AND b.roster=r.id AND b.source_key=g.source" if relation else ""}
+        {"LEFT JOIN tournament_workflow_series_details_v1 d ON d.owner=r.owner AND d.series_id=g.series" if details else ""}
+        WHERE (:opponent IS NULL OR r.opponent=:opponent)
+          AND (:rosters IS NULL OR r.id IN (SELECT value FROM json_each(:rosters)))
+          AND (:event IS NULL OR {effective}=:event)
+        ORDER BY o.rowid,r.rowid,g.series IS NULL,g.seq,g.game,g.source LIMIT :limit OFFSET :offset"""
+    if events_only:
+        return [key for key, in db.execute(f"SELECT DISTINCT event_id FROM ({sql}) WHERE event_id IS NOT NULL ORDER BY event_id",
+                                           bindings) if _atom(key, EVENT_ID)]
+    return (_Record(*row) for row in db.execute(sql, bindings))
+
+
+def rehearsal(registry, owner, event):
+    """Feed the existing rehearsal calculator its original BO3-only input."""
+    from pvpoke_tournament_rehearsal import MAX_EVENTS, MAX_GAMES as max_bo3, _aggregate
+    with _snapshot(registry) as db:
+        if event is None:
+            ids = _records(db, owner, events_only=True, limit=-1) if db is not None else []
+            return dict(event_ids=ids[:MAX_EVENTS], has_more=len(ids)>MAX_EVENTS)
+        assigned, unknown = [], 0
+        if db is not None:
+            for r in _records(db, owner, event=event, limit=-1):
+                if r.series is None:
+                    unknown += 1
+                else:
+                    assigned.append((r.opponent,r.roster,r.slots,r.raw))
+                    if len(assigned)>max_bo3:
+                        raise Denied("tournament_event_too_large",422)
+        if not assigned and not unknown:
+            raise Denied("tournament_event_not_found",404)
+    result = _aggregate(RosterCatalog(registry.load_catalog()) if assigned else None, assigned)
+    return dict(event_id=event, identity_source="registered_event_id", unassigned_rows=unknown, **result)
+
+
+def _read_game(row):
+    record = json.loads(row.raw)
+    if row.series is None:
+        record = {k:v for k,v in record.items() if k not in {"event","series","series_id","game"}}
+    return _stored_game(record)
+
+
+def list_records(registry, owner, offset):
+    if type(offset) is not int or not 0 <= offset <= 1_000_000:
+        raise Denied("invalid_input", 400)
+    with _snapshot(registry) as db:
+        if db is None:
+            return dict(records=[], events=[], rosters=[], materials=[], more=False)
+        rows = list(_records(db, owner, offset=offset))
+        materials = _materials(db, owner)
+        events = [dict(event_id=k, name=n, date=d) for k,n,d in db.execute(
+            "SELECT event_id,name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? ORDER BY rowid DESC",
+            (owner,))] if db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_workflow_events_v1'").fetchone() else []
+    records, rosters = [], {}
+    for row in rows[:MAX_GAMES]:
+        if row.roster not in rosters:
+            rosters[row.roster] = dict(roster_id=row.roster, opponent_id=row.opponent,
+                                       name=row.name, slots=json.loads(row.slots))
+        try:
+            game = _read_game(row)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            game = None
+        ref=row.ref(owner)
+        records.append(dict(ref=ref, record_id=ref[:40], roster_id=row.roster, event_id=row.event,
+                            series_id=row.series, game=row.game, set_number=row.set_number,
+                            round_label=row.round_label, played_on=row.played_on,
+                            outcome=game and game["outcome"], lead=game and game["lead"],
+                            picks=(game.get("observed_picks") or game["bench"]) if game else [],
+                            unverified=game is None, materials=json.loads(row.materials)))
+    return dict(records=records, rosters=list(rosters.values()), events=events, materials=materials, more=len(rows)>MAX_GAMES)
+
+
+def _selected(db, owner, refs, *, target=None, writing=False):
+    if (type(refs) is not list or not 1 <= len(refs) <= MAX_GAMES or
+            not all(type(ref) is str and re.fullmatch(r"[a-zA-Z0-9_-]{64}", ref) for ref in refs)):
+        raise Denied("invalid_input", 400)
+    expected = {ref[:40]:ref for ref in refs}
+    if len(expected) != len(refs):
+        raise Denied("invalid_input", 400)
+    if db is None:
+        raise Denied("registry_not_found", 404)
+    rosters = sorted({base64.urlsafe_b64decode(ref)[:16].hex() for ref in refs})
+    selected = []
+    for row in _records(db, owner, rosters=rosters, limit=-1):
+        current = row.ref(owner)
+        prior = expected.get(current[:40])
+        if prior is None:
+            continue
+        replay = writing and row.revision == row.next_revision(prior, target)
+        if current != prior and not replay:
+            raise Denied("stale_input", 409)
+        selected.append(row)
+    if len(selected) != len(refs):
+        raise Denied("registry_not_found", 404)
+    return selected
+
+
+def link_records(db, owner, refs, event, *, material=None):
+    # A single revision serializes both event and supporting-material changes.
+    # Bind a replay to the whole operation so it cannot become a new mixed batch.
+    target = digest([sorted(refs), event, material]) if type(refs) is list and all(type(r) is str for r in refs) else None
+    rows = _selected(db, owner, refs, target=target, writing=True)
+    changes, updated = [], {}
+    for row in rows:
+        current = row.ref(owner)
+        if material is not None:
+            kind, key = material
+            changed = json.loads(row.materials).get(kind) != key
+            if changed:
+                db.execute("""INSERT INTO tournament_record_materials_v1 VALUES (?,?,?,?,?)
+                    ON CONFLICT(owner,roster,source_key,kind) DO UPDATE SET material_id=excluded.material_id""",
+                    (owner,row.roster,row.source,kind,key))
+        else:
+            changed = row.event != event
+        if changed:
+            revision = row.next_revision(current, target)
+            effective = row.event if material is not None else event
+            changes.append((owner, row.roster, row.source, effective, revision))
+            row = replace(row, event=effective, revision=revision)
+        updated[current[:40]] = row.ref(owner)
+    db.executemany("""INSERT INTO tournament_record_events_v1 VALUES (?,?,?,?,?)
+        ON CONFLICT(owner,roster,source_key) DO UPDATE SET event_id=excluded.event_id,revision=excluded.revision""",
+        changes)
+    return dict(changed=len(changes), refs=[updated[r[:40]] for r in refs])
+
+
+def _materials(db, owner):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_materials_v1'").fetchone():
+        return []
+    return [dict(id=key,kind=kind,**json.loads(summary)) for key,kind,summary in db.execute(
+        "SELECT id,kind,summary FROM tournament_materials_v1 WHERE owner=? ORDER BY rowid", (owner,))]
+
+
+def read_saved_analysis(registry, owner, key):
+    with _snapshot(registry) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_materials_v1'").fetchone():
+            raise Denied("registry_not_found",404)
+        row = db.execute("""SELECT content FROM tournament_materials_v1
+                            WHERE owner=? AND id=? AND kind='analysis'""",(owner,key)).fetchone()
+    if row is None:
+        raise Denied("registry_not_found",404)
+    report = json.loads(row[0])
+    if not valid_report(report):
+        raise Denied("unverified_tournament_records",422)
+    return dict(report=report)
+
+
+def _practice_store():
+    # The tournament gateway accepts only the private application root key.
+    # Its battle-history principal is therefore the existing instance owner,
+    # not the browser OAuth principal. Never accept an owner from the client.
+    from pvpoke_archive import archive_dir
+    from pvpoke_tactical_history import HistoryStore, native_history_enabled
+    if not native_history_enabled() or not (os.environ.get("PVP_ARCHIVE_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH")):
+        raise Denied("practice_history_unavailable", 503)
+    return HistoryStore(archive_dir(Path(".")))
+
+
+def _practice_owner(owner):
+    from pvpoke_tactical_history import owner_for
+    if not hmac.compare_digest(owner, _owner(server_actor(private_root_key=True))):
+        raise Denied("admin_required", 403)
+    return owner_for()
+
+
+def list_practice_positions(owner):
+    principal = _practice_owner(owner)
+    try:
+        return {"positions": _practice_store().list_native(principal)}
+    except ValueError:
+        raise Denied("practice_history_unavailable", 503) from None
+
+
+def _practice_material(owner, value):
+    from pvpoke_tactical_history import engine_revision
+    from pvpoke_tactical_replay_eligibility import RECORD_ID
+    ident = value["battle_id"]
+    if type(ident) is not str or not RECORD_ID.fullmatch(ident):
+        raise Denied("invalid_input", 400)
+    principal = _practice_owner(owner)
+    try:
+        saved_kind, checkpoint = _practice_store().get(principal, "native", ident)
+    except ValueError:
+        raise Denied("practice_history_unavailable", 503) from None
+    if saved_kind == "missing":
+        raise Denied("registry_not_found", 404)
+    if saved_kind != "native" or checkpoint is None:
+        raise Denied("practice_checkpoint_unverified", 422)
+    status = inspect_past_replay({"battle_id": ident, "source": "simulation"},
+                                trusted_checkpoint=checkpoint, engine_revision=engine_revision())
+    if status.status != "ready":
+        raise Denied("practice_checkpoint_" + status.status, 422)
+    return {"battle_id": ident}
+
+
+def link_material(registry, owner, refs, kind, value):
+    """Attach an immutable registry copy or an owner-verified local reference.
+
+    Video bookmarks are manual metadata. No URL, file, external party ID or
+    battle checkpoint is accepted as evidence of a played game. A private
+    practice reference only bookmarks a separate simulation.
+    """
+    if kind not in ("video","party","analysis","practice") or (value is not None and type(value) is not dict):
+        raise Denied("invalid_input",400)
+    summary = content = key = None
+    if kind == "practice" and value is not None:
+        if type(refs) is not list or len(refs) != 1 or set(value) != {"battle_id"}:
+            raise Denied("invalid_input", 400)
+        summary = content = _practice_material(owner, value)
+    elif value is None:
+        pass
+    elif set(value) == {"id"} and _atom(value["id"],ID):
+        key = value["id"]
+    elif kind == "video" and set(value) == {"label","seconds","nonce"}:
+        label = validate_alias(value["label"])
+        seconds = value["seconds"]
+        if (not label or not _atom(value["nonce"],ID) or any(c in label for c in "/\\:")
+                or (seconds is not None and (type(seconds) is not int or not 0 <= seconds <= 86400))):
+            raise Denied("invalid_input",400)
+        summary = dict(label=label,seconds=seconds)
+        content = dict(**summary, nonce=value["nonce"])
+    elif kind == "party" and set(value) == {"own"}:
+        own = _ids(value["own"], RosterCatalog(registry.load_catalog()).species)
+        if not all(own) or len({x["species"] for x in own})!=6:
+            raise Denied("invalid_own_party",400)
+        summary = content = dict(own=own)
+    elif kind == "analysis" and set(value) == {"digest","own"} and _atom(value["digest"],re.compile(r"[0-9a-f]{64}")):
+        # Recompute the selected snapshot, never persist a client report. A
+        # replay can use the original immutable copy after refs have advanced.
+        if type(refs) is not list or not all(type(r) is str for r in refs):
+            raise Denied("invalid_input",400)
+        key = digest([owner,kind,value,sorted(refs)])[:32]
+        with _snapshot(registry) as db:
+            known = db is not None and any(m["id"]==key for m in _materials(db,owner))
+        if not known:
+            packet = prepare_records(registry, owner, refs, value["own"])
+            if packet["digest"] != value["digest"]:
+                raise Denied("stale_input",409)
+            content = packet["report"]
+            summary = content["observations"]["sample"]
+    else:
+        raise Denied("invalid_input",400)
+    with closing(registry._db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if content is not None:
+            key = key or digest([owner,kind,content])[:32]
+            db.execute("INSERT OR IGNORE INTO tournament_materials_v1 VALUES (?,?,?,?,?)",
+                       (owner,key,kind,_json(summary),_json(content)))
+        materials = _materials(db, owner)
+        if key is not None and not any(m["id"]==key and m["kind"]==kind for m in materials):
+            raise Denied("registry_not_found",404)
+        result = link_records(db, owner, refs, None, material=(kind,key))
+        return dict(**result, materials=materials, material_id=key)
+
+
+def prepare_records(registry, owner, refs, own):
+    with _snapshot(registry) as db:
+        rows = _selected(db, owner, refs)
+        materials = _materials(db,owner)
+    return _project(registry, owner, rows, own, materials=materials)
+
+
 def prepare(registry, actor, *, event_id, own, opponent_id=None):
     owner = _owner(actor)
     if not _atom(event_id, EVENT_ID) or (opponent_id is not None and not _atom(opponent_id,ID)):
@@ -131,22 +603,8 @@ def prepare(registry, actor, *, event_id, own, opponent_id=None):
     with _snapshot(registry) as db:
         if db is None:
             raise Denied("tournament_event_not_found",404)
-        # A single consistent read. Both joins are scoped to the authenticated owner
-        # and explicit event membership, never a user label or display order.
-        rows = db.execute("""SELECT r.opponent,o.name,r.id,r.slots,s.id,g.game,g.record,0 status
-          FROM tournament_games_v1 g JOIN tournament_series_v1 s ON s.owner=g.owner AND s.id=g.series
-          JOIN tournament_rosters_v1 r ON r.owner=s.owner AND r.id=s.roster
-          JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
-          WHERE g.owner=? AND (? IS NULL OR r.opponent=?) AND EXISTS (
-             SELECT 1 FROM tournament_series_import_labels_v1 l WHERE l.owner=s.owner AND l.series_id=s.id AND l.roster=s.roster AND l.event=?)
-          UNION ALL
-          SELECT r.opponent,o.name,r.id,r.slots,NULL,NULL,u.record,1 status
-          FROM tournament_unassigned_games_v1 u JOIN tournament_rosters_v1 r ON r.owner=u.owner AND r.id=u.roster
-          JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
-          WHERE u.owner=? AND (? IS NULL OR r.opponent=?)
-          AND CASE WHEN json_valid(u.record) THEN json_extract(u.record,'$.event') END=?
-          ORDER BY 1,3,8,5,6,7 LIMIT ?""",
-          (owner,opponent_id,opponent_id,event_id,owner,opponent_id,opponent_id,event_id,MAX_GAMES+1)).fetchall()
+        rows = list(_records(db, owner, event=event_id, opponent=opponent_id))
+        materials = _materials(db,owner)
         tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "tournament_workflow_events_v1" in tables:
             event_meta=db.execute("SELECT name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",
@@ -161,21 +619,22 @@ def prepare(registry, actor, *, event_id, own, opponent_id=None):
         raise Denied("tournament_event_not_found",404)
     if len(rows) > MAX_GAMES:
         raise Denied("tournament_event_too_large",422)
+    return _project(registry, owner, rows, own, event_id, opponent_id, event_meta, extra_rosters, materials)
+
+
+def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_meta=None, extra_rosters=(), materials=()):
     catalog = RosterCatalog(registry.load_catalog())
     own = _ids(own,catalog.species)
     groups, series, matches, ignored = {}, {}, [], 0
-    for oid,name,rid,slots_json,sid,game,raw,unassigned in rows:
+    timeline = []
+    for row in rows:
+        oid, name, rid, sid, game = row.opponent, row.name, row.roster, row.series, row.game
         try:
-            slots=json.loads(slots_json)
+            slots=json.loads(row.slots)
             checked=catalog.roster(slots)
             if checked != slots:
                 raise ValueError()
-            record=json.loads(raw)
-            if unassigned:
-                if set(record)-{"lead","bench","outcome","observed_picks","observed_source","source_match","event","series","series_id","game"}:
-                    raise ValueError()
-                record={k:v for k,v in record.items() if k not in {"event","series","series_id","game"}}
-            record=_stored_game(record)
+            record=_read_game(row)
         except (ValueError,TypeError,KeyError,AttributeError):
             ignored+=1
             continue
@@ -191,6 +650,12 @@ def prepare(registry, actor, *, event_id, own, opponent_id=None):
                    selected=picked,outcome=record["outcome"])
         matches.append(match)
         g["matches"].append(match)
+        links=json.loads(row.materials)
+        exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
+        timeline.append(dict(match_id=match["id"], set_number=row.set_number,
+                             materials=[m for m in materials if m["id"] in links.values()],
+                             round_label=row.round_label, played_on=row.played_on,
+                             exact_resume=exact_resume))
     if len({r[2] for r in extra_rosters}|set(groups))>MAX_GAMES:
         raise Denied("tournament_event_too_large",422)
     for oid,name,rid,slots_json in extra_rosters:
@@ -210,7 +675,8 @@ def prepare(registry, actor, *, event_id, own, opponent_id=None):
     frequencies=_frequencies(rosters,matches)
     summary=dict(**_sample(matches), opponents=len({g["opponent_id"] for g in groups.values()}), roster_versions=len(groups),
                  unverified=ignored, unassigned=sum(m["series"] is None for m in matches), frequencies=frequencies,
-                 result_scope="saved_event_observations_not_win_probability")
+                 result_scope=("saved_event_observations_not_win_probability" if event_id else
+                               "selected_observations_not_win_probability"))
     report=dict(schema=SCHEMA,own=own,opponents=[
                     dict(id=g["id"],slots=[{k:s[k] for k in FIELDS} for s in g["slots"]]) for g in groups.values()],
                 observations=dict(matches=matches,sample=_sample(matches),frequencies=frequencies),
@@ -222,17 +688,20 @@ def prepare(registry, actor, *, event_id, own, opponent_id=None):
         sample=_sample(g["matches"])
         losing=[m for m in g["matches"] if m["outcome"]=="loss"]
         g["sample"]=sample
-        if not losing:
+        if not g["matches"]:
             continue
-        match=min(losing,key=lambda m:(m["lead"] is None,-len(m["selected"]),m["id"]))
+        match=min(losing or g["matches"],key=lambda m:(m["lead"] is None,-len(m["selected"]),m["id"]))
         ready=all(s["fast"] and s["charged1"] and
                   (s["charged2"] or len(set(catalog.species[s["species"]].get("chargedMoves",())))==1) for s in g["slots"])
+        exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
         practice.append(dict(source="registered_observation_not_simulation",opponent_id=g["opponent_id"],roster_id=g["roster_id"],
           opponent_members=[{k:s[k] for k in FIELDS} for s in g["slots"]], sample=sample,
           opponent_lead=match["lead"],opponent_bench_unordered=match["bench"],opponent_selected_unordered=match["selected"],
-          evidence_id=match["id"],selection_practice_ready=ready,dynamic_status="uncomputed",dynamic_reason="opponent_order_or_ivs_not_observed"))
+          evidence_id=match["id"],selection_practice_ready=ready,dynamic_status="uncomputed",dynamic_reason="opponent_order_or_ivs_not_observed",
+          exact_resume=exact_resume))
     practice.sort(key=lambda p:(-p["sample"]["losses"],p["evidence_id"]))
-    return dict(report=report,summary=summary,groups=list(groups.values()),practice=practice,
+    return dict(report=report,summary=summary,groups=list(groups.values()),practice=practice,timeline=timeline,
                 event=dict(event_id=event_id,name=event_meta[0] if event_meta else None,date=event_meta[1] if event_meta else None),
-                digest=digest([event_id,opponent_id,[(g["opponent_id"],g["roster_id"],g["slots"]) for g in groups.values()],ignored,report]),
-                vertex_eligible=not ignored and len(_json(report)) <= MAX_REPORT_BYTES)
+                digest=digest([event_id,opponent_id,[r.ref(owner) for r in rows],
+                               [(g["opponent_id"],g["roster_id"],g["slots"]) for g in groups.values()],ignored,report]),
+                vertex_eligible=event_id is not None and not ignored and len(_json(report)) <= MAX_REPORT_BYTES)
