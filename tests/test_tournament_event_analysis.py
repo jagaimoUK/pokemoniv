@@ -85,6 +85,63 @@ class EventHTTP(validators.VertexAdminReviewTests):
         self.assertEqual(old["event_id"],EVENT)
         self.assertEqual(len(self.fixture.queries),1)
 
+    def test_cp_evidence_local_preview_provenance_and_paid_egress(self):
+        from pvpoke_tournament_cp_projection import API_PATH, METHOD, OPERATION
+        from pvpoke_tournament_event_analysis import valid_report
+        own_builds=[dict(OWN[0],atk=1,**{"def":12},hp=15,level=45.5),*([None]*5)]
+        workers=[]
+        def backend_result(path,payload=None,**kwargs):
+            if path != API_PATH:
+                self.assertEqual(path,"/api/catalog")
+                return CAT
+            workers.append(payload)
+            rows=[]
+            for own_index, opponent_index in payload["pairs"]:
+                cp=payload["opponents"][opponent_index]["cp"]
+                rows.append(dict(own_slot=own_index,opponent_index=opponent_index,
+                    candidate_count=31 if cp else 0,sampled_count=5 if cp else 0,
+                    status="computed" if cp else "uncomputed",reason=None if cp else "missing_cp",
+                    conditions=[dict(own_shields=s,opponent_shields=s,above_500=3,equal_500=0,below_500=2)
+                                for s in range(3)] if cp else []))
+            return {"method":METHOD,"rows":rows}
+        remote.backend._request.side_effect=backend_result
+        code,a=self._post(self.menu);self.assertEqual(code,200,a)
+        calc=dict(self.menu,operation=OPERATION,own_builds=own_builds,digest=a["digest"],ruleset="cp1500-lv50")
+        self.assertEqual(self._post(calc,Authorization="")[0],401)
+        self.assertEqual(self._post({**calc,"ruleset":"mega_edition"})[0],422)
+        code,data=self._post(calc);self.assertEqual(code,200,data)
+        self.assertEqual(len(workers),1);self.assertTrue(data["sendable"])
+        self.assertLessEqual(len(workers[0]["pairs"]),12)
+        self.assertEqual(data["evidence"]["total_pairs"],36)
+        self.assertTrue(valid_report(data["copy_report"], CAT["species"]))
+        for extra in ({"cp":1499},{"candidate_count":2},{"roster":"R999"},{"conditions":[{"own_shields":0}]}):
+            forged=deepcopy(data["copy_report"])
+            forged["analysis"]["static"]["rows"][0].update(extra)
+            self.assertFalse(valid_report(forged,CAT["species"]))
+
+        self.vertex.assert_not_called()
+        run=dict(self.menu,operation=RUN,digest=a["digest"],consent=True,request_id="b"*32,
+                 cp_evidence_token=data["token"],own_builds=own_builds,ruleset="cp1500-lv50")
+        changed=[dict(own_builds[0],atk=6),*([None]*5)]
+        for body,status in ((dict(run,consent=False),400),(dict(run,digest="0"*64),409),
+                            (dict(run,cp_evidence_token="5"*32),409),(dict(run,own_builds=changed),409),
+                            (dict(self.body,report=data["copy_report"]),400)):
+            self.assertEqual(self._post(body)[0],status)
+        self.vertex.assert_not_called()
+        code,answer=self._post(run)
+        self.assertEqual((code,answer.get("status"),answer.get("history_saved")),(200,"complete",True),answer)
+        self.assertEqual(len(workers),1,"provider consumes the verified preview rather than recalculating")
+        self.assertEqual(len(self.fixture.queries),1)
+        outbound=self.fixture.queries[0]["report"]
+        self.assertEqual(outbound,data["copy_report"])
+        packed=json.dumps(outbound)
+        for value in ["1499","45.5","own_builds","opponent_index",EVENT,*NAMES,*[v for row in self.rosters for v in row.values()]]:
+            self.assertNotIn(value,packed)
+        self.assertEqual(outbound["analysis"]["static"]["id"],"C004")
+        entries=self._post(dict(operation="list-history",page=0,event_id=EVENT))[1]["entries"]
+        loaded=self._post(dict(operation="read-history",id=entries[0]["id"]))[1]
+        self.assertEqual(loaded["analysis_record"]["event_report"],outbound)
+
     def test_event_opponent_scope_and_stale_new_evidence(self):
         oid=self.rosters[-1]["opponent_id"]
         code,a=self._post(dict(self.menu,opponent_id=oid))

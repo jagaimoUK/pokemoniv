@@ -220,7 +220,8 @@ def _frequencies(rosters, matches):
 def valid_report(report, catalog=None):
     if type(report) is not dict or set(report) != {"schema","own","opponents","observations","analysis"} or report["schema"] != SCHEMA:
         return False
-    if report["analysis"] != {"static":None,"dynamic":None}:
+    analysis = report["analysis"]
+    if type(analysis) is not dict or set(analysis) != {"static", "dynamic"} or analysis["dynamic"] is not None:
         return False
     try:
         if _ids(report["own"], catalog) != report["own"]:
@@ -239,6 +240,10 @@ def valid_report(report, catalog=None):
         if len(members) != 6:
             return False
         rosters[item["id"]] = members
+    if analysis["static"] is not None:
+        from pvpoke_tournament_cp_projection import has_calculation, valid_fact
+        if not valid_fact(analysis["static"], report["own"], rosters) or not has_calculation(analysis["static"]):
+            return False
     obs = report["observations"]
     if type(obs) is not dict or set(obs) != {"matches","sample","frequencies"}:
         return False
