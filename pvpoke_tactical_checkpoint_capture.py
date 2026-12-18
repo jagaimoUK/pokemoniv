@@ -12,9 +12,9 @@ from pvpoke_rl_step_client import NativeStepError
 from pvpoke_tactical_generated_shield import GeneratedShieldReplay
 from pvpoke_tactical_replay_eligibility import (
     CHECKPOINT_SCHEMA, ENGINE_REVISION, MAX_ACTIONS,
-    ReplayEligibility, assess_past_replay,
+    ReplayEligibility, assess_past_replay, inspect_past_replay,
 )
-from pvpoke_team_battle import BattleRequestError, SCOPE, SESSION_ID, stage_fixed_gamemaster
+from pvpoke_team_battle import BattleRequestError, MAX_QUICK_GAMEMASTER_BYTES, SCOPE, SESSION_ID, stage_fixed_gamemaster
 
 MAX_CHECKPOINT_BYTES = 256 * 1024
 
@@ -62,7 +62,7 @@ class ServerCheckpoint:
             return ReplayEligibility("verification_unavailable")
 
 
-def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revision, expected_revision=None):
+def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revision, expected_revision=None, allow_quick=False, allow_generated=True):
     """Capture a candidate decision without modifying the battle or its expiry."""
     if (type(authenticated_scope) is not str or SCOPE.fullmatch(authenticated_scope) is None or
             type(battle_id) is not str or SESSION_ID.fullmatch(battle_id) is None):
@@ -81,16 +81,24 @@ def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revis
         if expected_revision is not None and expected_revision != session.revision:
             raise BattleRequestError(409, "Battle revision changed")
         frontier = session.fixed_replay
-        if (not isinstance(frontier, GeneratedShieldReplay) or not session.quick or frontier.prefix is None
-                or session.status != "battle" or session.observation is None):
+        if not session.quick or session.status != "battle" or session.observation is None:
             raise BattleRequestError(422, "Active pinned tactical practice required")
-        if len(frontier.prefix) + len(session.review_actions) > MAX_ACTIONS:
-            raise BattleRequestError(422, "Checkpoint exceeds replay limits")
         try:
+            if allow_generated and isinstance(frontier, GeneratedShieldReplay) and frontier.prefix is not None:
+                prefix, seed, master = frontier.prefix, frontier.seed, frontier.gamemaster
+            elif allow_quick and frontier is None and session.master_files is not None:
+                # Internal path pinned by BattleSessions.start for the worker.
+                with session.environment._gamemaster.open("rb") as source:
+                    master = source.read(MAX_QUICK_GAMEMASTER_BYTES + 1)
+                prefix, seed = (), session.seed
+            else:
+                raise BattleRequestError(422, "Active pinned tactical practice required")
+            if len(master) > MAX_QUICK_GAMEMASTER_BYTES or len(prefix) + len(session.review_actions) > MAX_ACTIONS:
+                raise BattleRequestError(422, "Checkpoint exceeds replay limits")
             observation = session.environment.observe()
             history = session.environment.private_replay()
-            if (history["game_data_sha256"] != sha256(frontier.gamemaster).hexdigest() or history["result"] is not None or
-                    history["seed"] != frontier.seed or len(history["decisions"]) > MAX_ACTIONS or
+            if (history["game_data_sha256"] != sha256(master).hexdigest() or history["result"] is not None or
+                    history["seed"] != seed or len(history["decisions"]) > MAX_ACTIONS or
                     history["state"]["turn"] != observation["turn"] or
                     any(observation[key] != session.observation[key] for key in ("turn", "elapsed_ms", "phase"))):
                 raise ValueError("Inconsistent native capture")
@@ -99,17 +107,18 @@ def capture_checkpoint(sessions, authenticated_scope, battle_id, *, engine_revis
             record_id = "sim:" + battle_id
             if expected_revision is not None:
                 record_id += f":{expected_revision}"
-            archive = json.dumps(
-                {"schema": CHECKPOINT_SCHEMA, "battle_id": record_id, "engine_revision": engine_revision,
-                 "elapsed_ms": observation["elapsed_ms"],
-                 "player_actions": [*frontier.prefix, *session.review_actions], "history": history},
-                allow_nan=False, ensure_ascii=False, separators=(",", ":"),
-            ).encode("utf-8")
+            checkpoint = {"schema": CHECKPOINT_SCHEMA, "battle_id": record_id, "engine_revision": engine_revision,
+                          "elapsed_ms": observation["elapsed_ms"],
+                          "player_actions": [*prefix, *session.review_actions], "history": history}
+            if inspect_past_replay({"battle_id":record_id,"source":"simulation"}, trusted_checkpoint=checkpoint,
+                                   engine_revision=engine_revision).status != "ready":
+                raise ValueError("Unsupported native capture")
+            archive = json.dumps(checkpoint, allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (OSError, NativeStepError, ValueError, KeyError, TypeError, RecursionError):
             # Suppress details and stack context from the native/JSON exception.
             raise BattleRequestError(422, "Checkpoint could not be verified") from None
         if len(archive) > MAX_CHECKPOINT_BYTES:
             raise BattleRequestError(422, "Checkpoint exceeds replay limits")
-        return ServerCheckpoint(authenticated_scope, archive, frontier.gamemaster)
+        return ServerCheckpoint(authenticated_scope, archive, master)
     finally:
         session.lock.release()
