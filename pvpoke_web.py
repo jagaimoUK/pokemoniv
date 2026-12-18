@@ -939,9 +939,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             if operation == 'start':
                 exercise = None
-                if payload.get(fixed_lessons.SELECTOR) in b05.STAGES:
-                    if set(payload) != {fixed_lessons.SELECTOR}:
-                        return self.respond(400, {'error': 'Invalid B05 exercise selector'})
+                if b05.accepts_selector(payload.get(fixed_lessons.SELECTOR)):
+                    b05.validate(payload)
                     if not b05.enabled():
                         return self.respond(404, {'error': 'Synthetic switch timing exercise is unavailable'})
                     exercise = b05

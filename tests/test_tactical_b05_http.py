@@ -7,6 +7,7 @@ from unittest import mock
 
 import pvpoke_tactical_b05 as b05
 import pvpoke_tactical_history as history
+from pvpoke_tactical_fixed_replay import _ROSTER
 import test_team_battle_http as real
 from test_switch_clock_http import use_pinned_data
 
@@ -84,3 +85,49 @@ class B05HTTPTests(unittest.TestCase):
         self.assertEqual(state["mode"], "quick_three")
         self.assertNotIn("exercise_id", state)
         self.battles.append((state["battle_id"], None))
+
+
+    @staticmethod
+    def selected():
+        rows = [dict(species=s, fast=f, charged1=c1, charged2=c2, atk=0, def_=15, hp=15,
+                     level_override=level) for s, f, c1, c2, level in _ROSTER]
+        for row in rows:
+            row["def"] = row.pop("def_")
+        # Both lead and switch target differ from the original fixed fixture.
+        return {"tactical_problem": b05.SELECTED_STAGE,
+                "own_members": [rows[2], rows[0], rows[1]],
+                "opponent_members": [rows[4], rows[5], rows[3]]}
+
+    def test_selected_opening_uses_ordered_exact_rosters_and_is_unsaved(self):
+        payload = self.selected()
+        code, state = self.request("start", payload)
+        self.assertEqual(code, 200, state)
+        bid = state["battle_id"]
+        self.battles.append((bid, None))
+        self.assertEqual(state["exercise_id"], b05.SELECTED_STAGE)
+        self.assertEqual(state["tactical_source"], "synthetic_fixed")
+        own = state["observation"]["own"]
+        self.assertEqual([row["species"] for row in own["team"]], ["azumarill", "quagsire", "clodsire"])
+        self.assertEqual(state["observation"]["opponent"]["active_species"], "wigglytuff")
+        event, = [e for e in state["observation"]["recent_events"] if e["kind"] == "switch"]
+        self.assertEqual((event["actor"], event["turn"], event["forced"]), ("opponent", 1, False))
+        self.assertEqual(self.request("history", {"action": "save", "battle_id": bid, "revision": 0})[0], 422)
+        self.assertEqual(self.request("review", {"battle_id": bid, "revision": 0})[0], 409)
+        self.assertFalse(history.HistoryStore(self.work).path.exists())
+
+    def test_selected_refuses_partial_invalid_or_illegal_rosters_without_start(self):
+        valid = self.selected()
+        self.assertEqual(self.request("start", valid, headers={})[0], 401)
+        with mock.patch.dict(os.environ, {b05.ENABLE: "0"}):
+            self.assertNotIn(b'id="b05-selected-start"', self.page())
+            self.assertEqual(self.request("start", valid)[0], 404)
+        for invalid, status in [
+            ({"atk": None}, 400), ({"def": True}, 400), ({"hp": 16}, 400),
+            ({"level_override": 0}, 400), ({"level_override": 20.25}, 400),
+            ({"level_override": 50}, 422), ({"extra": True}, 400),
+        ]:
+            payload = self.selected()
+            payload["own_members"][0].update(invalid)
+            self.assertEqual(self.request("start", payload)[0], status, invalid)
+        self.assertEqual(self.request("start", {**valid, "actions": ["switch_2"]})[0], 400)
+        self.assertFalse(self.sessions._sessions)

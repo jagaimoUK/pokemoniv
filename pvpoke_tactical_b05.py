@@ -16,6 +16,45 @@ STAGES = ("opponent-switch-opening-v1", "opponent-switch-one-fast-v1", "opponent
 
 
 ENABLE = "PVP_TACTICAL_B05_ENABLED"
+SELECTED_STAGE = "opponent-switch-selected-opening-v1"
+_IDENTITY_FIELDS = {"species", *battle.MOVE_FIELDS, "atk", "def", "hp"}
+_SELECTED_FIELDS = {*_IDENTITY_FIELDS, "level_override"}
+_SELECTED_KEYS = {SELECTOR, "own_members", "opponent_members"}
+_MAX_GAMEMASTER = 5 * 1024 * 1024
+
+
+def accepts_selector(value):
+    return type(value) is str and (value in STAGES or value == SELECTED_STAGE)
+
+
+def validate(payload):
+    selector = payload.get(SELECTOR) if type(payload) is dict else None
+    if not accepts_selector(selector) or payload.keys() != (
+        _SELECTED_KEYS if selector == SELECTED_STAGE else {SELECTOR}
+    ):
+        raise battle.BattleRequestError(400, "Invalid B05 exercise selector")
+    return selector
+
+
+def _prepare_exact(rows, label, game_data):
+    if type(rows) is not list or len(rows) != 3:
+        raise battle.BattleRequestError(400, "Provide three exact members on each side")
+    for row in rows:
+        if type(row) is not dict or row.keys() != _SELECTED_FIELDS:
+            raise battle.BattleRequestError(400, "Exact moves, IVs, and level are required")
+        if any(type(row[k]) is not str or not row[k] for k in ("species", *battle.MOVE_FIELDS)):
+            raise battle.BattleRequestError(400, "Exact species and moves are required")
+        if any(type(row[k]) is not int or not 0 <= row[k] <= 15 for k in ("atk", "def", "hp")):
+            raise battle.BattleRequestError(400, "Invalid IV")
+        level = row["level_override"]
+        if type(level) not in (int, float) or not 1 <= level <= 50 or (level * 2) % 1:
+            raise battle.BattleRequestError(400, "Invalid level")
+    normalized = battle.prepare_free_roster(rows, size=3, label=label, **game_data)
+    if any(any(out.get(key) != submitted[key] for key in _IDENTITY_FIELDS) or
+           out.get("level") != submitted["level_override"]
+           for submitted, out in zip(rows, normalized, strict=True)):
+        raise battle.BattleRequestError(422, "編成をそのまま再現できません")
+    return normalized
 
 
 def enabled():
@@ -27,16 +66,23 @@ def enabled():
 def start(sessions, scope, payload, gamemaster, *, get_party=None, **game_data):
     if not enabled():
         raise battle.BattleRequestError(404, "Synthetic switch timing exercise is unavailable")
-    if (type(payload) is not dict or payload.keys() != {SELECTOR} or
-            type(payload[SELECTOR]) is not str or payload[SELECTOR] not in STAGES):
-        raise battle.BattleRequestError(400, "Invalid B05 exercise selector")
+    selector = validate(payload)
     expected = snapshot_metadata()["files"]["gamemaster.json"]["sha256"]
 
     def checked(content):
-        if len(content) > 5 * 1024 * 1024 or sha256(content).hexdigest() != expected:
+        if len(content) > _MAX_GAMEMASTER or sha256(content).hexdigest() != expected:
             raise battle.BattleRequestError(422, "承認済み対戦データを確認できません")
-        return SwitchTimingReplay(content, payload[SELECTOR])
+        return SwitchTimingReplay(content, selector)
 
+    if selector == SELECTED_STAGE:
+        own = _prepare_exact(payload["own_members"], "自分の3体", game_data)
+        cpu = _prepare_exact(payload["opponent_members"], "相手の3体", game_data)
+        try:
+            with gamemaster.open("rb") as source:
+                replay = checked(source.read(_MAX_GAMEMASTER + 1))
+        except OSError as error:
+            raise battle.BattleRequestError(422, "承認済み対戦データを確認できません") from error
+        return sessions.start(scope, None, own, cpu, None, quick=True, fixed_replay=replay)
     return start_fixed(sessions, scope, gamemaster, checked, game_data)
 
 
@@ -69,7 +115,9 @@ class SwitchTimingReplay:
             opening, _ = environment.reset(seed=0)
             if not opening:
                 raise ValueError("B05 roster unavailable")
-            view, _, ended, stopped, _ = environment.open_fixture(self.problem_id)
+            view, _, ended, stopped, _ = environment.open_fixture(
+                STAGES[0] if self.problem_id == SELECTED_STAGE else self.problem_id
+            )
             if not view or ended or stopped:
                 raise ValueError("B05 opening unavailable")
             return battle.public_observation(view, environment.ui_fast_timing(), environment.ui_hit_effects())

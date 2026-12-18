@@ -1704,7 +1704,12 @@ function selectionPracticeLaunchButton(pane,label,handoff,result,own,enemy){
  const payload=selectionPracticeQuickRequest(handoff.request,result,own,enemy);
  return payload?selectionPracticeLaunchPayload(pane,label,handoff,payload):null;
 }
-function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>true,savedSource=null){
+function selectionPracticeHasExactStats(payload){
+ return [...payload.own_members,...payload.opponent_members].every(row=>
+   ['atk','def','hp'].every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=15)&&
+   Number.isFinite(row.level_override)&&row.level_override>=1&&row.level_override<=50&&Number.isInteger(row.level_override*2));
+}
+function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>true,savedSource=null,intent=null){
  const battle=[...document.querySelectorAll('nav a')].find(a=>a.getAttribute('href')==='/app/team-battle');
  if(!battle)return null;
  const button=node('button',label);button.type='button';
@@ -1723,7 +1728,7 @@ function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>tru
    const nonce=crypto.randomUUID(),saved=savedBattleSnapshot;
    const source=savedSource?savedSource.ref:saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
      ?{id:saved.id,revision:saved.revision}:null;
-   sessionStorage.setItem(SELECT_PRACTICE_TRANSFER,JSON.stringify({nonce,at:Date.now(),source,payload}));
+   sessionStorage.setItem(SELECT_PRACTICE_TRANSFER,JSON.stringify({nonce,at:Date.now(),source,payload,...(intent?{intent}:{})}));
    target.search='';target.hash=new URLSearchParams({'selection-practice':nonce}).toString();
    location.assign(target.href);
   }catch(error){status(savedSource?error.message:'練習の編成を渡せませんでした。現在の選出は変更していません。');}
@@ -2314,6 +2319,14 @@ function showSelectOnlyPractice(result,handoff=null,practiceThinking=null){
     handoff,result,alternative.selection,practiceOpponent);
    if(alternate)pane.append(alternate);
    const selected=selectionPracticeQuickRequest(handoff.request,result,review.selected.selection,practiceOpponent);
+   if(selected&&document.querySelector('nav a[data-b05-selection="1"]')){
+    if(selectionPracticeHasExactStats(selected)){
+     const opening=selectionPracticeLaunchPayload(pane,'相手の交代直後を練習',handoff,selected,()=>true,null,'switch-opening');
+     if(opening)pane.append(opening);
+    }else{
+     addLine(pane,'交代直後を同じ編成で練習するには、双方3体の個体値とレベルが必要です。最初からの練習は使えます。');
+    }
+   }
    showContinuityComparison(pane,selected,handoff,
     (label,payload,still,source)=>selectionPracticeLaunchPayload(pane,label,handoff,payload,still,source));
    const reviewHeading=pane.firstElementChild;

@@ -47,6 +47,10 @@ async function check(browser,width,on){
   await page.locator('#practice-format').selectOption('quick');
   assert.equal(starts,0);
   assert.equal(await page.locator('[data-b05-start]').count(),on?3:0);
+  assert.equal(await page.locator('#b05-selected-start').count(),on?1:0);
+  assert.equal(await page.locator('#b05-selected-start').isVisible(),false);
+  const partyHTML=await (await page.request.get(url+'/app/party')).text();
+  assert.equal(partyHTML.includes('<a data-b05-selection="1"'),on);
   if(!on)return;
   assert.deepEqual((await page.locator('[data-b05-start]').allTextContents()).map(x=>x.trim()), ['開幕直後','通常技1回のあと','通常技2回のあと']);
   await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+1000));
