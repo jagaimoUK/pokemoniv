@@ -239,6 +239,28 @@ class TournamentTests(unittest.TestCase):
         self.denied("duplicate_request",self.service().run,self.owner,self.body(2),self.snapshot())
         self.assertEqual(self.factory,1)
 
+    def test_paid_commentary_refunds_definitely_unsent_hold_if_cancelled_or_stale(self):
+        owner=self.owner.owner
+        fixture=self
+        for stale in (False,True):
+            with self.subTest(stale=stale):
+                self.report["scope"]["meta"]["public_preset"]="pvpoke:ultra" if stale else "pvpoke:great"
+                self._paid_hydrogen()
+                class BeforeCall(Ledger):
+                    def start(self, *args, **kwargs):
+                        reserved=super().start(*args,**kwargs)
+                        if stale:
+                            fixture.version=digest({"rev":3})
+                        else:
+                            self.cancel(owner,args[1])
+                        return reserved
+                result=self.service(ledger=BeforeCall(self.path)).run(self.owner,self.body(1+stale),self.snapshot())
+                self.assertEqual(result["reason"],"stale_input" if stale else "cancelled")
+        self.assertEqual(self.factory,0)
+        self.assertEqual(self.amounts(),[(0,1),(0,1)])
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT state FROM tournament_ai_run").fetchall(),[("closed",)])
+
     def test_unknown_references_and_free_text_are_not_factual_results(self):
         bad=self.analysis()
         bad["hypotheses"][0].update(evidence=["M999"])
