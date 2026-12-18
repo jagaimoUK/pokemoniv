@@ -107,11 +107,6 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   background:#172f41;display:grid;gap:3px;text-align:left;padding:6px 12px}
 #actions .move-readiness{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:.67rem;color:#d6e9ef}
 #actions .move-readiness b{font-variant-numeric:tabular-nums;white-space:nowrap}
-#actions .move-gauge{display:block;height:7px;overflow:hidden;background:#0a1c2a;border-radius:8px;border:1px solid #91afbe}
-#actions .move-gauge i{display:block;height:100%;width:var(--readiness,0%);background:#61d8d2;transition:width 150ms ease-out}
-#actions [data-full=true] .move-gauge i{background:#f5cd78}
-#actions [data-full=true]:not(:disabled){border-color:#f5cd78;box-shadow:inset 0 0 0 1px #f5cd78;background:#244758}
-#actions [data-reset=true] .move-gauge i{transition:none}
 #battle-tap[data-queued=true] span{background:#234c59;color:#fff2be}
 .hit-spark{position:absolute;z-index:2;left:64%;bottom:60%;font-size:clamp(22px,9vw,42px);font-weight:900;
   color:#ffefb4;text-shadow:0 0 8px #ef9748;pointer-events:none;opacity:0;transform:translate(-50%,50%)}
@@ -151,7 +146,6 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .hud-tempo[data-cast=true]{filter:drop-shadow(0 0 4px #ffd087)}
 .hit-spark[data-target=own]{left:30%;bottom:25%;color:#ffbe98}
 .hit-spark[data-outcome=shield]{color:#8de9ff}
-@media(prefers-reduced-motion:reduce){#actions .move-gauge i{transition:none}}
 #actions button[data-action^=charge_]:disabled{opacity:1;color:#bfced6;border-color:#87a0ac}
 #field-switch{position:absolute;right:4px;bottom:7px;z-index:3;display:grid;gap:4px;max-width:29%;justify-items:stretch}
 #field-switch button{display:grid;justify-items:center;align-content:center;gap:2px;width:100%;min-width:52px;min-height:52px;
@@ -205,12 +199,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
   flex:0 1 27%;padding:0 1px 2px;border:0;background:transparent;box-shadow:none;text-align:center}
 #actions button[data-action^=charge_] .move-gauge{order:-1;display:grid;place-items:center;
   width:min(100%,clamp(54px,24cqw,94px));height:auto;aspect-ratio:1;border-radius:50%;position:relative;
-  border:3px solid #b8cad7;background:#172f41df;isolation:isolate}
-#actions .move-gauge i{position:absolute;inset:0;width:auto;height:auto;border-radius:50%;
-  background:linear-gradient(to top,#185067 var(--later,0%),transparent 0),
-    linear-gradient(to top,#367f87 var(--second,0%),transparent 0),
-    linear-gradient(to top,#a9e6df var(--readiness,0%),transparent 0);transition:none}
-#actions .move-gauge::after{content:'';position:absolute;inset:16%;border:1px solid #d5e4ea88;border-radius:50%}
+  border:3px solid #b8cad7;background:#172f41df;isolation:isolate;overflow:hidden;pointer-events:none}
+#actions .move-gauge i{position:absolute;inset:0;background:var(--charge-fill,none)}
 #actions [data-full=true]:not(:disabled) .move-gauge{border-color:#f5cd78;box-shadow:0 0 0 2px #20190b88}
 #actions .move-stacks{position:relative;z-index:2;color:#fff;text-shadow:0 1px 2px #132932;
   font-size:clamp(15px,5cqw,22px);font-variant-numeric:tabular-nums}
@@ -481,7 +471,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
 </section>
-<section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p>
+<section id="end" hidden><h2>対戦結果</h2><p id="result" role="status"></p><p id="result-clock"></p><p id="timeout-review-note" hidden></p>
 <div id="fast-count-result" class="subbox" hidden>
   <h3 id="fast-count-title">1ターン技のカウント結果</h3>
   <p id="fast-count-target"></p>
@@ -1273,19 +1263,21 @@ function cancelFighterEffect(side){
   $('fighter-'+side).dataset.cueVisible='false';
 }
 function showFighterEffect(side,kind,rev){
-  cancelFighterEffect(side);
   const node=$('fighter-'+side), body=node.querySelector('.fighter-body');
+  if(kind==='hit'&&node.dataset.motionKind==='fast'&&node.dataset.cueVisible==='true')return;
+  cancelFighterEffect(side);
   node.dataset.motionKind=kind;
   node.dataset.motionRevision=String(rev);
-  node.querySelector('.fighter-cue').textContent={enter:'↻',charge:'◆',fast:'✦',hit:'!'}[kind];
+  node.querySelector('.fighter-cue').textContent={enter:'↻',charge:'◆',fast:side==='own'?'↗':'↙',hit:'!'}[kind];
   node.dataset.cueVisible='true';
   const own=side==='own', reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
   const at=(factor)=>'translate('+(own?factor:-factor)+'px,'+(own?-factor/2:factor/2)+'px)';
   let frames;
   if(kind==='enter') frames=[{opacity:0,transform:'scale(.6)'},{opacity:1,transform:'scale(1.03)',offset:.65},{opacity:1,transform:'none'}];
   else if(kind==='hit') frames=[{transform:'none'},{transform:at(-8),opacity:.66,offset:.3},{transform:'none',opacity:1}];
+  else if(kind==='fast') frames=[{transform:'none'},{transform:at(-6),offset:.24},{transform:at(19),offset:.75},{transform:'none'}];
   else frames=[{transform:'none'},{transform:at(kind==='charge'?22:12),offset:.42},{transform:'none'}];
-  const duration=kind==='charge'||kind==='enter'?265:190;
+  const duration=kind==='fast'?FAST_WINDUP_MS:kind==='hit'?190:265;
   const animation=!reduced&&typeof body.animate==='function'
     ?body.animate(frames,{duration,easing:'ease-out'}):null;
   const timer=setTimeout(()=>{node.dataset.cueVisible='false';fighterEffects.delete(side);},duration);
@@ -1356,29 +1348,62 @@ function clearImpact(id){
   delete spark.dataset.fastTrail;delete spark.dataset.fastStyle;
   spark.style.color='';
 }
-const bundledImpacts=new Set();
-function clearVisualImpacts(){
-  clearImpact('hit-spark');clearImpact('hit-own');
-  for(const remove of bundledImpacts)remove();
+// Synthetic display intervals. Neither the battle clock nor input waits on these.
+const FAST_WINDUP_MS=135, fastCues=new Map();
+function queueFastCue(actor,show,frame){
+  let lane=fastCues.get(actor);
+  if(!lane){
+    lane={queue:[],timer:null};
+    fastCues.set(actor,lane);
+  }
+  lane.queue.push({show,frame});
+  function next(){
+    const cue=lane.queue.shift();
+    if(!cue){
+      fastCues.delete(actor);
+      if(!fastCues.size&&lastVisual?.finishing)resetVisual();
+      return;
+    }
+    lane.timer=setTimeout(next,cue.show());
+    if(cue.frame)settleFastCount();
+  }
+  if(lane.timer===null)next();
 }
-function clearFastImpact(){clearVisualImpacts();clearBattleHitLabels();pendingSounds.clear();}
-function drawAttackImpact(event,revision,bundleIndex=0){
+function clearFastImpact(){
+  for(const lane of fastCues.values())clearTimeout(lane.timer);
+  fastCues.clear();
+  settleFastCount();
+  if(lastVisual?.finishing){
+    lastVisual.finishing=false;
+    $('battle').hidden=true;
+    $('battle').inert=false;
+  }
+  for(const side of ['own','enemy']){
+    if(['fast','hit'].includes($('fighter-'+side).dataset.motionKind))cancelFighterEffect(side);
+  }
+  clearImpact('hit-spark');clearImpact('hit-own');
+  clearBattleHitLabels();pendingSounds.clear();
+}
+function fastTurns(move){
+  const turns=moves[move]?.cooldown/500;
+  return Number.isInteger(turns)&&turns>=1&&turns<=5?turns:null;
+}
+function launchFast(actor,revision,key,turns,move){
+  queueFastCue(actor,()=>{
+    pendingSounds.delete(actor);
+    showFighterEffect(actor==='self'?'own':'enemy','fast',revision);
+    playBattleCue('windup',actor,key,{turns,move});
+    return FAST_WINDUP_MS;
+  });
+}
+function drawAttackImpact(event,revision){
   if(event.kind!=='fast')return;
-  const id=event.actor==='self'?'hit-spark':'hit-own',base=$(id);
-  const spark=bundleIndex?base.cloneNode(false):base;
-  if(bundleIndex){
-    spark.removeAttribute('id');
-    spark.style.pointerEvents='none';
-    spark.style.marginLeft=(bundleIndex%2?1:-1)*Math.ceil(bundleIndex/2)*22+'px';
-    spark.style.marginBottom='12px';
-    base.after(spark);
-  }else clearImpact(id);
-  const ms=moves[event.move_id]?.cooldown;
-  const turns=Number.isInteger(ms/500)&&ms>=500&&ms<=2500?ms/500:null;
+  const id=event.actor==='self'?'hit-spark':'hit-own',spark=$(id);
+  clearImpact(id);
+  const turns=fastTurns(event.move_id);
   spark.dataset.visible='true';spark.dataset.revision=String(revision);
+  spark.dataset.seq=String(event.seq);
   spark.dataset.outcome='hit';spark.dataset.turns=turns??'';
-  // A confirmed bundled hit gets its own sprite; the newest takes the normal
-  // location immediately. The extra sprites do not queue or replay any sound.
   const visual=selectFastHitVisual({kind:event.kind,actor:event.actor,moveId:event.move_id,turns,
     reducedMotion:matchMedia('(prefers-reduced-motion: reduce)').matches});
   spark.textContent=visual.symbol;
@@ -1391,14 +1416,9 @@ function drawAttackImpact(event,revision,bundleIndex=0){
   const duration=visual.durationMs;
   const animation=visual.frames.length&&spark.animate
     ?spark.animate(visual.frames,{duration,easing:'ease-out'}):null;
-  if(bundleIndex){
-    const remove=()=>{clearTimeout(timer);animation?.cancel();spark.remove();bundledImpacts.delete(remove);};
-    const timer=setTimeout(remove,duration);
-    bundledImpacts.add(remove);
-  }else{
-    impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
-    if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
-  }
+  impacts.set(id,{animation,timer:setTimeout(()=>clearImpact(id),duration)});
+  if(turns!==null)playAttack(event.actor,turns,event.move_id,current.battle_id+':'+openingAudioCycle+':fast:'+event.seq);
+  return duration;
 }
 // This is a display interval only. It neither delays the engine nor lets a
 // swipe preview masquerade as an accepted action.
@@ -1518,7 +1538,7 @@ function packetFastImpacts(fresh,turn,identityChanged){
     if(event.kind!=='fast'||typeof event.move_id!=='string'||!event.move_id.trim()||
        typeof event.species!=='string'||!event.species.trim()||
        !Number.isSafeInteger(event.seq)||event.seq<1||!Number.isSafeInteger(event.turn)||
-       event.turn>turn||turn-event.turn>2)continue;
+       event.turn<1||event.turn>turn||turn-event.turn>2||event.shielded===true)continue;
     const known=unique.get(event.seq);
     if(known&&(known.turn!==event.turn||known.actor!==event.actor||known.move_id!==event.move_id||
        known.species!==event.species))conflicts.add(event.seq);
@@ -1562,7 +1582,7 @@ function clearBattleHitLabel(side){
   el.hidden=true;el.textContent='';
 }
 function clearBattleHitLabels(){clearBattleHitLabel('self');clearBattleHitLabel('opponent');}
-function drawBattleHitLabels(fresh,turn,active,changed=[]){
+function drawBattleHitLabels(fresh,turn,active,changed=[],duration=1250){
   changed.forEach(clearBattleHitLabel);
   const labels=selectVisibleHitEffects(fresh,turn,active,changed);
   for(const [side,label] of Object.entries(labels)){
@@ -1572,15 +1592,26 @@ function drawBattleHitLabels(fresh,turn,active,changed=[]){
       :t('いまひとつ…','Not very effective…');
     el.hidden=false;
     // Short training cue based on visible reference frames, not a GO timer.
-    battleHitLabelTimers[side]=setTimeout(()=>clearBattleHitLabel(side),1250);
+    battleHitLabelTimers[side]=setTimeout(()=>clearBattleHitLabel(side),duration);
   }
+}
+function publicFastStarts(view,previous){
+  const starts={...previous};
+  for(const row of view.fast_timing||[]){
+    if(!['self','opponent'].includes(row?.actor)||!Number.isSafeInteger(row.started_turn)||
+       row.started_turn<1||row.started_turn>view.turn||!Number.isInteger(row.turns)||
+       row.turns<1||row.turns>5||!Number.isInteger(row.left)||row.left<1||row.left>row.turns||
+       view.turn-row.started_turn>=row.turns||row.started_turn<=(starts[row.actor]?.started_turn??0))continue;
+    starts[row.actor]=row;
+  }
+  return starts;
 }
 function updateFighters(view,active,seen){
   const snapshot={
     battle:current.battle_id,revision:current.revision,turn:view.turn,
     ownKey:active.combatant_id||active.species,
     enemyKey:view.opponent.active_species,ownHp:active.hp,enemyHp:seen?.hp_bucket_5pct,
-    maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isInteger(e.seq)?Math.max(max,e.seq):max,-1),
+    maxSeq:view.recent_events.reduce((max,e)=>e.kind!=='charge_announced'&&Number.isSafeInteger(e.seq)?Math.max(max,e.seq):max,-1),
     ownFainted:view.own?.team?.filter(e=>e.hp===0).length, enemyFainted:view.opponent?.revealed?.filter(e=>e.fainted).length,
     announcedSeq:view.recent_events.find(e=>e.kind==='charge_announced')?.seq
   };
@@ -1591,9 +1622,11 @@ function updateFighters(view,active,seen){
   fighterIdentity('enemy',view.opponent.active_species);
   if(previous?.battle===snapshot.battle)
     snapshot.maxSeq=Math.max(snapshot.maxSeq,previous.maxSeq);
+  snapshot.starts=publicFastStarts(view,previous?.battle===snapshot.battle?previous.starts:null);
   lastVisual=snapshot;
   if(document.hidden||pausedAt!==null) return;
   if(!previous||previous.battle!==snapshot.battle){
+    clearFastImpact();
     showFighterEffect('own','enter',snapshot.revision);
     showFighterEffect('enemy','enter',snapshot.revision);
     return;
@@ -1602,6 +1635,7 @@ function updateFighters(view,active,seen){
     (e.kind!=='charge_announced'||e.seq!==previous.announcedSeq));
   const recovered=fastSyncBoundary?.battle===snapshot.battle&&snapshot.revision<=fastSyncBoundary.revision;
   showCenterMoves(recovered?[]:fresh,{recovered});
+  if(recovered){clearFastImpact();return new Set();}
   for(const event of fresh){
    const key=snapshot.battle+':'+openingAudioCycle+':'+event.seq;
    if(!['self','opponent'].includes(event.actor))continue;
@@ -1612,28 +1646,44 @@ function updateFighters(view,active,seen){
   }
   for(const [prop,who] of [['ownFainted','self'],['enemyFainted','opponent']])
     if(snapshot[prop]>previous[prop])playBattleCue('faint',who,snapshot.battle+':'+openingAudioCycle+':'+who+':faint:'+snapshot[prop]);
-  const identityChanged=snapshot.ownKey!==previous.ownKey||snapshot.enemyKey!==previous.enemyKey;
-  if(identityChanged||fresh.some(e=>['switch','forced_switch','faint'].includes(e.kind)))clearVisualImpacts();
-  const fast=recovered?[]:packetFastImpacts(fresh,snapshot.turn,identityChanged);
-  if(recovered)clearBattleHitLabels();
-  else drawBattleHitLabels(fresh,snapshot.turn,{self:active.species,opponent:view.opponent.active_species},[
+  const changed=[
     ...(snapshot.ownKey!==previous.ownKey?['self']:[]),
     ...(snapshot.enemyKey!==previous.enemyKey?['opponent']:[]),
-  ]);
+  ];
+  // Faint can arrive in a later response while the same defender is still
+  // on screen. Retire pending impacts only when a switch rebinds the sprite.
+  if(changed.length||fresh.some(e=>['switch','forced_switch'].includes(e.kind)))clearFastImpact();
+  const species={self:active.species,opponent:view.opponent.active_species};
+  const fast=packetFastImpacts(fresh,snapshot.turn,changed.length);
+  drawBattleHitLabels(fresh.filter(e=>e.kind!=='fast'),snapshot.turn,species,changed);
   const presentedFastSeqs=new Set();
   for(const who of ['self','opponent']){
-    const hits=fast.filter(e=>e.actor===who).slice(0,3);
-    hits.forEach((hit,index)=>{
-      drawAttackImpact(hit,snapshot.revision,index);
-      presentedFastSeqs.add(hit.seq);
-    });
-  }
-  for(const [side,who,key,hp] of [['own','self','ownKey','ownHp'],['enemy','opponent','enemyKey','enemyHp']]){
-    const attacks=fast.filter(e=>e.actor===who);
-    const hitByFast=fast.some(e=>e.actor!==who);
-    const kind=snapshot[key]!==previous[key]?'enter':attacks.some(e=>e.kind==='fast')?'fast'
-      :hitByFast&&Number.isFinite(snapshot[hp])&&snapshot[hp]<previous[hp]?'hit':'';
-    if(kind) showFighterEffect(side,kind,snapshot.revision);
+    const own=who==='self',target=own?'opponent':'self',hp=own?'enemyHp':'ownHp';
+    if(changed.includes(who))showFighterEffect(own?'own':'enemy','enter',snapshot.revision);
+    const key=snapshot.battle+':'+openingAudioCycle+':windup:'+who+':';
+    const start=snapshot.starts[who],prior=previous.starts[who];
+    const hits=fast.filter(e=>e.actor===who&&e.species===species[who]).slice(0,3).reverse();
+    for(const hit of hits){
+      const turns=fastTurns(hit.move_id);
+      // A 1T action normally resolves in the very step that started it.
+      // Its confirmed seq is the only public proof of execution in that case.
+      const launched=prior&&hit.turn>=prior.started_turn&&hit.turn<prior.started_turn+prior.turns&&
+        (!turns||prior.turns===turns);
+      if(!launched)launchFast(who,snapshot.revision,key+'seq:'+hit.seq,turns,hit.move_id);
+      queueFastCue(who,()=>{
+        const duration=drawAttackImpact(hit,snapshot.revision);
+        presentedFastSeqs.add(hit.seq);
+        clearBattleHitLabel(target);
+        // packetFastImpacts has already excluded hits before a switch.
+        drawBattleHitLabels(fresh.filter(e=>e.seq===hit.seq),snapshot.turn,species,[],320);
+        if(!changed.includes(target)&&snapshot[hp]<previous[hp])
+          showFighterEffect(own?'enemy':'own','hit',snapshot.revision);
+        return duration;
+      },presentedFastSeqs);
+    }
+    if(start&&start.started_turn!==prior?.started_turn&&!hits.some(hit=>hit.turn>=start.started_turn)){
+      launchFast(who,snapshot.revision,key+'turn:'+start.started_turn,start.turns,own?active.fast_move:null);
+    }
   }
   return presentedFastSeqs;
 }
@@ -1971,16 +2021,23 @@ for(const box of document.querySelectorAll('[data-show]')) box.addEventListener(
   if(current?.status==='battle') renderBattle(current.observation);
 });
 function chargeRounds(energy,cost){
-  if(!Number.isFinite(energy)||!Number.isFinite(cost)||cost<=0)return {rounds:0,nextPercent:0};
-  const units=Math.max(0,energy),rounds=Math.floor(units/cost);
-  return {rounds,nextPercent:rounds?100*(units%cost)/cost:0};
+  if(!Number.isFinite(energy)||!Number.isSafeInteger(cost)||cost<=0)return {rounds:0,nextPercent:0};
+  const units=Math.min(100,Math.max(0,energy)),rounds=Math.floor(units/cost);
+  return {rounds,nextPercent:100*(units-rounds*cost)/cost};
+}
+function chargeFill(rounds,nextPercent){
+  // Each opaque full layer covers all earlier rounds. Only its color and
+  // the next partial layer can be visible, even after spending a charge.
+  const tint=i=>'hsl('+(174+24*i/(i+1))+' 51% '+(78/(1+.66*i))+'%)';
+  const base=rounds?tint(rounds-1):'transparent';
+  return nextPercent?'linear-gradient(to top,'+tint(rounds)+' '+nextPercent+'%,'+base+' 0)':base;
 }
 function chargeReadiness(active,charged){
   const gain=moves[active.fast_move]?.energyGain;
   const cost=charged.energy_cost, energy=active.energy_points;
   const missing=Math.max(0,cost-energy);
   const hits=missing===0?0:Number.isFinite(gain)&&gain>0?Math.ceil(missing/gain):null;
-  return {cost,energy,hits,percent:cost>0?Math.min(100,100*energy/cost):0};
+  return {cost,energy,hits};
 }
 function updateHint(view,active){
   const legal=view.legal_actions, kind=localPrompt(view);
@@ -2292,16 +2349,11 @@ function renderBattle(view){
   for(const [i,charged] of active.charged_moves.entries()){
     const action='charge_'+i, button=actionButtons.get(action);
     if(!button) continue;
-    const {energy,cost,hits,percent}=chargeReadiness(active,charged);
-    const full=hits===0, ready=view.legal_actions.includes(action);
+    const {energy,cost,hits}=chargeReadiness(active,charged);
     const {rounds,nextPercent}=chargeRounds(energy,cost);
-    const chargeKey=current.battle_id+':'+activeKey(view)+':'+charged.move_id;
-    button.dataset.reset=String(button.dataset.gaugeKey!==chargeKey);
-    button.dataset.gaugeKey=chargeKey;
+    const full=rounds>0, ready=view.legal_actions.includes(action);
     button.dataset.full=String(full);
-    button.style.setProperty('--readiness',percent+'%');
-    button.style.setProperty('--second',(rounds>=2?100:rounds===1?nextPercent:0)+'%');
-    button.style.setProperty('--later',(rounds>=2?nextPercent:0)+'%');
+    button.style.setProperty('--charge-fill',chargeFill(rounds,nextPercent));
     const stacks=button.querySelector('.move-stacks');
     stacks.hidden=rounds<2;
     stacks.textContent=rounds>=2?'×'+rounds:'';
@@ -2350,7 +2402,28 @@ function renderBattle(view){
 }
 function renderFastCount(presentedFastSeqs){
   const ex=fastCountExercise;
-  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector) ex.collector.ingest(current,presentedFastSeqs);
+  if(ex&&current&&ex.battleId===current.battle_id&&ex.collector&&ex.lastSnapshot!==current){
+    ex.lastSnapshot=current;
+    (ex.frames??=[]).push({snapshot:current,presentedFastSeqs});
+  }
+  settleFastCount(false);
+  drawFastCount();
+}
+function settleFastCount(redraw=true){
+  const ex=fastCountExercise;
+  if(!ex?.frames?.length)return;
+  // A displayed hit or cancellation can be the last update. Drain in revision
+  // order without waiting for another API render or enqueuing a new snapshot.
+  while(ex.frames.length){
+    const frame=ex.frames[0];
+    if(frame.presentedFastSeqs&&fastCues.get(ex.side)?.queue.some(cue=>cue.frame===frame.presentedFastSeqs))return;
+    ex.collector.ingest(frame.snapshot,frame.presentedFastSeqs);
+    ex.frames.shift();
+  }
+  if(redraw&&ex.lastSnapshot===current&&current.status!=='battle')drawFastCount();
+}
+function drawFastCount(){
+  const ex=fastCountExercise;
   const finished=!!ex&&ex.battleId===current?.battle_id&&['terminated','truncated','unavailable'].includes(current.status);
   $('fast-count-result').hidden=!finished;
   if(!finished) return;
@@ -2453,7 +2526,15 @@ function render(){
   $('login').hidden=loaded;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
-  $('battle').hidden=current?.status!=='battle';
+  // A terminal response can overtake the last confirmed impact. End the
+  // clock and expose results immediately, keeping only the old field inert
+  // until its existing cues finish. Never infer a hit from the result.
+  const timedOut=current?.status==='truncated'&&current.result?.outcome==='timeout';
+  const finishing=(current?.status==='terminated'||timedOut)&&lastVisual?.battle===current.battle_id&&
+    fastCues.size>0&&!document.hidden&&pausedAt===null&&!stale;
+  if(finishing)lastVisual.finishing=true;
+  $('battle').inert=finishing;
+  $('battle').hidden=current?.status!=='battle'&&!finishing;
   renderSettingsLocation(current?.status==='battle');
   if(swipeSession&&!matchSwipeGuard(swipeSession))dismissSwipe();
   $('end').hidden=!current||!!view;
@@ -2484,7 +2565,7 @@ function render(){
       const outcome={self_ko_win:'win',opponent_ko_win:'loss',simultaneous_ko:'draw'}[current.result?.outcome];
       if(outcome)playBattleCue(outcome,null,current.battle_id+':'+openingAudioCycle+':result');
     }
-    resetVisual();
+    if(!finishing)resetVisual();
     if(pausedAt!==null){
       pausedAt=null;
       if($('battle-hint').open) $('battle-hint').close();
@@ -2499,6 +2580,12 @@ function render(){
   $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount(presentedFastSeqs);
   $('review-wrap').hidden=current?.status!=='terminated'||tactical;
+  const timeoutReview=$('timeout-review-note');
+  timeoutReview.hidden=!timedOut;
+  timeoutReview.textContent=timedOut?t(
+    '時間切れのため勝敗は未判定です。勝ち筋の提案は表示しません。同じ相手で再戦し、最初のゲージ技の使い方を変えて試せます。',
+    'No winner was determined before time ran out. No winning line is shown. Rematch and try changing when you use your first charged attack.'):'';
+
   $('review').disabled=busy||stale;
   $('scenario-review').disabled=busy||stale;
   if(current&&!view){
@@ -2715,6 +2802,7 @@ async function loadParties(selectionPractice=null){
 }
 async function syncState(battle_id,reason='manual'){
   stale=true;
+  clearFastImpact();
   const recorder=diag,token=diagEpoch;
   const receipt=diagnosticGuard(()=>recorder?.beginRecovery(token,reason));
   try{

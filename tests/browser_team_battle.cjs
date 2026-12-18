@@ -138,7 +138,10 @@ async function checkWidth(browser, origin, party, opponent, width, fullscreenMod
       constructor(){super();window.attackAudioContexts.push(this);}
     };
     const start=OscillatorNode.prototype.start;
-    OscillatorNode.prototype.start=function(...args){window.hitAudio++;return start.apply(this,args);};
+    OscillatorNode.prototype.start=function(...args){
+      if(this.type!=='triangle')window.hitAudio++;
+      return start.apply(this,args);
+    };
     Element.prototype.animate=function(...args){
       if(this.classList.contains('fighter-body')){
         const {motionKind,motionRevision}=this.parentElement.dataset;
@@ -946,7 +949,7 @@ async function checkChargeSwipe(browser,origin,profile='normal',fullscreen=false
       await page.waitForFunction(()=>document.fullscreenElement?.id==='battle'&&!settings.open&&pausedAt===null);
     }
     assert.deepEqual(await page.evaluate(()=>[0,39,40,60,80,100].map(e=>chargeRounds(e,40))),
-      [{rounds:0,nextPercent:0},{rounds:0,nextPercent:0},{rounds:1,nextPercent:0},
+      [{rounds:0,nextPercent:0},{rounds:0,nextPercent:97.5},{rounds:1,nextPercent:0},
        {rounds:1,nextPercent:50},{rounds:2,nextPercent:0},{rounds:2,nextPercent:50}]);
     await page.locator('#autotap').check();
     for(let i=0;i<36;i++){
@@ -1218,47 +1221,51 @@ const $=id=>document.getElementById(id),impacts=new Map(),pendingSounds=new Map(
   moves={A:{cooldown:500},BUBBLE:{cooldown:1500},CHARM:{cooldown:1500}};
 const audio=[];const playAttack=(...args)=>audio.push(args);const openingAudioCycle=1;
 let current={battle_id:'test',revision:0},lastVisual=null,pausedAt=null,fastSyncBoundary=null;
-const showFighterEffect=()=>{},fighterIdentity=()=>{},showCenterMoves=()=>{},playBattleCue=()=>{};
-const moveset=['A','BUBBLE','CHARM'].map((move_id,i)=>({kind:'fast',actor:'self',species:'test',move_id,seq:i+1,turn:i+1}));
-function call(revision, turn, recent_events, enemy='enemy'){
-  current.revision=revision;updateFighters({turn,recent_events,opponent:{active_species:enemy}},{species:'own',hp:100},{hp_bucket_5pct:100});
+const showFighterEffect=()=>{},fighterIdentity=()=>{},showCenterMoves=()=>{},playBattleCue=()=>{},settleFastCount=()=>{};
+const moveset=['A','BUBBLE','CHARM'].map((move_id,i)=>({kind:'fast',actor:'self',species:'own',move_id,seq:i+1,turn:i+1}));
+function call(revision,turn,recent_events,enemy='enemy'){
+  current.revision=revision;
+  updateFighters({turn,recent_events,opponent:{active_species:enemy}},{species:'own',hp:100},{hp_bucket_5pct:100});
 }
 const visible=()=>Array.from(document.querySelectorAll('.hit-spark[data-visible="true"]'));
-function need(ok,message){if(!ok)throw Error(message);}
-try{
-   call(0,0,[]);call(1,3,[moveset[2],moveset[0],moveset[1]]);
-   const shown=visible();const rects=shown.map(x=>Math.round(x.getBoundingClientRect().left));
-   need(shown.length===3 && new Set(rects).size===3,'simultaneous distinct positions: '+rects);
-   need(shown.every(x=>x.getAnimations().length===1),'native animation missing');
-   const variants=shown.map(node=>[node.textContent,node.dataset.fastTrail??null,node.dataset.turns]);
-   need(JSON.stringify(variants[0])===JSON.stringify(['♥','♡','3'])&&
-     variants.slice(1).some(v=>JSON.stringify(v)===JSON.stringify(['◯°','◦','3']))&&
-     variants.slice(1).some(v=>JSON.stringify(v)===JSON.stringify(['✴',null,'1'])),
-     'bundled motif or unprofiled fallback leaked: '+JSON.stringify(variants));
-   need(audio.length===1,'audio changed');call(1,3,moveset);need(visible().length===3,'duplicate packet');
-   clearFastImpact();need(visible().length===0&&document.querySelectorAll('.hit-spark').length===2,'cleanup');
-   fastSyncBoundary={battle:'test',revision:2};call(2,4,[{...moveset[2],seq:4,turn:4}]);
-   need(visible().length===0,'sync replay');call(3,5,[{...moveset[2],seq:5,turn:5}]);
-   need(visible().length===1,'fresh event after sync');
-   const hit={...moveset[0],seq:6,turn:5}, faint={...hit,seq:7,turn:6,actor:'opponent',kind:'faint'};
-   call(4,6,[hit,faint]);need(visible().length===1&&audio.length===3,'keep KO on same displayed opponent');
-   need($('hit-spark').textContent==='✴'&&!$('hit-spark').dataset.fastTrail&&
-     !($('hit-spark').style.color),'old known motif leaked onto fallback/KO');
-   call(5,7,[{...hit,seq:8,turn:7},{...faint,seq:9,turn:7,kind:'switch'}],'replacement');
-   need(visible().length===0&&audio.length===3,'never attribute previous hit to replacement');
-
-   document.body.dataset.result='PASS '+rects.join('-');
-}catch(e){document.body.dataset.result='FAIL '+e.message;}
+call(0,0,[]);call(1,3,[moveset[2],moveset[0],moveset[1]]);
 `;
   try {
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+5000));
     await page.setContent('<!doctype html><style>.field{position:relative;width:100vw;height:600px}'+css+
       '</style><body><div class="field"><span id="hit-spark" class="hit-spark">✴</span>'+
       '<span id="hit-own" class="hit-spark" data-target="own">✴</span>'+
+      '<span id="fighter-own"></span><span id="fighter-enemy"></span>'+
       '<span id="own-hit-label" hidden></span><span id="enemy-hit-label" hidden></span></div>'+
       '<script>'+actual+'\n'+fixture+'</script></body>');
-    const evidence=await page.locator('body').getAttribute('data-result');
-    assert.match(evidence,/^PASS /);
-    console.log(width+'px batched fast impacts: '+evidence);
+    assert.equal(await page.evaluate(()=>visible().length),0);
+    await page.evaluate(()=>call(1,3,moveset));
+    const windup=await page.evaluate(()=>FAST_WINDUP_MS);
+    for(const [symbol,trail,turns,duration] of [['✴',null,'1',180],['◯°','◦','3',240],['♥','♡','3',240]]){
+      await page.clock.runFor(windup);
+      assert.deepEqual(await page.evaluate(()=>visible().map(node=>[node.textContent,node.dataset.fastTrail??null,
+        node.dataset.turns,node.getAnimations().length,node.getBoundingClientRect().width>0])),[[symbol,trail,turns,1,true]]);
+      await page.clock.runFor(duration);
+    }
+    assert.equal(await page.evaluate(()=>audio.length),3);
+    await page.evaluate(()=>{
+      clearFastImpact();fastSyncBoundary={battle:'test',revision:2};
+      call(2,4,[{...moveset[2],seq:4,turn:4}]);
+    });
+    await page.clock.runFor(500);
+    assert.equal(await page.evaluate(()=>audio.length),3);
+    await page.evaluate(()=>{
+      const hit={...moveset[0],seq:5,turn:5};
+      call(3,6,[hit,{...hit,seq:6,turn:6,actor:'opponent',kind:'faint'}]);
+    });
+    await page.clock.runFor(windup);
+    assert(await page.evaluate(()=>$('hit-spark').textContent==='✴'&&!$('hit-spark').dataset.fastTrail&&
+      !$('hit-spark').style.color&&audio.length===4));
+    await page.evaluate(()=>call(4,7,[{...moveset[0],seq:7,turn:7},{seq:8,turn:7,kind:'switch',actor:'opponent'}],'replacement'));
+    await page.clock.runFor(500);
+    assert(await page.evaluate(()=>visible().length===0&&audio.length===4));
+    console.log(width+'px sequential fast impacts PASS');
   } finally {await context.close();}
 }
 

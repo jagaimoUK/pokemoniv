@@ -10,14 +10,25 @@ test('preserves all 26 allowlisted motifs and does not treat fallback as bespoke
   const known=oldProfiles.map(id=>choose(move(id,2)));
   assert.equal(new Set(known.map(x=>[x.symbol,x.trail,x.color,x.style].join('/'))).size,26);
   assert.ok(known.every(x=>x.style!=='default'&&x.color?.startsWith('#')&&x.frames.length===4));
-  assert.deepEqual(choose(move('INFESTATION',3)),choose(move('FORCE_PALM',3)));
-  assert.equal(choose(move('INFESTATION',3)).symbol,'▲');
+  assert.equal(choose(move('UNKNOWN',3)).symbol,'▲');
+});
+test('palm pulse and bug swarm stay distinct even as static shapes',async()=>{
+  const {selectFastHitVisual:choose}=await modulePromise;
+  for(const actor of ['self','opponent'])for(const reducedMotion of [true,false]){
+    for(const [id,symbol,style] of [['FORCE_PALM','◉','pulse'],['INFESTATION','∴','swarm']]){
+      const v=choose(move(id,3,{actor,reducedMotion}));
+      assert.deepEqual([v.symbol,v.style,v.durationMs,v.frames.length],[symbol,style,240,reducedMotion?0:4]);
+      assert.equal(choose(move(id,3,{actor,kind:'fast_timing'})),null);
+      assert.equal(choose(move(id,3,{actor,kind:'tap'})),null);
+    }
+  }
 });
 test('distinguishes same-turn confirmed hits without changing their lifetime',async()=>{
   const {selectFastHitVisual:choose}=await modulePromise;
   for(const pair of [
     [['SHADOW_CLAW',2],['MUD_SHOT',2]],
     [['CHARM',3],['BUBBLE',3]],
+    [['FORCE_PALM',3],['INFESTATION',3]],
   ]){
     const [a,b]=pair.map(x=>choose(move(...x)));
     assert.notEqual(a.symbol,b.symbol);assert.notEqual(a.color,b.color);
@@ -40,7 +51,7 @@ test('mirror each side only around existing hit anchor',async()=>{
 });
 test('exact current fallback for absent, malformed or unknown input',async()=>{
   const {selectFastHitVisual:choose}=await modulePromise;
-  for(const x of ['INFESTATION','force_palm','__proto__','constructor','<script>',null,42]){
+  for(const x of ['UNKNOWN','force_palm','__proto__','constructor','<script>',null,42]){
     const fallback=[1,2,3,4,5].map(n=>choose(move(x,n)));
     assert.deepEqual(fallback.map(v=>v.symbol),['✴','◆','▲','✦','✺']);
     assert.deepEqual(fallback.map(v=>v.durationMs),[180,240,240,240,240]);
