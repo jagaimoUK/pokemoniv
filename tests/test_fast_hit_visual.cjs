@@ -73,3 +73,16 @@ test('only resolved-fast caller can select a profile; surface has no reused muta
   x.frames[0].transform='modified';
   assert.notEqual(choose(move('CHARM',3)).frames[0].transform,'modified');
 });
+
+test('only the two measured cues separate the bright hit from its tail',async()=>{
+  const {selectFastHitVisual:choose}=await modulePromise;
+  const short=new Set(['COUNTER','FORCE_PALM']);
+  for(const actor of ['self','opponent'])for(const id of [...new Set([...oldProfiles,'FORCE_PALM','INFESTATION'])]){
+    const result=choose(move(id,3,{actor}));
+    assert.equal(result.durationMs,240);
+    assert.equal(result.frames[1].opacity,1);
+    assert.equal(result.frames[2].offset,.74);
+    assert.equal(result.frames[2].opacity,short.has(id)?.72:.90);
+    assert.equal(choose(move(id,3,{actor,reducedMotion:true})).frames.length,0);
+  }
+});
