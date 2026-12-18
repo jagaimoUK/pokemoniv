@@ -258,6 +258,13 @@ class QuickPracticeEnvironment(ThreeVThreeEnvironment):
     def reset(self, *, seed):
         return super().reset(self._handoff, seed=seed)
 
+    def _open_b05_fixture(self, stage):
+        if type(stage) is not str or stage not in (
+            "opponent-switch-opening-v1", "opponent-switch-one-fast-v1", "opponent-switch-two-fast-v1",
+        ):
+            raise ValueError("Invalid B05 opening")
+        return self._read_result(self._rpc({"op": "team_b05_open", "stage": stage}))
+
     def practice_review(self, selection, actions, result, seed, *, allow_loaded_cramorant_switches=False):
         return self.evaluate_practice_transcript(
             self._handoff, actions, result, seed, allow_loaded_cramorant_switches=allow_loaded_cramorant_switches)

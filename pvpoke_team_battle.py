@@ -1450,7 +1450,8 @@ class BattleSessions:
                 return {"battle_id": battle_id, "closed": True}
             try:
                 if session.fixed_replay and (
-                    operation in ("review", "scenario-review") or
+                    (operation == "rematch" and getattr(session.fixed_replay, "supports_rematch", True) is not True)
+                    or operation in ("review", "scenario-review") or
                     (operation == "restart" and getattr(session.fixed_replay, "supports_active_restart", False) is not True)
                 ):
                     raise BattleRequestError(409, "Ordinary battle operations are unavailable for tactical replays")
