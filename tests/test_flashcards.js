@@ -19,9 +19,9 @@ assert.equal(C.deckCards(updated[0],cat).items.length,2);
 assert.equal(C.mergeDecks([{id:'meta:legacy',revision:'private',rows:['saved']}],[{id:'meta:legacy',rows:['bundled']}])[0].revision,'private');
 const many=Array.from({length:12000},(_,i)=>({...card,species:'a'+i}));
 let records={};for(let i=0;i<60;i++)records[C.key(many[i])]={...start,id:C.key(many[i]),seen:1,due:1000,lapses:i===30?8:0};
-for(const limit of [10,30,50])assert.equal(C.select(many,records,cat.moves,limit,2000).length,limit);
+for(const limit of [10,30])assert.equal(C.select(many,records,cat.moves,limit,2000).length,limit);
 assert.equal(C.key(C.select(many,records,cat.moves,10,2000)[0]),C.key(many[30]));
-const t=performance.now();for(let i=0;i<20;i++)C.select(many,records,cat.moves,50,2000);console.log('12,000 cards select50, avg ms:',((performance.now()-t)/20).toFixed(2));
+const t=performance.now();for(let i=0;i<20;i++)C.select(many,records,cat.moves,30,2000);console.log('12,000 cards select30, avg ms:',((performance.now()-t)/20).toFixed(2));
 assert.equal(C.dueInfo([{rows:[{species:'a',fast:['F'],charged:['X']}]}],cat,{[C.key(card)]:s},s.due).due,1);
 console.log('Flashcards: counts/cap, invalid energy, multi-moves, SM-2/relearning/early practice, change invalidation, merge/history, due/hard priority and 12k-card limit: PASS');
 
@@ -117,3 +117,79 @@ console.log('Explicit four-move orders, '+scenarios+' cap/residual cases, indepe
  assert.deepEqual(C.normalizeWeakSpecies(['a_shadow','a_shadow','a',{},'bad id','<img>']),['a_shadow','a']);
  assert.equal(C.normalizeWeakSpecies(Array.from({length:300},(_,i)=>'a'+i)).length,C.MAX_WEAK_SPECIES);
 }
+
+{
+ const now=Date.UTC(2026,11,18,6), items=Array.from({length:30},(_,i)=>({...card,species:'deck'+i}));
+ const stored=Object.create(null), fresh=c=>C.stateFor(c,null,cat.moves);
+ const grades=items.map((_,i)=>i>=6);
+ const deck={deck:'test',cards:items,index:30,grades};
+ for(const [i,c] of items.entries())stored[C.key(c)]=C.review(fresh(c),grades[i],now);
+ const pick=(limit,clock=now,options={})=>C.select(items,stored,cat.moves,limit,clock,options);
+ const retry=(session=deck,scope=items,clock=now)=>C.retryMissed(session,scope,stored,cat.moves,clock);
+ assert.equal(C.sessionResult(deck).percent,80);
+ assert.deepEqual(retry().cards,items.slice(0,6));
+ assert.deepEqual(pick(10),items.slice(0,6));
+ assert.deepEqual(pick(30),items.slice(0,6));
+ for(const c of items.slice(6,8))stored[C.key(c)].due=now;
+ for(const cap of [10,30])assert.deepEqual(pick(cap),items.slice(0,8));
+ assert.equal(C.planStudy(items,stored,cat.moves,now).counts.learning,2);
+ assert.equal(pick(10,now-1).length,6);
+ assert.equal(pick(10,now+1).length,8);
+ assert.deepEqual(pick(10,now,{weakSpecies:['deck1'],weakOnly:true}),[items[1]]);
+ assert.equal(C.planStudy([items[0],items[0]],stored,cat.moves,now).cards.length,1);
+ assert.deepEqual(C.select([{...card,species:'elsewhere'}],stored,cat.moves,10,now),[{...card,species:'elsewhere'}]);
+ assert.deepEqual(retry(deck,[items[3],{...card,species:'elsewhere'}]).cards,[items[3]]);
+ assert.equal(C.sessionResult({...deck,grades:grades.map(()=>true)}).missed.length,0);
+ assert.deepEqual(C.select(items.slice(8),stored,cat.moves,10,now),[]);
+ const shuffled=C.shuffle(pick(30),()=>0);
+ assert.deepEqual(shuffled.map(C.key).sort(),pick(30).map(C.key).sort());
+ assert.notDeepEqual(shuffled,pick(30));
+ const repeat={...deck,cards:retry().cards,index:6};
+ for(const c of items.slice(0,4)){
+   const id=C.key(c),previous=stored[id];
+   stored[id]=C.review(previous,true,now+1);
+   assert.equal(stored[id].due,now+1+C.DAY);
+   assert.equal(stored[id].reps,1);
+   assert.equal(stored[id].lastCorrect,true);
+ }
+ assert.deepEqual(retry(repeat,items,now+1).cards,items.slice(4,6));
+ const [one,two]=items.slice(4,6);
+ assert.deepEqual(retry({...repeat,cards:[two,one],index:2}).cards,[two,one]);
+ const single={...repeat,cards:[one],index:1};
+ assert.deepEqual(retry(single,items,now+599999),{cards:[],waitUntil:now+600000});
+ assert.deepEqual(retry(single,items,now+600000),{cards:[one],waitUntil:null});
+ const before=stored[C.key(one)];
+ stored[C.key(one)]=C.review(before,true,now+100);
+ assert.deepEqual(retry(single).cards,[]);
+ stored[C.key(one)]=before; // Restored review record on undo.
+ assert.deepEqual(retry(single),{cards:[],waitUntil:now+600000});
+ const legacy={...before};delete legacy.lastCorrect;
+ assert.deepEqual(C.select([one],{[C.key(one)]:legacy},cat.moves,10,now),[one]);
+ const legacyCorrect={...single,grades:[true]}, legacyStored={[C.key(one)]:legacy};
+ assert.deepEqual(C.select([one],legacyStored,cat.moves,10,now,{previousSession:legacyCorrect}),[]);
+ assert.deepEqual(C.retryMissed(legacyCorrect,[one],legacyStored,cat.moves,now),{cards:[],waitUntil:null});
+ assert.equal(legacyStored[C.key(one)].lastCorrect,undefined); // Read-only compatibility.
+ assert.equal(C.select([one],stored,cat.moves,10,now,{previousSession:legacyCorrect}).length,1); // New explicit latest record wins.
+ assert.deepEqual(C.review(legacy,true,now+10).due,now+10+C.DAY);
+ assert.deepEqual(C.select([one],JSON.parse(JSON.stringify(stored)),cat.moves,10,now),[one]);
+ assert.throws(()=>pick(50),/10・30/);
+ const allWrong=Object.fromEntries(items.map(c=>[C.key(c),C.review(fresh(c),false,now)]));
+ assert.equal(C.select(items,allWrong,cat.moves,10,now).length,10);
+ assert(C.select(items,allWrong,cat.moves,10,now).every(c=>!allWrong[C.key(c)].lastCorrect));
+ const mature=items[8], unseen={...card,species:'never-seen'};
+ stored[C.key(mature)]={...stored[C.key(mature)],reps:2,due:now};
+ const p=C.planStudy([unseen,mature,items[6],one],stored,cat.moves,now);
+ assert.deepEqual(p.cards,[one,items[6],mature,unseen]);
+ assert.deepEqual(p.counts,{missed:1,learning:1,due:1,new:1});
+ assert.deepEqual(p.cards.map(c=>p.reasons[C.key(c)]),['missed','learning','due','new']);
+ const shadow={...one,species:one.species+'_shadow'};
+ const transformed={...single,cards:[shadow]};
+ const oldShadow={[C.key(shadow)]:legacy};
+ assert.deepEqual(C.retryMissed(transformed,[one],oldShadow,cat.moves,now),{cards:[],waitUntil:before.due});
+ assert.deepEqual(C.retryMissed(transformed,[one],oldShadow,cat.moves,before.due).cards,[one]);
+ assert.deepEqual(C.planStudy([one],oldShadow,cat.moves,now,{previousSession:{...transformed,grades:[true]}}).cards,[]);
+ assert.equal(C.planStudy([items[9],items[6]],stored,cat.moves,now).nextDue,now+C.DAY);
+ assert.equal(C.planStudy([items[6]],stored,cat.moves,now).nextDue,null);
+ assert.deepEqual(C.planStudy([shadow,one],oldShadow,cat.moves,now).cards,[one]);
+}
+console.log('Flashcards: scoped missed/retry, 10/30 cap, zero/one, exact clock boundary, no padding and legacy/undo compatibility: PASS');

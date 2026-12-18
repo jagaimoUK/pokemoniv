@@ -1,5 +1,5 @@
 const {chromium}=require('playwright'),assert=require('assert'),http=require('http'),fs=require('fs');
-const html=fs.readFileSync('/tmp/flashcards-preview.html','utf8'),data=JSON.parse(fs.readFileSync('data/flashcard_catalog.json','utf8'));
+const html=fs.readFileSync(process.env.FLASHCARDS_PREVIEW||'/tmp/flashcards-preview.html','utf8'),data=JSON.parse(fs.readFileSync('data/flashcard_catalog.json','utf8'));
 let privateCalls=0,publicCalls=0;
 const server=http.createServer((req,res)=>{
  if(req.url==='/reader-api/v1/flashcards'){publicCalls++;res.writeHead(304);res.end();return;}
@@ -35,26 +35,9 @@ const server=http.createServer((req,res)=>{
   await page.reload();await page.locator('#home').waitFor({state:'visible'});await page.click('#resume');await page.waitForFunction(()=>document.querySelector('#progress').textContent.startsWith('2 /'));
   await page.click('#card');const box=await page.locator('#card').boundingBox();await page.mouse.move(box.x+box.width*.35,box.y+box.height*.5);await page.mouse.down();await page.mouse.move(box.x+box.width*.8,box.y+box.height*.5);await page.mouse.up();await page.waitForFunction(()=>document.querySelector('#progress').textContent.startsWith('3 /'));
   assert((await page.locator('#status').textContent()).includes('正解'));
-  const before=await page.evaluate(()=>new Promise(resolve=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onsuccess=()=>{const q=req.result.transaction('kv').objectStore('kv').get('session');q.onsuccess=()=>{resolve(q.result.cards.map(c=>[c.species,c.fast,c.charged].join('|')));req.result.close();};};}));
   for(let i=2;i<10;i++){await page.click('#card');assert.equal((await page.locator('#answer').textContent()).split(' → ').length,4);await page.click('#correct');await page.waitForFunction(index=>document.querySelector('#progress').textContent.startsWith(index<10?`${index+1} /`:'10問'),i+1);}
-  await page.locator('#completed').waitFor({state:'visible'});assert(await page.locator('#finishHome').isVisible());assert(await page.locator('#replay').isVisible());
-  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 100%（10 / 10問）');
-  assert(await page.locator('#retryMissed').isHidden());
-  await page.click('#replay');await page.waitForFunction(()=>document.querySelector('#progress').textContent.startsWith('1 /'));
-  const after=await page.evaluate(()=>new Promise(resolve=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onsuccess=()=>{const q=req.result.transaction('kv').objectStore('kv').get('session');q.onsuccess=()=>{resolve(q.result.cards.map(c=>[c.species,c.fast,c.charged].join('|')));req.result.close();};};}));
-  assert.deepEqual([...before].sort(),[...after].sort());assert.notDeepEqual(before,after);
-  for(let i=0;i<10;i++){
-   await page.click('#card');await page.click(i===0?'#again':'#correct');
-   await page.waitForFunction(index=>document.querySelector('#progress').textContent.startsWith(index<10?`${index+1} /`:'10問'),i+1);
-  }
-  await page.reload();await page.click('#resume');
-  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 90%（9 / 10問）');
-  await page.click('#retryMissed');await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 1');
-  await page.click('#card');await page.click('#again');await page.locator('#retryMissed').waitFor({state:'visible'});
-  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 0%（0 / 1問）');
-  await page.click('#undo');await page.locator('#answer').waitFor({state:'visible'});await page.click('#correct');
-  await page.locator('#completed').waitFor({state:'visible'});
-  assert.equal(await page.locator('#sessionScore').textContent(),'正答率 100%（1 / 1問）');
+  await page.locator('#completed').waitFor({state:'visible'});assert(await page.locator('#finishHome').isVisible());assert(await page.locator('#replay').isHidden());
+  assert.equal(await page.locator('#sessionScore').textContent(),'初回正答率 100%（10問：正解 10・不正解 0）');
   assert(await page.locator('#retryMissed').isHidden());
   await page.click('#homeBtn');await page.click('#create');await page.fill('#deckName','技の練習');await page.fill('#search','nidoqueen');await page.locator('#results button').first().click();assert(await page.locator('#fastOptions input').count()>1);assert(await page.locator('#chargedOptions input').count()>2);
   await page.locator('#fastOptions input').first().check();await page.locator('#chargedOptions input').last().check();await page.click('#addMon');await page.click('#saveDeck');await page.locator('#home').waitFor({state:'visible'});assert(await page.locator('#deck option').count()===11);
@@ -107,6 +90,81 @@ const server=http.createServer((req,res)=>{
   page.once('dialog',dialog=>dialog.accept());await page.setInputFiles('#restore',backupPath);await page.waitForFunction(()=>document.querySelector('#status').textContent==='復元しました');await page.selectOption('#deck',{label:'使用順テスト'});assert(await page.locator('#weakStart').isVisible());await page.click('#edit');assert.equal(await page.locator('#editCount').textContent(),'1枚');await page.click('#cancelEdit');
   if(viewport.width===390)await page.screenshot({path:'/tmp/flashcards-home.png'});
   console.log('Half-card taps/colors/reveal-only/drag/keyboard/single save, persistence/undo/swipe/resume, bilingual search and no overflow: PASS',viewport.width);
+  await page.close();
+ }
+ // Acceptance fixture: exactly 32 valid cards in a separate deck. Start with
+ // 30 unseen and 2 future correct cards; make these 2 due only after answering.
+ for(const width of [320,390]){
+  const page=await browser.newPage({viewport:{width,height:780},hasTouch:true,isMobile:true});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(12000);
+  const url=`http://127.0.0.1:${server.address().port}/flashcards`;
+  await page.goto(url);await page.waitForFunction(()=>document.querySelector('#deck option'));
+  const seeded=await page.evaluate(()=>new Promise((resolve,reject)=>{
+   const req=indexedDB.open('pokemon-move-flashcards',1);req.onerror=()=>reject(req.error);
+   req.onsuccess=()=>{const db=req.result,C=Flashcards,cat=FLASHCARD_BOOTSTRAP;
+    const rows=Object.entries(cat.species).filter(([id])=>!id.endsWith('_shadow')).map(([species,p])=>({species,fast:p.fast.slice(0,1),charged:p.charged.slice(0,1)})).filter(row=>C.cards([row],cat).items.length===1).slice(0,32);
+    const deck={id:'custom:accept-32',name:'合成32カード',source:'custom',rows,excluded:[],extra:[]};
+    const cards=C.deckCards(deck,cat).items;
+    if(cards.length!==32){db.close();reject(new Error('fixture must produce 32 canonical cards'));return;}
+    const tx=db.transaction(['kv','reviews'],'readwrite');const store=tx.objectStore('kv'),get=store.get('decks');
+    get.onsuccess=()=>{store.put([deck,...get.result],'decks');store.put(Date.now(),'catalogChecked');};
+    const now=Date.now();
+    for(const card of cards.slice(-2)){const next=C.review(C.reviewState(card,{},cat.moves),true,now);next.due=now+86400000;tx.objectStore('reviews').put(next,C.key(card));}
+    tx.oncomplete=()=>{db.close();resolve(cards.slice(-2).map(C.key));};tx.onerror=()=>reject(tx.error);
+   };
+  }));
+  console.log('Seeded acceptance deck',width);
+  await page.reload();await page.selectOption('#deck','custom:accept-32');
+  await page.locator('[data-size="30"]').tap();await page.locator('#start').tap();
+  await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 30');
+  const getState=()=>page.evaluate(()=>new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction(['kv','reviews']),a=tx.objectStore('kv').get('session'),b=tx.objectStore('reviews').getAll();tx.oncomplete=()=>{const session=a.result;resolve({cards:session.cards.map(Flashcards.key),grades:session.grades,index:session.index,reviews:b.result});db.close();};};}));
+  const answer=async(count,wrong=[])=>{for(let i=0;i<count;i++){
+    await page.locator('#reveal').tap();await page.locator(wrong.includes(i)?'#again':'#correct').tap();
+    await page.waitForFunction(([i,n])=>document.querySelector('#progress').textContent.startsWith(i+1===n?`${n}問`:`${i+2} / ${n}`),[i,count]);
+   }};
+  const baseline=await getState();assert.equal(new Set(baseline.cards).size,30);assert(!baseline.cards.some(k=>seeded.includes(k)));
+  const wrong=[0,1,2,3,4,29],wrongIDs=wrong.map(i=>baseline.cards[i]);
+  await answer(30,wrong);
+  assert.equal(await page.locator('#sessionScore').textContent(),'初回正答率 80%（30問：正解 24・不正解 6）');
+  assert.equal(await page.locator('#retryMissed').textContent(),'誤答だけ復習（6問）');
+  assert.equal(await page.locator('#next10').textContent(),'次の10問（6問出題）');assert.equal(await page.locator('#next30').textContent(),'次の30問（6問出題）');
+  await page.evaluate(ids=>new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction('reviews','readwrite'),store=tx.objectStore('reviews');
+   for(const id of ids){const get=store.get(id);get.onsuccess=()=>store.put({...get.result,due:Date.now()-1000},id);}
+   tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);
+  };}),seeded);
+  await page.reload();await page.locator('#resume').tap();await page.locator('#completed').waitFor();
+  assert.equal(await page.locator('#next10').textContent(),'次の10問（8問出題）');assert.equal(await page.locator('#next30').textContent(),'次の30問（8問出題）');
+  assert.equal(await page.locator('#eligibleCount').textContent(),'不正解 6問・復習期限到達 2問・未学習 0問');
+  assert(await page.locator('#replay').isHidden());assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.locator(width===320?'#next10':'#next30').tap();await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 8');
+  const next=await getState();assert.deepEqual(next.cards.slice(0,6).sort(),[...wrongIDs].sort());assert.deepEqual(next.cards.slice(6).sort(),[...seeded].sort());
+  await answer(8,[0,1,2,3,4,5]);
+  await page.locator('#retryMissed').tap();await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 6');
+  assert.deepEqual((await getState()).cards.sort(),[...wrongIDs].sort());
+  await answer(6,[0,5]);
+  await page.reload();await page.locator('#resume').tap();await page.locator('#completed').waitFor();
+  assert.equal(await page.locator('#sessionScore').textContent(),'初回正答率 25%（8問：正解 2・不正解 6）');
+  assert.equal(await page.locator('#retryScore').textContent(),'今回の誤答復習 67%（4 / 6問）');
+  assert.equal(await page.locator('#retryMissed').textContent(),'誤答だけ復習（2問）');
+  const remaining=await getState();const left=[remaining.cards[0],remaining.cards[5]];
+  await page.locator('#retryMissed').tap();await page.waitForFunction(()=>document.querySelector('#progress').textContent==='1 / 2');
+  const retry=await getState();assert.deepEqual([...retry.cards].sort(),[...left].sort());assert.notEqual(retry.cards[0],remaining.cards[5]);
+  await answer(2,[1]);
+  assert(await page.locator('#retryWait').isVisible());assert(await page.locator('#retryMissed').isHidden());assert(await page.locator('#next10').isHidden());assert(await page.locator('#next30').isHidden());
+  await page.locator('#finishHome').tap();await page.selectOption('#deck','custom:accept-32');
+  assert(await page.locator('#start').isDisabled());assert(await page.locator('#homeWait').isVisible());
+  await page.locator('#resume').tap();await page.locator('#completed').waitFor();
+  // Clear retry miss by undoing it once and grading it correct. Normal decks
+  // are now empty; only the explicitly labelled whole-deck override replays.
+  await page.locator('#undo').tap();await page.locator('#correct').tap();await page.locator('#completed').waitFor();
+  assert.equal(await page.locator('#eligibleCount').textContent(),'今日のおすすめ学習は完了です。');
+  assert(await page.locator('#next10').isHidden());assert(await page.locator('#next30').isHidden());
+  await page.locator('#completed details summary').tap();await page.locator('#replay').tap();
+  await page.waitForFunction(()=>document.querySelector('#progress').textContent.startsWith('1 / '));
+  const all=await getState();assert(all.cards.length<=30);assert(all.cards.every(id=>all.reviews.find(row=>row.id===id).due>Date.now()));
+  assert.equal(await page.locator('#reason').textContent(),'全問シャッフル');
+  assert.deepEqual(errors,[]);
+  console.log('Bounded study 30/6/8/2, scores/persistence, retry cooldown and explicit all-deck override: PASS',width);
   await page.close();
  }
  console.log({privateCalls,publicCalls});
