@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import pvpoke_tactical_b05 as opening
-from pvpoke_rl_team_env import QuickPracticeEnvironment
+from pvpoke_tactical_history import engine_revision
 from pvpoke_team_battle import BattleRequestError
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -16,7 +16,7 @@ def worker():
     rows = json.loads((FIXTURES / "strategy_rows.json").read_text())
     def pick(indices, side):
         return [dict(rows[i], combatant_id=side + str(i), roster_clause_id=rows[i]["species"]) for i in indices]
-    return QuickPracticeEnvironment(FIXTURES / "strategy_gamemaster.json", pick((0, 1, 4), "self"),
+    return opening.B05Environment(FIXTURES / "strategy_gamemaster.json", pick((0, 1, 4), "self"),
                                     pick((2, 3, 5), "enemy"), ruleset_id="great-league-v1")
 
 
@@ -35,6 +35,9 @@ class B05StartTests(unittest.TestCase):
                         opening.start(None, None, {"tactical_problem": opening.STAGES[0]}, None)
                     self.assertEqual(err.exception.status, 404)
                     fixed.assert_not_called()
+
+    def test_legacy_engine_pin_does_not_change(self):
+        self.assertEqual(engine_revision(), "232ec3678a7a56ef8115dfaf589b2caca4c98942")
 
     def test_public_before_normal_continuation(self):
         for stage, turn in zip(opening.STAGES, (1, 6, 11), strict=True):

@@ -12,8 +12,8 @@ const reset = {op: 'team_reset', handoff, seed: 0, web_ui: true,
   gamemaster_path: path.join(__dirname, 'fixtures', 'strategy_gamemaster.json')};
 const request = stage => ({op: 'team_b05_open', stage});
 const step = {op: 'team_step', action: 'wait'};
-function run(commands) {
-  const child = spawnSync(process.execPath, [path.resolve(__dirname, '../pvpoke_rl_step_worker.js')], {
+function run(commands, worker = "pvpoke_b05_step_worker.js") {
+  const child = spawnSync(process.execPath, [path.resolve(__dirname, '../'+worker)], {
     encoding: 'utf-8', timeout: 5000,
     input: commands.map(x => JSON.stringify(x)).join('\n') + '\n',
     env: {...process.env, PVP_PVPOKE_SOURCE: path.resolve(__dirname, '../vendor/pvpoke')}
@@ -45,4 +45,11 @@ test('reject non-web, unknown fields, illegal stages, mid-battle, and repeat', (
     assert.equal(code, 1);
     assert.deepEqual(responses.at(-1), {ok: false, error: 'invalid_or_unsupported_request'});
   }
+});
+
+test('existing worker cannot start B05', () => {
+  const {code, responses} = run([reset, request(labels[0])], 'pvpoke_rl_step_worker.js');
+  assert.equal(code, 1);
+  assert.equal(responses[0].ok, true);
+  assert.equal(responses[1].ok, false);
 });

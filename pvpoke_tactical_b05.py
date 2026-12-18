@@ -2,9 +2,13 @@
 from dataclasses import dataclass, field
 from hashlib import sha256
 import os
+from pathlib import Path
+import subprocess
 
 import pvpoke_team_battle as battle
 from pvpoke_data_snapshot import snapshot_metadata
+from pvpoke_child_env import child_environment
+from pvpoke_rl_team_env import QuickPracticeEnvironment
 from pvpoke_rl_step_client import NativeStepError
 from pvpoke_tactical_fixed_replay import SELECTOR, start as start_fixed
 
@@ -36,6 +40,21 @@ def start(sessions, scope, payload, gamemaster, *, get_party=None, **game_data):
     return start_fixed(sessions, scope, gamemaster, checked, game_data)
 
 
+class B05Environment(QuickPracticeEnvironment):
+    def _start(self):
+        if self._proc is None:
+            worker = Path(__file__).resolve().with_name("pvpoke_b05_step_worker.js")
+            self._proc = subprocess.Popen(
+                ["node", "--max-old-space-size=128", str(worker)], cwd=worker.parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=child_environment({"PVP_PVPOKE_SOURCE": str(self._source)}),
+            )
+        super()._start()
+
+    def open_fixture(self, stage):
+        return self._read_result(self._rpc({"op": "team_b05_open", "stage": stage}))
+
+
 @dataclass(slots=True)
 class SwitchTimingReplay:
     gamemaster: bytes = field(repr=False)
@@ -43,13 +62,14 @@ class SwitchTimingReplay:
     mode = "fixed_tactical_lesson"
     source = "synthetic_fixed"
     supports_rematch = False
+    environment_type = B05Environment
 
     def restore(self, environment):
         try:
             opening, _ = environment.reset(seed=0)
             if not opening:
                 raise ValueError("B05 roster unavailable")
-            view, _, ended, stopped, _ = environment._open_b05_fixture(self.problem_id)
+            view, _, ended, stopped, _ = environment.open_fixture(self.problem_id)
             if not view or ended or stopped:
                 raise ValueError("B05 opening unavailable")
             return battle.public_observation(view, environment.ui_fast_timing(), environment.ui_hit_effects())

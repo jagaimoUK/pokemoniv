@@ -1359,7 +1359,8 @@ class BattleSessions:
                     quick_gamemaster_bytes(quick_game_master), prefix="pokemoniv-quick-three-"))
             def make_environment():
                 if quick:
-                    return QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
+                    environment_type = getattr(fixed_replay, "environment_type", QuickPracticeEnvironment)
+                    return environment_type(active_master, own, opponent, ruleset_id=RULESET)
                 return SixToThreeEnvironment(
                     gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                     ordered_selection=ordered_selection, web_ui=True)
