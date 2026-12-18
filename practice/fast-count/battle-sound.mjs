@@ -9,6 +9,9 @@ const battleSoundNotes={
  loss:[[0,440,425,.10,.21],[.105,348,331,.10,.23],[.210,260,246,.115,.23]],
  draw:[[0,420,420,.10,.22],[.105,419,419,.10,.22]]
 };
+// Original pitch contours for the reference moves. Keep one onset, the
+// same duration and the same gain, so a hit still counts once.
+const hitEndRatio={COUNTER:[.53,.43],FORCE_PALM:[.77,.67],INFESTATION:[.90,.83],CHARM:[.64,.49]};
 function battleToneShape(kind,actor,turns,move){
  const enemy=actor==='opponent';
  if(kind==='fast'||kind==='windup'){
@@ -30,7 +33,8 @@ function battleToneShape(kind,actor,turns,move){
   const duration=.062+turns*.013;
   // Every confirmed fast hit has one onset; distinguish move/cadence without
   // suggesting multiple counts via multiple notes.
-  return [[0,start,start*(enemy?.56:.69),duration,enemy?.34:.40]];
+  const ratio=Object.hasOwn(hitEndRatio,move)?hitEndRatio[move][enemy?1:0]:(enemy?.56:.69);
+  return [[0,start,start*ratio,duration,enemy?.34:.40]];
  }
  if(!Object.hasOwn(battleSoundNotes,kind))return null;
  const notes=battleSoundNotes[kind];

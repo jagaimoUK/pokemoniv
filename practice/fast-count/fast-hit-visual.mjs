@@ -25,9 +25,12 @@ const vectors={
   sweep:[-30,-4,52,1.58],strike:[-34,10,-10,1.48],
   pulse:[0,0,0,1.72],swarm:[-16,13,72,1.55],
 };
+// Keep the high-contrast moment distinct from the tail on these two cues.
+// Neither the visual lifetime nor the battle's hit timing changes.
+const shortPeakMoves = new Set(['COUNTER','FORCE_PALM']);
 const fallback = ['•','✴','◆','▲','✦','✺'];
 const pin = 'translate(-50%,50%)';
-function framesFor(style,actor) {
+function framesFor(style,actor,softTail) {
   if (style==='default') return [
     {opacity:1,transform:pin+' scale(.72)'},
     {opacity:0,transform:pin+' scale(1.45)'},
@@ -38,7 +41,7 @@ function framesFor(style,actor) {
   return [
     {opacity:.75,transform:at(-toward*dx,-toward*dy,0,.65)},
     {opacity:1,transform:at(0,0,toward*rotation/3,scale),offset:.28},
-    {opacity:.90,transform:at(0,0,0,1),offset:.74},
+    {opacity:softTail ? .72 : .90,transform:at(0,0,0,1),offset:.74},
     {opacity:0,transform:at(toward*7,toward*5,0,1.08)},
   ];
 }
@@ -52,5 +55,5 @@ export function selectFastHitVisual(input) {
   return {symbol,trail,color:type===null?null:tints[type],style,
     // Same display/clear interval as current main. Nothing schedules an attack.
     durationMs:bounded===1?180:240,
-    frames:reducedMotion ? [] : framesFor(style,actor)};
+    frames:reducedMotion ? [] : framesFor(style,actor,shortPeakMoves.has(moveId))};
 }
