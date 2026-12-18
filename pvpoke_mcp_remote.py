@@ -1304,17 +1304,21 @@ class Handler(BaseHTTPRequestHandler):
             private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None
             history_link=None
             event_link=None
+            record_selection=False
             verified_analysis=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
-            if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,tournament_event_analysis.RUN):
-                paid=operation==tournament_event_analysis.RUN
+            if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,
+                             tournament_event_analysis.RUN,tournament_event_analysis.RUN_RECORDS):
+                record_selection=operation==tournament_event_analysis.RUN_RECORDS
+                paid=operation in (tournament_event_analysis.RUN,tournament_event_analysis.RUN_RECORDS)
                 detailed=operation==tournament_cp.OPERATION
                 with_cp=paid and "cp_evidence_token" in args
-                expected={"operation","event_id","own"}|({"digest","request_id","consent"} if paid else set())
+                expected={"operation","refs" if record_selection else "event_id","own"}|({"digest","request_id","consent"} if paid else set())
+                optional=set() if record_selection else {"opponent_id"}
                 if with_cp:
                     expected|={"cp_evidence_token","own_builds","ruleset"}
-                if not detailed and (not expected<=args.keys()<=expected|{"opponent_id"} or
+                if not detailed and (not expected<=args.keys()<=expected|optional or
                                      (paid and args["consent"] is not True)):
                     return self.respond(400,{"error":"invalid_input","manual_available":True})
                 catalog_cache=None
@@ -1327,7 +1331,10 @@ class Handler(BaseHTTPRequestHandler):
                 if detailed:
                     return self.respond(200,self.tournament_cp_evidence(actor,args,registry,get_catalog()))
                 scope_id=args.get("opponent_id")
-                packet=tournament_event_analysis.prepare(registry,actor,event_id=args["event_id"],own=args["own"],opponent_id=scope_id)
+                if record_selection:
+                    packet=tournament_event_analysis.prepare_records(registry,tournament_owner(actor),args["refs"],args["own"])
+                else:
+                    packet=tournament_event_analysis.prepare(registry,actor,event_id=args["event_id"],own=args["own"],opponent_id=scope_id)
                 if not paid:
                     return self.respond(200,packet)
                 if type(args["digest"]) is not str or not safe_equal(args["digest"],packet["digest"]):
@@ -1344,8 +1351,11 @@ class Handler(BaseHTTPRequestHandler):
                     verified_analysis={"static":fact,"dynamic":None}
                     report={**report,"analysis":verified_analysis}
                     tournament_report_bytes(report,MAX_REPORT_BYTES)
-                event_link=(args["event_id"],scope_id)
-                private_alias=packet["groups"][0]["name"] if scope_id is not None else "大会全体"
+                if record_selection:
+                    private_alias="選択した試合"
+                else:
+                    event_link=(args["event_id"],scope_id)
+                    private_alias=packet["groups"][0]["name"] if scope_id is not None else "大会全体"
                 operation=tournament_gateway.REVIEW_OP
                 args=dict(operation=operation,report=report,request_id=args["request_id"],
                           action="commentary",consent=True,fixed_case=None)
@@ -1379,7 +1389,7 @@ class Handler(BaseHTTPRequestHandler):
                     _TOURNAMENT_GATEWAY.request(actor,args,verified_analysis=verified_analysis))
             if operation==tournament_gateway.REVIEW_OP and result.get("status")=="complete":
                 try:
-                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link)
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection)
                     result={**result,"history_saved":True}
                 except (TournamentDenied,KeyError,ValueError,TypeError):
                     # Do not lose a valid paid result or cause a paid retry.

@@ -62,7 +62,8 @@ class TournamentHistory:
             db.close()
             raise
 
-    def save_completed(self, actor, request_id, report, result, *, private_alias="", registry_link=None, event_link=None):
+    def save_completed(self, actor, request_id, report, result, *, private_alias="", registry_link=None, event_link=None,
+                       record_selection=False):
         owner, key = _owner(actor), _request_id(request_id)
         alias=validate_alias(private_alias)
         if registry_link is not None:
@@ -72,7 +73,8 @@ class TournamentHistory:
         if type(result) is not dict or result.get("status") != "complete" or not _report_safe(report):
             raise Denied("invalid_history_result", 422)
         event_report = report["schema"] == REPORT_SCHEMA_EVENT
-        if event_report != (event_link is not None):
+        if (type(record_selection) is not bool or (record_selection and (event_link is not None or registry_link is not None))
+                or event_report != (event_link is not None or record_selection)):
             raise Denied("invalid_history_request",400)
         if event_link is not None:
             if (type(event_link) is not tuple or len(event_link)!=2 or type(event_link[0]) is not str
@@ -90,6 +92,10 @@ class TournamentHistory:
                 "rows": [{k: row[k] for k in ("candidate_id", "status", "outcome") if k in row}
                          for row in ev["rows"]]})
         valid_calcs = {c["id"] for c in calculations if any(row["status"] == "completed" for row in c["rows"])}
+        # The snapshot already validated the anonymous static fact and counted
+        # only completed shield scenarios. Keep referenced facts in paid history.
+        if event_report and report["analysis"]["static"] is not None:
+            valid_calcs.add(report["analysis"]["static"]["id"])
         analysis = _analysis(result["analysis"], {r["id"] for r in matches}, valid_calcs)
         opponents = ([] if event_report else [x for x in report["rosters"]["opponent"] if x is not None])
         counts = (dict(matches=obs["sample"]["games"],lead_known=obs["sample"]["lead_known"],trio_known=obs["sample"]["trio_known"])
@@ -98,6 +104,8 @@ class TournamentHistory:
                        sample=counts, observations=matches, analysis=analysis, calculations=calculations)
         if event_report:
             payload["event_report"]=report
+        if record_selection:
+            payload["record_selection"]=True
         if "opponent_moves" in report:
             payload["opponent_moves"] = report["opponent_moves"]
         encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
@@ -128,13 +136,15 @@ class TournamentHistory:
         return key
 
     @staticmethod
-    def _summary(row):
+    def _summary(row, *, record_selection=False):
         result=dict(id=row[0], created_at=datetime.fromtimestamp(row[1], timezone.utc).isoformat(),
                     private_alias=row[2], opponent=json.loads(row[3]), observations=row[4])
         if row[5] is not None:
             result.update(opponent_id=row[5],roster_id=row[6])
         if row[7] is not None:
             result.update(event_id=row[7],scope_opponent_id=row[8])
+        if record_selection:
+            result["record_selection"]=True
         return result
 
     def list(self, actor, page, *, private_alias=None, opponent_id=None, event_id=None):
@@ -149,7 +159,8 @@ class TournamentHistory:
             return {"entries": [], "has_more": False}
         try:
             with closing(self._db()) as db:
-                stmt="""SELECT a.id,a.created,a.alias,a.opponent,a.sample,l.opponent_id,l.roster_id,e.event_id,e.scope_opponent
+                stmt="""SELECT a.id,a.created,a.alias,a.opponent,a.sample,l.opponent_id,l.roster_id,e.event_id,e.scope_opponent,
+                    CASE WHEN json_valid(a.result) THEN json_extract(a.result,'$.record_selection') END
                   FROM analyses a LEFT JOIN tournament_analysis_links_v1 l ON l.owner=a.owner AND l.analysis=a.id
                   LEFT JOIN tournament_analysis_events_v1 e ON e.owner=a.owner AND e.analysis=a.id WHERE a.owner=?"""
                 params=(owner,)
@@ -164,7 +175,7 @@ class TournamentHistory:
                     params+=(opponent,opponent)
                 rows=db.execute(stmt+" ORDER BY a.created DESC,a.id DESC LIMIT ? OFFSET ?",
                                 params+(PAGE_SIZE+1,page*PAGE_SIZE)).fetchall()
-            return {"entries": [self._summary(r) for r in rows[:PAGE_SIZE]], "has_more": len(rows)>PAGE_SIZE}
+            return {"entries": [self._summary(r, record_selection=r[9]==1) for r in rows[:PAGE_SIZE]], "has_more": len(rows)>PAGE_SIZE}
         except Denied:
             raise
         except (OSError, sqlite3.Error, ValueError):
@@ -181,7 +192,8 @@ class TournamentHistory:
                     LEFT JOIN tournament_analysis_events_v1 e ON e.owner=a.owner AND e.analysis=a.id WHERE a.owner=? AND a.id=?""", (owner,key)).fetchone()
             if row is None:
                 raise Denied("history_not_found", 404)
-            return {**self._summary(row), "analysis_record": json.loads(row[9])}
+            result=json.loads(row[9])
+            return {**self._summary(row, record_selection=result.get("record_selection") is True), "analysis_record": result}
         except Denied:
             raise
         except (OSError, sqlite3.Error, ValueError):

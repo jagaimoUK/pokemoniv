@@ -3263,11 +3263,12 @@ function setupTournamentSavedHistory(){
    const h=saved.analysis_record,a=h.analysis;
    if(h.event_report){
     const record=h.event_report,sample=record.observations?.sample||{};
+    const scope=saved.record_selection?'選択した試合の分析':'大会分析';
     const lines=[(saved.private_alias||'大会全体')+' / '+jdate(saved.created_at)+' / '+h.model,
-     '保存済みの大会分析（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
+     '保存済みの'+scope+'（'+(Number.isInteger(sample.games)?sample.games+'試合':'集計条件あり')+'）',
      '観測に基づく仮説で、選出確率や勝率ではありません。'];
     for(const item of a?.hypotheses||[])lines.push((titles[item.kind]||'仮説')+'／根拠：'+ref(item.evidence)+'／反例：'+ref(item.counterexamples));
-    detail.textContent=lines.join('\n');message.textContent='保存済みの大会分析を表示しています。';return;
+    detail.textContent=lines.join('\n');message.textContent='保存済みの'+scope+'を表示しています。';return;
    }
    const lines=[(saved.private_alias||'相手未指定')+' / '+jdate(saved.created_at)+' / '+h.model+' / '+h.thinking,roster(h.opponent),
     '観測 '+h.sample.matches+'試合（先発 '+h.sample.lead_known+'、選出3体 '+h.sample.trio_known+'）',
@@ -3302,11 +3303,11 @@ function setupTournamentSavedHistory(){
       item.opponent_id?{opponent_id:item.opponent_id}:{private_alias:item.private_alias||''});
      li.append(choice,nested);list.append(li);groups.set(group,nested);
     }
-    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+(item.event_id?label:roster(item.opponent))+'｜観測 '+item.observations+'試合');
+    const li=node('li'),b=node('button',jdate(item.created_at)+'｜'+(item.event_id||item.record_selection?label:roster(item.opponent))+'｜観測 '+item.observations+'試合');
     b.type='button';b.onclick=()=>view(item.id);li.append(b);groups.get(group).append(li);
    }
    prev.hidden=page===0;next.hidden=!data.has_more;
-   message.textContent=data.entries.length?'日時と相手の編成を選ぶと結果を表示できます。':'保存された分析はまだありません。';
+   message.textContent=data.entries.length?'分析の行を選ぶと結果を表示できます。':'保存された分析はまだありません。';
   }catch{if(stamp===op){list.replaceChildren();message.textContent='履歴を表示できませんでした。管理者としての接続を確認してください。';}}
   finally{if(stamp===op){loading=false;load.disabled=false;prev.disabled=false;next.disabled=false;}}
  }
