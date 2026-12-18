@@ -1,0 +1,414 @@
+'use strict';
+// Local-only CDP smoke. Node 22+, installed Chromium, no package downloads.
+const assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {setTimeout:sleep}=require('node:timers/promises');
+const hypothesis=process.argv.includes('--hypothesis');
+const evidence=process.argv.includes('--evidence')||hypothesis;
+const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
+ 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'/usr/bin/chromium');
+const fixture=String.raw`
+import json,os,runpy
+from pathlib import Path
+from pvpoke_tournament_registry import TournamentRegistry
+from pvpoke_tournament_ai import server_actor
+# Windows select() accepts sockets only. Keep the real worker, inputs, output
+# validation and calculations. Adapt only the test process's pipe transport.
+if os.name=="nt":
+    import threading
+    from pvpoke_direct_backend import DirectMatrixClient,MAX_REQUEST_BYTES
+    def exchange(self,request,*,timeout_message):
+        frame=json.dumps(request,allow_nan=False).encode()+b"\n"
+        assert len(frame)<=MAX_REQUEST_BYTES
+        with self._io_lock:
+            proc=self.proc
+            os.set_blocking(proc.stdin.fileno(),True)
+            os.set_blocking(proc.stdout.fileno(),True)
+            timer=threading.Timer(self.timeout_seconds,proc.kill)
+            timer.start()
+            try:
+                assert proc.stdin.write(frame)==len(frame)
+                data=proc.stdout.readline(self.max_response_bytes+1)
+                assert data.endswith(b"\n") and len(data)<=self.max_response_bytes
+                return json.loads(data)
+            finally:
+                timer.cancel()
+    DirectMatrixClient._exchange_frame=exchange
+gm=json.loads(Path("tests/fixtures/strategy_gamemaster.json").read_text(encoding="utf8"))
+cat=dict(ready=True,species={p["speciesId"]:p for p in gm["pokemon"]})
+db=TournamentRegistry(Path(os.environ["PVP_TOURNAMENT_AI_STORAGE_DIR"]),lambda:cat)
+actor=server_actor(private_root_key=True)
+def call(operation,**kw):
+    result=db.request(actor,dict(operation=operation,**kw))
+    assert not result.get("errors"),result
+    return result
+rows=json.loads(Path("tests/fixtures/strategy_rows.json").read_text(encoding="utf8"))[:6]
+if os.environ["PARTY_TEST_NATIVE_BATTLE"]=="1":
+    from pvpoke_party_backend import PartyBuilder
+    PartyBuilder(Path(os.environ["PVP_ARCHIVE_DIR"])).save_party(dict(name="Explicit synthetic levels",
+        ruleset="cp1500-lv50",members=[dict(r,level_override=r["level"]) for r in rows]))
+names=["Synthetic "+str(i+1) for i in range(6)]
+rosters="\n".join(",".join([n]+["|".join([p["species"],p["fast"],p["charged1"],p["charged2"],str(1480+i)]) for p in rows]) for i,n in enumerate(names))
+for i in range(2):
+    saved=call("import-rosters",csv=rosters,preview=False)
+    assert len(saved["saved"])==6
+outcomes=["loss","win","draw","?"]
+games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 else "?",
+    rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
+for i in range(2):
+    assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
+for name in ["Synthetic Cup B","Synthetic Cup A"]:
+    call("save-event",name=name)
+runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
+`;
+function firstLine(stage,child,stream,re){
+ return new Promise((resolve,reject)=>{
+  let buf='';
+  const timer=setTimeout(()=>reject(Error(stage+' startup timeout')),20000);
+  child.once('error',e=>{clearTimeout(timer);reject(Error(stage+' startup '+e.code));});
+  child.once('exit',(code,signal)=>{clearTimeout(timer);reject(Error(stage+' startup exit '+(code??signal)));});
+  stream.on('data',s=>{
+   buf=(buf+s).slice(-8192);
+   const m=buf.match(re);
+   if(m){clearTimeout(timer);resolve(m[1]);}
+  });
+ });
+}
+async function scenario(width){
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
+ const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
+  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:evidence?'1':'0'};
+ const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
+ let browser,ws,send,session,fault=false;
+ const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
+ try{
+  const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
+  assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
+  console.log(width,'Python fixture ready');
+  browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
+   '--no-sandbox','--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
+   '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
+   '--disable-default-apps','--blink-settings=imagesEnabled=false','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',
+   '--remote-debugging-port=0','--user-data-dir='+path.join(folder,'profile'),'about:blank'],
+   {windowsHide:true,stdio:['ignore','ignore','pipe']});
+  browser.stderr.on('data',chunk=>{
+   for(const m of String(chunk).matchAll(/(ERROR|FATAL):[^\]\n]*?([\w.-]+\.cc:\d+)\]/g))startup.add(m[2]);
+  });
+  const endpoint=await firstLine('Browser',browser,browser.stderr,/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-f0-9-]+)\s/);
+  ws=new WebSocket(endpoint);
+  await new Promise((ok,bad)=>{ws.onopen=ok;ws.onerror=bad;});
+  const pending=new Map();let next=0;
+  ws.onclose=()=>{for(const f of pending.values())f({error:{message:'browser closed'}});pending.clear();};
+  send=(method,params={},sessionId=session)=>new Promise((ok,bad)=>{
+   const id=++next;
+   const timer=setTimeout(()=>bad(Error('timeout '+method)),15000);
+   pending.set(id,res=>{clearTimeout(timer);res.error?bad(Error(method+' '+res.error.message)):ok(res.result);});
+   ws.send(JSON.stringify({id,method,params,sessionId:sessionId||undefined}));
+  });
+  ws.onmessage=({data})=>{
+   const {id,method,params,...msg}=JSON.parse(data);
+   if(id){pending.get(id)?.(msg);pending.delete(id);return;}
+   if(method==='Inspector.targetCrashed'||method==='Target.detachedFromTarget')console.log(method);
+   if(method==='Runtime.exceptionThrown')errors.push(params.exceptionDetails.exception?.description);
+   if(method==='Network.responseReceived'&&params.response.url.endsWith('/app-api/tournament-analysis'))http.push(params.response.status);
+   if(method!=='Fetch.requestPaused')return;
+   const {requestId,request}=params;
+   if(!request.url.startsWith(conf.url+'/')){
+    errors.push('non-local request');return void send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
+   }
+   if(request.url.endsWith('/app-api/tournament-analysis')){
+    const action=JSON.parse(request.postData).operation;calls.push(action);
+    if(action==='prepare-record-analysis'&&fault){
+     fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+    }
+   }
+   if(request.url.endsWith('/app-api/party/start'))starts.push(JSON.parse(request.postData));
+   if(request.url.endsWith('/team-battle/party-continuity'))comparisons.push(JSON.parse(request.postData));
+   if(request.url.endsWith('/team-battle/start'))realStarts.push(JSON.parse(request.postData));
+   void send('Fetch.continueRequest',{requestId});
+  };
+  const target=await send('Target.createTarget',{url:'about:blank'});
+  session=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
+  await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  await send('Runtime.enable');await send('Network.enable');await send('Fetch.enable');
+  const js=async(expression)=>{
+   const x=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+   if(x.exceptionDetails)throw Error(x.exceptionDetails.exception.description);
+   return x.result.value;
+  };
+  const find=s=>'document.querySelector('+JSON.stringify(s)+')';
+  const wait=async(expr)=>{
+   for(let i=0;i<120;i++){if(await js(expr))return;await sleep(100);}
+   throw Error('timeout '+expr);
+  };
+  const tap=async(s)=>{
+   const el=find(s);
+   await wait(el+'?.getClientRects().length>0&&!'+el+'.disabled');
+   await js(el+'.scrollIntoView({block:"center",behavior:"instant"})');
+   await sleep(80);
+   const point=await js('(()=>{const e='+el+',r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()');
+   assert.ok(point,'not tappable '+s);
+   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+   await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   await sleep(90);
+  };
+  const select=async(s,i)=>{
+   await wait(find(s)+'.options.length>'+i);
+   await js('(()=>{const e='+find(s)+';if(!e.getClientRects().length||e.disabled)throw Error("hidden select");e.selectedIndex='+i+';e.dispatchEvent(new Event("change",{bubbles:true}))})()');
+  };
+  const text=s=>js(find(s)+'.innerText');
+  const has=(s,needle)=>wait(find(s)+'?.innerText.includes('+JSON.stringify(needle)+')');
+  const layout=async()=>{
+   const size=await js('[innerWidth,document.documentElement.scrollWidth]');
+   assert.deepEqual(size,[width,width]);
+  };
+  await send('Page.navigate',{url:conf.url+'/app/party'});
+  await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
+  await tap('#partyLibraryOpen');
+  const party=evidence?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
+  assert.ok(party>0);await select('#saved',party);await tap('#load');
+  await has('#partyLibraryMessage','読み込みました');await tap('#partyLibraryClose');
+  await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+  await has('#tourRecordCount','15試合中');
+  assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
+  assert.match(await text('#tourRecordList'),/未紐づけ/);
+  await tap('#tourRecordList article:first-child label input');
+  await tap('#tourRecordList article:nth-child(2) label:nth-of-type(2) input');
+  await has('#tourAnalyzeRecords','選択した4試合');await layout();
+  await tap('#tourAnalyzeRecords');await has('#tourEventSummary','2人・2編成・4試合');
+  assert.equal(calls.filter(op=>op==='prepare-record-analysis').length,1);
+  await layout();
+  assert.match(await text('#tourEventSummary'),/集計版/);
+  assert.match(await text('#tourEventSummary'),/実戦勝率の予測ではない/);
+  assert.match(await text('#tourRecordTimeline'),/先発 不明/);
+  assert.match(await text('#tourRecordTimeline'),/この局面から練習：未対応/);
+  assert.match(await text('#tourStepImprove'),/仮説/);
+  assert.equal(await js('document.querySelectorAll("#tourRecordTimeline li").length'),4);
+  assert.equal(await js(find('#tourRunEventAnalysis')+'.getClientRects().length'),0);
+  assert.equal(starts.length,0);
+  // Only the synthetic copy payload is needed. Keep the system clipboard untouched.
+  await js('void Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>{window.testCopy=value}}})');
+  await tap('#tourCopyEventAnalysis');
+  await has('#tourEventAnalysisStatus','コピーしました');
+  const raw=await js('window.testCopy');
+  assert.doesNotMatch(raw,/Synthetic|1480|1481|roster_id|series_id/);
+  const matches=JSON.parse(raw).observations.matches;
+  assert.deepEqual(matches.map(m=>[m.roster,m.game,m.outcome]),
+   [['R001',1,'loss'],['R001',2,'win'],['R001',3,'draw'],['R002',1,'win']]);
+  console.log(width,'PASS saved-record selection and single anonymous analysis');
+  if(hypothesis){
+   // Exercise the UI with a fixed synthetic response inside this page. No
+   // generation request reaches HTTP, the gateway, a provider or a ledger.
+   await tap('#tourRecordPicker > details > summary');
+   await select('#tourRecordDestination',1);await tap('#tourLinkRecords');await has('#tourRecordStatus','4試合の大会を設定');
+   await select('#tourEventAnalysisScope',0);await select('#tourWorkflowEvent',1);
+   await tap('#tourPrepareEventAnalysis');await has('#tourEventSummary','2人・2編成・4試合');
+   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+   assert.equal(await js(find('#tourRunEventAnalysis')+'.disabled'),true);
+   await js(`(()=>{
+    const original=api;
+    api=async(path,body,credential)=>{
+     if(path!=='tournament-analysis'||body?.operation!=='run-event-vertex-review')return original(path,body,credential);
+     if(!body.consent||!body.digest||body.report||body.refs)throw Error('unexpected projection');
+     return {status:'complete',history_saved:false,analysis:{hypotheses:[
+      {kind:'lead_pressure',evidence:['M001'],counterexamples:['M004'],confidence:'limited'}]}};
+    };
+   })()`);
+   await tap('#tourEventVertexConsent');await tap('#tourRunEventAnalysis');
+   await has('#tourEventAnalysisResults','反例を検証');
+   await tap('#tourEventAnalysisResults button:nth-of-type(2)');
+   await has('#tourEventPracticeCards','AI仮説「先発への圧力」の反例');
+   await has('#tourEventPracticeCards','選出3体を確認できない');
+   assert.equal(comparisons.length,0);
+   await tap('#tourEventAnalysisResults button:first-of-type');
+   await has('#tourEventPracticeCards','AI仮説「先発への圧力」の根拠');
+   console.log(width,'PASS synthetic hypothesis and incomplete counterexample, no generation HTTP');
+  }else if(evidence){
+   await tap('#tourRecordPicker > details:nth-of-type(2) > summary');
+   await select('#tourMaterialKind',2);await tap('#tourLinkMaterial');await has('#tourRecordStatus','分析の控えを設定');
+   await select('#tourMaterialKind',1);await tap('#tourLinkMaterial');await has('#tourRecordStatus','パーティの控えを設定');
+   await select('#tourMaterialKind',0);
+   await tap('#tourVideoLabel');await send('Input.insertText',{text:'Local bookmark'});
+   await tap('#tourVideoSecond');await send('Input.insertText',{text:'73'});
+   await tap('#tourLinkMaterial');await has('#tourRecordStatus','動画メモを設定');
+   await tap('#tourUnlinkMaterial');await has('#tourRecordStatus','動画メモを解除');
+   await select('#tourMaterialChoice',1);await tap('#tourLinkMaterial');await has('#tourRecordStatus','動画メモを設定');
+   await tap('#tourReadRecords');await wait('!document.querySelector("#tourReadRecords").disabled');
+   await tap('#tourAnalyzeRecords');await has('#tourRecordTimeline','Local bookmark（73秒）');
+   assert.equal((await text('#tourRecordTimeline')).match(/Local bookmark/g)?.length,4);
+   await has('#tourRecordTimeline','パーティの控え');await has('#tourRecordTimeline','分析の控え');
+   await tap('#tourRecordTimeline li:first-child details > summary');
+   await has('#tourRecordTimeline','保存時の観測');
+   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+   await layout();console.log(width,'PASS video bookmark, party, analysis, reattach, reload, private metadata excluded');
+   await tap('#tourRecordTimeline article:first-of-type li:first-child button');
+  }
+  if(evidence){
+   const box='#tourEventPracticeCards article:first-child .tour-winning-line';
+   const pick=(g,n)=>box+' fieldset:nth-of-type('+g+') label:nth-of-type('+n+') select';
+   await has(box,'仮定条件を固定して比較');
+   await has(box+' .tour-evidence-strip','観測 M001');
+   await has(box+' .tour-evidence-strip','集計版');
+   await has(box,'この局面から練習：未対応');
+   for(const [i,n] of [1,3,4].entries())await select(pick(1,i+1),n);
+   for(const [i,n] of [4,3,1].entries())await select(pick(2,i+1),n);
+   assert.equal(await js(find(pick(3,1))+'.disabled'),true);
+   const known=require('./fixtures/strategy_rows.json').slice(0,3).sort((a,b)=>a.species.localeCompare(b.species));
+   await select(pick(3,2),1);await select(pick(3,3),2);
+   const run=box+' > button';
+   await tap(run);assert.equal(comparisons.length,0);
+   for(const [i,row] of known.entries())for(const [j,k] of ['atk','def','hp','level'].entries()){
+    const input=box+' fieldset:nth-of-type(4) div:nth-of-type('+(i+1)+') label:nth-of-type('+(j+1)+') input';
+    await tap(input);await send('Input.insertText',{text:String(row[k])});
+   }
+   await tap(box+' input[type=checkbox]');await tap(run);
+   await has(box,'0案計算済み・2案未計算');await has(box,'時間切れ');
+   await has(box,'未計算（時間切れ）・優劣不明');
+   assert.equal(await js('document.querySelectorAll("'+box+' div button").length'),0);
+   assert.equal(comparisons.length,1);await layout();
+   // Preserve the same opponent and explicit IV/levels. Change only our selection.
+   for(const [i,n] of [1,2,6].entries())await select(pick(1,i+1),n);
+   for(const [i,n] of [6,2,1].entries())await select(pick(2,i+1),n);
+   await tap(run);await has(box,'2案計算済み・0案未計算');await has(box,'両方が敗北');
+   assert.deepEqual(comparisons[1].cases,comparisons[0].cases);
+   await has(box+' .tour-evidence-meta','検証ID');
+   await has(box+' .tour-evidence-meta','実戦勝率ではない');
+   await has(box+' .tour-resume-gap','この局面から練習：未対応');
+   await has(box+' .tour-resume-gap','交代時計');
+   await has(box+' .tour-resume-gap','乱数');
+   assert.ok(await js('document.querySelectorAll("'+box+' .tour-tactical-timeline li").length>=2'));
+   await has(box+' .tour-computed-conditions','交代まで');
+   await has(box+' .tour-computed-conditions','公開HP帯');
+   await has(box+' .tour-computed-conditions','終局');
+   assert.doesNotMatch(await text(box+' .tour-computed-conditions'),/相手.*HP \d+\/\d+/);
+   const hold=box+' .tour-computed-conditions + button';
+   await tap(hold);await has(box,'温存 ｜ 通常技');
+   await has(box,'温存比較ID');
+   await has(box,'分岐点');
+   await has(box,'標準 終局');
+   await has(box,'温存 終局');
+   await has(box,'直接再開は未対応');
+   assert.deepEqual(comparisons[2],{...comparisons[1],policy:'native-self-hold-first-charge-once-v1'});
+   await layout();assert.deepEqual(errors,[]);
+   await has(box,'Bの条件で最初から対戦');await has(box,'温存 ｜ 通常技 → 勝ち');
+   await tap(box+' .tour-computed-conditions ~ button:nth-of-type(3)');
+   await sleep(500);await wait('location.pathname==="/app/team-battle"');
+   await has('body','選出の仮の相手を設定しました');
+   assert.deepEqual(await js('quickOwnSlots.map(m=>m.species)'),comparisons[1].candidates[1].members.map(m=>m.species));
+   assert.deepEqual(await js('quickCpuSlots.map(m=>m.species)'),comparisons[1].cases[0].members.map(m=>m.species));
+   assert.deepEqual(errors,[]);
+   assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
+   assert.equal(realStarts.length,0);
+   // Start only by tapping, then use the real engine's legal actions to exercise
+   // a decisive result. Deliberately concede tempo and decline shields.
+   if(!process.argv.includes('--finish-ko'))return;
+   await tap('#quick-start');
+   await wait('current?.status==="battle"&&!busy');
+   assert.equal(realStarts.length,1,'explicit start only');
+   assert.deepEqual(realStarts[0].own_members.map(m=>m.species),comparisons[1].candidates[1].members.map(m=>m.species));
+   const actual=await js(`(async()=>{
+    pausedAt=performance.now();stopBattleClock();
+    const outcomes=new Set(['self_ko_win','opponent_ko_win','simultaneous_ko']);
+    const id=current.battle_id; let ticks=0;
+    while(current.status==='battle'&&ticks++<220){
+      const legal=current.observation.legal_actions;
+      const action=['shield_no','wait','fast'].find(x=>legal.includes(x))||legal.find(x=>x.startsWith('switch_'));
+      if(!action)throw Error('no legal action at '+ticks);
+      const next=await api(route+'step',{battle_id:id,revision:current.revision,action});
+      if(next.revision<=current.revision)throw Error('revision did not advance');
+      current=next;
+    }
+    const result=current.result?.outcome;
+    render();return {id,ticks,status:current.status,result,ko:outcomes.has(result)};
+   })()`);
+   assert.equal(actual.result,'opponent_ko_win',JSON.stringify(actual));
+   assert.equal(actual.status,'terminated');
+   await tap('#review');
+   await has('#review-output','同じCPUと乱数で');
+   const summary=await text('#review-output');
+   assert.match(summary,/実際：敗北|より良い結果を確認できませんでした/);
+   await tap('#rematch'); await wait('current?.status==="battle"&&!busy');
+   assert.equal(await js('current.battle_id'),actual.id);
+   assert.equal(realStarts.length,1);
+   assert.equal(await js('document.querySelector("#timeout-review-note").hidden'),true);
+   assert.deepEqual(errors,[]);
+   console.log(width,'PASS analysis → genuine fight → result → reflection → rematch',actual.result,actual.ticks,summary.slice(0,120));
+
+   return;
+  }
+  fault=true;await tap('#tourAnalyzeRecords');await has('#tourEventAnalysisStatus','前回この条件');
+  assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+  await tap('#tourRecordTimeline article:first-of-type li:first-child button');
+  await has('#tourEventPracticeCards','観測済みの対戦から');await layout();
+  for(const order of [[1,0,2],[0,1,2]]){
+   await tap('#tourEventPractice0');
+   for(const n of order)await tap('#practicePick .tools button:nth-child('+(n+1)+')');
+   await tap('#practicePick > button');await has('#practiceReview','選出の振り返り');
+   await layout();
+  }
+  assert.deepEqual(starts.map(x=>x.practice_slots),[[1,0,2],[0,1,2]]);
+  assert.deepEqual(starts[0].opponents,starts[1].opponents);
+  assert.equal(starts[0].opponents.length,6);
+  await tap('#tourRecordPicker > details > summary');
+  await select('#tourRecordDestination',1);await tap('#tourLinkRecords');await has('#tourRecordStatus','4試合の大会を設定');
+  await tap('#tourReadRecords');await has('#tourRecordList','Synthetic Cup A');
+  await has('#tourRecordCount','4試合を選択');
+  await select('#tourRecordDestination',2);await tap('#tourLinkRecords');await has('#tourRecordList','Synthetic Cup B');
+  await tap('#tourUnlinkRecords');await has('#tourRecordStatus','解除しました');
+  assert.doesNotMatch(await text('#tourRecordList'),/Synthetic Cup/);
+  await tap('#tourLinkRecords');await has('#tourRecordList','Synthetic Cup B');
+  await select('#tourEventAnalysisScope',0);await select('#tourWorkflowEvent',2);
+  await tap('#tourPrepareEventAnalysis');await has('#tourEventSummary','2人・2編成・4試合');
+  assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+  await send('Page.reload');
+  await sleep(500);
+  await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+  await has('#tourRecordStatus','一覧だけを復元');
+  assert.equal(http.at(-1),401);
+  assert.equal(await js('document.querySelectorAll("#tourRegistryReconnect").length'),1);
+  const at=calls.length;
+  await tap('#tourRecordPicker #tourRegistryKey');
+  await send('Input.insertText',{text:conf.key});await tap('#tourRecordPicker #tourRegistryReconnect button');
+  await has('#tourRecordStatus','復元しました');
+  assert.deepEqual(calls.slice(at),['list-records']);
+  assert.equal(await js(find('#tourRegistryKey')+'.value'),"");
+  assert.equal((await text('#tourRecordList')).match(/Synthetic Cup B/g)?.length,4);
+  await has('#tourRecordCount','15試合中 0試合');await layout();
+  console.log(width,'PASS real 401 after reload, inline form, one read, 4 links restored');
+  await tap('#tourRecordList article:first-child label input');
+  await tap('#tourRecordList article:nth-child(2) label:nth-of-type(2) input');
+  await tap('#tourAnalyzeRecords');await has('#tourEventSummary','2人・2編成・4試合');
+  const beforeLimit=await js(find('#tourEventReport')+'.value');
+  assert.deepEqual(JSON.parse(beforeLimit).observations,JSON.parse(raw).observations);
+  // Real gateway, no stub or budget changes. Only explicit reads up to first rejection.
+  for(let i=0;i<19&&http.at(-1)!==429;i++){
+   await tap('#tourReadRecords');await wait('!document.querySelector("#tourReadRecords").disabled');
+  }
+  assert.equal(http.at(-1),429);
+  // RateBudget starts at 18 and continuously refills during the two reviews.
+  const accepted=http.filter(x=>x===200).length;
+  assert.ok(accepted>=18);
+  await has('#tourRecordStatus','1分間に18回');await has('#tourRecordStatus','自動再送はしません');
+  const stopped=calls.length;await sleep(1200);assert.equal(calls.length,stopped);
+  assert.equal(await js(find('#tourEventReport')+'.value'),beforeLimit);
+  await has('#tourRecordCount','4試合を選択');
+  console.log(width,'PASS real 429 after',accepted,'accepted, selection and report intact, no retry');
+  await layout();assert.deepEqual(errors,[]);
+  assert.ok(!calls.some(x=>x.includes('vertex')||x.includes('review')));
+  console.log(width,'PASS 6/36/15 -> 2/4, copy, 502, timeline, practice x2 + review, link/move/unlink, event regression, no overflow',calls.length);
+ }catch(e){
+  console.error(width,e.message,errors,calls,'browser exit',browser?.exitCode,'diagnostics',[...startup]);
+  if(ws?.readyState===1&&calls.length)console.error((await send('Runtime.evaluate',{expression:'[...document.querySelectorAll("#status,#tourRecordStatus,#tourEventAnalysisStatus,#tourNotice,#tourEventPracticeCards [role=status]")].map(e=>e.innerText).slice(0,6)',returnByValue:true})).result.value);
+  throw e;
+ }finally{
+  if(send&&ws.readyState===1)await send('Browser.close',{},null).catch(()=>{});
+  ws?.close();browser?.kill();server.kill();
+ }
+}
+(async()=>{
+ const selected=process.argv.slice(2).filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
+ for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
+})().catch(e=>{console.error(e);process.exitCode=1;});
