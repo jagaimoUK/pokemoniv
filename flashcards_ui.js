@@ -183,8 +183,30 @@ function chooseSpecies(id){editingSpecies=id;$('moveEditor').hidden=false;$('edi
 function search(){const q=$('search').value.trim().normalize('NFKC').toLocaleLowerCase();$('results').replaceChildren();if(!q)return;const league=catalog.leagues.find(l=>l.id===$('source').value),allowed=new Set(league?.rows.map(r=>r.species)||Object.keys(catalog.species));let count=0;
  for(const [id,p] of Object.entries(catalog.species)){if(!allowed.has(id)||![id,p.ja,p.name,...p.aliases||[]].join(' ').normalize('NFKC').toLocaleLowerCase().includes(q))continue;const b=document.createElement('button');b.textContent=`${p.ja||p.name} · ${p.name}`;b.onclick=()=>chooseSpecies(id);$('results').append(b);if(++count>=40)break;}}
 async function api(path,args){const headers={'Content-Type':'application/json'};const key=$('key').value.trim();if(key)headers.Authorization='Bearer '+key;const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(args),credentials:'same-origin',signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error(response.status===401?'接続キーを確認してください':'同期できませんでした');return response.json();}
+// The canonical capture timestamp, not today's download date, prevents an old server
+// or a stale HTTP cache from replacing a newer bundled/locally stored season.
+function catalogOrder(a,b){
+ const stamp=x=>/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(x?.timestamp)?x.timestamp:'';
+ const date=x=>/^\d{4}-\d{2}-\d{2}$/.test(x?.retrieved)?x.retrieved:'';
+ const first=stamp(a),second=stamp(b);
+ if(first!==second)return first>second?1:-1;
+ return date(a)===date(b)?0:date(a)>date(b)?1:-1;
+}
 async function sync(force=false){if(syncing||session?.index<session?.cards.length)return;syncing=true;try{
- const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;decks=C.mergeDecks(decks,catalog.decks);await transaction(['kv'],tx=>{put(tx,'catalog',catalog);put(tx,'decks',decks);});}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
+ const last=await read('kv','catalogChecked');
+ if(force||!last||Date.now()-last>86400000){
+  const response=await fetch('/reader-api/v1/flashcards',{cache:'no-cache',headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});
+  if(response.status!==304){
+   if(!response.ok)throw Error('ランキングを更新できませんでした');
+   const next=await response.json();validateCatalog(next);
+   if(next.revision!==catalog.revision&&catalogOrder(next,catalog)>=0){
+    const merged=C.mergeDecks(decks,next.decks);
+    await transaction(['kv'],tx=>{put(tx,'catalog',next);put(tx,'decks',merged);});
+    catalog=next;decks=merged;
+   }
+  }
+  await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));
+ }
  try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
  updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(!$('home').hidden)home();if(force)message('更新しました');
  }catch(e){message('保存済みデッキで利用できます。'+e.message,true);}finally{syncing=false;}}
@@ -194,13 +216,22 @@ function validateBackup(data){if(data?.version!==1||!Array.isArray(data.decks)||
    C.normalizeWeakSpecies(data.weakSpecies).length!==data.weakSpecies.length))throw Error('苦手登録の形式が不正です');
  for(const r of data.reviews)if(typeof r.id!=='string'||typeof r.signature!=='string'||!['due','seen','lapses','reps','interval','ease'].every(k=>Number.isFinite(r[k])&&r[k]>=0))throw Error('復習記録が不正です');}
 try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onupgradeneeded=()=>{req.result.createObjectStore('kv');req.result.createObjectStore('reviews');};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('別の画面を閉じてください'));});
- catalog=await read('kv','catalog')||window.FLASHCARD_BOOTSTRAP;validateCatalog(catalog);
+ const savedCatalog=await read('kv','catalog');
+ session=await read('kv','session')||null;
+ const bundledCatalog=window.FLASHCARD_BOOTSTRAP;
+ validateCatalog(bundledCatalog);
+ let usableSaved=savedCatalog;try{if(usableSaved)validateCatalog(usableSaved);}catch(_){usableSaved=null;}
+ catalog=usableSaved||bundledCatalog;
+ if(usableSaved&&!(session?.index<session?.cards.length)&&catalogOrder(bundledCatalog,usableSaved)>0)catalog=bundledCatalog;
  // Older saved catalogs lack move durations. Fill only metadata from bundled source;
  // preserve their energy values and the user's private decks and review records.
  for(const [id,move] of Object.entries(catalog.moves))if(!move.turns&&window.FLASHCARD_BOOTSTRAP.moves[id]?.turns)move.turns=window.FLASHCARD_BOOTSTRAP.moves[id].turns;
 weakSpecies=C.normalizeWeakSpecies(await read('kv','weakSpecies'));
- decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
- const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));await saveDecks(decks);
+ decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
+ const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));
+ if(catalog===bundledCatalog&&savedCatalog&&savedCatalog!==bundledCatalog){
+  await transaction(['kv'],tx=>{put(tx,'catalog',catalog);put(tx,'decks',decks);});
+ }else await saveDecks(decks);
  $('weakStart').onclick=()=>start('weak');
  $('weakSearch').oninput=weakSearch;
  $('markWeak').onclick=()=>{const id=session?.cards[session.index]?.species;if(id)setWeak(id,!weakSpecies.includes(id));};
