@@ -5,6 +5,7 @@ import math
 import statistics
 import re
 import sys
+from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
 
@@ -42,6 +43,8 @@ def score(candidates, truth, reviewed, tolerance_us):
         raise ValueError("event label outside jointly reviewed windows")
     raw = sorted(map(integer, candidates))
     times = [t for t in raw if any(a <= t <= b for a, b in reviewed)]
+    starts = [a for a, _ in reviewed]
+    regions = [bisect_right(starts, t) for t in times]
     if len(times) * len(truth) > 2_000_000:
         raise ValueError("evaluation span too large; split into reviewed clips")
     if not reviewed:
@@ -49,11 +52,12 @@ def score(candidates, truth, reviewed, tolerance_us):
                 "precision": None, "recall": None, "unscored_candidates": len(raw)}
     rows = [[(0, 0, 0)] * (len(times) + 1)]
     for bounds in truth:
+        region = bisect_right(starts, bounds[0])
         row = [(0, 0, 0)]
         for j, time in enumerate(times, 1):
             options = [(*rows[-1][j][:2], 1), (*row[-1][:2], 2)]
             d = abs(distance(time, bounds))
-            if d <= tolerance_us:
+            if d <= tolerance_us and regions[j - 1] == region:
                 n, err, _ = rows[-1][j - 1]
                 options.append((n + 1, err - d, 3))
             row.append(max(options))
@@ -125,13 +129,16 @@ def visible_hp_drops(measurement, field, minimum_drop=.025):
     return times
 
 
+def frame_time(row):
+    return integer(row["t_us"]) if "t_us" in row else round(row["t_seconds"] * 1_000_000)
+
+
 def hud_binding(measurement, annotation):
     opts = measurement.get("options",{})
     lo = opts.get("start_ms",0)*1000
     hi = opts.get("end_ms")
     if hi is None:
-        hi = max((row.get("t_us",round(row["t_seconds"]*1_000_000))
-                  for row in measurement["frames"]),default=lo)+1
+        hi = max(map(frame_time, measurement["frames"]), default=lo) + 1
     else:
         hi *= 1000
     source = measurement.get("source_identity",{})
@@ -162,16 +169,23 @@ def score_hud(measurement, annotation):
     binding,shift,scope,measurement_window = hud_binding(measurement,annotation)
     frames={}
     for row in measurement["frames"]:
-        t=row.get("t_us",round(row["t_seconds"]*1_000_000))
+        t=frame_time(row)
         frames.setdefault(t,[]).append(row)
     labelled=set()
     tolerances = annotation["tolerance_pp"]
+    if any(type(tolerances.get(k)) not in (int, float) or not 0 <= tolerances[k] <= 100
+           for k in ("hp", "gauge")):
+        raise ValueError("invalid HUD tolerance")
+    unsafe = Counter()
     results = {key: Counter() for key in FIELDS}
     errors = {key: [] for key in FIELDS}
     # Manual gauge depth is not the same observable as ring arc coverage.
     columns = {"player_hp_pct": "self_hp", "opponent_hp_pct": "opponent_hp",
                "fire_punch_fill_pct": "self_charge_1", "swift_fill_pct": "self_charge_2"}
     labels = annotation["columns"]
+    if "charge_1_fill_pct" in labels:
+        columns = {"player_hp_pct": "self_hp", "opponent_hp_pct": "opponent_hp",
+                   "charge_1_fill_pct": "self_charge_1", "charge_2_fill_pct": "self_charge_2"}
     if len(labels) != len(set(labels)) or set(labels)-{"frame_index"} != {"frame_us", *columns}:
         raise ValueError("unexpected HUD label columns")
     for values in annotation["samples"]:
@@ -202,16 +216,20 @@ def score_hud(measurement, annotation):
             if not in_scope:
                 results[field]["outside_scored_scope"] += 1
                 continue
+            quality = observed.get("field_quality", {}).get(field, {}) if observed else {}
+            raw = (quality.get("display_depth_fraction") if gauge else
+                   observed["raw"].get(field) if observed else None)
+            if raw is not None and (type(raw) not in (int, float) or not 0 <= raw <= 1):
+                raise ValueError("invalid HUD prediction fraction")
             if value is None:
                 results[field]["truth_unknown"] += 1
+                unsafe[field] += int(raw is not None)
                 continue
-            if not math.isfinite(value) or not 0 <= value <= 100:
+            if type(value) not in (int, float) or not 0 <= value <= 100:
                 raise ValueError("invalid HUD annotation percentage")
             if issue is not None:
                 results[field][issue] += 1
                 continue
-            quality = observed.get("field_quality", {}).get(field, {})
-            raw = quality.get("display_depth_fraction") if gauge else observed["raw"][field]
             if gauge and raw is None and (bounds := quality.get("display_depth_bounds")):
                 lo, hi = (100*p for p in bounds)
                 tol = tolerances["gauge"]
@@ -227,15 +245,15 @@ def score_hud(measurement, annotation):
                            f"{field}:uncalibrated_display" in flags) else "detector_missing_value")
                 results[field][reason] += 1
                 continue
-            error = round(raw * 100 - value, 4)
-            errors[field].append(error)
-            results[field]["within_tolerance" if abs(error) <= tolerances["gauge" if gauge else "hp"] else "outside_tolerance"] += 1
+            error = raw * 100 - value
+            errors[field].append(round(error, 4))
+            results[field]["within_tolerance" if abs(error) <= tolerances["gauge" if gauge else "hp"] + 1e-12 else "outside_tolerance"] += 1
     report={}
     for k in FIELDS:
         r=results[k]
         total=sum(v for name,v in r.items() if name not in ("outside_scored_scope","truth_unknown"))
         report[k]={"source_binding":binding,"sample_outcomes":dict(r),
-                   "eligible_known_labels":total,
+                   "eligible_known_labels":total, "assertions_on_unknown":unsafe[k],
                    "within_tolerance_rate":r["within_tolerance"]/total if total else None,
                    "within_or_interval_rate":(r["within_tolerance"]+r["interval_contains_truth"])/total if total else None,
                    "signed_errors_pp":errors[k],
@@ -245,41 +263,71 @@ def score_hud(measurement, annotation):
 
 
 def score_counts(inference, labeled_counts, unknown_windows=()):
-    estimates = {(row["from_ms"], row["to_ms"], side): data
-                 for row in inference["windows"] for side, data in row["inference"].items()}
-    result = {"matched_exact": 0, "overcount": 0, "undercount": 0,
-              "interval_contains_truth": 0, "interval_excludes_truth": 0, "unresolved": 0}
-    unknown = []
-    for row in unknown_windows:
-        a, b = span(row["window_ms"])
-        if not a < b or row["side"] not in ("self","opponent") or row["reason"] not in (
-                "actor_unattributed", "hit_unobservable", "motion_overlap", "video_gap", "timing_unknown"):
-            raise ValueError("unknown count interval requires a side and supported reason")
-        unknown.append((a,b,row["side"],row["reason"]))
-    for row in labeled_counts:
-        a, b = span(row["window_ms"])
-        true = integer(row["count"])
-        side = row["side"]
-        if side not in ("self", "opponent"):
-            raise ValueError("invalid count side")
-        if any(side == other and max(a,c)<min(b,d) for c,d,other,_ in unknown):
-            raise ValueError("count truth overlaps a declared unknown interval")
-        estimate = estimates.get((a, b, side), {})
-        values = estimate.get("candidate_counts", [])
-        if estimate.get("status") == "conditional_unique" and len(values) == 1:
-            result["matched_exact" if values[0] == true else
-                   "overcount" if values[0] > true else "undercount"] += 1
-        elif values and estimate.get("status") != "contradiction":
-            result["interval_contains_truth" if true in values else "interval_excludes_truth"] += 1
-        else:
-            result["unresolved"] += 1
+    from battle_video_review_context import UNKNOWN_STATES
+    sides = ("self", "opponent")
+    estimates = {}
+    for window in inference["windows"]:
+        a, b = span([window["from_ms"], window["to_ms"]])
+        for side, data in window["inference"].items():
+            key = (a, b, side)
+            if side not in sides or a == b or key in estimates:
+                raise ValueError("invalid or duplicate fast count prediction")
+            values = data.get("candidate_counts", [])
+            if not isinstance(values, list) or len({integer(v) for v in values}) != len(values):
+                raise ValueError("invalid or duplicate candidate count")
+            if data.get("status") == "conditional_unique" and len(values) != 1:
+                raise ValueError("unique count requires one value")
+            estimates[key] = data
+
+    totals = dict.fromkeys(("matched_exact", "overcount", "undercount",
+                            "interval_contains_truth", "interval_excludes_truth", "unresolved"), 0)
+    by_side = {s: {"counts": totals.copy(), "windows": 0, "assertions_on_unknown": 0,
+                   "exact_rate": None} for s in sides}
+    scopes = {s: [] for s in sides}
+    reasons = Counter()
+    for hidden, rows in ((True, unknown_windows), (False, labeled_counts)):
+        for row in rows:
+            a, b = span(row["window_ms"])
+            side = row["side"]
+            if side not in sides or a >= b:
+                raise ValueError("invalid fast count side or window")
+            if any(max(a, c) < min(b, d) for c, d in scopes[side]):
+                raise ValueError("count truth overlaps another window for the same side")
+            scopes[side].append((a, b))
+            estimate = estimates.get((a, b, side), {})
+            values = estimate.get("candidate_counts", [])
+            unique = estimate.get("status") == "conditional_unique"
+            part = by_side[side]
+            if hidden:
+                reason = row.get("reason")
+                if reason not in UNKNOWN_STATES | {"actor_unattributed", "hit_unobservable",
+                                                   "motion_overlap", "video_gap", "timing_unknown"}:
+                    raise ValueError("unknown count interval requires a supported reason")
+                reasons[reason] += 1
+                part["assertions_on_unknown"] += int(unique)
+                continue
+            true = integer(row["count"])
+            if unique:
+                outcome = ("matched_exact" if values[0] == true else
+                           "overcount" if values[0] > true else "undercount")
+            elif values and estimate.get("status") != "contradiction":
+                outcome = "interval_contains_truth" if true in values else "interval_excludes_truth"
+            else:
+                outcome = "unresolved"
+            totals[outcome] += 1
+            part["counts"][outcome] += 1
+            part["windows"] += 1
+            part["exact_rate"] = part["counts"]["matched_exact"] / part["windows"]
     return {"status": "scored" if labeled_counts else "unreviewed", "windows": len(labeled_counts),
-            "counts": result if labeled_counts else None,
-            "not_scored_unknown": dict(Counter(reason for *_, reason in unknown))}
+            "counts": totals if labeled_counts else None, "by_side": by_side,
+            "not_scored_unknown": dict(reasons)}
 
 
 EVENT_KINDS = {"shield_visible", "move_title_visible", "opponent_hp_drop",
-               "self_hp_drop", "classified_audio_effect", "fast_hit_confirmed"}
+               "self_hp_drop", "classified_audio_effect", "fast_hit_confirmed",
+               "result_win", "result_loss", "result_draw", "result_interrupt", "result_unknown"}
+EVENT_KINDS.update(f"{side}_{event}" for side in ("self", "opponent")
+                   for event in ("fast_start", "fast_hit", "fast_cancel", "switch", "shield"))
 
 
 def score_event_classes(event_data, event_labels, window, tolerance_us):
@@ -296,6 +344,7 @@ def score_event_classes(event_data, event_labels, window, tolerance_us):
         else:
             output[name] = {**score(detector["candidates_us"],annotation.get("events_us",[]),
                                     windows,tolerance_us),"candidate_method":detector["method"]}
+        output[name]["visibility"] = annotation.get("visibility", "unspecified")
     return output
 
 
@@ -347,9 +396,11 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
         if labels.get("fast_counts"):
             raise ValueError("use explicit episode reviews or legacy count labels, not both")
     countable = labels.get("fast_counts", []) if new_fast is None else new_fast["countable"]
-    if inference is not None or labels.get("fast_unknown_windows"):
-        result["fast_counts"] = score_counts(inference or {"windows":[]}, countable,
-                                             labels.get("fast_unknown_windows", []))
+    hidden = list(labels.get("fast_unknown_windows", []))
+    if new_fast is not None:
+        hidden.extend({**row, "reason": row["reasons"][0]} for row in new_fast["unscored"])
+    if inference is not None or countable or hidden:
+        result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
     if "event_labels" in labels:
         event_data = dict(features.get("event_candidates", {}))
         if measurement is not None:
