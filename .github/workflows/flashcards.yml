@@ -8,6 +8,12 @@ on:
       - 'flashcards_core.js'
       - 'flashcards_ui.js'
       - 'pvpoke_flashcards.py'
+      - 'data/flashcard_catalog.json'
+      - 'pvpoke_data_snapshot.py'
+      - 'data/pvpoke_recommended_moves.json'
+      - 'tools/build_flashcard_catalog.py'
+      - 'tests/flashcards_catalog_refresh.cjs'
+      - 'tests/test_flashcards.py'
       - 'tests/flashcards_browser_smoke.cjs'
       - 'tests/test_flashcards.*'
       - 'practice/fast-count/**'
@@ -38,4 +44,5 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" playwright@1.62.1 --no-save
           python -c "from pathlib import Path; from pvpoke_flashcards import page; Path('/tmp/flashcards-preview.html').write_text(page(),encoding='utf-8')"
           CHROME_BIN=/usr/bin/google-chrome NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests/flashcards_browser_smoke.cjs
+          CHROME_BIN=/usr/bin/google-chrome NODE_PATH="$RUNNER_TEMP/browser/node_modules" node tests/flashcards_catalog_refresh.cjs
           BROWSER_BIN=/usr/bin/google-chrome NODE_PATH="$RUNNER_TEMP/browser/node_modules" node --test tests/browser_fast_count_practice.cjs
