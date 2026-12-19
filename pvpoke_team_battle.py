@@ -28,7 +28,7 @@ APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
 CONTINUITY_OPERATION = "party-continuity"
 OPERATIONS = ("history", "start", "state", "step", "review", "scenario-review", "rematch", "restart", "close",
-              CONTINUITY_OPERATION)
+              CONTINUITY_OPERATION, "switch-compare")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"

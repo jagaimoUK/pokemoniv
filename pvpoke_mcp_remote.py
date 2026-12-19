@@ -71,6 +71,7 @@ _TOURNAMENT_GATEWAY_LOCK = threading.Lock()
 _TOURNAMENT_DOCUMENT_SLOT = threading.BoundedSemaphore(1)
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_b05 as b05
+import pvpoke_tactical_b06 as b06
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -741,6 +742,13 @@ class Handler(BaseHTTPRequestHandler):
                     f'<button type="button" data-b05-start="{stage}">{label}</button>'
                     for stage, label in zip(b05.STAGES, labels, strict=True)
                 )
+                if b06.enabled():
+                    options = ''.join(f'<option value="{stage}">{label}</option>'
+                                      for stage, label in zip(b05.STAGES, labels, strict=True))
+                    buttons += ('<div id="b06-panel"><label>比較する局面 <select id="b06-stage">' +
+                                options + '</select></label>'
+                                '<button type="button" class="ghost" id="b06-compare">居座りと交代を比較</button>'
+                                '<div id="b06-result" aria-live="polite"></div></div>')
                 page = page.replace('<!--B05_START-->',
                                     '<fieldset><legend>仮想局面：相手の交代</legend>' + buttons + '</fieldset>')
                 page = page.replace('<!--B05_SELECTED_START-->',
@@ -857,6 +865,10 @@ class Handler(BaseHTTPRequestHandler):
                 status = 503
             diagnostic = (team_battle.diagnostic_message(cause.headers.get(team_battle.DIAGNOSTIC_HEADER))
                           if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
+            if operation == b06.OPERATION:
+                message = {400: '比較する局面を選び直してください', 409: '別の計算中です。少し待ってから比較してください'}.get(
+                    status, '交代の比較を利用できません。対戦練習は続けられます')
+                return self.respond(status, {'error': message})
             if status in (404, 422) and operation == 'start' and generated_shield.SELECTOR in args:
                 return self.respond(status, {'error': 'この編成では比較できる盾の局面を確認できません'})
             if status in (404, 422) and operation == 'start' and fixed_lessons.SELECTOR in args:
@@ -1537,7 +1549,7 @@ class Handler(BaseHTTPRequestHandler):
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
                                            team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart',
                                            team_battle.APP_PATH + tactical_history.OPERATION,
-                                           team_battle.APP_PATH + party_continuity.OPERATION)
+                                           team_battle.APP_PATH + party_continuity.OPERATION, team_battle.APP_PATH + b06.OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

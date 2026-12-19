@@ -3117,6 +3117,35 @@ for(const button of document.querySelectorAll('[data-b05-start]')) button.addEve
   }
   current=next;
 }));
+$('b06-stage')?.addEventListener('change',()=>{$('b06-result').replaceChildren();});
+$('b06-compare')?.addEventListener('click',()=>perform(async()=>{
+  const select=$('b06-stage'), panel=$('b06-result'), stage=select.value;
+  if(current||!B05_IDS.has(stage))return;
+  panel.textContent='比較しています…';
+  select.disabled=true; $('b06-compare').disabled=true;
+  try{
+    const result=await api(route+'switch-compare',{stage});
+    if(current||select.value!==stage)return;
+    const counts=document.createElement('p');
+    if(result.stage!==stage||!Number.isInteger(result.completed_pairs)||!Number.isInteger(result.requested_pairs)){
+      throw Error('比較結果を確認できません');
+    }
+    counts.textContent=result.completed_pairs===0
+      ?'未計算：完走 0 / '+result.requested_pairs+' 組。時間をおいて再試行するか、練習に進めます。'
+      :'完走 '+result.completed_pairs+' / '+result.requested_pairs+' 組。固定局面での試算です。実戦の勝率ではありません。';
+    const items=document.createElement('ul');
+    for(const row of result.choices||[]){
+      const li=document.createElement('li');
+      const slotNames=['ヌオー','ドオー','マリルリ'];
+      const label=row.choice==='stay_and_fast'?'居座って通常技':(slotNames[row.slot]||'控え')+'へ交代';
+      li.textContent=label+'：'+(row.wins==null?'未計算':row.wins+'勝 '+row.draws+'分 '+row.losses+'敗');
+      items.append(li);
+    }
+    panel.replaceChildren(counts,items);
+  }catch(error){
+    if(select.value===stage)panel.textContent=error.message;
+  }finally{select.disabled=false; $('b06-compare').disabled=false;}
+}));
 $('b05-selected-start')?.addEventListener('click',()=>perform(async()=>{
   const rosters=currentSelectedSwitchRosters();
   if(current||!rosters)return;

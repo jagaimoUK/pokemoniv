@@ -43,6 +43,7 @@ COPY pvpoke_minior_strategy.js /app/pvpoke_minior_strategy.js
 COPY pvpoke_battle_policy.js /app/pvpoke_battle_policy.js
 COPY pvpoke_iv_boundaries.js /app/pvpoke_iv_boundaries.js
 COPY pvpoke_sandbox_runner.js pvpoke_observed_native_runner.js /app/
+COPY pvpoke_b06_switch_worker.js pvpoke_b06_switch_comparison.js /app/
 COPY pvpoke_b05_step_worker.js pvpoke_rl_step_worker.js pvpoke_rl_stateful_native.js pvpoke_rl_team_native.js pvpoke_team_practice_review.js pvpoke_team_battle_scenario_plan.js /app/
 COPY pvpoke_party_continuity.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"

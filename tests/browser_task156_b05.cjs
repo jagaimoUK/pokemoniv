@@ -30,16 +30,16 @@ finally:test.doCleanups()
 const labels=['opponent-switch-opening-v1','opponent-switch-one-fast-v1','opponent-switch-two-fast-v1'];
 async function check(browser,width,on){
  const child=spawn('python',['-B','-c',fixture],{env:{...process.env,PYTHONPATH:'.:tests',PVP_API_KEY:key,AUTH0_DOMAIN:'',
-   PVP_TACTICAL_B05_ENABLED:on?'1':'0'}});
+   PVP_TACTICAL_B05_ENABLED:on?'1':'0',PVP_TACTICAL_B06_ENABLED:'1'}});
  let stderr='';child.stderr.on('data',d=>{stderr=(stderr+d).slice(-4000);});
  const lines=createInterface({input:child.stdout});
  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
  try{
   const ready=await lines[Symbol.asyncIterator]().next();assert(!ready.done,stderr);
   const url=ready.value,api=url+'/app-api/team-battle/';
-  const page=await context.newPage(),errors=[];let starts=0;
+  const page=await context.newPage(),errors=[];let starts=0,compares=0;
   page.on('pageerror',e=>errors.push(e.message));
-  page.on('request',r=>{if(r.url()===api+'start')starts++;});
+  page.on('request',r=>{if(r.url()===api+'start')starts++;if(r.url()===api+'switch-compare')compares++;});
   await page.goto(url+'/app/team-battle');
   await page.locator('#key').fill(key);
   await page.getByRole('button',{name:'接続',exact:true}).tap();
@@ -51,7 +51,20 @@ async function check(browser,width,on){
   assert.equal(await page.locator('#b05-selected-start').isVisible(),false);
   const partyHTML=await (await page.request.get(url+'/app/party')).text();
   assert.equal(partyHTML.includes('<a data-b05-selection="1"'),on);
+  assert.equal(await page.locator('#b06-compare').count(),on?1:0);
+  assert.equal(compares,0);
   if(!on)return;
+  const compareResponse=page.waitForResponse(r=>r.url()===api+'switch-compare');
+  await page.locator('#b06-compare').tap();
+  const compare=await compareResponse;
+  assert.equal(compare.status(),200);
+  assert.deepEqual(compare.request().postDataJSON(),{stage:labels[0]});
+  await page.locator('#b06-result').filter({hasText:'完走 4 / 4 組'}).waitFor();
+  assert.equal(compares,1);
+  assert.equal(starts,0);
+  await page.locator('#b06-stage').selectOption(labels[1]);
+  assert.equal(await page.locator('#b06-result').textContent(),'');
+  assert.equal(compares,1);
   assert.deepEqual((await page.locator('[data-b05-start]').allTextContents()).map(x=>x.trim()), ['開幕直後','通常技1回のあと','通常技2回のあと']);
   await page.clock.install();await page.clock.pauseAt(new Date(Date.now()+1000));
   let expectedRevision;

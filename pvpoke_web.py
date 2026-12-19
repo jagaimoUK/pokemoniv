@@ -48,6 +48,7 @@ import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_b05 as b05
+import pvpoke_tactical_b06 as b06
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -904,6 +905,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
+            if operation == b06.OPERATION:
+                stage = b06.validate(payload)
+                with LOCK:
+                    ready, catalog = CATALOG['ready'], CATALOG['species']
+                if not ready:
+                    return self.respond(503, {'error': 'Game data unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    _, cpms, species = engine.game_data()
+                    result = b06.compare(stage, engine.DATA / 'gamemaster.json',
+                                         catalog=catalog, cpms=cpms, species=species, engine=engine)
+                finally:
+                    release_compute(token)
+                return self.respond(200, result)
             if operation == party_continuity.OPERATION:
                 party_continuity.validate(payload)
                 with LOCK:
