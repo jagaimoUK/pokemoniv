@@ -198,7 +198,7 @@ async function sync(force=false){if(syncing||session?.index<session?.cards.lengt
   const response=await fetch('/reader-api/v1/flashcards',{cache:'no-cache',headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});
   if(response.status!==304){
    if(!response.ok)throw Error('ランキングを更新できませんでした');
-   const next=await response.json();validateCatalog(next);
+   const next=await response.json();validateCatalog(next,true);
    if(next.revision!==catalog.revision&&catalogOrder(next,catalog)>=0){
     const merged=C.mergeDecks(decks,next.decks);
     await transaction(['kv'],tx=>{put(tx,'catalog',next);put(tx,'decks',merged);});
@@ -210,7 +210,35 @@ async function sync(force=false){if(syncing||session?.index<session?.cards.lengt
  try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
  updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(!$('home').hidden)home();if(force)message('更新しました');
  }catch(e){message('保存済みデッキで利用できます。'+e.message,true);}finally{syncing=false;}}
-function validateCatalog(d){if(d?.version!==1||!d.species||!d.moves||!Array.isArray(d.decks)||!Array.isArray(d.leagues))throw Error('データ形式が不正です');}
+function validateCatalog(d,remote=false){
+ const invalid=()=>{throw Error('データ形式が不正です');};
+ const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+ const text=value=>typeof value==='string'&&value.trim().length>0;
+ const list=items=>Array.isArray(items)&&items.every(text);
+ const number=value=>Number.isFinite(value)&&value>=0&&value<=100;
+ if(d?.version!==1||!record(d.species)||!Object.keys(d.species).length||
+    !record(d.moves)||!Object.keys(d.moves).length||!Array.isArray(d.decks)||!d.decks.length||
+    !Array.isArray(d.leagues)||!d.leagues.length)invalid();
+ // Old offline snapshots still work; downloaded replacements must be complete and compatible.
+ if(!remote)return;
+ const iso=value=>{const date=new Date(value);return Number.isFinite(date.getTime())?date.toISOString():'';};
+ if(!text(d.revision)||!text(d.timestamp)||!text(d.retrieved)||!/^[a-f0-9]{64}$/i.test(d.revision)||
+    !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(d.timestamp)||!/^\d{4}-\d{2}-\d{2}$/.test(d.retrieved)||
+    iso(d.timestamp.replace(' ','T')+'Z').slice(0,19).replace('T',' ')!==d.timestamp||
+    iso(d.retrieved+'T00:00:00Z').slice(0,10)!==d.retrieved)invalid();
+ const own=(table,id)=>Object.hasOwn(table,id);
+ if(!Object.values(d.moves).every(m=>record(m)&&text(m.name)&&number(m.gain)&&number(m.cost))||
+    !Object.values(d.species).every(p=>record(p)&&text(p.name)&&list(p.fast)&&list(p.charged)&&
+       p.fast.every(id=>own(d.moves,id))&&p.charged.every(id=>own(d.moves,id))))invalid();
+ const validRow=r=>record(r)&&text(r.species)&&list(r.fast)&&list(r.charged);
+ const group=g=>record(g)&&text(g.id)&&text(g.name)&&Array.isArray(g.rows)&&g.rows.every(validRow);
+ const unique=groups=>new Set(groups.map(g=>g.id)).size===groups.length;
+ if(!d.decks.every(group)||!unique(d.decks)||!d.decks.some(g=>g.rows.length)||
+    !d.leagues.every(g=>group(g)&&g.rows.length&&g.rows.every(r=>own(d.species,r.species)&&
+       r.fast.length&&r.charged.length&&r.fast.every(id=>d.species[r.species].fast.includes(id))&&
+       r.charged.every(id=>d.species[r.species].charged.includes(id))))||!unique(d.leagues)||
+    !['rank:1500','rank:2500','rank:10000'].every(id=>d.leagues.some(g=>g.id===id)))invalid();
+}
 function validateBackup(data){if(data?.version!==1||!Array.isArray(data.decks)||!Array.isArray(data.reviews))throw Error('バックアップ形式が不正です');for(const d of data.decks){if(typeof d.id!=='string'||typeof d.name!=='string'||!Array.isArray(d.rows)||!Array.isArray(d.extra||[])||!Array.isArray(d.excluded||[]))throw Error('デッキ形式が不正です');for(const r of [...d.rows,...d.extra||[]])if(typeof r.species!=='string'||!Array.isArray(r.fast)||!Array.isArray(r.charged)||r.sequences!==undefined&&(!Array.isArray(r.sequences)||!r.sequences.length||r.sequences.some(ids=>!Array.isArray(ids)||ids.length!==4||ids.some(id=>typeof id!=='string'))))throw Error('技の指定が不正です');}
  if(Object.hasOwn(data,'weakSpecies')&&(!Array.isArray(data.weakSpecies)||data.weakSpecies.length>C.MAX_WEAK_SPECIES||
    C.normalizeWeakSpecies(data.weakSpecies).length!==data.weakSpecies.length))throw Error('苦手登録の形式が不正です');
