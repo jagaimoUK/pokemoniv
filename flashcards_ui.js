@@ -2,8 +2,8 @@
 'use strict';
 const C=Flashcards,$=id=>document.getElementById(id),ORIGIN='https://pokemoniv-production.up.railway.app';
 const native=window.FlashcardAndroid;
-let refreshTimer;
-let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,editingSpecies=null,syncing=false,updated=0,weakSpecies=[],weakSaving=false;
+let refreshTimer,progressSync;
+let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,draftBase=null,editingSpecies=null,syncing=false,updated=0,weakSpecies=[],weakSaving=false;
 function message(value,error=false){delete $('status').dataset.grade;$('status').textContent=value;$('status').className=error?'error':'quiet';}
 function transaction(stores,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('保存できません'));fn(tx);});}
 function read(store,key){return new Promise((resolve,reject)=>{const req=db.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
@@ -158,18 +158,51 @@ async function start(mode='deck',cap=limit,fromFinished=false){
   const reasons=mode==='all'?{}:Object.fromEntries(cards.map(c=>[C.key(c),mode==='missed'?'missed':planned.reasons[C.key(c)]]));
   const {answered,correct,percent}=old?C.sessionResult(old):{};
   const firstResult=mode==='missed'?(old.firstResult||{answered,correct,percent,total:old.cards.length}):null;
-  const next={deck:deck.id,cards,index:0,grades:[],weakOnly,mode,reasons,firstResult,cap};
+  const next={deck:deck.id,cards,index:0,grades:[],weakOnly,mode,reasons,firstResult,cap,studyRun:crypto.randomUUID()};
   await transaction(['kv'],tx=>{put(tx,'session',next);put(tx,'undo',null);});
   session=next;undo=null;revealed=false;started=true;message('');
  }catch(e){message('保存できません。学習は開始していません。',true);}
  finally{busy=false;if(started||fromFinished)draw();else deckInfo();}
 }
+function sameSession(a,b){
+ if(!a||!b)return a===b;
+ if(a.studyRun||b.studyRun){if(a.studyRun!==b.studyRun)return false;}
+ return a.deck===b.deck&&a.index===b.index&&JSON.stringify(a.grades??[])===JSON.stringify(b.grades??[])&&
+  a.cards?.length===b.cards?.length&&a.cards?.every((c,i)=>C.key(c)===C.key(b.cards[i]));
+}
+function checked(tx,checks,write){if(progressSync)progressSync.guard(tx,checks,write);else write();}
+async function reloadStudy(){
+ session=(await read('kv','session'))??null;
+ undo=(await read('kv','undo'))??null;
+ const records=await new Promise((ok,fail)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
+ reviews=Object.fromEntries(records.map(r=>[r.id,r]));revealed=false;
+}
 async function grade(correct){if(busy||!revealed||!session?.cards[session.index])return;busy=true;draw();const c=session.cards[session.index],id=C.key(c),previous=reviews[id],oldSession=structuredClone(session),next=C.review(C.reviewState(c,reviews,catalog.moves),correct);
- const nextSession=C.gradeSession(session,correct);try{await transaction(['kv','reviews'],tx=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});});reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){message('保存に失敗しました。同じカードでもう一度記録してください。',true);}finally{busy=false;draw();}}
-async function undoGrade(){if(!undo||busy)return;busy=true;try{const u=undo;await transaction(['kv','reviews'],tx=>{if(u.previous)tx.objectStore('reviews').put(u.previous,u.id);else tx.objectStore('reviews').delete(u.id);put(tx,'session',u.session);put(tx,'undo',null);});if(u.previous)reviews[u.id]=u.previous;else delete reviews[u.id];session=u.session;undo=null;revealed=true;message('直前の記録を戻しました');updateNotify();}catch(e){message('記録を戻せませんでした',true);}finally{busy=false;draw();}}
-async function saveDecks(next){await transaction(['kv'],tx=>put(tx,'decks',next));decks=next;}
+ const sister=C.key({...c,species:c.species.endsWith('_shadow')?c.species.replace(/_shadow$/,''):c.species+'_shadow'});
+ const nextSession=C.gradeSession(session,correct);try{await transaction(['kv','reviews'],tx=>checked(tx,[['reviews',id,previous],['reviews',sister,reviews[sister]],['kv','session',oldSession,sameSession]],()=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});progressSync?.queue(tx,[{kind:'review',id,value:next}]);}));reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){await reloadStudy().catch(()=>{});message('記録が更新されたか、保存できませんでした。表示を確認してから再開してください。',true);}finally{busy=false;draw();}}
+async function undoGrade(){if(!undo||busy)return;busy=true;try{const u=undo;await transaction(['kv','reviews'],tx=>checked(tx,[['reviews',u.id,reviews[u.id]],['kv','session',session,sameSession],['kv','undo',u]],()=>{if(u.previous)tx.objectStore('reviews').put(u.previous,u.id);else tx.objectStore('reviews').delete(u.id);put(tx,'session',u.session);put(tx,'undo',null);progressSync?.queue(tx,[{kind:'review',id:u.id,...(u.previous?{value:u.previous}:{delete:true})}]);}));if(u.previous)reviews[u.id]=u.previous;else delete reviews[u.id];session=u.session;undo=null;revealed=true;message('直前の記録を戻しました');updateNotify();}catch(e){await reloadStudy().catch(()=>{});message('記録が更新されたため、取り消せませんでした。',true);}finally{busy=false;draw();}}
+async function saveDecks(next,localDeck=null,{catalogWrite=null,privateIds=null}={}){
+ let saved;
+ await transaction(['kv'],tx=>{
+  const request=tx.objectStore('kv').get('decks');
+  request.onsuccess=()=>{
+   try{
+    const live=request.result||[];
+    if(localDeck){
+     if(JSON.stringify(live.find(d=>d.id===localDeck.id)??null)!==JSON.stringify(draftBase??null)){tx.abort();return;}
+     saved=live.filter(d=>d.id!==localDeck.id).concat(localDeck);
+     if(localDeck.source==='custom')progressSync?.queue(tx,[{kind:'deck',id:localDeck.id,value:localDeck}]);
+    }else{
+     const current=privateIds?live.filter(d=>d.source!=='meta'||privateIds.has(d.id)):live;
+     saved=C.mergeDecks(current,next.filter(d=>d.source!=='custom'));
+    }
+    put(tx,'decks',saved);if(catalogWrite)put(tx,'catalog',catalogWrite);
+   }catch{tx.abort();}
+  };
+ });decks=saved;
+}
 function populateEditor(maxVisible=80){const result=C.deckCards(draft,catalog);$('editCount').textContent=result.items.length+'枚';$('entries').replaceChildren();for(const c of result.items.slice(0,maxVisible)){const row=document.createElement('div');row.className='entry';const label=document.createElement('span');label.textContent=`${monName(c.species)} · ${moveName(c.fast)} → ${questionName(c)}`;const remove=document.createElement('button');remove.textContent='外す';remove.onclick=()=>{draft.excluded=[...new Set([...(draft.excluded||[]),C.key(c),C.key({...c,species:c.species.endsWith('_shadow')?c.species.replace(/_shadow$/,''):c.species+'_shadow'})])];populateEditor();};row.append(label,remove);$('entries').append(row);}if(result.items.length>maxVisible){const more=document.createElement('button');more.textContent=`さらに表示（残り${result.items.length-maxVisible}枚）`;more.onclick=()=>populateEditor(maxVisible+80);$('entries').append(more);}}
-function edit(create){draft=create?{id:'custom:'+crypto.randomUUID(),name:'新しいデッキ',source:'custom',rows:[],extra:[],excluded:[]}:structuredClone(currentDeck());if(!draft)return;
+function edit(create){draftBase=create?null:structuredClone(currentDeck());draft=create?{id:'custom:'+crypto.randomUUID(),name:'新しいデッキ',source:'custom',rows:[],extra:[],excluded:[]}:structuredClone(currentDeck());if(!draft)return;
  $('deckName').value=draft.name;$('deckName').disabled=draft.source!=='custom';$('search').value='';$('moveEditor').hidden=true;$('results').replaceChildren();$('source').replaceChildren();for(const l of catalog.leagues){const o=document.createElement('option');o.value=l.id;o.textContent=l.name;$('source').append(o);}show('editor');populateEditor();}
 function chooseSpecies(id){editingSpecies=id;$('moveEditor').hidden=false;$('editingSpecies').textContent=monName(id);const p=catalog.species[id],active=C.deckCards(draft,catalog).items.filter(c=>c.species===id);
  for(const [kind,elem] of [['fast','fastOptions'],['charged','chargedOptions']]){$(elem).replaceChildren();const selected=new Set(active.map(c=>c[kind]));if(!selected.size){const def=(catalog.leagues.find(l=>l.id===$('source').value)?.rows||[]).find(r=>r.species===id);for(const m of def?.[kind]||p[kind].slice(0,kind==='fast'?1:2))selected.add(m);}
@@ -184,8 +217,8 @@ function search(){const q=$('search').value.trim().normalize('NFKC').toLocaleLow
  for(const [id,p] of Object.entries(catalog.species)){if(!allowed.has(id)||![id,p.ja,p.name,...p.aliases||[]].join(' ').normalize('NFKC').toLocaleLowerCase().includes(q))continue;const b=document.createElement('button');b.textContent=`${p.ja||p.name} · ${p.name}`;b.onclick=()=>chooseSpecies(id);$('results').append(b);if(++count>=40)break;}}
 async function api(path,args){const headers={'Content-Type':'application/json'};const key=$('key').value.trim();if(key)headers.Authorization='Bearer '+key;const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(args),credentials:'same-origin',signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error(response.status===401?'接続キーを確認してください':'同期できませんでした');return response.json();}
 async function sync(force=false){if(syncing||session?.index<session?.cards.length)return;syncing=true;try{
- const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;decks=C.mergeDecks(decks,catalog.decks);await transaction(['kv'],tx=>{put(tx,'catalog',catalog);put(tx,'decks',decks);});}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
- try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
+ const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;await saveDecks(catalog.decks,null,{catalogWrite:catalog});}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
+ try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));await saveDecks(data.decks,null,{privateIds});$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
  updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(!$('home').hidden)home();if(force)message('更新しました');
  }catch(e){message('保存済みデッキで利用できます。'+e.message,true);}finally{syncing=false;}}
 function validateCatalog(d){if(d?.version!==1||!d.species||!d.moves||!Array.isArray(d.decks)||!Array.isArray(d.leagues))throw Error('データ形式が不正です');}
@@ -201,10 +234,26 @@ try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-mo
 weakSpecies=C.normalizeWeakSpecies(await read('kv','weakSpecies'));
  decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
  const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));await saveDecks(decks);
+ progressSync=typeof setupFlashcardsProgress==='function'?setupFlashcardsProgress({
+  db,read,
+  canApply:()=>!busy&&!syncing&&!document.hidden&&!$('home').hidden,
+  beginApply:()=>{if(busy||syncing||document.hidden||$('home').hidden)return false;busy=true;return true;},
+  endApply:()=>{busy=false;deckInfo();},
+  label:item=>item.kind==='deck'?(item.value?.name||'自作デッキ'):(monName(item.id.split('|')[0])+'の復習記録'),
+  onApply:async()=>{
+   const records=await new Promise((resolve,reject)=>{const rr=db.transaction('reviews').objectStore('reviews').getAll();rr.onsuccess=()=>resolve(rr.result);rr.onerror=()=>reject(rr.error);});
+   reviews=Object.fromEntries(records.map(x=>[x.id,x]));
+   const incoming=await read('kv','decks');if(Array.isArray(incoming))decks=incoming;
+   undo=await read('kv','undo')||null;
+   if(!$('home').hidden){const keep=$('deck').value;home();if(decks.some(d=>d.id===keep))$('deck').value=keep;deckInfo();}
+   updateNotify();
+  }
+ }):null;
+
  $('weakStart').onclick=()=>start('weak');
  $('weakSearch').oninput=weakSearch;
  $('markWeak').onclick=()=>{const id=session?.cards[session.index]?.species;if(id)setWeak(id,!weakSpecies.includes(id));};
- $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||limit,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();sync();};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
+ $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||limit,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();void sync().then(()=>progressSync?.run());};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();void sync().then(()=>progressSync?.run());};
  for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{limit=+button.dataset.size;for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',String(b===button));deckInfo();};
  let suppressTap=false,down=null;
  const ignored=e=>busy||(suppressTap&&e.detail!==0);
@@ -225,13 +274,14 @@ weakSpecies=C.normalizeWeakSpecies(await read('kv','weakSpecies'));
   const compiled=C.cards([row],catalog);if(compiled.invalid||!compiled.items.length){message('使用順の技を確認してください',true);return;}
   draft.extra.push(row);const keys=new Set(compiled.items.map(C.key));draft.excluded=(draft.excluded||[]).filter(k=>!keys.has(k));populateEditor();message('使用順を別問題に追加しました。最後に保存してください。');
  };
- $('saveDeck').onclick=async()=>{if(busy)return;busy=true;try{draft.name=$('deckName').value.trim();if(!draft.name)throw Error('デッキ名を入力してください');const next=decks.filter(d=>d.id!==draft.id).concat(draft);await saveDecks(next);home();$('deck').value=draft.id;deckInfo();message('デッキを保存しました');}catch(e){message(e.message,true);}finally{busy=false;}};
+ $('saveDeck').onclick=async()=>{if(busy)return;busy=true;try{draft.name=$('deckName').value.trim();if(!draft.name)throw Error('デッキ名を入力してください');const next=decks.filter(d=>d.id!==draft.id).concat(draft);await saveDecks(next,draft);home();$('deck').value=draft.id;deckInfo();message('デッキを保存しました');}catch(e){message(e.message,true);}finally{busy=false;}};
  $('sync').onclick=()=>sync(true);$('connect').onclick=async()=>{try{await api('/app-api/session',{});$('key').value='';await sync(true);}catch(e){message(e.message,true);}};
  $('notify').onchange=updateNotify;$('hour').onchange=updateNotify;if(native){$('notify').checked=native.isEnabled();$('hour').value=String(native.notificationHour());}
  $('export').onclick=async()=>{const content=JSON.stringify({version:1,decks,reviews:Object.values(reviews),weakSpecies});if(native){native.exportBackup(content);return;}const url=URL.createObjectURL(new Blob([content],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='move-count-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);};
- $('restore').onchange=async()=>{try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'))return;const replacements=new Map(decks.map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);const next=[...replacements.values()];const nextWeak=C.normalizeWeakSpecies([...weakSpecies,...(data.weakSpecies||[])]);await transaction(['kv','reviews'],tx=>{put(tx,'decks',next);put(tx,'weakSpecies',nextWeak);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);});decks=next;weakSpecies=nextWeak;for(const r of data.reviews)reviews[r.id]=r;session=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{$('restore').value='';}};
+ $('restore').onchange=async()=>{try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);const enrollment=await read('kv','studySyncV1');if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'+(enrollment?' 自作デッキと復習記録は同期先にも反映されます（停止中は再開後）。':'')))return;let next;const nextWeak=C.normalizeWeakSpecies([...weakSpecies,...(data.weakSpecies||[])]);await transaction(['kv','reviews'],tx=>{const req=tx.objectStore('kv').get('decks');req.onsuccess=()=>{const replacements=new Map((req.result||[]).map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);next=[...replacements.values()];put(tx,'decks',next);};put(tx,'weakSpecies',nextWeak);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);progressSync?.queue(tx,[...data.reviews.map(r=>({kind:'review',id:r.id,value:r})),...data.decks.filter(d=>d.source==='custom').map(d=>({kind:'deck',id:d.id,value:d}))]);});decks=next;weakSpecies=nextWeak;for(const r of data.reviews)reviews[r.id]=r;session=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{$('restore').value='';}};
  const refresh=()=>{if(busy||document.hidden)return;if(!$('home').hidden)deckInfo();else if(!$('study').hidden&&session?.index>=session?.cards.length)draw();};
  window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
- home();message('');sync();setInterval(()=>{if(!$('home').hidden)sync();},300000);
+ window.addEventListener('focus',()=>{if(!$('home').hidden)void progressSync?.run();});
+ home();message('');void progressSync?.refresh(); void sync().then(()=>progressSync?.run());setInterval(()=>{if(!$('home').hidden)sync();},300000);
 }catch(e){message('学習データを開けません。保存データを消さずにアプリを開き直してください。'+e.message,true);}
 })();
