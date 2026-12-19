@@ -205,6 +205,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 #tournamentRegistry .tour-error:empty{display:none}
 #tournamentRegistry #tourCsvExample{white-space:pre-wrap;overflow-wrap:anywhere}
 #tournamentRegistry [hidden]{display:none!important}
+/*TOURNAMENT_REVIEW_CSS*/
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>見せ合い6体・選出3体</h1><button id="partyLibraryOpen" type="button" aria-controls="partyLibrary" aria-haspopup="dialog" hidden>パーティ</button></div><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
@@ -1522,12 +1523,16 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
   const initial=JSON.stringify(selectionInputs()), initialRevision=inputRevision, members=getMon();
   if(members.length!==6)throw Error('自分の6体を入力してください');
   const picked=[];
+  const recorded=registeredSource?.ownPicks||[];
+  const recordedSlots=recorded.map(id=>members.findIndex(row=>row.species===id));
+  if(recordedSlots.length===3&&recordedSlots.every(i=>i>=0)&&new Set(recordedSlots).size===3)picked.push(...recordedSlots);
   let mode='challenge',step=2,axis=null,ownAxis=null,plan=null,hint=false,running=false;
   $('practiceReview').replaceChildren();$('selectionResult').replaceChildren();
   const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','6→3 選出思考練習'));
-  const context=node('p',registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
+  const context=node('p',registeredSource?(registeredSource.reviewLabel||'登録済みの編成'):drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
   if(band)context.append(document.createTextNode('。見せ合い相性の目安で、選出・交代で変わります。'));
   if(requestedMode==='hard')context.append(document.createTextNode(' 過去の苦手傾向ではなく、今の6体との計算上の相性で出題しています。'));
+  if(recorded.length)context.append(document.createTextNode(picked.length?' ｜ 自分の記録順を反映。個体・技は適用中の編成です。':' ｜ 記録した3体と現在の編成が一致しません。'));
   if(!registeredSource)context.append(document.createTextNode(' 実際の大会選出は記録なし。'));
   const modeBar=node('div',null,'think-modes'),stepBar=node('ol',null,'think-steps');
   modeBar.setAttribute('role','group');modeBar.setAttribute('aria-label','練習モード');
@@ -1557,7 +1562,7 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
    });
    btn.className='think-card'; btn.setAttribute('aria-label',name);
    const marker=node('span',null,'think-marker');marker.setAttribute('aria-hidden','true');
-   thinkingCardTone(btn,row.species);btn.append(node('span',name,'think-name'),marker);parent.append(btn);
+   btn.append(tournamentPortrait(row.species));thinkingCardTone(btn,row.species);btn.append(node('span',name,'think-name'),marker);parent.append(btn);
    return {btn,marker};
   });
   const enemyCards=makeCards(opponents,enemyList,'enemy'), ownCards=makeCards(members,controls,'own');
@@ -2307,6 +2312,7 @@ function showSelectOnlyPractice(result,handoff=null,practiceThinking=null){
  const names=ids=>ids.map(id=>partyDisplay(result.labels[id]||id)).join('・');
  if(threat)addLine(pane,'静的比較で要警戒：'+names(threat.members)+'（相手の初手：'+partyDisplay(result.labels[threat.leads[0].selection[0]]||threat.leads[0].selection[0])+'）');
  const practiceGroup=threat||groups.find(group=>group.floor!==null);
+ if(handoff)tournamentSwitchPractice(pane,practiceThinking?.registeredSource,handoff,result);
  const practiceOpponent=practiceGroup?.leads[0].selection;
  let selectedForContrast=null;
  if(practiceOpponent&&handoff){
@@ -3676,6 +3682,7 @@ function setupTournamentSavedHistory(){
 }
 setupTournamentSavedHistory();
 /*TOURNAMENT_WINNING_LINE_UI*/
+/*TOURNAMENT_REVIEW*/
 /*TOURNAMENT_REGISTRY*/
 /*TOURNAMENT_REHEARSAL_UI*/
 /*TOURNAMENT_DOCUMENT_UI*/
@@ -3699,6 +3706,8 @@ HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_in
 
 HTML = HTML.replace('/*TOURNAMENT_EXPORT*/', Path(__file__).with_name('pvpoke_tournament_export.js').read_text(encoding='utf-8'))
 
+HTML = HTML.replace('/*TOURNAMENT_REVIEW_CSS*/', Path(__file__).with_name('pvpoke_tournament_review.css').read_text(encoding='utf-8'))
+HTML = HTML.replace('/*TOURNAMENT_REVIEW*/', Path(__file__).with_name('pvpoke_tournament_review.js').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', Path(__file__).with_name('pvpoke_tournament_registry_ui.js').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpoke_tournament_document_ui.js').read_text(encoding='utf-8'))
 

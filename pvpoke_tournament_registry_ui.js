@@ -375,6 +375,7 @@ function setupTournamentRegistry(){
    (n>256?'。一度に扱えるのは256試合までです。':'');
  };
  function dropPrepared(message=''){
+  prepared?.dialog?.close();
   if(registered?.recordSnapshot)clearRegistered();
   ++eventRunVersion;prepared=null;clearCp();cpPanel.hidden=true;raw.hidden=true;rawArea.value='';
   consent.checked=false;results.replaceChildren();evidencePanel.append(results);facts.replaceChildren(node('h4','分析結果'),node('p','対象を選び、表示または分析方法を押すと、ここに結果が出ます。'));practiceCards.replaceChildren();
@@ -586,7 +587,7 @@ function setupTournamentRegistry(){
   }
   recordList.scrollTop=scroll;paintButtons();
  }
- async function loadRecords(append=false,entered='',everything=false,personId=null){
+ async function loadRecords(append=false,entered='',everything=false,personId=null,reviewEvent=null){
   if(everything&&(!picking()||eventWorking||cpWorking))return;
   if(recordWorking)return;
   let credential=key;
@@ -594,7 +595,7 @@ function setupTournamentRegistry(){
   const current=()=>scopeValid(credential)&&recordVersion===version;
   recordWorking=true;recordStatus.textContent='保存した試合を読み込み中…';paintButtons();
   try{
-   const data=await request('list-records',{...listScope(),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything?256:48},entered||credential);
+   const data=await request('list-records',{...listScope(),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything||reviewEvent?256:48,...(reviewEvent?{event_id:reviewEvent}:{})},entered||credential);
    if(!current())return;
    if(!Array.isArray(data.records)||!Array.isArray(data.rosters))throw Error();
    if(entered){
@@ -627,7 +628,7 @@ function setupTournamentRegistry(){
     for(const row of data.records)selectedRefs.add(row.ref);
     for(const ref of [...selectedRefs])if(!known.has(ref))selectedRefs.delete(ref);
     dropPrepared();
-   }else if(selectedRefs.size!==old.length)dropPrepared('変更された試合や未読の試合は選択から外しました。');
+   }else if(!reviewEvent&&selectedRefs.size!==old.length)dropPrepared('変更された試合や未読の試合は選択から外しました。');
    materials=data.materials||[];paintMaterials();
    if(!personId){recordMore=data.more===true;recordOffset=(append?recordOffset:0)+data.records.length;}
    paintDestinations(destination.value||selectedEvent());paintRecords();
@@ -712,6 +713,106 @@ function setupTournamentRegistry(){
   const missing=Array.isArray(info?.missing)&&info.missing.length?info.missing:['turn','hp','energy','shields','switch_clock','seed','legal_actions'];
   return 'この局面から練習：未対応（'+missing.map(k=>resumeGapLabel[k]||k).join('・')+'なし・最初から対戦または選出練習のみ）';
  };
+ // Bind edits to the private revision. Alias numbers can change after a new aggregation.
+ function setupReview(snapshot,groups,timeline){
+  const entries=new Map();
+  for(const group of groups)for(const m of group.matches){
+   const key=m.series||m.id;
+   if(!entries.has(key))entries.set(key,{group,series:[]});
+   entries.get(key).series.push(m);
+  }
+  const menu=node('select'),open=makeButton('tourOpenReview','大会の振り返りを開く');
+  menu.id='tourReviewSeries';menu.setAttribute('aria-label','振り返る相手とセット');
+  for(const [id,{group,series}] of entries){
+   series.sort((a,b)=>a.game-b.game);
+   const t=timeline.get(series[0].id);
+   menu.append(new Option([group.id,group.name,t?.round_label,series[0].series?
+    (t?.set_number?'セット '+t.set_number:id):'セット未確定 '+id].filter(Boolean).join(' ｜ '),id));
+  }
+  facts.append(menu,open);
+  const credential=key;
+  const current=()=>scopeValid(credential)&&prepared===snapshot&&eqPlan(snapshot.stamp);
+  snapshot.showReview=(ref=null,notice='')=>{
+   if(!current()){
+    eventAnalysisStatus.textContent='編成または記録が変更されました。試合の概要を表示し直してください。';go(eventAnalysisStatus);return;
+   }
+   if(eventWorking||recordWorking||cpWorking)return;
+   const entry=ref?[...entries.values()].find(x=>x.series.some(m=>timeline.get(m.id)?.ref===ref)):entries.get(menu.value);
+   if(!entry)return;
+   const {group,series}=entry;
+   const start=ref?series.find(m=>timeline.get(m.id).ref===ref):series[0];
+   menu.value=start.series||start.id;
+   const remember=m=>{snapshot.reviewRef=timeline.get(m.id).ref;};
+   const onSave=async(m,body)=>{
+    if(!current()||body.ref!==timeline.get(m.id).ref)throw Object.assign(Error(),{status:409});
+    let data;
+    try{data=await request('correct-record',body,credential);}
+    catch(e){
+     if(current()&&[401,403].includes(e.status))recordError(e);
+     throw e;
+    }
+    if(!current())return;
+    if(!/^[a-zA-Z0-9_-]{64}$/.test(data.ref)||data.ref.slice(0,40)!==body.ref.slice(0,40))throw Error();
+    if(selectedRefs.delete(body.ref))selectedRefs.add(data.ref);
+    const row=savedRecords.find(x=>x.ref===body.ref);
+    if(row){
+     const unordered=m.lead===null&&m.selected.length===3&&body.lead===null&&body.bench.every(x=>x===null);
+     Object.assign(row,{ref:data.ref,lead:body.lead,picks:unordered?row.picks:body.bench,
+      outcome:body.outcome,own_picks:body.own_picks??row.own_picks,note:body.note??row.note});
+    }
+    dropPrepared();paintRecords();
+    if(roster()?.id===group.roster_id&&data.changed){
+     // Refresh series without clearing picks the user is still composing.
+     const version=++seriesVersion;
+     clearRegistered();invalidateCsv();seriesReady=false;$('tourSaveGame').disabled=true;
+     request('list-series',{roster_id:group.roster_id},credential).then(result=>{
+      if(version!==seriesVersion||!scopeValid(credential))return;
+      sets=result.series;unassigned=result.unassigned||[];updateSeriesOptions(seriesSelect.value);
+      seriesReady=true;paintGame();$('tourSaveGame').disabled=busy;
+     }).catch(()=>{if(version===seriesVersion)gameError.textContent='保存済みです。試合一覧を読み直してください。';});
+    }
+    const next=await evaluateSelection(true);
+    if(!next){
+     if(scopeValid(credential)&&!prepared)eventAnalysisStatus.textContent='保存済みです。集計の再読込に失敗しました。';
+     return;
+    }
+    next.showReview(data.ref,'保存しました');
+   };
+   const onVertex=async m=>{
+    if(!current())return;
+    const ref=timeline.get(m.id).ref;
+    // Use the existing consent, budget and anonymization path for exactly this record.
+    if(!savedRecords.some(row=>row.ref===ref)){
+     // The prepared event is bounded to 256 records, even if this opponent
+     // has more records across other events than fit on the first page.
+     const event=snapshot.payload.event.event_id;
+     recordOpponent.value='';
+     if(![...recordEvent.options].some(x=>x.value==='event:'+event))
+      recordEvent.append(new Option(snapshot.payload.event.name||'選択した大会','event:'+event));
+     recordEvent.value='event:'+event;
+     await loadRecords(false,'',false,null,event);
+    }
+    if(!current())return;
+    if(!savedRecords.some(row=>row.ref===ref)){
+     eventAnalysisStatus.textContent='対象の試合を再確認できません。一覧から選び直してください。';go(facts);return;
+    }
+    mode.value='records';picker.hidden=false;review.hidden=true;
+    selectedRefs.clear();selectedRefs.add(ref);dropPrepared();paintRecords();
+    const next=await evaluateSelection(true);
+    if(next&&next.payload.timeline.length===1&&next.payload.timeline[0].ref===ref){
+     eventAnalysisStatus.textContent='選択した1試合だけが対象です。まだ送信していません。';go(consent);
+    }else go(facts);
+   };
+   snapshot.dialog=mountTournamentReview({group,series,timeline,start,onSave,onVertex,remember,
+    own:getMon().map(x=>x?.species),onParty:()=>editOwn.click(),
+    calculation:m=>snapshot.drills.get(m.id)?.calculation()||'未実行',
+    onCalculate:m=>snapshot.drills.get(m.id)?.drill(null),
+    onPractice:m=>snapshot.drills.get(m.id)?.practice()});
+   if(notice){const status=snapshot.dialog.querySelector('.tr-status');status.textContent=notice;status.dataset.saved='1';}
+  };
+  open.onclick=()=>snapshot.showReview(snapshot.reviewRef);
+  menu.onchange=()=>{snapshot.reviewRef=null;};
+ }
  const renderFacts=(payload)=>{
   const snapshot=prepared;
   snapshot.drills=new Map();
@@ -720,6 +821,7 @@ function setupTournamentRegistry(){
   const evidenceStrip=node('p','対象：'+scopeLabel+' ｜ 先発判明 '+numeric(data.lead_known)+'/'+numeric(data.games)+'・3体判明 '+numeric(data.trio_known)+'/'+numeric(data.games)+'・勝敗不明 '+numeric(data.outcome_unknown)+' ｜ 実戦勝率の予測ではない','note tour-evidence-strip');
   facts.replaceChildren(node('p',numeric(data.opponents)+'人・'+numeric(data.roster_versions)+'編成・'+numeric(data.games)+'試合。結果不明 '+numeric(data.outcome_unknown)+'、観測できた先発 '+numeric(data.lead_known)+'。'),evidenceStrip);
   const matches=groups.flatMap(g=>g.matches||[]),timelineIndex=new Map((payload.timeline||[]).map(t=>[t.match_id,t]));
+  setupReview(snapshot,groups,timelineIndex);
   const visiblePeople=new Map(),canonicalGroups=new Map();
   for(const g of groups){
    const pid=g.opponent_id||g.roster_id;
@@ -824,7 +926,7 @@ function setupTournamentRegistry(){
      throw e;
     }
    };
-   const practice=async()=>{
+   const practice=async(selected=null)=>{
     const snapshot=prepared,credential=key;
     if(!snapshot||!eqPlan(snapshot.stamp))return;
     const current=()=>prepared===snapshot&&scopeValid(credential)&&eqPlan(snapshot.stamp);
@@ -834,12 +936,14 @@ function setupTournamentRegistry(){
      // The verified snapshot already pins this roster. Keep the game editor and
      // its unsaved picks intact, and do not import unrelated games into practice.
      clearRegistered();
-     const sample=group.matches.slice(0,64),numbers=new Map();
+     const sample=selected?[selected]:group.matches.slice(0,64),numbers=new Map();
      const history=sample.map(m=>{
       if(m.series&&!numbers.has(m.series))numbers.set(m.series,numbers.size+1);
       return [numbers.get(m.series)||'?',m.game||'?',m.lead||'?',...m.bench.map(x=>x||'?')].join(',');
      });
      registered={identity:group.roster_id,privateAlias:group.name,opponent:task.opponent_members,
+      reviewMatch:selected,reviewLabel:selected?group.id+' ｜ '+(selected.game?selected.game+'戦目':'セット未確定'):'',
+      ownPicks:selected?timelineIndex.get(selected.id)?.own_picks:[],
       rehearsalStillCurrent:current,recordSnapshot:true,history:history.join('\n'),outcomes:sample.map(m=>m.outcome)};
      $('tourAnalysisSource').textContent=title+'の登録6体と集計中の'+sample.length+'試合を使用します。';
      $('tourClearAnalysis').hidden=false;$('tourLegacyHistory').hidden=true;
@@ -914,7 +1018,13 @@ function setupTournamentRegistry(){
      if(typeof mountTournamentWinningLine==='function')open.click();
     };
     entry.tabIndex=-1;
-    snapshot.drills.set(m.id,{drill,label:title+'・'+stage+'・'+resultLabel(m.outcome),show:()=>{
+    snapshot.drills.set(m.id,{drill,
+     calculation:()=>match===m&&item.querySelector('[data-tr-calculation]')?.dataset.trCalculation,
+     practice:async()=>{
+      if(!task.selection_practice_ready||!moveKnown(task.opponent_members)){go(item);return;}
+      issue.textContent='';await practice(m);
+      if(issue.textContent)go(item);
+     },label:title+'・'+stage+'・'+resultLabel(m.outcome),show:()=>{
      if(prepared===snapshot&&eqPlan(snapshot.stamp)){timeline.open=true;go(entry);}
     }});
     jump.onclick=()=>drill(null);
@@ -935,7 +1045,7 @@ function setupTournamentRegistry(){
       verifyEvidence:()=>proof(snapshot,credential),
       snapshotDigest:snapshot.payload.digest,
       timelineEntry:payload.timeline?.find(x=>x.match_id===selected.id)||null,
-      ...(task.selection_practice_ready===true?{openRegisteredPractice:practice}:{})});
+      ...(task.selection_practice_ready===true?{openRegisteredPractice:()=>practice(selected)}:{})});
     };
     item.append(open,host);
    }
@@ -954,7 +1064,7 @@ function setupTournamentRegistry(){
    if(version!==eventRunVersion||!scopeValid(credential)||!eqPlan(stamp))return null;
    if(typeof payload?.digest!=='string'||typeof payload.report!=='object'||!payload.report)throw Error('大会の集計を確認できませんでした。');
    if(registered?.recordSnapshot)clearRegistered();
-   prepared={payload,stamp};clearCp();rawArea.value=JSON.stringify(payload.report,null,2);raw.hidden=cpPanel.hidden=false;
+   prepared?.dialog?.close();prepared={payload,stamp};clearCp();rawArea.value=JSON.stringify(payload.report,null,2);raw.hidden=cpPanel.hidden=false;
    renderFacts(payload);
    eventAnalysisStatus.textContent='登録された試合の観測です。実戦勝率の予測ではありません。';
    budgetStatus.textContent=payload.vertex_eligible===true?'送信していません。':'照合できない記録またはデータ上限のためVertexには送信できません。APIなし出力は利用できます。';

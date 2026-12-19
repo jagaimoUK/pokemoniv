@@ -75,18 +75,19 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
   fallback('自分のパーティを確認',()=>{tab('compose');$('members').scrollIntoView({block:'nearest'});});
   return false;
  }
- const controlGroup=(title,rows,knownLead=null)=>{
+ const controlGroup=(title,rows,knownLead=null,recorded=[])=>{
   const field=node('fieldset');field.style.minWidth='0';field.append(node('legend',title));host.append(field);
   const inputs=['先発','控え1','控え2'].map((role,i)=>{
    const label=node('label',role+' '), select=node('select');
    select.style.maxWidth='100%';select.append(new Option('選択してください',''));
    rows.forEach((row,n)=>select.append(new Option(partyDisplay(row.species),String(n))));
    if(i===0&&knownLead!==null){select.value=String(rows.findIndex(r=>r.species===knownLead));select.disabled=true;}
+   if(recorded.length===3&&recorded.every(id=>rows.some(r=>r.species===id)))select.value=String(rows.findIndex(r=>r.species===recorded[i]));
    label.append(select);field.append(label);return select;
   });
   return ()=>inputs.some(x=>x.value==='')?null:inputs.map(x=>rows[Number(x.value)]);
  };
- const a=controlGroup('A 今回比べる自分の3体',own),b=controlGroup('B 別の自分の3体・順番',own);
+ const a=controlGroup('A 今回比べる自分の3体',own,null,timelineEntry?.own_picks),b=controlGroup('B 別の自分の3体・順番',own);
  const foe=controlGroup(match.lead?'相手の順番（先発は観測済み、控え順は仮定）':'相手の順番（観測なし。3体をこの順で仮定）',
                        opponents,match.lead);
  const stats=node('fieldset');stats.style.minWidth='0';stats.append(node('legend','相手の耐久条件（個体値とPLは仮定）'));
@@ -120,6 +121,7 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
  let revision=0,running=false;
  const edit=()=>{
   revision++;result.replaceChildren();
+  delete state.dataset.trCalculation;
   state.textContent='条件が変わりました。比較前の結果・練習は破棄しました。';
  };
  host.oninput=edit;host.onchange=edit;
@@ -218,6 +220,7 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
   const stamp=JSON.stringify(sent);
   const still=()=>active()&&revision===version&&JSON.stringify(request())===stamp;
   running=true;run.disabled=true;
+  delete state.dataset.trCalculation;
   state.textContent='観測を確認して固定条件で比較しています。';
   try {
    if(!await proof()||!still())throw Error('観測または編成が変わりました。最新の記録から開き直してください。');
@@ -330,6 +333,7 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
     if(button)result.append(button);
    }
    result.append(node('p','練習は表示した順番で通常GLの最初からです。同じ乱数や途中局面は再現しません。'));
+   state.dataset.trCalculation='動的 '+reply.counts.completed+'案完走・'+reply.counts.uncomputed+'案未計算';
    state.textContent=reply.counts.completed+'案計算済み・'+reply.counts.uncomputed+'案未計算。';
   }catch(error){if(active()&&revision===version)state.textContent=error?.message||'固定条件の計算は未検証です。';}
   finally{running=false;run.disabled=false;}

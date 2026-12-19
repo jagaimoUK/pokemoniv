@@ -13,7 +13,7 @@ from pvpoke_tactical_replay_eligibility import NATIVE_SCHEMA, assess_past_replay
 from pvpoke_tournament_ai import MAX_REPORT_BYTES, REDACT_TOKEN, REPORT_SCHEMA_EVENT, _atom, _json, _owner, digest, server_actor, SPECIES
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import validate_alias
-from pvpoke_tournament_registry import EVENT_ID, ID, FIELDS, RosterCatalog, _stored_game
+from pvpoke_tournament_registry import EVENT_ID, ID, FIELDS, Invalid, RosterCatalog, _game, _stored_game
 from pvpoke_tournament_rehearsal import _snapshot
 
 SCHEMA = REPORT_SCHEMA_EVENT
@@ -294,6 +294,8 @@ class _Record:
     round_label: str | None
     played_on: str | None
     materials: str
+    own_picks: str
+    note: str
 
     def ref(self, owner):
         # 64 URL-safe characters, including the roster index. 256 references
@@ -315,6 +317,7 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
     """
     tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     relation = "tournament_record_events_v1" in tables
+    edits = "tournament_record_edits_v1" in tables
     effective = "CASE WHEN b.revision IS NULL THEN g.original ELSE b.event_id END" if relation else "g.original"
     details = "tournament_workflow_series_details_v1" in tables
     links = """(SELECT json_group_object(m.kind,m.material_id) FROM tournament_record_materials_v1 m
@@ -335,12 +338,14 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
                  CASE WHEN json_valid(u.record) THEN json_extract(u.record,'$.event') END,NULL,u.rowid
           FROM tournament_unassigned_games_v1 u WHERE u.owner=:owner
         )
-        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,g.record,g.source,
+        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,{"coalesce(e.record,g.record)" if edits else "g.record"},g.source,
                {effective} AS event_id,{"b.revision" if relation else "NULL"},
-               g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links}
+               g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links},
+               {"coalesce(e.own_picks,'[]'),coalesce(e.note,'')" if edits else "'[]',''"}
         FROM games g JOIN tournament_rosters_v1 r ON r.owner=:owner AND r.id=g.roster
         JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
         {"LEFT JOIN tournament_record_events_v1 b ON b.owner=r.owner AND b.roster=r.id AND b.source_key=g.source" if relation else ""}
+        {"LEFT JOIN tournament_record_edits_v1 e ON e.owner=r.owner AND e.roster=r.id AND e.source_key=g.source" if edits else ""}
         {"LEFT JOIN tournament_workflow_series_details_v1 d ON d.owner=r.owner AND d.series_id=g.series" if details else ""}
         WHERE (:opponent IS NULL OR r.opponent=:opponent)
           AND (:rosters IS NULL OR r.id IN (SELECT value FROM json_each(:rosters)))
@@ -388,7 +393,7 @@ def _list_slots(raw):
     except (TypeError, ValueError):
         return []
     return slots if (type(slots) is list and len(slots) == 6 and
-                     all(type(slot) is dict and set(slot) == {*FIELDS, "cp"} for slot in slots)) else []
+                     all(type(slot) is dict and set(FIELDS) <= slot.keys() <= {*FIELDS, "cp"} for slot in slots)) else []
 
 
 def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
@@ -422,6 +427,7 @@ def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
                             series_id=row.series, game=row.game, set_number=row.set_number,
                             round_label=row.round_label, played_on=row.played_on,
                             outcome=game and game["outcome"], lead=game and game["lead"],
+                            own_picks=json.loads(row.own_picks), note=row.note,
                             picks=(game.get("observed_picks") or game["bench"]) if game else [],
                             unverified=game is None, materials=json.loads(row.materials)))
     return dict(records=records, rosters=list(rosters.values()), events=events, materials=materials, more=len(rows)>page_size)
@@ -450,6 +456,63 @@ def _selected(db, owner, refs, *, target=None, writing=False):
     if len(selected) != len(refs):
         raise Denied("registry_not_found", 404)
     return selected
+
+
+def correct_record(registry, owner, args):
+    """Apply an explicit correction to exactly one current, owner-scoped record."""
+    try:
+        game = _game(args["lead"], args["bench"], args["outcome"])
+    except Invalid:
+        raise Denied("invalid_input", 400) from None
+    if "note" in args:
+        note = args["note"]
+        if type(note) is not str or len(note) > 2000 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", note):
+            raise Denied("invalid_input", 400)
+    if "own_picks" in args:
+        picks = args["own_picks"]
+        if (type(picks) is not list or len(picks) not in (0, 3) or
+                not all(_atom(p, SPECIES) for p in picks) or len(set(picks)) != len(picks)):
+            raise Denied("invalid_own_party", 400)
+        if picks and not set(picks) <= RosterCatalog(registry.load_catalog()).species.keys():
+            raise Denied("invalid_own_party", 400)
+
+    ref = args["ref"]
+    with closing(registry._db()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        # No replay exception. Another edit, an event move or a material link
+        # must invalidate this request even if the original values return.
+        row, = _selected(db, owner, [ref])
+        try:
+            prior = _read_game(row)
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise Denied("unverified_tournament_records", 422) from None
+        if not _list_slots(row.slots):
+            raise Denied("unverified_tournament_records", 422)
+        if "observed_picks" in prior and game["lead"] is None and game["bench"] == [None, None]:
+            game = dict(prior, outcome=game["outcome"])
+        picks = _json(args["own_picks"]) if "own_picks" in args else row.own_picks
+        note = args.get("note", row.note)
+        if game == prior and (picks, note) == (row.own_picks, row.note):
+            return dict(ref=ref, record_id=ref[:40], changed=False)
+
+        # Preserve the imported source for deduplication. A private note alone
+        # must not mask later enrichment of an originally unordered selection.
+        override = None
+        if game != prior:
+            if row.series is None:
+                raw = json.loads(row.raw)
+                game.update({k:raw[k] for k in ("event","series","series_id","game") if k in raw})
+            override = _json(game)
+        db.execute("""INSERT INTO tournament_record_edits_v1 VALUES (?,?,?,?,?,?)
+            ON CONFLICT(owner,roster,source_key) DO UPDATE SET
+              record=coalesce(excluded.record,record),own_picks=excluded.own_picks,note=excluded.note""",
+            (owner, row.roster, row.source, override, picks, note))
+        revision = row.next_revision(ref, ["correct-record", override, picks, note])
+        db.execute("""INSERT INTO tournament_record_events_v1 VALUES (?,?,?,?,?)
+            ON CONFLICT(owner,roster,source_key) DO UPDATE SET revision=excluded.revision""",
+            (owner, row.roster, row.source, row.event, revision))
+        current = replace(row, raw=override or row.raw, revision=revision)
+        return dict(ref=current.ref(owner), record_id=ref[:40], changed=True)
 
 
 def link_records(db, owner, refs, event, *, material=None):
@@ -706,7 +769,9 @@ def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_
         g["matches"].append(match)
         links=json.loads(row.materials)
         exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
+        # Keep owner-only fields out of match, which is shared with the anonymous report.
         timeline.append(dict(match_id=match["id"], set_number=row.set_number,
+                             ref=row.ref(owner), own_picks=json.loads(row.own_picks), note=row.note,
                              materials=[m for m in materials if m["id"] in links.values()],
                              round_label=row.round_label, played_on=row.played_on,
                              exact_resume=exact_resume))

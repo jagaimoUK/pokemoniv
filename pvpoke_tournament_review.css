@@ -1,0 +1,99 @@
+/* The review is a light, full-height sheet. Its footer stays outside the scroll area. */
+#tourReview{--ink:#182443;--blue:#3853e8;--muted:#5d6d8d;--line:#e4eaf5;--gap:clamp(12px,4vw,20px);
+ color-scheme:light;color:var(--ink);background:#f3f6fc;width:min(100%,510px);height:100dvh;max-width:100%;max-height:100dvh;
+ padding:0;border:0;font:500 clamp(13px,3.6vw,16px)/1.5 system-ui,sans-serif;overflow:hidden;overflow-wrap:anywhere}
+#tourReview[open]{display:flex;flex-direction:column}
+#tourReview::backdrop{background:#0e163abb}
+body:has(#tourReview[open]){overflow:hidden}
+#tourReview :is(button,input,textarea,select){font:inherit;min-height:44px;min-width:0;color:inherit;background:transparent;border:0;border-radius:12px;margin:0;padding:5px}
+#tourReview :is(select,textarea){background:#f6f8ff;border:1px solid #d7def1;padding:9px}
+#tourReview :focus-visible{outline:3px solid #ec8c14;outline-offset:-3px}
+#tourReview :is(h2,h3,p){color:inherit;margin:0}
+#tourReview h2{font-size:1.27em}
+#tourReview h3{font-size:1.17em}
+#tourReview p{margin:6px 0;line-height:1.7;white-space:pre-wrap}
+#tourReview small{font-size:.9em;color:var(--muted);font-weight:650}
+#tourReview .tr-link,#tourReview summary{color:var(--blue);font-size:.94em;font-weight:bold;cursor:pointer}
+.tr-scroll{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0;scroll-padding:12px}
+.tr-hero{isolation:isolate;overflow:hidden;position:relative;color:white;padding:0 var(--gap) 50px;background:
+ radial-gradient(circle at 88% 60%,transparent 0 27%,#91deff47 27.3% 27.8%,transparent 28%),
+ linear-gradient(154deg,transparent 56%,#70eaff6b 56.2% 60%,transparent 60.2% 72%,#8dfcff94 72.2% 75%,transparent 75.2%),
+ linear-gradient(125deg,#15277f,#304ce0 54%,#8498ff)}
+.tr-hero:before{content:"✦  ·  ✧";position:absolute;font-size:1.7em;right:5%;top:14%;color:#c2faff;z-index:-1}
+.tr-heading,.tr-flex,.tr-question,.tr-line,.tr-chips,.tr-score{display:flex;align-items:center;gap:8px}
+.tr-heading{min-height:clamp(56px,17vw,78px)}
+#tourReview .tr-back{font:400 32px/1 system-ui;min-width:44px;margin-left:-12px}
+.tr-title{letter-spacing:.06em;font-size:1em;max-width:64%}
+.tr-score{font:italic 850 clamp(40px,14vw,68px)/1.25 system-ui}
+.tr-score b{font-size:.34em;color:#8bffdf}
+.tr-mon{display:inline-grid;place-items:center;position:relative;min-width:0;width:clamp(32px,10.4vw,48px);aspect-ratio:1;
+ color:hsl(var(--tone,220) 65% 50%);border-radius:50%;font-weight:bold}
+.tr-mon svg{display:block;width:100%;filter:drop-shadow(0 2px 2px #13255a2e)}
+.tr-mon i{position:absolute;left:-3px;bottom:0;font:700 10px/16px system-ui;width:16px;border-radius:50%;color:white;background:#8736bd}
+.tr-main>.tr-mon{position:absolute;right:3%;bottom:12%;width:38%;transform:rotate(11deg);z-index:-1;filter:drop-shadow(0 4px 7px #10175a66)}
+.tr-main>.tr-mon svg{stroke:#ffffff40;stroke-width:.6}
+.tr-body{position:relative;margin:-42px var(--gap) 0;padding-bottom:14px}
+#tourReview .tr-card{display:block;width:100%;text-align:left;border-radius:17px;background:white;box-shadow:0 4px 14px #1334760b;padding:0 var(--gap)}
+#tourReview .tr-team{padding-block:11px}
+.tr-team b,.tr-brief b{font-size:1.1em}
+#tourReview .tr-team small{color:#087762;background:#e0f8f0;border-radius:16px;padding:2px 8px}
+.tr-flex>:last-child{margin-left:auto}
+.tr-six{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2.7%;margin-top:9px}
+.tr-six .tr-mon{width:100%;background:hsl(var(--tone,220) 78% 94%)}
+.tr-caption{margin:9px 0 4px;min-height:44px;flex-wrap:wrap}
+.tr-roster summary{list-style:none;padding:10px 0}
+.tr-roster[open]{width:100%}
+.tr-grid{display:grid;grid-template-columns:20% repeat(3,minmax(0,1fr));text-align:center;align-items:center}
+#tourReview .tr-table{padding:0;overflow:hidden}
+.tr-head{color:var(--muted);background:#fafbfe;border-bottom:1px solid var(--line);font-size:.86em;font-weight:700;padding:6px 0}
+.tr-head span:nth-child(2){color:var(--blue)}
+.tr-head span:last-child{grid-column:3/5}
+#tourReview .tr-game{position:relative;padding:8px 0;width:100%;border-radius:12px;font-size:.9em;line-height:1.32;font-weight:700}
+#tourReview .tr-game[aria-pressed=true]{box-shadow:inset 0 0 0 2px #5065ff;background:#edf1ff}
+.tr-game[aria-pressed=true]:after{content:'✓';position:absolute;top:6px;right:5px;color:white;background:#4b60ff;border-radius:50%;font-size:10px;line-height:17px;width:17px}
+.tr-game[aria-pressed=true] b{color:var(--blue)}
+.tr-cell{display:grid;min-width:0;justify-items:center;align-content:center;gap:5px}
+.tr-game .tr-cell:nth-child(2),.tr-three .tr-cell:first-child{border-right:1px dashed #c6cfee}
+.tr-table .tr-grid .tr-unordered{grid-column:2/-1}
+.tr-unordered .tr-three{margin:4px 0 0}
+.tr-table .tr-unordered .tr-cell{border:0}
+.tr-result{background:#eef2fb;color:#50627f;padding:3px 7px;border-radius:6px;font-weight:700;font-size:.9em}
+.tr-result.win{background:#d8f7ee;color:#00725e}
+.tr-result.loss{background:#ffeaee;color:#bd2348}
+#tourReview .tr-note{display:block;margin:8px 2px}
+#tourReview .tr-line{width:100%;text-align:left;padding:10px 0;min-height:48px;font-size:.92em}
+.tr-line b,.tr-line strong{flex:none}
+.tr-line span{color:var(--muted)}
+.tr-line strong{margin-left:auto;color:var(--blue)}
+#tourReview .tr-line+.tr-line,#tourReview .tr-saved,.tr-brief .tr-data{border-radius:0;border-top:1px solid var(--line)}
+#tourReview .tr-saved{margin:0;padding:10px 0}
+.tr-foot{background:white;padding:10px var(--gap) max(10px,env(safe-area-inset-bottom));box-shadow:0 -3px 12px #1925560e;z-index:1}
+#tourReview .tr-primary,#tourReview .tr-soft,#tourOpenReview{width:100%;font-weight:700;letter-spacing:.02em;background:linear-gradient(105deg,#235bf0,#6045fa);color:white;border:0;min-height:48px}
+#tourReview .tr-soft{background:#ebefff;color:#334bd4;margin-top:9px}
+#tourReview .tr-brief,#tourReview .tr-findings,#tourReview .tr-edit{padding-top:14px}
+.tr-three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));font-size:.9em;font-weight:700;text-align:center;margin:12px 0}
+#tourReview .tr-findings,#tourReview .tr-edit{padding-bottom:14px}
+.tr-findings h3{padding-top:6px}
+.tr-hypothesis{margin:10px 0;background:#fff9ef;color:#5e4626;padding:10px;border-radius:12px}
+.tr-hypothesis b{color:#995303}
+.tr-chips{flex-wrap:wrap;margin-top:10px}
+#tourReview .tr-chips button{background:white;border:1px solid #c5d0ff;border-radius:22px;font-size:.85em;padding-inline:10px}
+.tr-question{border:1px solid #d5def3;border-radius:26px;padding:2px 3px 2px 10px;background:#f7f9ff}
+#tourReview .tr-send{background:#3853e8;color:white;font-size:20px;border-radius:50%;min-width:44px}
+.tr-status:not(:empty){color:#9b3022;margin:0 var(--gap) 16px}
+#practicePick .tr-mon{width:32px}
+#tourReview .tr-game[aria-pressed=true]:focus-visible{outline:2px solid #243ec5;outline-offset:-2px}
+#tourReview .tr-caption .tr-link{margin-left:auto}
+#tourReview .tr-caption h3{margin-right:0}
+#tourReview .tr-main>.tr-mon i{bottom:25%}
+#tourReview .tr-scroll>.tr-status{font-weight:650}
+#tourReview .tr-scroll>.tr-status[data-saved]{color:#027466}
+#tourSwitchAssumptions{margin:12px 0}
+#tourSwitchAssumptions fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 6px;border:1px solid #668679;border-radius:12px;margin:8px 0}
+#tourSwitchAssumptions input{padding:6px}
+@media(max-width:355px){
+ #tourReview .tr-caption{margin:5px 0 2px;min-height:36px}
+ #tourReview .tr-game{padding:6px 0}
+ #tourReview .tr-line{min-height:44px;padding:7px 0}
+ #tourReview .tr-note{margin:4px 0}
+}

@@ -17,7 +17,7 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
-                        "list-records", "prepare-record-analysis", "link-records", "link-record-material",
+                        "list-records", "prepare-record-analysis", "link-records", "link-record-material", "correct-record",
                         "read-record-analysis", "list-practice-positions"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
@@ -630,6 +630,10 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_record_events_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,event_id TEXT,revision TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,source_key));
+              CREATE TABLE IF NOT EXISTS tournament_record_edits_v1(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,
+                record TEXT,own_picks TEXT NOT NULL,note TEXT NOT NULL,
+                PRIMARY KEY(owner,roster,source_key));
               CREATE TABLE IF NOT EXISTS tournament_materials_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,summary TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,id));
@@ -818,6 +822,10 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op == "correct-record":
+                from pvpoke_tournament_event_analysis import correct_record
+                _keys(args, ("ref", "lead", "bench", "outcome"), ("own_picks", "note"))
+                return correct_record(self, owner, args)
             if op == "list-practice-positions":
                 from pvpoke_tournament_event_analysis import list_practice_positions
                 _keys(args)
@@ -952,13 +960,16 @@ class TournamentRegistry:
             if not self.history.path.exists():
                 raise Denied("registry_not_found",404)
             with closing(self._db()) as db:
+                db.execute("BEGIN")
                 self._roster(db,owner,args["roster_id"])
+                edits = dict(db.execute("""SELECT source_key,record FROM tournament_record_edits_v1
+                    WHERE owner=? AND roster=? AND record IS NOT NULL""", (owner,args["roster_id"])))
                 entries = db.execute("SELECT id FROM tournament_series_v1 WHERE owner=? AND roster=? ORDER BY rowid",
                                      (owner,args["roster_id"])).fetchall()
-                result={"series":[{"id":key,"games":[{"game":game,**json.loads(row)}
+                result={"series":[{"id":key,"games":[{"game":game,**json.loads(edits.get(f"bo3:{key}:{game}",row))}
                     for game,row in db.execute("SELECT game,record FROM tournament_games_v1 WHERE owner=? AND series=? ORDER BY game",
                                                (owner,key))]} for (key,) in entries]}
-                unassigned=db.execute("SELECT record FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? ORDER BY rowid",
+                unassigned=db.execute("SELECT record_key,record FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? ORDER BY rowid",
                                       (owner,args["roster_id"])).fetchall()
                 for item in result["series"]:
                     detail=db.execute("""SELECT l.event,l.source_num,e.name,e.happened_on,d.round_label,d.played_on
@@ -969,7 +980,7 @@ class TournamentRegistry:
                     if detail:
                         item.update(zip(("event_id","set_number","event_name","event_date","round_label","played_on"),detail))
                 if unassigned:
-                    result["unassigned"]=[json.loads(row) for (row,) in unassigned]
+                    result["unassigned"]=[json.loads(edits.get("unordered:"+key,row)) for key,row in unassigned]
                 return result
         if op=="save-game":
             _keys(args, ("roster_id","lead","bench","outcome"), ("series_id","game","event_id","round_label","played_on"))

@@ -3130,15 +3130,23 @@ $('b06-compare')?.addEventListener('click',()=>perform(async()=>{
     if(result.stage!==stage||!Number.isInteger(result.completed_pairs)||!Number.isInteger(result.requested_pairs)){
       throw Error('比較結果を確認できません');
     }
+    const n=result.completed_pairs,total=result.requested_pairs;
+    if(n<0||total<1||n>total||result.uncomputed_pairs!==total-n||!Array.isArray(result.choices)||
+       (n>0&&(!result.choices.length||result.choices.some(row=>
+        ![row.wins,row.losses,row.draws].every(x=>Number.isInteger(x)&&x>=0)||row.wins+row.losses+row.draws!==n)))){
+      throw Error('共通の完走数と比較結果が一致しません');
+    }
     counts.textContent=result.completed_pairs===0
-      ?'未計算：完走 0 / '+result.requested_pairs+' 組。時間をおいて再試行するか、練習に進めます。'
+      ?'比較不足・未計算：完走 0 / '+result.requested_pairs+' 組。時間をおいて再試行するか、練習に進めます。'
       :'完走 '+result.completed_pairs+' / '+result.requested_pairs+' 組。固定局面での試算です。実戦の勝率ではありません。';
     const items=document.createElement('ul');
-    for(const row of result.choices||[]){
+    if(n<total)counts.textContent+=' 未完走 '+(total-n)+'組を全候補から除外しました。';
+    if(n)counts.textContent+=' 適切度は共通の完走分のみで、勝ち1・引分0.5・負け0を100点換算。';
+    for(const row of result.choices){
       const li=document.createElement('li');
       const slotNames=['ヌオー','ドオー','マリルリ'];
       const label=row.choice==='stay_and_fast'?'居座って通常技':(slotNames[row.slot]||'控え')+'へ交代';
-      li.textContent=label+'：'+(row.wins==null?'未計算':row.wins+'勝 '+row.draws+'分 '+row.losses+'敗');
+      li.textContent=label+'：'+(!n?'未計算':row.wins+'勝 '+row.draws+'分 '+row.losses+'敗 ／ 適切度 '+(100*(row.wins+.5*row.draws)/n).toFixed(1)+'点');
       items.append(li);
     }
     panel.replaceChildren(counts,items);

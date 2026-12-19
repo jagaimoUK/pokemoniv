@@ -60,6 +60,8 @@ async function check(browser,width,on){
   assert.equal(compare.status(),200);
   assert.deepEqual(compare.request().postDataJSON(),{stage:labels[0]});
   await page.locator('#b06-result').filter({hasText:'完走 4 / 4 組'}).waitFor();
+  assert.match(await page.locator('#b06-result').innerText(),/適切度 100.0点/);
+  assert.match(await page.locator('#b06-result').innerText(),/適切度 0.0点/);
   assert.equal(compares,1);
   assert.equal(starts,0);
   await page.locator('#b06-stage').selectOption(labels[1]);

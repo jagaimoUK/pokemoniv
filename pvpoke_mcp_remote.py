@@ -745,7 +745,7 @@ class Handler(BaseHTTPRequestHandler):
                 if b06.enabled():
                     options = ''.join(f'<option value="{stage}">{label}</option>'
                                       for stage, label in zip(b05.STAGES, labels, strict=True))
-                    buttons += ('<div id="b06-panel"><label>比較する局面 <select id="b06-stage">' +
+                    buttons += ('<div id="b06-panel"><p>固定編成の比較例です。今回選んだ3体は比較対象に含みません。</p><label>比較する局面 <select id="b06-stage">' +
                                 options + '</select></label>'
                                 '<button type="button" class="ghost" id="b06-compare">居座りと交代を比較</button>'
                                 '<div id="b06-result" aria-live="polite"></div></div>')

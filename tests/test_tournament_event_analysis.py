@@ -40,6 +40,59 @@ class EventHTTP(validators.VertexAdminReviewTests):
         self.assertEqual((status,res["counts"]["valid"]), (200,15),res)
         self.menu=dict(operation=PREPARE,event_id=EVENT,own=OWN)
 
+    def test_record_correction_rejects_old_request_after_second_edit_and_event_move(self):
+        before=self._post(self.menu)[1]
+        first,second=before["timeline"][:2]
+        edit=dict(operation="correct-record",ref=second["ref"],lead=2,bench=[3,0],outcome="loss",
+                  own_picks=["registeel","skarmory","azumarill"],note="private correction")
+        self.assertEqual(self._post(edit,Authorization="")[0],401)
+        self.assertEqual(self._post(edit,Origin="https://untrusted.example")[0],403)
+        code,a=self._post(edit)
+        self.assertEqual(code,200,a)
+        self.assertEqual(a["record_id"],second["ref"][:40])
+        self.assertEqual(self._post(edit)[0],409)
+        edit2=dict(edit,ref=a["ref"],outcome="draw")
+        code,b=self._post(edit2)
+        self.assertEqual(code,200,b)
+        self.assertEqual(self._post(edit)[0],409)
+        self.assertEqual(self._post(dict(operation="prepare-record-analysis",refs=[a["ref"]],own=OWN))[0],409)
+        after=self._post(self.menu)[1]
+        self.assertEqual(after["timeline"][0],first)
+        self.assertEqual(after["timeline"][1]["ref"],b["ref"])
+        self.assertEqual(after["timeline"][1]["own_picks"],edit["own_picks"])
+        self.assertEqual(after["timeline"][1]["note"],edit["note"])
+        self.assertEqual(after["report"]["observations"]["matches"][1]["outcome"],"draw")
+        event=self._post(dict(operation="save-event",name="New synthetic cup"))[1]["event"]
+        moved=self._post(dict(operation="link-records",refs=[b["ref"]],event_id=event["event_id"]))[1]
+        self.assertEqual(self._post(edit2)[0],409)
+        self.assertEqual(self._post(dict(edit2,ref=b["ref"]))[0],409)
+        current=self._post(dict(self.menu,event_id=event["event_id"]))[1]
+        self.assertEqual(current["timeline"][0]["ref"],moved["refs"][0])
+        self.assertEqual(current["timeline"][0]["note"],edit["note"])
+        self.assertEqual(current["summary"]["draws"],1)
+        self.vertex.assert_not_called()
+
+    def test_record_note_only_does_not_export_private_fields_or_infer_a_lead(self):
+        before=self._post(self.menu)[1]
+        ref=before["timeline"][0]["ref"]
+        edit=dict(operation="correct-record",ref=ref,lead=None,bench=[None,None],outcome="loss",
+                  note="PRIVATE_NOT_EXPORTED",own_picks=["registeel","skarmory","azumarill"])
+        with patch.dict(os.environ,{"PVP_TOURNAMENT_AI_ENABLED":"0"}):
+            code,updated=self._post(edit)
+            self.assertEqual(code,200,updated)
+            packet=self._post(self.menu)[1]
+        self.assertEqual(packet["report"],before["report"])
+        self.assertNotEqual(packet["digest"],before["digest"])
+        self.assertEqual(packet["timeline"][0]["ref"],updated["ref"])
+        self.vertex.assert_not_called()
+        run=dict(self.menu,operation=RUN,digest=before["digest"],consent=True,request_id="a"*32)
+        self.assertEqual(self._post(run)[0],409)
+        self.vertex.assert_not_called()
+        self.assertEqual(self._post(dict(run,digest=packet["digest"]))[0],200)
+        sent=json.dumps(self.fixture.queries[0])
+        for value in (edit["note"],"own_picks",updated["ref"]):
+            self.assertNotIn(value,sent)
+
     def test_event_prepare_and_single_guarded_provider_and_private_replay(self):
         self.assertEqual(self._post(self.menu,Authorization="")[0],401)
         self.assertEqual(self._post(self.menu,Origin="https://untrusted.example")[0],403)

@@ -59,6 +59,77 @@ class RecordSelection(TestCase):
                       if t not in ("tournament_record_events_v1","tournament_record_materials_v1","tournament_materials_v1")]
             return {t: db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
 
+    def test_owner_only_correction_restores_latest_game_and_keeps_source(self):
+        roster=self.roster("Synthetic")
+        self.game(roster)
+        original=self.original()["tournament_games_v1"]
+        ref,=self.refs()
+        args=dict(ref=ref,lead=2,bench=[4,0],outcome=None,note="合成メモ",
+                  own_picks=["medicham","azumarill","lanturn"])
+        with self.assertRaises(Denied) as err:
+            self.call("correct-record",self.other,**args)
+        self.assertEqual(err.exception.status,404)
+        for bad in (dict(note="x"*2001),dict(lead=True),dict(bench=[2,3]),dict(outcome="unknown"),
+                    dict(own_picks=["lanturn"]*3),dict(own_picks=["medicham","azumarill","fake"])):
+            with self.assertRaises(Denied) as err:
+                self.call("correct-record",**dict(args,**bad))
+            self.assertEqual(err.exception.status,400)
+        self.assertEqual(self.refs(),[ref])
+        saved=self.call("correct-record",**args)
+        self.store=TournamentRegistry(self.path,lambda:self.catalog)
+        current,=self.call("list-records")["records"]
+        self.assertFalse(current["unverified"])  # CP is optional.
+        self.assertEqual(current["ref"],saved["ref"])
+        self.assertEqual(current["own_picks"],args["own_picks"])
+        self.assertEqual(current["note"],args["note"])
+        self.assertEqual(current["picks"],[0,4])
+        self.assertEqual(self.analyze([saved["ref"]])["summary"]["outcome_unknown"],1)
+        same=self.call("correct-record",ref=saved["ref"],lead=2,bench=[4,0],outcome=None)
+        self.assertEqual(same,dict(saved,changed=False))
+        self.assertEqual(self.original()["tournament_games_v1"],original)
+        self.assertEqual(self.call("list-series",roster_id=roster["roster_id"])["series"][0]["games"],
+                         [dict(game=1,lead=2,bench=[0,4],outcome=None)])
+        self.assertEqual(self.call("list-records",self.other)["records"],[])
+
+    def test_concurrent_saves_use_one_revision_and_appending_keeps_corrected_game(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        roster=self.roster()
+        series=self.game(roster)["series_id"]
+        ref,=self.refs()
+        gate=Barrier(2)
+        def edit(note):
+            gate.wait(timeout=5)
+            try:
+                return self.call("correct-record",ref=ref,lead=3,bench=[1,2],outcome="win",note=note)
+            except Denied as exc:
+                return exc.status
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(edit,["first","second"]))
+        self.assertEqual(results.count(409),1)
+        saved,=[result for result in results if isinstance(result,dict)]
+        self.game(roster,"loss",series_id=series)
+        self.assertEqual(self.refs()[0],saved["ref"])
+        rows=self.call("list-series",roster_id=roster["roster_id"])["series"][0]["games"]
+        self.assertEqual([(r["game"],r["outcome"]) for r in rows],[(1,"win"),(2,"loss")])
+        current=self.call("correct-record",ref=saved["ref"],lead=3,bench=[1,2],outcome="win",note="updated")
+        self.assertEqual(self.refs()[0],current["ref"])
+        self.assertEqual(self.analyze([current["ref"]])["summary"]["wins"],1)
+
+    def test_identical_unordered_games_correct_only_selected_one_and_do_not_duplicate(self):
+        roster=self.roster("Synthetic")
+        args=dict(csv="Synthetic,?,?,?,registeel,?,?\n"*2,preview=False)
+        self.call("import-games",**args)
+        first,second=self.refs()
+        saved=self.call("correct-record",ref=second,lead=1,bench=[None,3],outcome="win",note="second")
+        self.call("import-games",**args)
+        self.assertEqual(self.refs(),[first,saved["ref"]])
+        replay=self.analyze(self.refs())
+        self.assertEqual(replay["summary"]["wins"],1)
+        self.assertEqual([x["note"] for x in replay["timeline"]],["","second"])
+        rows=self.call("list-series",roster_id=roster["roster_id"])["unassigned"]
+        self.assertEqual([m["outcome"] for m in rows],[None,"win"])
+
     def test_no_event_same_name_multiple_versions_and_readonly_snapshot(self):
         self.assertEqual(self.refs(), [])
         self.assertEqual(list(self.path.iterdir()), [])
