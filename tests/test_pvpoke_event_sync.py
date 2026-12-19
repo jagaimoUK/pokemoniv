@@ -23,24 +23,67 @@ class EventSyncTests(unittest.TestCase):
             "schema": 1, "league": "great", "moves": {"clefable": ["MYSTICAL_FIRE"]},
             "source_commit": "b" * 40,  # Unchanged moves retain their own provenance.
         }).encode()
+        quota = b"{}"
         report = {
             "status": "ok", "due": True, "changed": True, "commit": commit,
             "source_repo": sync.PVP_REPO, "source_url": f"https://github.com/{sync.PVP_REPO}/commit/{commit}",
-            "game_changed": True, "recommendations_changed": False, "recommended_count": 1,
+            "game_changed": True, "recommendations_changed": False, "quota_changed": False, "recommended_count": 1,
             "diff_summary": {"gamemaster": {"available": True, "duplicate_additions": []}},
             "staged_sha256": {
                 "snapshot": hashlib.sha256(pinned).hexdigest(),
                 "recommendations": hashlib.sha256(recommendations).hexdigest(),
+                "quota": hashlib.sha256(quota).hexdigest(),
             },
         }
-        sync.verify_staged_report(report, pinned, recommendations)
+        sync.verify_staged_report(report, pinned, recommendations, quota)
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
-            sync.verify_staged_report(report, pinned, recommendations + b" ")
+            sync.verify_staged_report(report, pinned, recommendations + b" ", quota)
         with self.assertRaisesRegex(ValueError, "missing eligibility"):
             sync.verify_staged_report({"status": "ok"}, pinned, recommendations)
+        with self.assertRaisesRegex(ValueError, "digest mismatch: quota"):
+            sync.verify_staged_report(report, pinned, recommendations, quota + b" ")
         report["diff_summary"]["gamemaster"]["duplicate_additions"] = ["swalotm"]
         with self.assertRaisesRegex(ValueError, "require review"):
-            sync.verify_staged_report(report, pinned, recommendations)
+            sync.verify_staged_report(report, pinned, recommendations, quota)
+
+    def test_quota_write_failure_restores_all_previous_artifacts(self):
+        pin = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp) / name for name in ("pins.py", "moves.json", "quota.json")]
+            old = [b"old pinned data\r\n", b"old moves\r\n", b"old scores\r\n"]
+            for path, data in zip(files, old):
+                path.write_bytes(data)
+            payloads = (f"COMMIT = '{pin}'\n",
+                        json.dumps({"schema":1,"league":"great","moves":{},"source_commit":pin}),
+                        sync.render_quota_candidate(pin, {
+                            league: json.dumps([{"speciesId":f"p{i}","score":80} for i in range(100)]).encode()
+                            for league in sync.RANKING_FILES
+                        }, "")[0])
+            result = dict(changed=True, game_changed=True, recommendations_changed=True, quota_changed=True,
+                          quota_counts={"normal_gl":100,"mega_gl":100},
+                          source_repo=sync.PVP_REPO, source_url=f"https://github.com/{sync.PVP_REPO}/commit/{pin}",
+                          commit=pin, commit_date="", commit_message="", updated_at="", recommended_count=0, audit={},
+                          diff_summary={"gamemaster":{"available":True}},
+                          kingambit_has_kowtow_cleave=False, kingambit_recommended=None,
+                          clefable_has_mystical_fire=False, clefable_recommended=None,
+                          **dict(zip(("snapshot_content","recommendations_content","quota_content"),payloads)))
+            original_replace = Path.replace
+            def fail_last(src, dest):
+                if dest == files[2]:
+                    self.assertEqual(files[0].read_bytes(), payloads[0].encode())
+                    self.assertEqual(files[1].read_bytes(), payloads[1].encode())
+                    raise OSError("injected last rename failure")
+                return original_replace(src, dest)
+            with patch.multiple(sync, SNAPSHOT=files[0], RECOMMENDATIONS=files[1], QUOTA=files[2]), \
+                 patch.object(sync, "candidate", return_value=result), \
+                 patch.object(Path, "replace", fail_last), patch("builtins.print") as output:
+                self.assertEqual(sync.main(["--force","--apply"]),1)
+            report = json.loads(output.call_args[0][0])
+            self.assertEqual(report["failure_stage"], "apply_stage")
+            self.assertIn("injected last rename failure", report["error"])
+            self.assertTrue(report["previous_preserved"])
+            self.assertEqual([path.read_bytes() for path in files], old)
+            self.assertEqual(set(Path(tmp).iterdir()), set(files))
 
     def test_ics_utc_jst_and_folding(self):
         ics = (b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n"

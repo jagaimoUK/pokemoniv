@@ -36,6 +36,52 @@ UPSTREAM = {
     "Pokemon.js": "js/pokemon/Pokemon.js",
     "rankings": "data/rankings/all/overall/rankings-1500.json",
 }
+import math
+
+RANKING_FILES = {
+    "normal_gl": "data/rankings/all/overall/rankings-1500.json",
+    "mega_gl": "data/rankings/mega/overall/rankings-1500.json",
+}
+
+def render_quota_candidate(commit, inputs, previous_json, *, minimum_rows=100):
+    """Build one paired snapshot without writing any file or publishing any result."""
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Unpinned source version")
+    if set(inputs) != set(RANKING_FILES):
+        raise ValueError("Both exact league datasets are required")
+    result = {"source_commit": commit, "sources": {}}
+    for league, path in RANKING_FILES.items():
+        raw = inputs[league]
+        if type(raw) is not bytes or len(raw) > 12_000_000:
+            raise ValueError("Invalid input size")
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or not minimum_rows <= len(rows) <= 5000:
+            raise ValueError("Invalid league size")
+        scores = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid league row")
+            species, score = row.get("speciesId"), row.get("score")
+            if not isinstance(species, str) or not re.fullmatch(r"[a-z0-9_]{1,80}", species):
+                raise ValueError("Invalid form identifier")
+            if species in scores:
+                raise ValueError("Duplicate form identifier")
+            if type(score) not in (int, float) or not 0 <= score <= 100 or not math.isfinite(score):
+                raise ValueError("Invalid ranking score")
+            scores[species] = score
+        result[league] = scores
+        result["sources"][league] = {
+            "source": f"https://raw.githubusercontent.com/pvpoke/pvpoke/{commit}/src/{path}",
+            "source_sha256": hashlib.sha256(raw).hexdigest(),
+        }
+    old = json.loads(previous_json) if previous_json else {}
+    if all(old.get(key) == result[key] for key in RANKING_FILES):
+        return previous_json, False
+    return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n", True
+
+
+QUOTA = ROOT / "data/pvpoke_gl_overall_79782032.json"
+
 MOVE_ID = re.compile(r"^[A-Z0-9_]{1,64}$")
 SPECIES_ID = re.compile(r"^[a-z0-9_]{1,100}$")
 CPMS_RE = re.compile(r"\bvar\s+cpms\s*=\s*\[([^\]]+)\]", re.S)
@@ -334,10 +380,10 @@ def updated_snapshot(source: str, commit: str, sha: dict[str, str], *, updated_a
     return changed
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
-                                     mode="w", encoding="utf-8", delete=False) as tmp:
+                                     mode="wb", delete=False) as tmp:
         temp = Path(tmp.name)
         try:
             tmp.write(content)
@@ -349,6 +395,32 @@ def _atomic_write_text(path: Path, content: str) -> None:
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _apply_candidate_files(changes):
+    # Backup exact bytes before mutating any path. This handles ordinary I/O
+    # failures, not abrupt process termination or a second storage failure.
+    originals = {path: path.read_bytes() if path.exists() else None for path, _ in changes}
+    completed = []
+    try:
+        for path, content in changes:
+            _atomic_write_bytes(path, content.encode("utf-8"))
+            completed.append(path)
+    except OSError as exc:
+        failures = []
+        for path in reversed(completed):
+            try:
+                old = originals[path]
+                if old is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _atomic_write_bytes(path, old)
+            except OSError:
+                failures.append(path.name)
+        if failures:
+            raise OSError(f"{exc}; restoration failed for: {', '.join(failures)}") from exc
+        return exc
+    return None
 
 
 def candidate(now: datetime, *, fetch=download, target_commit: str | None = None) -> dict:
@@ -421,6 +493,13 @@ def candidate(now: datetime, *, fetch=download, target_commit: str | None = None
     if old_moves == recommended and old_recommended_text:
         raw_recommended = old_recommended_text
 
+    quota_inputs = {
+        "normal_gl": data["rankings"],
+        "mega_gl": fetch(PVP_RAW.format(commit=commit, path=RANKING_FILES["mega_gl"])),
+    }
+    old_quota = QUOTA.read_bytes().decode("utf-8")
+    quota_content, quota_changed = render_quota_candidate(commit, quota_inputs, old_quota)
+
     # Explicit verification targets for recent official updates.
     kingambit = next((p for p in gm["pokemon"] if p.get("speciesId") == "kingambit"), None)
     kingambit_has_kowtow = bool(kingambit and "KOWTOW_CLEAVE" in kingambit.get("chargedMoves", []))
@@ -428,7 +507,11 @@ def candidate(now: datetime, *, fetch=download, target_commit: str | None = None
     clefable_has_mystical = bool(clefable and "MYSTICAL_FIRE" in clefable.get("chargedMoves", []))
 
     return {
-        "changed": new_source != old_source or raw_recommended != old_recommended_text,
+        "changed": new_source != old_source or raw_recommended != old_recommended_text or quota_changed,
+        "quota_changed": quota_changed,
+        "quota_content": quota_content,
+        "quota_counts": {key: len(rows) for key, rows in json.loads(quota_content).items()
+                         if key in RANKING_FILES},
         "game_changed": new_source != old_source,
         "recommendations_changed": raw_recommended != old_recommended_text,
         "source_repo": PVP_REPO,
@@ -471,8 +554,11 @@ def format_markdown_summary(report: dict) -> str:
     lines.append(f"- 更新元: `{report.get('source_repo', PVP_REPO)}` @ `{str(report.get('commit', ''))[:12]}` ({report.get('commit_date', '')})")
     if report.get("source_url"):
         lines.append(f"- コミットURL: {report['source_url']}")
-    lines.append(f"- 変更有無: `changed={report.get('changed')}` (game={report.get('game_changed')}, recommendations={report.get('recommendations_changed')})")
+    lines.append(f"- 変更有無: `changed={report.get('changed')}` (game={report.get('game_changed')}, recommendations={report.get('recommendations_changed')}, quota={report.get('quota_changed')})")
     lines.append(f"- GL推奨構成数: `{report.get('recommended_count')}`")
+    if "quota_counts" in report:
+        counts = report["quota_counts"]
+        lines.append(f"- Score rows (proposal only): GL {counts['normal_gl']} / Mega GL {counts['mega_gl']}")
     gm_diff = (report.get("diff_summary") or {}).get("gamemaster") or {}
     rec_diff = (report.get("diff_summary") or {}).get("recommendations") or {}
     if gm_diff.get("available"):
@@ -496,7 +582,7 @@ def format_markdown_summary(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def verify_staged_report(report, snapshot, recommendations):
+def verify_staged_report(report, snapshot, recommendations, quota=None):
     """Check this job's generated bytes against the pre-write provenance report."""
     if report.get("status") != "ok":
         raise ValueError("Upstream report failed")
@@ -521,6 +607,20 @@ def verify_staged_report(report, snapshot, recommendations):
         raise ValueError("Staged recommendation schema or count mismatch")
     if report["recommendations_changed"] and rec.get("source_commit") != commit:
         raise ValueError("Staged recommendations do not match upstream commit")
+    if quota is None or hashlib.sha256(quota).hexdigest() != report["staged_sha256"].get("quota"):
+        raise ValueError("Staged candidate digest mismatch: quota")
+    if type(report.get("quota_changed")) is not bool:
+        raise ValueError("Quota change status missing")
+    if report["quota_changed"]:
+        payload = json.loads(quota)
+        if payload.get("source_commit") != commit or set(payload.get("sources", {})) != set(RANKING_FILES):
+            raise ValueError("Staged quota provenance mismatch")
+        for key, path in RANKING_FILES.items():
+            info = payload["sources"][key]
+            if (info.get("source") != PVP_RAW.format(commit=commit, path=path)
+                    or not re.fullmatch(r"[0-9a-f]{64}", info.get("source_sha256", ""))
+                    or not isinstance(payload.get(key), dict)):
+                raise ValueError("Staged quota league metadata mismatch")
     game_delta = report["diff_summary"]["gamemaster"]
     if report["game_changed"] and game_delta.get("available") is not True:
         raise ValueError("Cannot compare candidate GameMaster to the previous revision")
@@ -540,7 +640,7 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     if args.verify_staged_report:
         report = json.loads(args.verify_staged_report.read_bytes())
-        verify_staged_report(report, SNAPSHOT.read_bytes(), RECOMMENDATIONS.read_bytes())
+        verify_staged_report(report, SNAPSHOT.read_bytes(), RECOMMENDATIONS.read_bytes(), QUOTA.read_bytes())
         return 0
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -596,7 +696,7 @@ def main(argv=None) -> int:
         return emit(report, 1)
 
     report.update({k: result[k] for k in (
-        "changed", "game_changed", "recommendations_changed",
+        "changed", "game_changed", "recommendations_changed", "quota_changed", "quota_counts",
         "source_repo", "source_url", "commit", "commit_date", "commit_message",
         "updated_at", "recommended_count", "audit", "diff_summary",
         "kingambit_has_kowtow_cleave", "kingambit_recommended",
@@ -604,20 +704,30 @@ def main(argv=None) -> int:
     )})
     report["staged_sha256"] = {
         name: hashlib.sha256(result[field].encode("utf-8")).hexdigest()
-        for name, field in (("snapshot", "snapshot_content"), ("recommendations", "recommendations_content"))
+        for name, field in (("snapshot", "snapshot_content"), ("recommendations", "recommendations_content"), ("quota", "quota_content"))
     }
     if args.apply and result["changed"]:
+        previous_preserved = True
         try:
-            if result["game_changed"]:
-                _atomic_write_text(SNAPSHOT, result["snapshot_content"])
-            if result["recommendations_changed"]:
-                _atomic_write_text(RECOMMENDATIONS, result["recommendations_content"])
+            verify_staged_report(report, result["snapshot_content"].encode("utf-8"),
+                                 result["recommendations_content"].encode("utf-8"),
+                                 result["quota_content"].encode("utf-8"))
+            changes = [(path, result[field]) for changed, path, field in (
+                ("game_changed", SNAPSHOT, "snapshot_content"),
+                ("recommendations_changed", RECOMMENDATIONS, "recommendations_content"),
+                ("quota_changed", QUOTA, "quota_content"),
+            ) if result[changed]]
+            previous_preserved = False
+            write_error = _apply_candidate_files(changes)
+            if write_error is not None:
+                previous_preserved = True
+                raise write_error
         except Exception as exc:
             report.update({
                 "status": "failed",
                 "failure_stage": "apply_stage",
                 "error": f"{type(exc).__name__}: {str(exc)[:300]}",
-                "previous_preserved": True,
+                "previous_preserved": previous_preserved,
             })
             return emit(report, 1)
     return emit(report, 0)
