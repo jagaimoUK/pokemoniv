@@ -47,6 +47,7 @@ import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_b05 as b05
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -938,7 +939,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             if operation == 'start':
                 exercise = None
-                if generated_shield.SELECTOR in payload:
+                if b05.accepts_selector(payload.get(fixed_lessons.SELECTOR)):
+                    b05.validate(payload)
+                    if not b05.enabled():
+                        return self.respond(404, {'error': 'Synthetic switch timing exercise is unavailable'})
+                    exercise = b05
+                elif generated_shield.SELECTOR in payload:
                     exercise = generated_shield
                     if not exercise.enabled():
                         return self.respond(404, {'error': 'Generated practice is unavailable'})

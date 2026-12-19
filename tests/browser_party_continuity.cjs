@@ -9,7 +9,7 @@ const project=row=>Object.fromEntries(fieldKeys.filter(k=>row[k]!=null).map(k=>[
 function ids(rows){return rows.map(r=>r.species)}
 (async()=>{
  const server=spawn("python",["tests/party_strategy_fixture_server.py"],{
-   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1"}
+   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_B05_SELECTED:"1",PVP_TACTICAL_B05_ENABLED:"1"}
  });
  let browser;
  try {
@@ -36,7 +36,7 @@ function ids(rows){return rows.map(r=>r.species)}
   },KEY);
   const rows=JSON.parse(fs.readFileSync("tests/fixtures/strategy_rows.json"));
   const csv=rows.map(r=>[r.species,r.fast,r.charged1,r.charged2,r.atk,r.def,r.hp].join(",")).join("\n");
-  async function reviewed(width,logIn=false){
+  async function reviewed(width,logIn=false,exact=false){
    await page.setViewportSize({width,height:844});
    await page.goto(conf.url+"/app/party");
    if(logIn){await page.locator("#key").fill(conf.key);await page.locator("#login").click();}
@@ -47,12 +47,31 @@ function ids(rows){return rows.map(r=>r.species)}
    await page.waitForFunction(()=>document.getElementById("partyLibraryMessage").textContent.includes("読み込みました"));
    await page.getByRole("dialog",{name:"パーティを保存・切り替え"}).getByRole("button",{name:"閉じる",exact:true}).click();
    await page.waitForFunction(()=>document.activeElement.id==="partyLibraryOpen");
+   if(exact){
+    const cards=page.locator("#members > details");
+    for(const [i,row] of rows.entries()){
+     const card=cards.nth(i);
+     if(!await card.evaluate(n=>n.open))await card.locator("summary").click();
+     const field=card.locator("[data-field=level_override]");
+     await field.fill(String(row.species==="azumarill"?44.5:row.level));
+     await field.blur();
+    }
+   }
    await page.locator("[data-tab=selection]").click();
    await page.locator("#selection details").filter({has:page.locator("#enemy")}).locator("summary").click();
    await page.locator("#enemy").fill(csv);await page.locator("#enemy").blur();
    const enemy=page.locator("#selection details.mon").first();
    if(!await enemy.evaluate(node=>node.open)) await enemy.locator("summary").click();
    await enemy.locator("[data-field=level_override]").fill("28");await enemy.locator("[data-field=level_override]").blur();
+   if(exact){
+    const cards=page.locator("#selection details.mon");
+    for(const [i,row] of rows.entries()){
+     const card=cards.nth(i);
+     if(!await card.evaluate(n=>n.open))await card.locator("summary").click();
+     const field=card.locator("[data-field=level_override]");
+     await field.fill(String(row.level));await field.blur();
+    }
+   }
    await page.selectOption("#practiceOpponentMode","manual");
    await page.locator("#practiceOpen").click();
    assert.equal(await page.locator("#practiceReview").textContent(),"");
@@ -70,7 +89,57 @@ function ids(rows){return rows.map(r=>r.species)}
    assert.equal(result.review.opponent_patterns.length,120);
    return {request,result};
   }
+  if(process.argv.includes("--b05")){
+   // Start with a fresh fixture gateway, not an already used compute-rate window.
+   const switchEntry=page.getByRole("button",{name:"相手の交代直後を練習",exact:true});
+   for(const width of [320,390]){
+    const before=started.length,selection=await reviewed(width,width===320,true);
+    await Promise.all([page.waitForURL("**/app/team-battle"),switchEntry.click()]);
+    const start=page.getByRole("button",{name:"この3体で交代直後から開始",exact:true});
+    await start.waitFor();
+    assert.equal(started.length,before,"No automatic battle on arrival");
+    if(width===320){
+     const field=page.locator("#quick-own-slots .slot-c1").first();
+     const original=await field.inputValue();
+     const replacement=await field.evaluate(select=>Array.from(select.options).find(o=>o.value&&o.value!==select.value&&o.value!==select.closest(".builder-slot").querySelector(".slot-c2").value&&!o.disabled)?.value);
+     assert(replacement,"Fixture must support a different legal charged move");
+     await field.selectOption(replacement);
+     assert(await start.isDisabled(),"Edited lineup cannot start a stale switch fixture");
+     assert.equal(started.length,before);
+     await field.selectOption(original);
+     assert(await start.isEnabled());
+    }
+    const incoming=await page.evaluate(k=>({incoming:window.__selectionEntry,left:sessionStorage.getItem(k),hash:location.hash}),KEY);
+    assert.equal(incoming.left,null);assert.equal(incoming.hash,"");
+    const {payload,intent}=JSON.parse(incoming.incoming.packet);
+    assert.equal(intent,"switch-opening");
+    assert.deepEqual(payload.own_members,selection.request.practice_slots.map(i=>project(selection.request.members[i])));
+    const reply=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/start"));
+    await start.click();
+    const received=await reply,body=await received.text();
+    assert.equal(received.status(),200,'Selected B05 start: HTTP '+received.status()+' '+body.slice(0,300));
+    const state=JSON.parse(body);
+    assert.deepEqual(started.at(-1),{tactical_problem:"opponent-switch-selected-opening-v1",own_members:payload.own_members,opponent_members:payload.opponent_members});
+    assert.deepEqual(state.observation.own.team.map(x=>x.species),ids(payload.own_members));
+    assert.equal(state.observation.opponent.active_species,payload.opponent_members[1].species);
+    assert(state.observation.recent_events.some(e=>e.actor==="opponent"&&e.kind==="switch"&&e.turn===1&&!e.forced));
+    assert.equal(await page.locator("#save-practice-position").isVisible(),false);
+    await page.locator("#close").click();
+    await start.waitFor();
+    await page.reload();
+    await page.locator("#setup").waitFor();
+    assert.equal(await start.isVisible(),false,"Handoff cannot be reused after reload");
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   }
+   assert.equal(started.length,2);
+   assert.deepEqual(partyWrites,[]);
+   assert.deepEqual(pageErrors,[]);
+   console.log("PASS: 320/390 selection to B05, exact rosters, explicit start, editing guard and one-use transfer");
+   return;
+  }
   const initial=await reviewed(390,true);
+  assert.equal(await page.getByRole("button",{name:"相手の交代直後を練習",exact:true}).count(),0);
+  assert.match(await page.locator("#practiceReview").textContent(),/双方3体の個体値とレベルが必要/);
 
   const summary=page.getByText("同じ相手でA/Bの対戦を比較",{exact:true});
   await summary.waitFor();

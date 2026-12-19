@@ -70,6 +70,7 @@ _TOURNAMENT_GATEWAY = None
 _TOURNAMENT_GATEWAY_LOCK = threading.Lock()
 _TOURNAMENT_DOCUMENT_SLOT = threading.BoundedSemaphore(1)
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_b05 as b05
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -734,6 +735,16 @@ class Handler(BaseHTTPRequestHandler):
                     '<button class="ghost" id="switch-catch-start" type="button">交代受けを練習</button>')
             if switch_clock.enabled():
                 page = page.replace('<!--SWITCH_CLOCK_START-->', switch_clock.menu())
+            if b05.enabled():
+                labels = ("開幕直後", "通常技1回のあと", "通常技2回のあと")
+                buttons = ''.join(
+                    f'<button type="button" data-b05-start="{stage}">{label}</button>'
+                    for stage, label in zip(b05.STAGES, labels, strict=True)
+                )
+                page = page.replace('<!--B05_START-->',
+                                    '<fieldset><legend>仮想局面：相手の交代</legend>' + buttons + '</fieldset>')
+                page = page.replace('<!--B05_SELECTED_START-->',
+                                    '<button id="b05-selected-start" type="button" hidden>この3体で交代直後から開始</button>')
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -741,6 +752,8 @@ class Handler(BaseHTTPRequestHandler):
                                     '<button id="generated-shield-start" type="button"></button></details>')
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
+            if link and b05.enabled():
+                link = link.replace('<a ', '<a data-b05-selection="1" ', 1)
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
             if tournament_gateway.synthetic_menu_available(os.environ):
                 page=page.replace('<!--TOURNAMENT_SYNTHETIC_SMOKE-->',
@@ -853,6 +866,10 @@ class Handler(BaseHTTPRequestHandler):
                     label = '交代受け'
                 elif selector == switch_clock.PROBLEM_ID:
                     label = '交代時計'
+                elif selector == b05.SELECTED_STAGE:
+                    return self.respond(status, {'error': 'この編成では交代直後の局面を作れません。編成は変更していません。'})
+                elif selector in b05.STAGES:
+                    label = '相手の交代（仮想局面）'
                 return self.respond(status, {'error': label + 'の固定局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)

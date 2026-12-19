@@ -1359,7 +1359,8 @@ class BattleSessions:
                     quick_gamemaster_bytes(quick_game_master), prefix="pokemoniv-quick-three-"))
             def make_environment():
                 if quick:
-                    return QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
+                    environment_type = getattr(fixed_replay, "environment_type", QuickPracticeEnvironment)
+                    return environment_type(active_master, own, opponent, ruleset_id=RULESET)
                 return SixToThreeEnvironment(
                     gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                     ordered_selection=ordered_selection, web_ui=True)
@@ -1450,7 +1451,8 @@ class BattleSessions:
                 return {"battle_id": battle_id, "closed": True}
             try:
                 if session.fixed_replay and (
-                    operation in ("review", "scenario-review") or
+                    (operation == "rematch" and getattr(session.fixed_replay, "supports_rematch", True) is not True)
+                    or operation in ("review", "scenario-review") or
                     (operation == "restart" and getattr(session.fixed_replay, "supports_active_restart", False) is not True)
                 ):
                     raise BattleRequestError(409, "Ordinary battle operations are unavailable for tactical replays")

@@ -368,6 +368,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <!--BANKED_CHARGE_START-->
 <!--SWITCH_CATCH_START-->
 <!--SWITCH_CLOCK_START-->
+<!--B05_SELECTED_START-->
+<!--B05_START-->
 <details class="subbox" id="practice-history" hidden data-quick-history="0" data-generated-history="0">
 <summary id="history-title">保存済みの対戦局面</summary>
 <p id="saved-practice-note" hidden>以前にこのアプリで練習して保存した局面です。今回の選出比較とは別です。選ぶだけでは始まらず、再現を押した時に版と局面を確認します。</p>
@@ -556,7 +558,14 @@ function projectDiagnosticState(state){
   return {revision:state.revision,turn:view.turn,ownSlot:slot,ownEnergy:view.own.team?.[slot]?.energy_points,
     settledAttacks:attacks.map(e=>({seq:e?.seq,turn:e?.turn,actor:e?.actor,kind:e?.kind,moveId:e?.move_id}))};
 }
+const B05_SELECTED='opponent-switch-selected-opening-v1';
+let selectedSwitchOpening=null;
+const B05_IDS=new Set(['opponent-switch-opening-v1','opponent-switch-one-fast-v1','opponent-switch-two-fast-v1']);
+function isB05(state){
+  return state?.mode==='fixed_tactical_lesson'&&state.tactical_source==='synthetic_fixed'&&(B05_IDS.has(state.exercise_id)||state.exercise_id===B05_SELECTED);
+}
 function beginDiagnostics(state,freshOpening=false){
+  if(isB05(state))return;
   if(freshOpening)diagFailed=false;
   if(diagFailed||!$('diagnostics-capture').checked||state?.status!=='battle'||
      typeof createBattleDiagnostics!=='function')return;
@@ -1087,6 +1096,11 @@ function updateSetupControls(){
     (quickMode==='saved'&&!quickSavedEntry($('quick-saved').value))||(quickMode==='saved-random'&&!quickSavedDraw());
   const generatedShield=$('generated-shield-start');
   if(generatedShield) generatedShield.disabled=$('quick-start').disabled;
+  const selectedSwitch=$('b05-selected-start');
+  if(selectedSwitch){
+    selectedSwitch.hidden=!selectedSwitchOpening||!quick||quickMode!=='custom';
+    selectedSwitch.disabled=busy||!currentSelectedSwitchRosters();
+  }
   $('practice-format').disabled=busy;
   $('quick-opponent').disabled=busy;
   const ownSrc=$('own-source').value;
@@ -2499,7 +2513,9 @@ function renderFixedLesson(){
     'hold-lead-v1':t('残り体数の差を生かし、どの控えを終盤に残すか考えます。','Use your team advantage and decide which reserve to keep.'),
     'faint-replacement-v1':t('先発を残すために交代するか、そのまま控えを無傷で出すか選びます。','Switch out to save the lead, or let it faint to bring in a healthy reserve.'),
   };
-  let message=hint[current.exercise_id];
+  let message=isB05(current)
+    ?t('仮想局面：相手が交代した直後です。実戦記録ではありません。','Synthetic position just after the opposing switch, not a recorded match.')
+    :hint[current.exercise_id];
   if(result?.status==='unverified') message=t('盾とHPの差を確認できませんでした。','Shield and HP changes could not be verified.');
   if(result?.status==='banked_charge_unverified') message=t('交代・ゲージ・命中のつながりを確認できませんでした。','The switch, energy and charged hit could not be verified.');
   if(['banked_charge_verified','banked_charge_spent'].includes(result?.status)){
@@ -2530,8 +2546,8 @@ function renderFixedLesson(){
 }
 function render(){
   learning?.practiceSnapshot(current);
-  if(current?.status==='battle'&&!diagEpoch)beginDiagnostics(current);
-  else if(current&&current.status!=='battle'&&diagEpoch)endDiagnostics();
+  if(current?.status==='battle'&&!diagEpoch&&!isB05(current))beginDiagnostics(current);
+  else if(diagEpoch&&current&&(isB05(current)||current.status!=='battle'))endDiagnostics();
   if($('practice-settings').open)renderDiagnostics();
   const nextSwipeBattleId=current?.battle_id??null;
   if(nextSwipeBattleId!==swipeBattleId){
@@ -2597,16 +2613,18 @@ function render(){
     }
   }
   scheduleBattle();
-  const tactical=['generated_shield','saved_tactical_replay'].includes(current?.mode);
+  const b05=isB05(current);
+  const tactical=b05||['generated_shield','saved_tactical_replay'].includes(current?.mode);
+  $('restart-battle').hidden=b05;
   $('restart-battle').disabled=busy||stale||tactical;
   $('restart-battle').textContent=t('最初から始める','Restart battle');
-  $('rematch').hidden=!['terminated','truncated'].includes(current?.status);
-  $('rematch').disabled=busy||stale;
+  $('rematch').hidden=b05||!['terminated','truncated'].includes(current?.status);
+  $('rematch').disabled=busy||stale||b05;
   $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount(presentedFastSeqs);
   $('review-wrap').hidden=current?.status!=='terminated'||tactical;
   const timeoutReview=$('timeout-review-note');
-  timeoutReview.hidden=!timedOut;
+  timeoutReview.hidden=!timedOut||b05;
   timeoutReview.textContent=timedOut?t(
     '時間切れのため勝敗は未判定です。勝ち筋の提案は表示しません。同じ相手で再戦し、最初のゲージ技の使い方を変えて試せます。',
     'No winner was determined before time ran out. No winning line is shown. Rematch and try changing when you use your first charged attack.'):'';
@@ -2726,6 +2744,16 @@ function takeSelectionPracticeTransfer(){
     return packet?.nonce===nonce&&selectionPracticeFresh(packet.at)?packet:{};
   }catch(_){return {};}
 }
+function currentSelectedSwitchRosters(){
+  if(!selectedSwitchOpening||$('practice-format').value!=='quick'||$('quick-opponent').value!=='custom')return null;
+  const own=validateCustomRoster(quickOwnSlots,{requireAll:true}),cpu=validateCustomRoster(quickCpuSlots,{requireAll:true});
+  const fields=['species','fast','charged1','charged2',...copiedStats];
+  const same=(rows,source)=>rows.length===source.length&&
+    rows.every((row,i)=>fields.every(k=>row[k]===source[i][k]));
+  if(!own.ok||!cpu.ok||!same(own.members,selectedSwitchOpening.own_members)||
+     !same(cpu.members,selectedSwitchOpening.opponent_members))return null;
+  return {own_members:own.members,opponent_members:cpu.members};
+}
 async function acceptSelectionPracticeTransfer(packet){
   const reject=()=>{throw Error('選出の編成を確認できません。パーティの振り返りから開き直してください。');};
   const payload=packet?.payload;
@@ -2754,11 +2782,22 @@ async function acceptSelectionPracticeTransfer(packet){
     if(saved.id!==ref.id||livePartyRevision(saved)!==ref.revision)reject();
   }
   if(!selectionPracticeFresh(packet.at))reject();
+  if(packet.intent!==undefined&&packet.intent!=='switch-opening')reject();
+  const exact=rows=>rows.every(row=>copiedStats.every(k=>Object.hasOwn(row,k)));
+  const switchRequested=packet.intent==='switch-opening';
+  if(switchRequested&&$('b05-selected-start')&&exact(payload.own_members)&&exact(payload.opponent_members)){
+    selectedSwitchOpening=payload;
+  }
   $('practice-format').value='quick';$('quick-opponent').value='custom';
   applyRowsToEditor('quick-own-slots',quickOwnSlots,payload.own_members,false);
   applyRowsToEditor('quick-cpu-slots',quickCpuSlots,payload.opponent_members,false);
   updateSetupControls();
-  message(t('選出の仮の相手を設定しました。通常GLを最初から練習します。','Hypothetical lineups loaded. Practice begins from the start in Great League.'));
+  if(selectedSwitchOpening){
+    message(t('同じ3体ずつで、相手が控え1体目へ交代した直後を練習できます。自動開始や記録の保存はしません。','Practice just after the opponent switches to their first bench member. No automatic start or saving.'));
+    $('b05-selected-start').focus();
+  }else if(switchRequested){
+    message(t('この編成では交代直後の練習を開始できません。通常練習は使えます。','The switch opening is not available for these lineups. Standard practice is still available.'));
+  }else message(t('選出の仮の相手を設定しました。通常GLを最初から練習します。','Hypothetical lineups loaded. Practice begins from the start in Great League.'));
 }
 const SAVED_PRACTICE_ENTRY='saved-practice-positions';
 let fromSavedPracticeLink=false, linkedPracticePosition=null;
@@ -3069,6 +3108,24 @@ function wireSwitchClockLesson(){
   dialog.addEventListener('cancel',event=>{event.preventDefault();leave();});
 }
 wireSwitchClockLesson();
+for(const button of document.querySelectorAll('[data-b05-start]')) button.addEventListener('click',()=>perform(async()=>{
+  const stage=button.dataset.b05Start;
+  if(current||!B05_IDS.has(stage))return;
+  const next=await api(route+'start',{tactical_problem:stage});
+  if(!isB05(next)||next.exercise_id!==stage||next.status!=='battle'){
+    throw Error(t('仮想局面を確認できません。','Synthetic position unavailable.'));
+  }
+  current=next;
+}));
+$('b05-selected-start')?.addEventListener('click',()=>perform(async()=>{
+  const rosters=currentSelectedSwitchRosters();
+  if(current||!rosters)return;
+  const next=await api(route+'start',{tactical_problem:B05_SELECTED,...rosters});
+  if(!isB05(next)||next.exercise_id!==B05_SELECTED||next.status!=='battle'){
+    throw Error(t('仮想局面を確認できません。','Synthetic position unavailable.'));
+  }
+  current=next;
+}));
 $('banked-charge-start')?.addEventListener('click',()=>perform(async()=>{
   current=await api(route+'start',{tactical_problem:'banked-charge-v1'});
 }));

@@ -65,6 +65,12 @@ if approved and hashlib.sha256(js_path.read_bytes()).hexdigest()!=FILES["Pokemon
     raise ValueError("Fixture requires exact approved CPM")
 js = js_path.read_text()
 (work/'Pokemon.js').write_text(js)
+if NATIVE and os.environ.get("PARTY_TEST_B05_SELECTED") == "1":
+    # This fixture can add a synthetic Shadow variant. Pin only its disposable data here.
+    import pvpoke_tactical_b05 as b05
+    fixture_checksum = hashlib.sha256((work / "gamemaster.json").read_bytes()).hexdigest()
+    b05.snapshot_metadata = lambda: {"files": {"gamemaster.json": {"sha256": fixture_checksum}}}
+
 engine.DATA = work
 cpms = [float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',js,re.S)[1].split(',') if x.strip()]
 species = {p['speciesId']:p for p in gm['pokemon']}
