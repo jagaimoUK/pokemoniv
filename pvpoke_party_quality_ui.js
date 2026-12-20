@@ -190,6 +190,7 @@ function renderPolicyComparison(root,quality){
   scroller.querySelector('table')?.classList.add('quality-table');
   block.append(scroller);
  }else addLine(block,'両方が完走した条件がないため、勝ち負けの比較は表示しません。');
+ addLine(block,'ゲージ温存：最初にゲージ技を打てる場面で、1回だけ通常技に替えます。');
  addLine(block,'再現した条件だけの結果です。実戦勝率や推薦順位には使いません。');
  root.append(block);
 }

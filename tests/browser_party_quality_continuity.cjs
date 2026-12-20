@@ -56,6 +56,7 @@ const path=require("node:path");
     const summary=pane.locator('.quality-policy-comparison');
     assert.equal(await summary.count(),1);
     assert.match(await summary.textContent(),new RegExp(policy.completed_pairs+' / '+policy.requested_pairs+' 組'));
+    assert.match(await summary.textContent(),/最初にゲージ技を打てる場面で、1回だけ通常技に替えます/);
     const result=summary.getByRole('table',{name:'同条件の3対3結果'});
     assert.equal(await result.count(),policy.completed_pairs?1:0);
     if(policy.completed_pairs){

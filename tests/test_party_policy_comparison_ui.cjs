@@ -28,6 +28,7 @@ test('two common cases yield comparable counts, not a win rate or rank change',(
  const {root,tables}=render(input);
  assert.deepEqual(JSON.parse(tables[0]).rows,[['通常どおり','1','1','0'],['ゲージ温存','1','0','1']]);
  assert.match(root.children[0].children[1].textContent,/2 \/ 3 組/);
+ assert.ok(root.children[0].children.some(x=>x.textContent==='ゲージ温存：最初にゲージ技を打てる場面で、1回だけ通常技に替えます。'));
  assert.match(root.children[0].children.at(-1).textContent,/実戦勝率や推薦順位には使いません/);
  assert.equal(JSON.stringify(input),before);
  assert.match(source,/renderPolicyComparison\(pane,q\);/);
