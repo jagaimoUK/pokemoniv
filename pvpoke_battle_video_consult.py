@@ -16,7 +16,8 @@ SCHEMA = "battle_video_consult_v1"
 
 def moment(doc, i):
     p = doc["points"][i]
-    return dict(focus=i, pts=p[1], clip_us=p[2], source_us=doc["clock"][3]+p[2],
+    offset = doc.get("stream",{}).get("offset_us",0)
+    return dict(focus=i, pts=p[1], clip_us=p[2], source_us=offset+doc["clock"][3]+p[2],
                 hp=p[3:5], quality=p[7],
                 labels=[[who,k] for n,who,k in doc["events"] if n == i])
 

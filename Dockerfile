@@ -50,6 +50,7 @@ COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
 COPY pvpoke_battle_video_review_ui.js /app/
 COPY pvpoke_battle_video_team.cjs pvpoke_battle_video_team_ui.js /app/
 COPY pvpoke_battle_video_consult.cjs pvpoke_battle_video_consult_ui.js /app/
+COPY pvpoke_battle_video_stream.js pvpoke_battle_video_stream_ui.js pvpoke_battle_video_mp4.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js /app/
 COPY pvpoke_tournament_winning_line_ui.js /app/

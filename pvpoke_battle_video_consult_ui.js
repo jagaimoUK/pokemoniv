@@ -47,7 +47,7 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
 
   let doc,ready,focus,candidate,exercise,report,entries,topics,lineup,token=0,pending=false;
   const seconds=value=>(value/1e6).toFixed(3)+'秒';
-  const stamp=i=>seconds(doc.clock[3]+doc.points[i][2]);
+  const stamp=i=>seconds(videoSourceUs(doc,i));
   const outcome=r=>({win:'勝ち',loss:'負け',draw:'引分',unknown:'不明',interrupt:'中断'})[r]||'不明';
   const eventName=k=>({switch:'交代',fast_start:'通常技開始',fast_hit:'命中',fast_cancel:'通常技中止',shield:'盾'})[k];
   const player=a=>a==='self'?'自分':'相手';
@@ -253,7 +253,9 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
       if(result.consultations){entries=result.consultations;drawHistory();}
       status.textContent=write?'相談を保存しました。':'試合の結果と仮定を分けて表示しています。';
     }catch(e){
-      if(id===token)status.textContent=e.status===409?'試合か計算結果が変わりました。再度開いてください。':'通信できません。保存結果を開き直して確認してください。';
+      if(id===token)status.textContent=e.status===409?'試合か計算結果が変わりました。再度開いてください。':
+        e.status===429?'操作が集中しています。少し待ってから再度お試しください。自動再送はしません。':
+        '通信できません。保存結果を開き直して確認してください。';
     }finally{if(id===token)lock(false);}
   }
   show(null,-1,false);

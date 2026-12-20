@@ -1,25 +1,57 @@
-"""Split an authorized, measured local stream by reviewed boundaries, without fetching media."""
+"""Split authorized offline measurements into reviewable games without a network fetch."""
 import argparse
 from fractions import Fraction
 import json
 from pathlib import Path
+import subprocess
 
-from battle_video_review import build, check
-from battle_video_infer import read_json
+from battle_video_review import build, check, validate
+from battle_video_infer import read_json, fraction, GAP_FLAGS, ROOT, SCHEMA
+from pvpoke_child_env import child_environment
+
+DETECTOR = ROOT / "pvpoke_battle_video_stream.js"
 
 
-def split(data, plan):
+def automatic(data, end_ms):
+    """Run the same bounded segmenter used by the browser on actual timestamps."""
+    samples = []
+    def hp(value):
+        return None if value is None else round(1000*fraction(value,"HP"))
+    for row in data["frames"]:
+        flags = set(row["quality_flags"])
+        broken = bool(flags & (GAP_FLAGS | {"gap_across_excluded_phase"}) or row.get("phase"))
+        samples.append([row["t_us"], hp(row["raw"]["self_hp"]), hp(row["raw"]["opponent_hp"]), broken])
+    check(0 < len(samples) <= 250000)
+    payload = dict(samples=samples, start=data["options"]["start_ms"]*1000, end=end_ms*1000)
+    child = subprocess.run(["node",str(DETECTOR)],input=json.dumps(payload,allow_nan=False).encode(),
+                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,check=True,
+                           cwd=ROOT,env=child_environment({}))
+    return [[label,a//1000,b//1000] for label,a,b in json.loads(child.stdout)]
+
+
+def split(data, plan, *, auto=False, gm=None):
     check(plan["schema"] == "battle_video_segments_v1" and plan["local_processing_permitted"] is True)
-    check(plan["source_identity"] == data["source_identity"])
-    ranges = plan["segments"]
-    check(type(ranges) is list and 1 <= len(ranges) <= 100)
+    check(plan["source_identity"] == data["source_identity"] and data["schema"]==SCHEMA)
+    shift = plan.get("source_offset_ms",0)
+    check(type(shift) is int and 0 <= shift < 86400000)
     rows = data["frames"]
     clock = Fraction(data["video"]["time_base"])*1000
     origin = data["video"]["first_video_pts"]
     times = [(r["pts"]-origin)*clock for r in rows]
     cursor = data["options"]["start_ms"]
     end = data["options"]["end_ms"]
-    check(end is not None and times and cursor <= times[0] <= times[-1] < end)
+    if auto and end is None:
+        end = round(Fraction(data["video"]["duration_s"])*1000)
+    check(type(cursor) is int and type(end) is int and 0<=cursor<end<=86400000-shift)
+    check(times and cursor <= times[0] <= times[-1] < end)
+    check(all(row["t_us"]==round(t*1000) and (not i or t>times[i-1])
+              for i,(row,t) in enumerate(zip(rows,times))))
+    check(not auto or "segments" not in plan)
+    ranges = automatic(data,end) if auto else plan["segments"]
+    check(type(ranges) is list and 1 <= len(ranges) <= 100)
+    options = plan.get("match_inputs",[])
+    check(type(options) is list and (not options or len(options)==sum(k=="match" for k,_,_ in ranges)))
+    boundary = "auto" if auto else "manual"
     offset = 0
     segments, games = [], []
     for kind, a, b in ranges:
@@ -29,33 +61,56 @@ def split(data, plan):
         while offset < len(times) and times[offset] < b:
             offset += 1
         cursor = b
-        summary = dict(kind=kind, source_window_ms=[a,b], sampled_frames=offset-start)
+        summary = dict(kind=kind, source_window_ms=[a+shift,b+shift],
+                       file_window_ms=[a,b], sampled_frames=offset-start)
         if kind == "match":
             check(start < offset)
             part = dict(data, frames=rows[start:offset], options=dict(data["options"],start_ms=a,end_ms=b))
-            review = build(part)
+            inputs = options[len(games)] if options else {}
+            check(type(inputs) is dict and not inputs.keys()-{"window_ms","scenario","annotations","practice","team"})
+            if inputs:
+                check(inputs.get("window_ms")==[a,b])
+                if any(k in inputs for k in ("scenario","team","practice")):
+                    check(gm is not None)
+            review = build(part,gm=gm,**{k:v for k,v in inputs.items() if k!="window_ms"})
+            # One export uses one salted binding. Equal time bases alone do
+            # not establish that two clips originated in the same file.
+            if games:
+                review["asset"] = games[0][1]["asset"]
+            review["stream"] = dict(schema="battle_video_stream_position_v1", boundary=boundary,
+                                    offset_us=shift*1000, end_us=b*1000)
+            validate(review)
             name = f"game-{len(games)+1:02d}.json"
             games.append((name, review))
             summary.update(review=name, first_pts=rows[start]["pts"], last_pts=rows[offset-1]["pts"],
                            first_clip_us=review["points"][0][2], last_clip_us=review["points"][-1][2])
         segments.append(summary)
-    check(games and cursor == end and offset == len(rows))
-    return dict(schema="battle_video_stream_review_v1", boundary_source="manual", segments=segments), games
+    check((games or auto) and cursor == end and offset == len(rows))
+    return dict(schema="battle_video_stream_review_v1", boundary_source=boundary, segments=segments), games
+
+
+def playlist(index,games):
+    return dict(schema="battle_video_playlist_v1",
+                segments=[[item["kind"],*item["source_window_ms"]] for item in index["segments"]],
+                reviews=[report for _,report in games])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observations", type=Path)
     parser.add_argument("plan", type=Path)
+    parser.add_argument("--auto", action="store_true", help="suggest ranges from visible HP changes")
+    parser.add_argument("--gm", type=Path, help="pinned local game data for optional per-game hypotheses")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
-        index, games = split(read_json(args.observations, 128_000_000), read_json(args.plan, 100_000))
+        index, games = split(read_json(args.observations, 128_000_000), read_json(args.plan, 2_000_000),
+                             auto=args.auto,gm=args.gm)
         args.output_dir.mkdir(mode=0o700)
-        for filename, report in [*games, ("index.json",index)]:
+        for filename, report in [*games, ("index.json",index), ("playlist.json",playlist(index,games))]:
             with (args.output_dir/filename).open("x") as f:
                 json.dump(report,f,allow_nan=False,separators=(",",":"))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError) as exc:
+    except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
         parser.error("Check permission, source, ranges and new output folder: "+type(exc).__name__)
 
 

@@ -70,7 +70,7 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
   panel.append(node('h4','3対3で別の手を試す'),label,inspect,status,options,board,actions,history);
   host.append(hint,panel);
   let epoch=0, review=null, focus=-1, entries=[], ready=false, pending=false;
-  const time=i=>((review.clock[3]+review.points[i][2])/1e6).toFixed(3)+'秒';
+  const time=i=>(videoSourceUs(review,i)/1e6).toFixed(3)+'秒';
   function lock(busy) {
     pending=busy;
     for(const e of panel.querySelectorAll('button,select')) e.disabled=busy||!ready;
@@ -156,7 +156,12 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
       '映像のゲージはエネルギーに換算していません。';
     for(const [i,opt] of list.entries()) {
       const card=summary(opt);
-      if(opt.phase!=='done') card.append(button('Start'+i,'候補 '+(i+1)+' から再戦',()=>run(opt.id,[],false,false)));
+      if(opt.phase!=='done') card.append(button('Start'+i,'候補 '+(i+1)+' から再戦',()=>{
+        // This view was just calculated for this owner's candidate. The
+        // server still replays and validates every action, consult and save.
+        play({state:opt.initial},opt.id,[],false);
+        onPlay(focus,opt.id,null,false);
+      }));
       options.append(card);
     }
   }

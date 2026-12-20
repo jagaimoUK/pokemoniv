@@ -88,6 +88,7 @@ class TeamTests(TestCase):
         doc["events"] = [[1,"self","fast_hit"],[1,"opponent","fast_start"]]
         only, = solve(doc)["options"]
         self.assertEqual(only["actions"],[["fast","fast"]])
+        self.assertEqual(only["initial"],solve(doc,1,only["id"])["state"])
         self.assertEqual(only["hits"],[1,0])
         self.assertTrue(only["queued"])
         self.assertEqual(solve(doc,1,only["id"],["charge_0"])["status"],"illegal")

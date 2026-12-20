@@ -30,7 +30,7 @@ def pair(x, limit):
 
 def validate(doc):
     """Strict positive schema. All imported hypotheses remain untrusted, conditional notes."""
-    check(type(doc) is dict and set(doc) - {"practice","team"} == {"schema", "asset", "clock", "points", "events",
+    check(type(doc) is dict and set(doc) - {"practice","team","stream"} == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
     check(doc["schema"] == SCHEMA and doc["method"] in ("portrait", "profile"))
     check(type(doc["asset"]) is str and re.fullmatch("[a-f0-9]{64}", doc["asset"]))
@@ -58,6 +58,12 @@ def validate(doc):
             if v is not None:
                 number(v, 1000)
                 check(flag != "excluded")
+    if "stream" in doc:
+        stream = doc["stream"]
+        check(type(stream) is dict and set(stream) == {"schema","boundary","offset_us","end_us"})
+        check(stream["schema"]=="battle_video_stream_position_v1" and stream["boundary"] in ("manual","auto"))
+        offset = number(stream["offset_us"],86_400_000_000)
+        number(stream["end_us"],86_400_000_000-offset,clip+pts[-1][2]+1)
     events = doc["events"]
     check(type(events) is list and len(events) <= 160)
     seen = set()

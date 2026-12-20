@@ -73,6 +73,37 @@ team.json には以下を入れる。
 4. 「詳しく聞く」で同じ計算結果を掘り下げる。質問一覧または端末内のキーワード分類を使う。文章の自由生成や外部AIへの送信、モデル学習は行わない。相手の意図は仮説と手掛かりを分けて読む。「相談を保存」でサーバーが同じ試合・練習・計算を照合してから、質問の種類、選んだ組、根拠、計算結果を保存する。
 5. 「保存した相談」から同じ局面を開き、「次に何を練習する？」で1手を選択する。比較の条件や結果を確認し、別の練習として保存できる。記録や解析を取り違えた場合、版が異なる場合は計算を継続できない。履歴で保存時の結果を確認し、同じ版で局面を選び直す。
 
+### 配信から1試合を選ぶ
+
+大会の試合を1件だけ選び、「録画を振り返る」→「YouTube配信を振り返る」を開く。配信と自分の記録が一致するかは人が確認する。URLで表示できる映像を解析・保存できるとは限らない。
+
+1. 配信URLと見たい時刻を秒で指定する。通常の視聴リンクが開くのはリンクを押したときだけ。URLと時刻だけで動画を取得しない。許諾がなければここまでで使える。
+2. ローカルでの解析が許されている場合は、URLと手元の素材が同じ配信かを確認する。途中から始まるMP4なら「ファイル先頭の配信時刻」を入力する。59.5秒から始まるファイルの12秒は配信71.5秒。再編集で途中が飛ぶ場合、一定のオフセットを共有できる部分に限って扱う。
+3. 確認欄にチェックし、MP4または手元で作成した playlist.json を選んで「端末内で試合を探す」。試合・対戦外の候補と判定不能な時間帯を確認する。対象の試合だけを開く。映像は端末内で再生する。自動境界がずれた場合、解析したMP4の開始秒・終了秒を手動指定できる。
+4. 時系列から配信時刻、ファイル内の再生位置、試合内時刻と元PTSを照合する。選択した時刻への視聴リンクは秒未満を切り捨てる。保存後にURLは残らない。再度リンクが必要な場合は、表示した時刻と配信URLを入力する。
+5. 対象の試合を確認して「振り返りを保存」。目視の注記や相手の編成などの仮定が足りない場合でも、映像上の変化を確認できる。編成と手順の前提を付けた試合は上の3対3・相談と同じ手順で練習する。
+
+ブラウザでのMP4計測は、WebCodecsと暗号化されていない単一のH.264映像、先頭の表示時刻が0、編集で隠した区間なし、128 MiB以下のファイルを想定する。音声は読み取らない。縦9対20の対戦画面が全高に収まる場合に、横位置を指定して約0.5秒ごとにHPバーの外枠と色を検査する。左右のゲージ、技の開始・主体、盾や勝敗は自動確定しない。未対応形式や配信レイアウトでは手元のFFmpeg計測と領域校正、または手動時刻を使う。
+
+判定は、双方のHPを4回以上読み取れ、1.5秒以上続き、片側が3ポイント以上低下した区間を候補にする。短い遮蔽を許し、長い非表示後のHP回復を境界候補にする。長い演出・交代・高HPでの中断・リプレイ表示では分割や結合を誤る可能性がある。画面の表示がないだけで対戦終了や勝敗は決まらない。区間の出力は試合の時刻を保持した解析JSON。配信用の動画ファイルの切り出しやモデルの訓練は行わない。
+
+### 手元で自動候補と時刻一覧を作る
+
+FFmpegとNodeを用意し、上記の計測出力を使う。次の例では配信開始から60秒後のファイルを指定する。先頭からの場合は source_offset_ms を0にする。source_identity は対象の observations.json と同じオブジェクトを指定する。
+
+```json
+{"schema":"battle_video_segments_v1","local_processing_permitted":true,
+ "source_identity":{},"source_offset_ms":60000}
+```
+
+```sh
+python tools/battle_video_stream.py observations.json plan.json --auto --output-dir reviews
+```
+
+出力先は新規フォルダにする。index.json はファイル内と配信上の境界、各 game-XX.json は1試合分の振り返り、playlist.json は端末で選択する一覧。候補0件でも判定不能区間を確認する。計測の end_ms を省略するときはファイルの duration_s が必要。長時間の素材は対象範囲を絞り、観測数を調整する。
+
+編成・行動を試算する場合は、計画に `match_inputs` を追加する。試合順に1要素ずつ、仮定がない試合は空のオブジェクトを置く。該当要素にはファイル内のミリ秒境界 `window_ms` と、同じ source_identity と元のPTSを持つ `team`、`annotations` などを直接指定し、計算には `--gm gamemaster.json` を付ける。第2試合だけに前提を与える合成例は tests/test_battle_video_stream.py にある。異なる範囲への注記流用は拒否する。1回の出力で全試合が同一素材の照合値を共有する。その照合値はファイルの真正性や利用許諾を証明するものではない。
+
 ### 許諾済み配信の手動区間
 
 処理可能な原本と許諾を確認できる場合だけ、終了時刻を指定してローカルで計測する。次の例は最初の30秒に2区間を指定する場合。source_identity は上記と同様に指定する。
@@ -82,7 +113,7 @@ team.json には以下を入れる。
  "source_identity":{},"segments":[["match",0,8000],["non_battle",8000,12000],["match",12000,30000]]}
 ```
 
-`python tools/battle_video_stream.py observations.json segments.json --output-dir reviews` は手動指定の各試合に1件の解析JSONと、元PTS・試合内時刻を持つ索引を作る。区間は先頭を含み末尾を含まない。空白・重複はエラー。非対戦は non_battle、判定不能は unknown と明記する。自動境界検出・映像書き出し・URL取得は行わない。
+`python tools/battle_video_stream.py observations.json segments.json --output-dir reviews` は手動指定の各試合に1件の解析JSONと、元PTS・試合内時刻を持つ索引・一覧を作る。区間は先頭を含み末尾を含まない。空白・重複はエラー。非対戦は non_battle、判定不能は unknown と明記する。手動指定と --auto は併用しない。
 
 ### 独立採点の手順
 
@@ -110,6 +141,9 @@ PYTHONPATH=tests python3 -m unittest test_tournament_record_selection test_tourn
 out=$(mktemp -d)
 EXPORT_SYNTHETIC_REVIEW="$out/example.json" PYTHONPATH=tests python3 -m unittest test_battle_video_pipeline.PipelineTests.test_bars_feed_both_tools_without_timestamp_conversion
 TEST_VIDEO_REVIEW="$out/example.json" node tests/browser_tournament_record_selection.cjs
+EXPORT_SYNTHETIC_STREAM="$out/stream.json" PYTHONPATH=tests python3 -m unittest test_battle_video_stream
+TEST_VIDEO_STREAM="$out/stream.json" node tests/browser_tournament_record_selection.cjs
+TEST_VIDEO_COMPARE=yes TEST_VIDEO_STREAM="$out/stream.json" node tests/browser_tournament_record_selection.cjs
 node tests/browser_tournament_record_selection.cjs
 STRATEGY_CHROMIUM_PATH=/usr/bin/chromium node tests/browser_party_manual_iv_persistence.cjs
 ```

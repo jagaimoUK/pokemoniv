@@ -5,7 +5,7 @@ function validateLocalBattleReview(d){
  const tuple=(a,n)=>Array.isArray(a)&&a.length===n;
  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
  const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
- const keys=Object.keys(d).filter(k=>k!=='practice'&&k!=='team');
+ const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k));
  check(keys.length===9&&keys.sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
  check(d.schema==='battle_video_review_v1'&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
  check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
@@ -51,6 +51,7 @@ function validateLocalBattleReview(d){
    if(counts.length)check(hits.length<=counts[counts.length-1]);
   }
  }
+ if(Object.hasOwn(d,'stream'))videoValidateStream(d,{check,int});
  if(Object.hasOwn(d,'team'))validateVideoTeam(d,{check,int,tuple,hash});
  if(Object.hasOwn(d,'practice')){
   check(tuple(d.practice,5));
@@ -129,24 +130,20 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
  };
  details.append(timeLabel,summary,originalLabel,playback,local,drill,topicLabel,advice,evidence,save);
- const links=node('details'),url=make('input','Url'),second=make('input','StreamSecond'),link=node('a','この時刻を動画で開く');
- url.type='url';url.placeholder='YouTube URL';url.autocomplete='off';second.type='number';second.min='0';second.max='86400';
- link.hidden=true;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';
- const u=node('label','配信のURL'),s=node('label','開始秒');u.append(url);s.append(second);
- links.append(node('summary','配信を時刻指定で見返す'),u,s,link,node('p','リンクはこの画面だけで使います。動画の取得・解析は行いません。','note'));
- url.oninput=second.oninput=()=>{
-  link.hidden=true;link.removeAttribute('href');
-  try{
-   const x=new URL(url.value.trim()),t=second.valueAsNumber;
-   if(x.protocol!=='https:'||x.port||x.username||x.password||!Number.isInteger(t)||t<0||t>86400)return;
-   const id=x.hostname==='youtu.be'?x.pathname.slice(1):
-    ['youtube.com','www.youtube.com','m.youtube.com'].includes(x.hostname)?
-     (x.pathname==='/watch'?x.searchParams.get('v'):x.pathname.match(/^\/live\/([\w-]{11})$/)?.[1]):null;
-   if(!id||!/^[\w-]{11}$/.test(id))return;
-   link.href='https://www.youtube.com/watch?v='+id+'&t='+t+'s';link.hidden=false;
-  }catch{}
- };
- body.append(title,node('p','手元で計測した解析ファイルを選びます。技・計算条件はファイルの申告で、ここでは再検証しません。動画や音声は送信しません。','note'),label,message,details,links);
+ const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),accept:(data,media)=>{
+  if(!record||busy||!valid())return false;
+  validateLocalBattleReview(data);
+  ++epoch;
+  show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing'});
+  if(media){
+   forgetMedia();videoURL=URL.createObjectURL(media);local.src=videoURL;local.hidden=false;
+  }
+  message.textContent='未保存です。選んだ試合と配信時刻を確認してください。';
+  return true;
+ }});
+ summary.after(stream.selected,stream.current);
+ body.append(title,node('p','手元の解析ファイルか配信の区間を選びます。動画・音声・配信URLは送信しません。技や編成は仮定です。','note'),
+   stream.box,label,message,details);
  section.append(open,body);host.append(section);
  let record=null,epoch=0,version=null,doc=null,busy=false;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
@@ -177,7 +174,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
   return (b[3]-p[3])/10;
  }
  function paint(){
-  const i=timeline.selectedIndex,p=doc.points[i],stamp=seconds(doc.clock[3]+p[2]);
+  const i=timeline.selectedIndex,p=doc.points[i],stamp=seconds(videoSourceUs(doc,i));
+  stream.mark(doc,i);
   const w=doc.windows.find(v=>v[1]===i)||doc.windows.find(v=>v[0]===i);
   const blocked=w&&(!w[2]||w.slice(3).some(r=>r[0]==='contradiction'));
   const uncertain=w&&(doc.points.slice(w[0],w[1]+1).some(x=>['gap','excluded'].includes(x[7]))||
@@ -193,7 +191,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
     lines.push(side+'の通常技命中候補 '+v[1].join('・')+'回、区間末エネルギー候補 '+span(v[2])+'（'+(v[0]==='conditional_unique'?'仮定下で1候補':'未確定')+'）');
   }else lines.push('推定　この時点に接続した計算区間はありません。');
   summary.style.whiteSpace='pre-line';summary.textContent=lines.join('\n');
-  source.textContent='元動画 '+stamp+' ／ クリップ '+seconds(p[2])+' ／ PTS '+p[1]+' × '+doc.clock[0]+'/'+doc.clock[1]+
+  source.textContent=(doc.stream?'元配信 '+stamp+' ／ ファイル '+seconds(doc.clock[3]+p[2]):'元動画 '+stamp)+
+   ' ／ クリップ '+seconds(p[2])+' ／ PTS '+p[1]+' × '+doc.clock[0]+'/'+doc.clock[1]+
    ' ／ '+(doc.method==='portrait'?'縦画面の輪郭検出':'校正した領域')+(doc.sampled?'（抜粋）':'')+
    (doc.engine?' ／ GM '+doc.engine[0].slice(0,12)+'・エンジン '+doc.engine[1].slice(0,12)+(doc.engine[2]?'（ファイル上で指定版と照合。再検証なし）':'（対戦当時の版は未照合）'):'');
   let note='';
@@ -232,6 +231,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }
   drill.hidden=!doc.practice;
   timeline.selectedIndex=state.focus;syncChoices();topic.value=state.topic;paint();details.hidden=false;
+  seek();
   teamPanel.show(doc,timeline.selectedIndex,!!persisted,persisted?.history||[]);
   consult.show(doc,timeline.selectedIndex,!!persisted,persisted?.consultations||[]);
  }
@@ -263,7 +263,9 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }catch(e){
    if(token!==epoch)return;
    if([401,403].includes(e.status))fail(e);
-   else message.textContent=e.status===409?'記録が更新されました。選び直してください。':'接続できません。開き直すか、再度保存してください。';
+   else message.textContent=e.status===409?'記録が更新されました。選び直してください。':
+     e.status===429?'操作が集中しています。少し待ってから再度お試しください。自動再送はしません。':
+     '接続できません。開き直すか、再度保存してください。';
   }finally{if(token===epoch)lock(false);}
  }
  open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;return;}body.hidden=false;if(!doc)sync(false);};
@@ -289,6 +291,6 @@ function battleVideoReview({host,call,valid,caption,fail}){
   consult.show(null,-1,false);
   section.hidden=!row;body.hidden=details.hidden=true;timeline.replaceChildren();
   title.textContent=row?caption(row):'';message.textContent=summary.textContent=source.textContent=advice.textContent='';
-  url.value=second.value='';url.oninput();
+  stream.reset();
  };
 }

@@ -279,6 +279,7 @@ function run({doc, master, focus, candidate, actions, finish, scope="", consult}
     const trace=path.trace.map(f=>[f.point,f.turn,f.phase,f.elapsed]);
     const cmp = events.find(e=>e.kind==="charge_announced" && randomness.some(draw=>draw.turn===e.turn));
     return {id:path.id,turn:state.turn,phase:path.trace.at(-1).phase, sides, trace,
+      initial:playerView(path.game),
       first_cmp:cmp?ACTORS[cmp.actor]:null,
       actions:path.actions, hits:ACTORS.map((_,i)=>events.filter(e=>e.kind==="fast"&&e.actor===i).length),
       queued:path.game.fastTiming()};
