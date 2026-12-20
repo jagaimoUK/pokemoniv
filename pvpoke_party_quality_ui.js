@@ -163,6 +163,36 @@ function qualityApply(pane,result,plan,still){
   }catch(e){msg.textContent=e.message;}finally{button.disabled=false;}
  };
 }
+function renderPolicyComparison(root,quality){
+ const q=quality?.policy_comparison;
+ if(quality?.running||q?.comparison!=='fixed_native_scenarios_not_probability'||
+    !Array.isArray(q.policies)||q.policies.length!==2||q.policies[0]!=='standard'||q.policies[1]!=='hold')return;
+ const total=q.requested_pairs,completed=q.completed_pairs,excluded=q.excluded_pairs;
+ if(![total,completed,excluded].every(Number.isSafeInteger)||total<=0||completed<0||excluded<0||
+    completed+excluded!==total||!q.paired_outcomes||typeof q.paired_outcomes!=='object'||
+    Array.isArray(q.paired_outcomes))return;
+ const pairs=Object.values(q.paired_outcomes);
+ const outcomes=['own','opponent','draw'];
+ if(pairs.length!==completed||pairs.some(p=>!Array.isArray(p)||p.length!==2||
+    !p.every(v=>outcomes.includes(v))))return;
+
+ const block=node('section',null,'quality-policy-comparison');
+ const subject=quality.intent==='build'?'自動補完した基準編成':'現在の構築';
+ block.append(node('h5',subject+'：ゲージを温存すると？'));
+ addLine(block,'同じ選出順・相手方針で '+completed+' / '+total+' 組が比較可能。'+
+  (excluded?'比較に使えない条件 '+excluded+' 組。':''));
+ if(completed){
+  const rows=['通常どおり','ゲージ温存'].map((label,index)=>
+   [label,...outcomes.map(v=>String(pairs.filter(p=>p[index]===v).length))]);
+  const scroller=node('div',null,'quality-scroll');
+  scroller.tabIndex=0;scroller.setAttribute('aria-label','方針別の結果');
+  partyReadableTable(scroller,'同条件の3対3結果',['方針','勝ち','負け','引分'],rows);
+  scroller.querySelector('table')?.classList.add('quality-table');
+  block.append(scroller);
+ }else addLine(block,'両方が完走した条件がないため、勝ち負けの比較は表示しません。');
+ addLine(block,'再現した条件だけの結果です。実戦勝率や推薦順位には使いません。');
+ root.append(block);
+}
 function renderPartyQuality(result,still,resume){
  const q=result.quality;if(!q){clearQualityResult();return;}
  const pane=qualityPane(result);
@@ -263,6 +293,7 @@ function renderPartyQuality(result,still,resume){
   row.append(node('strong',columnName(i)),bar,text);battleBars.append(row);
  }
  if(q.counts?.uncomputed)addLine(pane,q.counts.uncomputed+'件が未計算・判定なし。'+reasonText);
+ renderPolicyComparison(pane,q);
  if(q.retryable&&!q.running&&resume){
   const retry=node('button','未計算 '+q.retryable+'件を続ける');retry.type='button';
   retry.onclick=()=>{if(still()){retry.disabled=true;resume();}};pane.append(retry);

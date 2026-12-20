@@ -49,6 +49,22 @@ const path=require("node:path");
    try{await page.locator('[data-quality-apply]').first().waitFor();}
    catch(e){console.error((await page.locator('body').innerText()).slice(-750));throw e;}
    assert.equal(last.quality.status,'evaluated');
+   if(process.env.PARTY_POLICY_COMPARISON==='1'){
+    const policy=last.quality.policy_comparison;
+    assert.ok(policy?.requested_pairs>0,'missing final existing-policy comparison');
+    assert.equal(policy.completed_pairs+policy.excluded_pairs,policy.requested_pairs);
+    const summary=pane.locator('.quality-policy-comparison');
+    assert.equal(await summary.count(),1);
+    assert.match(await summary.textContent(),new RegExp(policy.completed_pairs+' / '+policy.requested_pairs+' 組'));
+    const result=summary.getByRole('table',{name:'同条件の3対3結果'});
+    assert.equal(await result.count(),policy.completed_pairs?1:0);
+    if(policy.completed_pairs){
+     const rows=await result.locator('tbody tr').allTextContents();
+     assert.equal(rows.length,2);
+     assert.match(rows[1],/ゲージ温存/);
+    }
+    assert.equal(await summary.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+   }
    assert.equal(requests.at(-1).quality.intent,'build');
    assert.ok(requests.at(-1).quality.development);
    const plans=last.quality.plans;
