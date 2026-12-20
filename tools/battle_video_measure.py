@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline, calibrated pixel observations for match recordings (Notion task 175)."""
+"""Offline, calibrated pixel observations for match recordings."""
 from __future__ import annotations
 
 import argparse

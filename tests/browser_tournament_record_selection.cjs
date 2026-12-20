@@ -309,7 +309,7 @@ async function scenario(width){
    await replacePreview(d=>{d.windows[0][3][1]=[40];d.metadata='unexpected';});
    await has('#tourVideoMessage','形式を確認');
    await has('#tourVideoFocus','自分の通常技命中候補 3回');
-   await replacePreview(d=>{d.events=[[30,'self','switch']];d.points[30][3]=50;});
+   await replacePreview(d=>{delete d.practice;d.events=[[30,'self','switch']];d.points[30][3]=50;});
    await has('#tourVideoFocus','連続性は未確認');
    assert.doesNotMatch(await text('#tourVideoAdvice'),/ポイント減少/);
    assert.doesNotMatch(await text('#tourVideoTimeline'),/HP低下/);
@@ -325,13 +325,17 @@ async function scenario(width){
    await has('#tourVideoPlayback','照合済み');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-1.5)<0.06');
    await select('#tourVideoTopic',2);await has('#tourVideoAdvice','WATER_GUN');
+   if(fixture.practice){
+    await tap('#tourVideoDrill');await has('#tourVideoAdvice','47ターン');
+    await select('#tourVideoTopic',5);await has('#tourVideoAdvice','盾を使わず37ターン');
+   }
    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
    await layout();await tap('#tourDeselectAllRecords');
    assert.ok(await js('document.querySelector("#tourVideoReview").hidden'));
    await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
    await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
    await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
-   await has('#tourVideoAdvice','WATER_GUN');await select('#tourVideoTopic',3);
+   await has('#tourVideoAdvice',fixture.practice?'盾を使わず37ターン':'WATER_GUN');await select('#tourVideoTopic',3);
    await has('#tourVideoAdvice','ダメージ 0');await layout();
    assert.deepEqual(errors,[]);console.log(width,'PASS video import, timeline, alternative, save and reload');return;
   }

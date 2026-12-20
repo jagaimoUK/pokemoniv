@@ -53,10 +53,41 @@ class PipelineTests(unittest.TestCase):
             cli("battle_video_features.py", "synthetic.mp4", "--start-ms", "1350",
                 "--end-ms", "1600", "--observations-json", observations, "--output", "features.json")
             inference = json.loads((folder / "inference.json").read_text())
+            data = json.loads((folder/observations).read_text())
+            plan = dict(schema="battle_video_segments_v1", local_processing_permitted=True,
+                        source_identity=data["source_identity"],
+                        segments=[["match",0,500],["non_battle",500,1060],["match",1060,1700]])
+            (folder/"segments.json").write_text(json.dumps(plan))
+            bounded = dict(data, options=dict(data["options"],end_ms=1700))
+            (folder/"bounded.json").write_text(json.dumps(bounded))
+            cli("battle_video_stream.py","bounded.json","segments.json","--output-dir","reviews")
+            second = json.loads((folder/"reviews/game-02.json").read_text())
+            self.assertEqual(second["clock"][3], 1060000)
+            self.assertEqual(second["points"][0][2], 40000)
+            self.assertEqual(second["points"][0][1], data["frames"][22]["pts"])
+            self.assertEqual(len(list((folder/"reviews").glob("game-*.json"))), 2)
+            from battle_video_stream import split
+            for bad in (dict(local_processing_permitted=False),dict(source_identity={}),
+                        dict(segments=[["match",0,600],["match",500,1700]])):
+                with self.assertRaises(ValueError):
+                    split(bounded,dict(plan,**bad))
+            practice = dict(source_identity=data["source_identity"], end_pts=data["frames"][30]["pts"],
+                            initial=dict(self=dict(hp=158,energy=9,shields=1),
+                                         opponent=dict(hp=190,energy=11,shields=1)))
+            (folder/"practice.json").write_text(json.dumps(practice))
             cli("battle_video_review.py", observations, "--scenario", "scenario.json", "--gm", str(GAMEMASTER),
+                "--practice", "practice.json",
                 "--output", "review.json")
             review = json.loads((folder / "review.json").read_text())
             self.assertEqual(review["windows"][0][3][1], [3])
+            self.assertEqual(review["practice"][0], 30)
+            self.assertEqual(review["practice"][3], [["opponent_ko_win",47,12],["opponent_ko_win",37,None]])
+            from pvpoke_battle_video_review import validate
+            import copy
+            invalid = copy.deepcopy(review)
+            invalid["practice"][1][5] = 1000
+            with self.assertRaises(ValueError):
+                validate(invalid)
             self.assertEqual(review["points"][review["windows"][0][1]][2], 1500000)
             self.assertNotIn("sha256", json.dumps(review))
             self.assertEqual(review["engine"][0], inference["gamemaster_sha256"])

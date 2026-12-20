@@ -183,7 +183,9 @@ def align_bar_changes(observations, visual, audio, start_us, end_us):
     for row in observations["frames"]:
         if not isinstance(row, dict) or type(row.get("t_ms")) is not int:
             raise ValueError("invalid observation timestamp")
-        t = row["t_ms"] * 1000
+        t = row.get("t_us", row["t_ms"] * 1000)
+        if type(t) is not int or abs(t-row["t_ms"] * 1000) > 500:
+            raise ValueError("inconsistent observation clocks")
         if t < last_t:
             raise ValueError("observation timestamps must be ordered")
         last_t = t
@@ -194,9 +196,15 @@ def align_bar_changes(observations, visual, audio, start_us, end_us):
             previous = None
             continue
         current = row.get("raw")
-        if not isinstance(current, dict) or row.get("quality_flags"):
+        flags = row.get("quality_flags", [])
+        if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
+            raise ValueError("invalid observation flags")
+        invalid = {flag.partition(":")[0] for flag in flags}
+        if not isinstance(current, dict) or row.get("phase") or invalid.difference(keys):
             previous = None
             continue
+        # An obscured gauge should not erase a fully observed HP transition.
+        current = {k:v for k,v in current.items() if k not in invalid}
         if previous is not None and 0 < t - previous[0] <= 250_000:
             for key in keys:
                 before, after = previous[1].get(key), current.get(key)

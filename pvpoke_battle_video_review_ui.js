@@ -5,7 +5,8 @@ function validateLocalBattleReview(d){
  const tuple=(a,n)=>Array.isArray(a)&&a.length===n;
  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
  const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
- check(Object.keys(d).sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
+ const keys=Object.keys(d).filter(k=>k!=='practice');
+ check(keys.length===9&&keys.sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
  check(d.schema==='battle_video_review_v1'&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
  check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
  check(Array.isArray(d.points)&&d.points.length>0&&d.points.length<=260&&JSON.stringify(d).length<=22000);
@@ -50,6 +51,27 @@ function validateLocalBattleReview(d){
    if(counts.length)check(hits.length<=counts[counts.length-1]);
   }
  }
+ if(Object.hasOwn(d,'practice')){
+  check(tuple(d.practice,5));
+  const [i,own,foe,outcomes,version]=d.practice;
+  const w=d.windows.find(r=>r[1]===i);
+  check(w&&hash(version)&&d.points[i][3]&&d.points[i][4]);
+  check(d.points.slice(w[0],i+1).every(p=>!['gap','excluded'].includes(p[7])));
+  check(d.events.every(([j,a,k])=>j>i||(a!=='result'&&(j<w[0]||!['shield','switch'].includes(k)))));
+  for(const [n,s] of [own,foe].entries()){
+   const v=w[n+3],spent=d.events.filter(([j,a,k])=>j<=i&&a===(n?'opponent':'self')&&k==='shield').length;
+   check(tuple(s,13)&&typeof s[0]==='string'&&/^[a-z0-9_-]{1,60}$/.test(s[0]));
+   check(s.slice(1,4).every(m=>typeof m==='string'&&/^[A-Z0-9_]{1,60}$/.test(m))&&new Set(s.slice(1,4)).size===3);
+   check(v[0]==='conditional_unique'&&v[3].length===1&&v[3][0][0]===s[1]&&v[2]);
+   check(int(s[4],1500,10)&&int(s[12],1000,1)&&int(s[5],s[12],1)&&int(s[6],v[2][1],v[2][0])&&int(s[7],2-spent));
+   check(s.slice(8,11).every(x=>int(x,15))&&int(s[11],102,2));
+  }
+  check(own[7]===1&&tuple(outcomes,2));
+  for(const [j,r] of outcomes.entries()){
+   check(tuple(r,3)&&['self_ko_win','opponent_ko_win','simultaneous_ko','timeout'].includes(r[0]));
+   check(int(r[1],2000,1)&&(j?r[2]===null:int(r[2],r[1],1)));
+  }
+ }
 }
 
 // Local preview. Only a deliberate save sends a compact note to this owner's registry.
@@ -66,6 +88,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  for(const el of [open,save])el.type='button';
  for(const el of [timeline,topic])el.style.cssText='width:100%;max-width:100%;min-width:0';
  for(const [v,t] of [['timing','試合中の判断を見直す'],['selection','6体からの選出を見直す'],['fast','通常技を1回使うと仮定'],['wait','同じ時間待つと仮定']])topic.append(new Option(t,v));
+ const drill=make('button','Drill','この局面から1対1で再戦する（試算）');
+ drill.type='button';drill.hidden=true;
  const timeLabel=node('label','映像の時系列'),topicLabel=node('label','相談・別の手を試す（端末内の試算）');
  timeLabel.append(timeline);topicLabel.append(topic);
  const advice=make('p','Advice'),evidence=make('details','Evidence'),source=make('p','Source');
@@ -103,7 +127,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
   }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
  };
- details.append(timeLabel,summary,originalLabel,playback,local,topicLabel,advice,evidence,save);
+ details.append(timeLabel,summary,originalLabel,playback,local,drill,topicLabel,advice,evidence,save);
  const links=node('details'),url=make('input','Url'),second=make('input','StreamSecond'),link=node('a','この時刻を動画で開く');
  url.type='url';url.placeholder='YouTube URL';url.autocomplete='off';second.type='number';second.min='0';second.max='86400';
  link.hidden=true;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';
@@ -157,7 +181,16 @@ function battleVideoReview({host,call,valid,caption,fail}){
    ' ／ '+(doc.method==='portrait'?'縦画面の輪郭検出':'校正した領域')+(doc.sampled?'（抜粋）':'')+
    (doc.engine?' ／ GM '+doc.engine[0].slice(0,12)+'・エンジン '+doc.engine[1].slice(0,12)+(doc.engine[2]?'（ファイル上で指定版と照合。再検証なし）':'（対戦当時の版は未照合）'):'');
   let note='';
-  if(topic.value==='selection'){
+  if(doc.practice&&doc.practice[0]===i&&['shield','hold'].includes(topic.value)){
+   const [,own,foe,results,version]=doc.practice,choice=topic.value==='shield'?0:1;
+   const start=s=>s[0]+'（HP '+s[5]+'/'+s[12]+'、エネルギー '+s[6]+'、盾 '+s[7]+'枚）';
+   const end=([r,t])=>t+'ターンで'+({self_ko_win:'自分の勝ち',opponent_ko_win:'相手の勝ち',simultaneous_ko:'同時ひんし',timeout:'時間切れ'})[r];
+   note='ファイル記載の仮定付き1対1（この画面での再計算なし）。自分 '+start(own)+'、相手 '+start(foe)+'。双方行動可能、能力変化・交代なし。相手は盾があれば使い、技がたまれば攻撃。'+
+    (choice?'自分は盾を使わず':'自分は'+results[0][2]+'ターン目の最初のゲージ技に盾を使い')+end(results[choice])+
+    '。もう一方の手なら'+end(results[1-choice])+'。この条件だけの試算で、実戦の再現や敗因の断定はできません。';
+   const setup=s=>s.slice(1,4).join('・')+' CP '+s[4]+' 個体値 '+s.slice(8,11).join('/')+' Lv '+s[11]/2;
+   source.textContent+=' ／ 自分 '+setup(own)+' ／ 相手 '+setup(foe)+' ／ 試算版 '+version.slice(0,12)+'。技と個体値は仮定。';
+  }else if(topic.value==='selection'){
    note='相手の選出は記録から'+new Set([record.lead,...record.picks].filter(x=>x!=null)).size+'枠を確認。初手と控えを分けて比較してください。映像の一場面だけでは選出が敗因とは判断できません。';
   }else if(topic.value==='timing'){
    const drop=hpDrop(i);
@@ -181,10 +214,21 @@ function battleVideoReview({host,call,valid,caption,fail}){
    const info=events(i)||(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':'');
    timeline.append(new Option(seconds(p[2])+'　'+mark+info,String(i)));
   }
-  timeline.selectedIndex=state.focus;topic.value=state.topic;paint();details.hidden=false;
+  drill.hidden=!doc.practice;
+  timeline.selectedIndex=state.focus;syncChoices();topic.value=state.topic;paint();details.hidden=false;
  }
- timeline.onchange=topic.onchange=()=>{paint();seek();message.textContent='未保存の変更があります。';};
- function lock(value){busy=value;for(const el of [save,file,timeline,topic])el.disabled=value;}
+ function syncChoices(){
+  const available=doc.practice?.[0]===timeline.selectedIndex;
+  if(!available&&topic.options.length>4){
+   if(topic.selectedIndex>=4)topic.selectedIndex=0;
+   topic.options.length=4;
+  }else if(available&&topic.options.length===4){
+   topic.append(new Option('最初のゲージ技に盾を使う','shield'),new Option('盾を使わず最後まで戦う','hold'));
+  }
+ }
+ drill.onclick=()=>{timeline.selectedIndex=doc.practice[0];syncChoices();topic.value='shield';topic.onchange();};
+ timeline.onchange=topic.onchange=()=>{syncChoices();paint();seek();message.textContent='未保存の変更があります。';};
+ function lock(value){busy=value;for(const el of [save,file,timeline,topic,drill])el.disabled=value;}
  async function sync(write){
   if(!record||busy)return;
   const token=++epoch;lock(true);message.textContent=write?'保存中…':'読み込み中…';

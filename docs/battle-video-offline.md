@@ -162,7 +162,8 @@ bookmarks beside a match record without writing it or promoting candidates
 automatically. A user-confirmed label can link to a review clip; a replay
 would additionally require an explicit compatible battle state and should
 not synthesize hidden roster information, a winner, or move start times.
-Storage, review/replay integration and training remain out of scope here.
+The opt-in [private review handoff](battle-video-review.md) is separate from
+training and scoring. It supports a conditional 1v1 exercise with explicit assumptions.
 
 ### Independent local evaluation
 

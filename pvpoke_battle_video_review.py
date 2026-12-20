@@ -30,7 +30,7 @@ def pair(x, limit):
 
 def validate(doc):
     """Strict positive schema. All imported hypotheses remain untrusted, conditional notes."""
-    check(type(doc) is dict and set(doc) == {"schema", "asset", "clock", "points", "events",
+    check(type(doc) is dict and set(doc) - {"practice"} == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
     check(doc["schema"] == SCHEMA and doc["method"] in ("portrait", "profile"))
     check(type(doc["asset"]) is str and re.fullmatch("[a-f0-9]{64}", doc["asset"]))
@@ -130,8 +130,46 @@ def validate(doc):
                        for i, who, action in events)
             if counts:
                 check(hits <= counts[-1])
+    if "practice" in doc:
+        validate_practice(doc)
     check(len(json.dumps(doc, separators=(",", ":"))) <= 22000)
     return result
+
+
+def validate_practice(doc):
+    trial = doc["practice"]
+    check(type(trial) is list and len(trial) == 5)
+    idx, own, foe, alternatives, version = trial
+    number(idx, len(doc["points"])-1)
+    check(type(version) is str and re.fullmatch("[a-f0-9]{64}", version))
+    w = next((r for r in doc["windows"] if r[1] == idx), None)
+    check(w and all(p[7] not in ("excluded","gap") for p in doc["points"][w[0]:idx+1]))
+    check(all(v for v in doc["points"][idx][3:5]))
+    for i, actor, kind in doc["events"]:
+        check(i > idx or (actor != "result" and (i < w[0] or kind not in ("shield","switch"))))
+    for actor, side, state in zip(SUBJECTS, w[3:], (own, foe)):
+        check(type(state) is list and len(state) == 13)
+        check(type(state[0]) is str and re.fullmatch("[a-z0-9_-]{1,60}", state[0]))
+        check(all(type(m) is str and re.fullmatch("[A-Z0-9_]{1,60}", m) for m in state[1:4]))
+        check(len(set(state[1:4])) == 3 and side[0] == "conditional_unique" and
+              [m[0] for m in side[3]] == [state[1]])
+        number(state[4], 1500, 10)
+        number(state[5], number(state[12], 1000, 1), 1)
+        check(side[2] and side[2][0] <= number(state[6], 100) <= side[2][1])
+        spent = sum(i <= idx and who == actor and kind == "shield" for i,who,kind in doc["events"])
+        number(state[7], 2-spent)
+        for iv in state[8:11]:
+            number(iv, 15)
+        number(state[11], 102, 2)
+    check(own[7] == 1 and type(alternatives) is list and len(alternatives) == 2)
+    for i, result in enumerate(alternatives):
+        check(type(result) is list and len(result) == 3)
+        check(result[0] in ("self_ko_win", "opponent_ko_win", "simultaneous_ko", "timeout"))
+        number(result[1], 2000, 1)
+        if i == 0:
+            number(result[2], result[1], 1)
+        else:
+            check(result[2] is None)
 
 
 def request_review(registry, owner, args):
@@ -153,7 +191,8 @@ def request_review(registry, owner, args):
             review, topic = args["review"], args["topic"]
             result = validate(review)
             focus = number(args["focus"], len(review["points"])-1)
-            check(topic in ("selection", "timing", "fast", "wait"))
+            check(topic in ("selection", "timing", "fast", "wait") or
+                  (topic in ("shield", "hold") and "practice" in review and review["practice"][0] == focus))
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
             raise Invalid("解析ファイルの形式・時刻・局面を確認してください。") from None
         game = _read_game(record)

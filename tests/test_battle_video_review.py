@@ -25,6 +25,18 @@ def sample():
 
 
 class ReviewTests(unittest.TestCase):
+    def test_alignment_uses_exact_time_and_does_not_drop_other_fields(self):
+        from battle_video_features import align_bar_changes
+        rows = [dict(t_ms=i*40, t_us=411+i*40000, raw=dict(self_hp=.95-i*.1,opponent_hp=.7-i*.1),
+                     quality_flags=["self_charge_1:uncalibrated_display","opponent_hp:obscured"])
+                for i in range(2)]
+        obs = dict(schema="battle_video_observations_v1", frames=rows)
+        visual = [dict(t_us=r["t_us"],visual_candidate=False) for r in rows]
+        changes = align_bar_changes(obs,visual,dict(candidates_t_us=[41111]),0,50000)["changes"]
+        self.assertEqual([r["metric"] for r in changes], ["self_hp"])
+        self.assertEqual(changes[0]["witness_window_us"], [411,40411])
+        self.assertEqual(changes[0]["audio_minus_observation_us"], [700])
+
     def test_extra_data_impossible_count_and_end_events_rejected(self):
         validate(sample())
         for edit in (lambda d: d.update(hidden="unexpected"),
