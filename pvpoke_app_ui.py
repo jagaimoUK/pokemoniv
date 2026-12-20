@@ -154,6 +154,11 @@ main{max-width:820px;margin:auto;padding:28px 16px 64px}h1{font-size:30px;margin
 <label class="checkline"><input id="nicknameIncludeGrade" type="checkbox">評価を付ける</label>
 <label class="checkline"><input id="nicknameIncludeOpponent" type="checkbox">有利相手も付ける</label>
 <p class="note">両方OFFなら、種族の略号と個体値だけの短い名前になります。設定はこのブラウザに保存し、GO内の既存名は変更しません。</p></fieldset>
+<fieldset><legend>計算完了通知</legend>
+<button id="batchNotifyEnable" type="button">このブラウザで通知を受け取る</button>
+<button id="batchNotifyDisable" class="secondary" type="button" hidden>通知を停止</button>
+<p id="batchNotifyStatus" class="note" role="status"></p>
+<p class="note">設定した後にWebで手動開始する新しい厳選計算が対象です。読み取りアプリからの自動計算や旧方式は対象外です。ブラウザが完了を確認したときだけ通知し、閉じた状態へのプッシュ通知には対応しません。通知音は端末の設定に従います。</p></fieldset>
 <div class="actions"><button id="selectionSettingsClose" type="button">閉じる</button></div></dialog>
 <div id="workspace" hidden>
 <div class="actions"><button id="savedSelectionOpen" type="button" class="secondary" aria-controls="savedSelectionPanel" aria-expanded="false" hidden>重要個体・厳選履歴</button></div>
@@ -609,7 +614,7 @@ if(el('rankingQuotaSave'))el('rankingQuotaSave').onclick=()=>{
   el('rankingQuotaStatus').textContent='保存済み。次の厳選で使います。';
  }catch(e){el('rankingQuotaStatus').textContent=e.message;}
 };
-el('selectionSettingsOpen').onclick=()=>{if(el('rankingQuotaEnabled'))showRankingQuotaSettings();el('selectionSettings').hidden=false;el('selectionSettings').showModal?.();el('selectionSettingsOpen').setAttribute?.('aria-expanded','true');selectionModeLimit=50;renderSelectionModes();el('selectionModeFilter').focus?.();};
+el('selectionSettingsOpen').onclick=()=>{if(el('rankingQuotaEnabled'))showRankingQuotaSettings();updateBatchNotifySettings();el('selectionSettings').hidden=false;el('selectionSettings').showModal?.();el('selectionSettingsOpen').setAttribute?.('aria-expanded','true');selectionModeLimit=50;renderSelectionModes();el('selectionModeFilter').focus?.();};
 el('selectionSettingsClose').onclick=()=>{el('selectionSettings').close?.();el('selectionSettings').hidden=true;el('selectionSettingsOpen').setAttribute?.('aria-expanded','false');el('selectionSettingsOpen').focus?.();};
 el('selectionSettings').oncancel=()=>{el('selectionSettings').hidden=true;el('selectionSettingsOpen').setAttribute?.('aria-expanded','false');};
 el('selectionModeFilter').oninput=()=>{selectionModeLimit=50;renderSelectionModes();};
@@ -3430,6 +3435,120 @@ async function readerAutomationRequestId(){
  const hash=await crypto.subtle.digest('SHA-256',bytes);
  return 'reader-'+Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
+const batchNotifyPref='iv-selection-notify-enabled-v2';
+const batchNotifyPending='iv-selection-notify-intents-v3';
+const batchNotifyRevision='iv-selection-notify-revision-v3';
+const batchNotifyExpiry=24*60*60*1000;
+const batchNotifyCap=16;
+function readBatchNotificationIntents(){
+ try{
+  const stored=JSON.parse(localStorage.getItem(batchNotifyPending)||'[]');
+  const now=Date.now();
+  return Array.isArray(stored)?stored.filter(x=>x&&typeof x.requestId==='string'&&typeof x.token==='string'&&Number.isFinite(x.at)&&x.at<=now&&now-x.at<batchNotifyExpiry).slice(0,batchNotifyCap):[];
+ }catch{return [];}
+}
+function storeBatchNotificationIntents(entries){
+ if(entries.length)localStorage.setItem(batchNotifyPending,JSON.stringify(entries));
+ else localStorage.removeItem(batchNotifyPending);
+}
+const batchNotifyScope='/app/selection-notification/';
+let batchNotifyEpoch=0,batchNotifyEnabling=false;
+function batchNotifySupported(){
+ return isSecureContext&&typeof Notification!=='undefined'&&navigator.serviceWorker&&navigator.locks;
+}
+function clearBatchNotifications(){
+ ++batchNotifyEpoch;batchNotifyEnabling=false;
+ try{localStorage.setItem(batchNotifyRevision,calculationRequestId());localStorage.removeItem(batchNotifyPref);localStorage.removeItem(batchNotifyPending);}catch{}
+}
+function batchNotifyToken(){
+ try{
+  if(!batchNotifySupported())return null;
+  if(Notification.permission!=='granted'){
+   if(localStorage.getItem(batchNotifyPref)||localStorage.getItem(batchNotifyPending))clearBatchNotifications();
+   return null;
+  }
+  return localStorage.getItem(batchNotifyPref);
+ }catch{return null;}
+}
+function updateBatchNotifySettings(){
+ const enable=el('batchNotifyEnable'), disable=el('batchNotifyDisable'), status=el('batchNotifyStatus');
+ if(!enable||!disable||!status)return;
+ const supported=batchNotifySupported(), enabled=!!batchNotifyToken(), denied=supported&&Notification.permission==='denied';
+ enable.hidden=enabled||batchNotifyEnabling;
+ enable.disabled=!supported||denied;
+ disable.hidden=!(enabled||batchNotifyEnabling);
+ status.textContent=!supported?'このブラウザは完了通知に対応していません。':denied?'通知が拒否されています。ブラウザのサイト設定で変更できます。':batchNotifyEnabling?'通知を設定しています。':enabled?'完了通知は有効です。':'完了通知はオフです。';
+}
+async function enableBatchNotifications(){
+ if(!batchNotifySupported()||batchNotifyEnabling)return;
+ const epoch=++batchNotifyEpoch;
+ batchNotifyEnabling=true;updateBatchNotifySettings();
+ let failed=false;
+ try{
+  const revision=localStorage.getItem(batchNotifyRevision);
+  if(await Notification.requestPermission()!=='granted'||epoch!==batchNotifyEpoch)return;
+  const registration=await navigator.serviceWorker.register(batchNotifyScope+'worker.js',{scope:batchNotifyScope});
+  if(epoch!==batchNotifyEpoch||revision!==localStorage.getItem(batchNotifyRevision)||Notification.permission!=='granted')return;
+  if(typeof registration.showNotification!=='function')throw Error();
+  await navigator.locks.request(batchNotifyPending,()=>{
+   if(epoch!==batchNotifyEpoch||revision!==localStorage.getItem(batchNotifyRevision)||Notification.permission!=='granted'||batchNotifyToken())return;
+   localStorage.removeItem(batchNotifyPending);
+   localStorage.setItem(batchNotifyPref,calculationRequestId());
+  });
+ }catch{failed=true;}
+ finally{
+  if(epoch===batchNotifyEpoch){
+   batchNotifyEnabling=false;updateBatchNotifySettings();
+   if(failed)el('batchNotifyStatus').textContent='通知を設定できませんでした。計算は引き続き利用できます。';
+  }
+ }
+}
+function disableBatchNotifications(){clearBatchNotifications();updateBatchNotifySettings();}
+if(el('batchNotifyEnable'))el('batchNotifyEnable').onclick=enableBatchNotifications;
+if(el('batchNotifyDisable'))el('batchNotifyDisable').onclick=disableBatchNotifications;
+document.addEventListener?.('visibilitychange',updateBatchNotifySettings);
+window.addEventListener?.('storage',event=>{
+ if(event.key===batchNotifyRevision||event.key===null){++batchNotifyEpoch;batchNotifyEnabling=false;updateBatchNotifySettings();}
+});
+navigator.permissions?.query({name:'notifications'}).then(permission=>{
+ permission.addEventListener('change',()=>{if(permission.state!=='granted')clearBatchNotifications();updateBatchNotifySettings();});
+ updateBatchNotifySettings();
+}).catch(()=>{});
+async function armBatchNotification(requestId){
+ const token=batchNotifyToken();
+ if(!token||!/^web-[a-z0-9-]{12,76}$/.test(requestId))return;
+ try{
+  await navigator.locks.request(batchNotifyPending,()=>{
+   if(batchNotifyToken()!==token)return;
+   const intents=readBatchNotificationIntents().filter(x=>x.token===token);
+   if(intents.length<batchNotifyCap&&!intents.some(x=>x.requestId===requestId))intents.push({requestId,token,at:Date.now()});
+   storeBatchNotificationIntents(intents);
+  });
+ }catch{}
+}
+async function removeBatchNotification(requestId,token=batchNotifyToken()){
+ if(!token||!requestId)return;
+ try{
+  await navigator.locks.request(batchNotifyPending,()=>{
+   if(batchNotifyToken()!==token)return;
+   storeBatchNotificationIntents(readBatchNotificationIntents().filter(x=>x.requestId!==requestId||x.token!==token));
+  });
+ }catch{}
+}
+async function maybeNotifyBatchDone(requestId,id){
+ const token=batchNotifyToken();
+ if(!token||!/^web-[a-z0-9-]{12,76}$/.test(requestId)||!/^[a-f0-9]{32}$/.test(id))return;
+ const eligible=()=>batchNotifyToken()===token&&readBatchNotificationIntents().some(x=>x.requestId===requestId&&x.token===token);
+ try{
+  const registration=await navigator.serviceWorker.getRegistration(batchNotifyScope);
+  await navigator.locks.request(batchNotifyPending,async()=>{
+   if(!registration?.active||!eligible())return;
+   await registration.showNotification('個体値の計算が完了しました',{body:'厳選アプリで結果を確認できます。',tag:'iv-selection-complete-'+calculationRequestId()});
+   if(batchNotifyToken()===token)storeBatchNotificationIntents(readBatchNotificationIntents().filter(x=>x.requestId!==requestId||x.token!==token));
+  });
+ }catch{/* A notification problem never interrupts result delivery. */}
+}
+
 async function restoreServerBatch(){
  let previous=null;
  try{previous=localStorage.getItem(durableBatchKey);}catch{}
@@ -3511,6 +3630,7 @@ async function executeServerBatch(resume=false){
    return;
   }
   const done=status.state==='done',final=batchState;
+  if(done)void maybeNotifyBatchDone(status.request_id||final.server_request_id,status.batch_id);
   const endMessage=done?text+'。計算結果を保存しました。':text+'。計算を中止しました。';
   message(endMessage);appDockFinish(done,done?'計算完了':'計算を中止しました',endMessage,done);
   if(done&&readerAutomation?.digest===final.reader_automation_digest&&
@@ -3643,6 +3763,7 @@ el('evaluation').onchange=()=>{el('evaluation').value='app';el('run').textConten
 function handleCalculationError(e){
  if(batchState?.server_id||batchState?.server_request_id){
   if(!batchState.server_id&&[400,409,413].includes(e.status)){
+   void removeBatchNotification(batchState.server_request_id);
    batchState=null;sessionStorage.removeItem('pvpoke-app-batch');
   }
   el('resume').hidden=!batchState;
@@ -3805,9 +3926,11 @@ async function startSelection(){
    serverStatus=null;
    queueSelected.clear();
    if(el('queueNotice'))el('queueNotice').textContent='';
-   batchState.server_request_id=(await readerAutomationRequestId())||calculationRequestId();
+   const readerRequestId=await readerAutomationRequestId();
+   batchState.server_request_id=readerRequestId||calculationRequestId();
    cacheBatch();
    await honorStop();
+   if(!readerRequestId)await armBatchNotification(batchState.server_request_id);
    await executeServerBatch();
   }else{cacheBatch();await executeBatch();}
  }catch(e){handleCalculationError(e);}finally{calculating=false;setBusy(false);}
@@ -3823,7 +3946,7 @@ el('resume').onclick=async()=>{
   else{const result=await finish(await api('result',{run_ref:runRef,wait_seconds:2}));renderSelectionResults([result]);runRef=null;sessionStorage.removeItem('pvpoke-app-run');el('resume').hidden=true;const msg='計算と結果の確認が完了しました。';message(msg);appDockFinish(true,'計算完了',msg,true);}
  }catch(e){handleCalculationError(e);}finally{calculating=false;setBusy(false);}
 };
-el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}credential='';catalog={};resetPurifyPreview();metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
+el('disconnect').onclick=async()=>{try{await api('logout');}catch(e){message('ログアウトできませんでした。再試行してください。',true);return;}disableBatchNotifications();credential='';catalog={};resetPurifyPreview();metaState=null;selectedMetaId=null;clearMetaExport();nameEntries=[];opponentLabels.clear();displayedResults=[];nicknameBindings=[];presets=[];lastResult=null;setImportedJobs(null);currentLevelOverride=null;batchState=null;el('savedSelectionPanel').replaceChildren();el('savedSelectionPanel').hidden=true;el('savedSelectionOpen').setAttribute('aria-expanded','false');el('results').replaceChildren();el('workspace').hidden=true;el('selectionSettingsOpen').hidden=true;el('selectionSettings').hidden=true;el('login').hidden=false;resetMetaUpload();message('接続を解除しました。このブラウザのログイン情報も削除しました。');};
 // Opt-in reader automation uses the existing authenticated browser and selected meta.
 // One-shot read-only preview. No ordinary work queue, write, automation,
 // sessionStorage, global results binding, or search handoff via app links.
