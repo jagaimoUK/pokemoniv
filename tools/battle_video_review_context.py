@@ -104,4 +104,3 @@ def audio_context(features, event_labels, radius_us=250000, coincidence_us=15000
                        "rms_envelope":envelope(a-radius_us,b+radius_us,origin)})
     return {"status":"candidates_only","audio_status":src["status"],"candidates":cues,
             "visual_reference_context":visual}
-

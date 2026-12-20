@@ -51,4 +51,3 @@ class HudBindingTests(unittest.TestCase):
         l["measurement_ref"]["first_video_pts_us"]=0
         with self.assertRaisesRegex(ValueError,"PTS mismatch"):
             score_hud(m,l)
-

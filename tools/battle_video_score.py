@@ -353,6 +353,18 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
         raise ValueError("unsupported independent label schema")
     if features.get("schema") != "battle_video_features_v1":
         raise ValueError("unsupported feature schema")
+    sources = [v.get("source_identity") for v in (labels, features, measurement, inference) if v is not None]
+    declared = [v for v in sources if v is not None]
+    if declared and any(v != declared[0] for v in declared):
+        raise ValueError("source identity mismatch between inputs")
+    if inference is not None and any(labels.get(key) for key in (
+            "fast_counts", "fast_episode_windows", "fast_unknown_windows")):
+        if len(declared) != len(sources) or not re.fullmatch("[0-9a-f]{64}", declared[0].get("sha256", "")):
+            raise ValueError("count scoring requires source identity on all inputs")
+        if (type(declared[0].get("stream_index")) is not int or
+                type(declared[0].get("first_video_pts_us")) is not int or
+                declared[0].get("measurement_time_reference") != "first_video_frame"):
+            raise ValueError("incomplete source identity")
     channels = labels.get("channels", {})
     streams = {
         "vision": ([r["t_us"] for r in features["video"] if r["visual_candidate"]], True),
@@ -400,6 +412,10 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
     if new_fast is not None:
         hidden.extend({**row, "reason": row["reasons"][0]} for row in new_fast["unscored"])
     if inference is not None or countable or hidden:
+        for row in [*countable, *hidden]:
+            a, b = span(row["window_ms"])
+            if not coverage_window[0] <= a * 1000 < b * 1000 <= coverage_window[1]:
+                raise ValueError("count window outside feature span")
         result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
     if "event_labels" in labels:
         event_data = dict(features.get("event_candidates", {}))

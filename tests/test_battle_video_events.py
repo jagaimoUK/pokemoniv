@@ -43,4 +43,3 @@ class EventTests(unittest.TestCase):
             for x in range(21,123,13):
                 pixel(x,y)
         self.assertEqual(violet_edges(rgba)[1],0)
-

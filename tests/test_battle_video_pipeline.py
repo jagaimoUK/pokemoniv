@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,6 +53,18 @@ class PipelineTests(unittest.TestCase):
             cli("battle_video_features.py", "synthetic.mp4", "--start-ms", "1350",
                 "--end-ms", "1600", "--observations-json", observations, "--output", "features.json")
             inference = json.loads((folder / "inference.json").read_text())
+            cli("battle_video_review.py", observations, "--scenario", "scenario.json", "--gm", str(GAMEMASTER),
+                "--output", "review.json")
+            review = json.loads((folder / "review.json").read_text())
+            self.assertEqual(review["windows"][0][3][1], [3])
+            self.assertEqual(review["points"][review["windows"][0][1]][2], 1500000)
+            self.assertNotIn("sha256", json.dumps(review))
+            self.assertEqual(review["engine"][0], inference["gamemaster_sha256"])
+            if os.getenv("EXPORT_SYNTHETIC_REVIEW"):
+                with Path(os.environ["EXPORT_SYNTHETIC_REVIEW"]).open("x") as output:
+                    json.dump(review, output)
+                with Path(os.environ["EXPORT_SYNTHETIC_REVIEW"]).with_suffix(".mp4").open("xb") as video:
+                    video.write((folder / "synthetic.mp4").read_bytes())
             self.assertEqual(inference["windows"][0]["inference"]["self"]["candidate_counts"], [3])
             self.assertFalse(inference["eligible_for_automatic_training"])
             features = json.loads((folder / "features.json").read_text())

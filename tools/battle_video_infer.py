@@ -406,7 +406,8 @@ def infer(observations, scenario, gm_file, engine):
                     target_post_hp.append(after)
                 if possible:
                     hypotheses[f] = {"landed_hits":possible,"energy_after_range":[min(energies),max(energies)],
-                                     "turns_per_move":turns}
+                                     "turns_per_move":turns, "energy_gain":gain,
+                                     "damage_per_hit":fast if steady else None}
                 next_e[f] = energies
                 report_energy.update(energies)
             counts = sorted({n for x in hypotheses.values() for n in x["landed_hits"]})
@@ -440,6 +441,7 @@ def infer(observations, scenario, gm_file, engine):
                         "inference":by_side,"after_charge_annotation":charge,
                         "fainted_annotation":w.get("fainted"),"diagnostics":sorted(set(diagnostics))})
     return {"schema":RESULT_SCHEMA,"gamemaster_sha256":gm["version"],
+            "source_identity":observations.get("source_identity"),
             "gamemaster_timestamp":gm["gm_timestamp"],"engine_sources":gm["engine_sources"],
             "declared_gamemaster_verified":scenario.get("gamemaster_sha256") is not None,
             "analysis_type":"offline_conditional_intervals_not_replay",

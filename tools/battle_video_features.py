@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from hashlib import file_digest
 from array import array
 from bisect import bisect_left, bisect_right
 import json
@@ -225,6 +226,12 @@ def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metad
     media = probe(source, "-show_streams", "-show_entries", "stream=index,codec_type,start_time")
     visual = get_visual(source, window, origin_us)
     audio = get_audio(source, media.get("streams", []), origin_us, start_us, end_us)
+    with source.open("rb") as file:
+        identity = {"sha256": file_digest(file, "sha256").hexdigest(),
+                    "stream_index": next(x["index"] for x in media["streams"] if x["codec_type"] == "video"),
+                    "first_video_pts_us": origin_us, "measurement_time_reference": "first_video_frame"}
+    if observations is not None and observations.get("source_identity", identity) != identity:
+        raise ValueError("observation source or video origin does not match")
     if source_signature(source) != signature:
         raise ValueError("source changed during analysis; refusing to report")
     matches = []
@@ -249,7 +256,7 @@ def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metad
         if confidence is not None and (type(confidence) not in (int, float) or not 0 <= confidence <= 1):
             raise ValueError("confidence must be between 0 and 1")
         labels.update(metadata)
-    report = {"schema": SCHEMA, "source": "local_video",
+    report = {"schema": SCHEMA, "source": "local_video", "source_identity": identity,
             "window_ms": [start_ms, end_ms], "video_origin_source_pts_us": origin_us,
             "missing_video_timestamps_in_input": missing, "ambiguous_duplicate_frames_in_window": ambiguous,
             "bgm": bgm, "label_metadata": labels,

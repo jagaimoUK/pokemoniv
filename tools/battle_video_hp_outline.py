@@ -98,4 +98,3 @@ def locate(frame,w,h,band=(.31,.24,.94,.49)):
     if empty==n and last<n-1:
         return None,"right_fill_edge_unreadable",bounds
     return ((last+1+empty)/(2*n),"measured",bounds)
-

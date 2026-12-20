@@ -34,4 +34,3 @@ class ReviewContextTests(unittest.TestCase):
         self.assertEqual(candidate["rms_envelope"][0]["offset_us"],-20000)
         self.assertTrue(candidate["rms_envelope"][0]["audio_gap_before"])
         self.assertIsNone(audio_context({"audio":{"status":"no_track"}},labels)["candidates"])
-

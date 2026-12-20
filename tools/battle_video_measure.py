@@ -389,7 +389,15 @@ def selected_frames(pts, time_base, start_ms, end_ms, fps):
 
 
 def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100):
-    fields, exclusions = validate_profile(profile)
+    portrait = profile == {"detector": "portrait_v1"}
+    if portrait:
+        if __package__:
+            from .battle_video_portrait import measure
+        else:
+            from battle_video_portrait import measure
+        fields, exclusions = {}, []
+    else:
+        fields, exclusions = validate_profile(profile)
     initial_stat = file_signature(source)
     stream, metadata, time_base, pts = ffprobe_video(source)
     width, height = stream["width"], stream["height"]
@@ -399,7 +407,7 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
             or any(type(d) is not int or d <= 0 for d in calibrated)
             or calibrated != [width, height]):
         raise ValueError("video frame size does not match calibrated profile")
-    samples = samplers(fields, width, height)
+    samples = None if portrait else samplers(fields, width, height)
     selected = selected_frames(pts, time_base, start_ms, end_ms, fps)
     if not selected:
         raise ValueError("no original frame falls in the requested interval")
@@ -423,7 +431,9 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
                         continue
                     exact_ms = selected[i]
                     phase = next((reason for start, end, reason in exclusions if start <= exact_ms < end), None)
-                    if phase is None:
+                    if portrait:
+                        raw, flags, quality = measure(frame, width, height)
+                    elif phase is None:
                         raw, flags, quality = measure_pixels(frame, samples, exact_ms)
                     else:
                         raw, flags, quality = dict.fromkeys(FIELDS), [f"excluded_phase:{phase}"], {}
@@ -492,7 +502,7 @@ def observations(source, profile, start_ms=0, end_ms=None, fps=None, gap_ms=100)
         ]},
         "methods": {
             "timestamp": "actual_decoded_pts_relative_to_first_video_pts_verified_against_ffprobe",
-            "raw": "calibrated_normalized_roi_pixel_majority_monotone_fill",
+            "raw": "portrait_v1" if portrait else "calibrated_normalized_roi_pixel_majority_monotone_fill",
             "smoothed": "trailing_median_up_to_three_valid_samples_reset_at_gaps",
             "changes": "absolute_smoothed_ratio_delta_ge_0.025_candidates_not_moves",
             "text_observations": "not_run_android_screen_specific_ocr_not_integrated",
