@@ -1,5 +1,6 @@
 """Build a compact, private, versioned timeline from the offline observation file."""
 import argparse
+from bisect import bisect_left
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -13,7 +14,24 @@ sys.path.insert(0, str(solver.ROOT))
 from pvpoke_battle_video_review import SCHEMA, validate, check
 
 
-def build(data, scenario=None, gm=None, annotations=None, practice=None):
+def automatic_steps(rows, team, by_pts):
+    """Keep actual frame timestamps and leave every action undecided."""
+    check("steps" not in team and team["start_pts"] == rows[0]["pts"])
+    end = by_pts[team["end_pts"]]
+    stamps = [r["t_us"] for r in rows[:end+1]]
+    count = round((stamps[-1]-stamps[0])/500000)
+    check(1 <= count <= 259)
+    steps = []
+    for turn in range(1,count+1):
+        target = stamps[0]+turn*500000
+        right = bisect_left(stamps,target)
+        pos = end if turn == count else min((right-1,right),key=lambda j:abs(stamps[j]-target))
+        check(abs(stamps[pos]-target) <= 75000)
+        steps.append([rows[pos]["pts"],None,None])
+    return dict(team,steps=steps)
+
+
+def build(data, scenario=None, gm=None, annotations=None, practice=None, team=None):
     check(data["schema"] == solver.SCHEMA)
     ref, video = data["source_identity"], data["video"]
     base = Fraction(video["time_base"])
@@ -33,9 +51,15 @@ def build(data, scenario=None, gm=None, annotations=None, practice=None):
         previous = elapsed
     required = {0, len(rows)-1}
     events = []
+    by_pts = {r["pts"]: i for i, r in enumerate(rows)}
+    if team is not None:
+        check(gm is not None and team["source_identity"] == ref)
+        if "end_pts" in team:
+            team = automatic_steps(rows,team,by_pts)
+        required.add(by_pts[team["start_pts"]])
+        required.update(by_pts[step[0]] for step in team["steps"])
     if annotations is not None:
         check(annotations["source_identity"] == ref)
-        by_pts = {r["pts"]: i for i, r in enumerate(rows)}
         for pts, side, action in annotations["events"]:
             i = by_pts[pts]
             required.add(i)
@@ -89,6 +113,9 @@ def build(data, scenario=None, gm=None, annotations=None, practice=None):
                method="portrait" if data["methods"]["raw"] == "portrait_v1" else "profile",
                points=points, windows=windows, events=[[mapping[i], s, k] for i, s, k in events],
                engine=engine, sampled=len(keep) < len(rows) or data["options"].get("sample_fps") is not None)
+    if team is not None:
+        from pvpoke_battle_video_team import pack_team
+        doc["team"] = pack_team(team,data,{rows[i]["pts"]:mapping[i] for i in keep},gm)
     validate(doc)
     if practice is not None:
         from battle_video_practice import simulate
@@ -104,15 +131,17 @@ def main():
     parser.add_argument("--gm", type=Path)
     parser.add_argument("--annotations", type=Path)
     parser.add_argument("--practice", type=Path, help="explicit 1v1 HP, energy and shields at a window end")
+    parser.add_argument("--team", type=Path, help="3v3 assumptions and decision points at original PTS")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if bool(args.scenario) != bool(args.gm):
-        parser.error("supply both --scenario and --gm, or neither")
+    if bool(args.scenario or args.team) != bool(args.gm):
+        parser.error("supply --gm with a scenario or a team")
     try:
         doc = build(solver.read_json(args.observations, 64_000_000),
                     solver.read_json(args.scenario, 1_000_000) if args.scenario else None, args.gm,
                     solver.read_json(args.annotations, 100_000) if args.annotations else None,
-                    solver.read_json(args.practice, 100_000) if args.practice else None)
+                    solver.read_json(args.practice, 100_000) if args.practice else None,
+                    solver.read_json(args.team, 100_000) if args.team else None)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(doc, stream, separators=(",", ":"), allow_nan=False)
     except (ValueError, OSError, TypeError, KeyError, IndexError, ArithmeticError) as exc:

@@ -18,7 +18,8 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
-                        "read-record-analysis", "list-practice-positions", "read-video-review", "save-video-review"})
+                        "read-record-analysis", "list-practice-positions", "read-video-review", "save-video-review",
+                        "video-team"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -633,6 +634,9 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_video_reviews_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,source_key,version));
+              CREATE TABLE IF NOT EXISTS tournament_video_exercises_v1(
+                owner TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,content TEXT NOT NULL,
+                PRIMARY KEY(owner,scope,kind,id));
               CREATE TABLE IF NOT EXISTS tournament_materials_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,summary TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,id));
@@ -821,6 +825,9 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op == "video-team":
+                from pvpoke_battle_video_team import request_team
+                return request_team(self, owner, args)
             if op in ("read-video-review", "save-video-review"):
                 from pvpoke_battle_video_review import request_review
                 return request_review(self, owner, args)

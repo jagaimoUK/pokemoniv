@@ -75,13 +75,47 @@ class PipelineTests(unittest.TestCase):
                             initial=dict(self=dict(hp=158,energy=9,shields=1),
                                          opponent=dict(hp=190,energy=11,shields=1)))
             (folder/"practice.json").write_text(json.dumps(practice))
+            members = json.loads((ROOT/"tests/fixtures/strategy_rows.json").read_text())[:6]
+            members[0]["fast"] = "WATER_GUN"
+            for member in members:
+                member["energy_points"] = 0
+            stamps = [data["frames"][i]["pts"] for i in (0,10,20,30)]
+            team = dict(source_identity=data["source_identity"], start_pts=stamps[0],
+                        teams=[[members[i] for i in slots] for slots in ([0,1,4],[2,3,5])],
+                        reserves=[members[i] for i in (2,3,5)], shields=[1,1],
+                        steps=[[stamps[1],["fast","wait"],"fast"],[stamps[2],"fast","wait"],
+                               [stamps[3],"fast","wait"]])
+            (folder/"team.json").write_text(json.dumps(team))
             cli("battle_video_review.py", observations, "--scenario", "scenario.json", "--gm", str(GAMEMASTER),
                 "--practice", "practice.json",
+                "--team", "team.json",
                 "--output", "review.json")
             review = json.loads((folder / "review.json").read_text())
             self.assertEqual(review["windows"][0][3][1], [3])
             self.assertEqual(review["practice"][0], 30)
             self.assertEqual(review["practice"][3], [["opponent_ko_win",47,12],["opponent_ko_win",37,None]])
+            from pvpoke_battle_video_team import calculate
+            raw = GAMEMASTER.read_bytes()
+            partial = calculate(review,10,raw=raw)
+            self.assertEqual(len(partial["options"]), 2, partial)
+            result = calculate(review,30,raw=raw)
+            self.assertEqual(result["status"], "ok", result)
+            only, = result["options"]
+            self.assertEqual(only["hits"],[3,1])
+            self.assertEqual(only["sides"][0]["team"][0][1:4],[158,164,9])
+            auto = dict(team,end_pts=stamps[-1])
+            del auto["steps"]
+            (folder/"auto.json").write_text(json.dumps(auto))
+            cli("battle_video_review.py", observations, "--scenario", "scenario.json", "--gm", str(GAMEMASTER),
+                "--team", "auto.json", "--output", "auto-review.json")
+            inferred = json.loads((folder/"auto-review.json").read_text())
+            self.assertEqual(inferred["team"]["steps"],[[i,None,None] for i in (10,20,30)])
+            self.assertEqual(calculate(inferred,30,raw=raw)["options"][0]["actions"],only["actions"])
+            replay = calculate(review,30,only["id"],["switch_1"],True,raw=raw)
+            self.assertEqual(replay["state"]["active"],1,replay)
+            self.assertEqual(replay["state"]["switch_ms"],45000)
+            self.assertEqual(replay["state"]["own"][0]["energy"],9)
+            self.assertIsNotNone(replay["outcome"])
             from pvpoke_battle_video_review import validate
             import copy
             invalid = copy.deepcopy(review)

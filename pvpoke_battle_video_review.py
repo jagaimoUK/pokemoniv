@@ -30,7 +30,7 @@ def pair(x, limit):
 
 def validate(doc):
     """Strict positive schema. All imported hypotheses remain untrusted, conditional notes."""
-    check(type(doc) is dict and set(doc) - {"practice"} == {"schema", "asset", "clock", "points", "events",
+    check(type(doc) is dict and set(doc) - {"practice","team"} == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
     check(doc["schema"] == SCHEMA and doc["method"] in ("portrait", "profile"))
     check(type(doc["asset"]) is str and re.fullmatch("[a-f0-9]{64}", doc["asset"]))
@@ -132,6 +132,9 @@ def validate(doc):
                 check(hits <= counts[-1])
     if "practice" in doc:
         validate_practice(doc)
+    if "team" in doc:
+        from pvpoke_battle_video_team import validate_team
+        validate_team(doc)
     check(len(json.dumps(doc, separators=(",", ":"))) <= 22000)
     return result
 
@@ -173,6 +176,7 @@ def validate_practice(doc):
 
 
 def request_review(registry, owner, args):
+    from pvpoke_battle_video_team import history, match_record
     from pvpoke_tournament_event_analysis import _selected, _read_game
     from pvpoke_tournament_registry import _keys, Invalid
     save = args["operation"] == "save-video-review"
@@ -185,8 +189,14 @@ def request_review(registry, owner, args):
         row = db.execute("""SELECT version,content FROM tournament_video_reviews_v1
                 WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
         version, current = (row[0], json.loads(row[1])) if row else (None, None)
+        def response(version, saved):
+            output = {"version": version, "saved": saved}
+            if saved:
+                scope = digest([*identity, record.raw, record.slots, saved["review"]])
+                output["history"] = history(db,owner,scope,"team")
+            return output
         if not save:
-            return {"version": version, "saved": current}
+            return response(version, current)
         try:
             review, topic = args["review"], args["topic"]
             result = validate(review)
@@ -198,12 +208,14 @@ def request_review(registry, owner, args):
         game = _read_game(record)
         if game and game.get("outcome") and result in RESULTS[:3] and result != game["outcome"]:
             raise Invalid("映像の勝敗と選択した試合が異なります。試合を確認してください。")
+        if "team" in review and not match_record(record,review):
+            raise Invalid("相手の先発・控え・登録CP・技と仮定した編成が異なります。試合を確認してください。")
         snapshot = dict(review=review, topic=topic, focus=focus)
         if current == snapshot:
-            return {"version": version, "saved": current}
+            return response(version, current)
         if args["previous"] != version:
             raise Denied("stale_input", 409)
         value = digest([*identity, version, snapshot])
         db.execute("INSERT INTO tournament_video_reviews_v1 VALUES(?,?,?,?,?)",
                    (*identity, value, json.dumps(snapshot, separators=(",", ":"))))
-        return {"version": value, "saved": snapshot}
+        return response(value, snapshot)

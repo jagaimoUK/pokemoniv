@@ -55,6 +55,8 @@ names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
     from pvpoke_mega import compute_cp
+    if os.environ.get("TEST_VIDEO_REVIEW"):
+        return str(row["cp"])
     if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
         return str(1480+i)
     text=Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text(encoding="utf8")
@@ -68,6 +70,9 @@ for i in range(2):
 outcomes=["loss","win","draw","?"]
 games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
+if os.environ.get("TEST_VIDEO_REVIEW"):
+    games="\n".join(",".join([names[i],str(i+1),str(j+1),*[rows[k]["species"] for k in (2,3,5)],"loss"])
+                    for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
     assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
 event_b=call("save-event",name="Synthetic Cup B",date="2026-12-12")["event"]["event_id"]
@@ -330,11 +335,31 @@ async function scenario(width){
     await select('#tourVideoTopic',5);await has('#tourVideoAdvice','盾を使わず37ターン');
    }
    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+   if(fixture.team){
+    await select('#tourVideoTeamPoint',1);await tap('#tourVideoTeamInspect');
+    await has('#tourVideoTeamStatus','候補 2件');
+    await has('#tourVideoTeamOptions','エネルギー 3');await layout();
+    await select('#tourVideoTeamPoint',3);await tap('#tourVideoTeamInspect');
+    await has('#tourVideoTeamStatus','候補 1件');
+    await has('#tourVideoTeamOptions','エネルギー 9');
+    await captureP1('video-team-candidate');
+    await tap('#tourVideoTeamStart0');await has('#tourVideoTeamBoard','自分 quagsire');
+    await tap('#tourVideoTeamMoveswitch_1');await has('#tourVideoTeamBoard','自分 clodsire');
+    await has('#tourVideoTeamBoard','交代まで 45秒');
+    await tap('#tourVideoTeamFinish');await has('#tourVideoTeamBoard','試算結果');
+    await tap('#tourVideoTeamSave');await has('#tourVideoTeamStatus','練習を保存しました');
+    await has('#tourVideoTeamHistory','交代 → clodsire');await layout();
+   }
    await layout();await tap('#tourDeselectAllRecords');
    assert.ok(await js('document.querySelector("#tourVideoReview").hidden'));
    await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
    await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
    await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
+   if(fixture.team){
+    await has('#tourVideoTeamHistory','交代 → clodsire');
+    await tap('#tourVideoTeamHistory1');await has('#tourVideoTeamBoard','試算結果');
+    await has('#tourVideoTeamStatus','1.500秒からの試算');await layout();
+   }
    await has('#tourVideoAdvice',fixture.practice?'盾を使わず37ターン':'WATER_GUN');await select('#tourVideoTopic',3);
    await has('#tourVideoAdvice','ダメージ 0');await layout();
    assert.deepEqual(errors,[]);console.log(width,'PASS video import, timeline, alternative, save and reload');return;
