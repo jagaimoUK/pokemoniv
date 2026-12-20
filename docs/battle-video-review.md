@@ -146,6 +146,8 @@ TEST_VIDEO_REVIEW="$out/example.json" node tests/browser_tournament_record_selec
 EXPORT_SYNTHETIC_STREAM="$out/stream.json" PYTHONPATH=tests python3 -m unittest test_battle_video_stream
 TEST_VIDEO_STREAM="$out/stream.json" node tests/browser_tournament_record_selection.cjs
 TEST_VIDEO_COMPARE=yes TEST_VIDEO_STREAM="$out/stream.json" node tests/browser_tournament_record_selection.cjs
+EXPORT_SYNTHETIC_WIDE="$out/wide.mp4" PYTHONPATH=tests python3 -m unittest test_battle_video_stream.StreamTests.test_right_hand_picture_vfr_and_interleaved_audio
+TEST_VIDEO_WIDE=1 TEST_VIDEO_STREAM="$out/wide.mp4" node tests/browser_tournament_record_selection.cjs
 node tests/browser_tournament_record_selection.cjs
 STRATEGY_CHROMIUM_PATH=/usr/bin/chromium node tests/browser_party_manual_iv_persistence.cjs
 ```

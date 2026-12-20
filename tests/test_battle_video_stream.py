@@ -39,6 +39,42 @@ def source():
 
 @skipUnless(shutil.which("node"),"uses shared JS detector")
 class StreamTests(TestCase):
+    @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"requires FFmpeg")
+    def test_right_hand_picture_vfr_and_interleaved_audio(self):
+        # Independent picture made from FFmpeg shapes. Active on the right
+        # only, interrupted at high HP. Exact frame windows are [24,60)
+        # and [180,204); all other frames are outside these two games.
+        with TemporaryDirectory() as tmp:
+            video=Path(tmp)/"wide.mp4"
+            filters=[]
+            for x,y in [(1104,400),(1244,240)]:
+                active="between(n,24,59)+between(n,180,203)"
+                for dx,h,w,color,when in [(0,10,98,"white",active),(1,8,98,"0x444444",active),
+                        (2,6,86,"0x14de8f",active),
+                        (2,6,98,"0x14de8f","between(n,24,35)+between(n,180,191)")]:
+                    filters.append(f"drawbox=x={x}:y={y+dx}:w={w}:h={h}:color={color}:t=fill:enable='{when}'")
+            filters+=["settb=1/90000","setpts='PTS+33*gte(N,12)+270*eq(mod(N,8),3)'"]
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=c=0x505050:s=1424x800:r=12:d=18",
+                "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=18",
+                "-vf",",".join(filters),"-c:v","libx264","-threads","1","-crf","12","-g","15","-bf","2",
+                "-fps_mode","vfr","-enc_time_base","1:90000","-video_track_timescale","90000",
+                "-bsf:v","setts=pts=PTS:dts=DTS:duration=7500","-c:a","aac","-b:a","32k",str(video)],check=True)
+            packets=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0",
+                "-show_entries","packet=pts","-of","json",str(video)]))["packets"]
+            pts=sorted(int(r["pts"]) for r in packets)
+            self.assertEqual(len(pts),216)
+            self.assertGreater(len({b-a for a,b in zip(pts,pts[1:])}),1)
+            self.assertEqual([pts[i] for i in (24,60,180,204)],[180033,450033,1350033,1530033])
+            probe="""const fs=require('node:fs'), {readVideoSamples}=require('./pvpoke_battle_video_mp4.js');
+                const src=fs.readFileSync(process.argv[1]);
+                const parsed=readVideoSamples(src.buffer.slice(src.byteOffset,src.byteOffset+src.length));
+                console.log(JSON.stringify(parsed.ordered.map(s=>s.pts)));"""
+            actual=json.loads(subprocess.check_output(["node","-e",probe,str(video)],cwd=ROOT))
+            self.assertEqual(actual,pts)
+            if os.getenv("EXPORT_SYNTHETIC_WIDE"):
+                with Path(os.environ["EXPORT_SYNTHETIC_WIDE"]).open("xb") as f:
+                    f.write(video.read_bytes())
+
     def test_fractional_pts_have_one_boundary_from_detection_through_consult(self):
         data,plan=source()
         # 90 kHz clock, one non-integer millisecond offset and a short

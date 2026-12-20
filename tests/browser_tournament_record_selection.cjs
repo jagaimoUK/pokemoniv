@@ -321,6 +321,38 @@ async function scenario(width){
    const link=await js(find('#tourVideoStreamLink')+'.href');
    assert.ok(link.startsWith('https://www.youtube.com/watch?v=')&&link.endsWith('&t=73s')&&!link.includes('si='));
    assert.ok(await js(find('#tourVideoStreamScan')+'.disabled && '+find('#tourVideoStreamFile')+'.disabled'));
+   if(process.env.TEST_VIDEO_WIDE){
+    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
+    await tap('#tourVideoStream > details > summary');
+    await fill('#tourVideoStreamOffset','3600.123');
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','自動判定できません');
+    assert.equal(await js('document.querySelectorAll("#tourVideoStreamList button").length'),0);
+    await fill('#tourVideoStreamPosition','100');
+    // A cancelled scan is never allowed to replace a later one.
+    await js(find('#tourVideoStreamScan')+'.click();'+find('#tourVideoStreamCancel')+'.click()');
+    await has('#tourVideoStreamStatus','解析を中止しました');
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+    await has('#tourVideoStreamGame1','01:00:02.123 〜 01:00:05.123');
+    await has('#tourVideoStreamGame2','01:00:15.123 〜 01:00:17.123');
+    await has('#tourVideoStreamList','判定不能　01:00:05.123 〜 01:00:15.123');
+    await layout();await captureP1('stream-wide');
+    await tap('#tourVideoStreamGame2');await has('#tourVideoPlayback','照合済み');
+    await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 1350033 × 1/90000');
+    await select('#tourVideoTimeline',2);await has('#tourVideoAdvice','3616.123秒');
+    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-16.000367)<0.006');
+    assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=3616s")'));
+    assert.equal(calls.length,count);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.stream.offset_us,3600123000);
+    assert.equal(saved.review.clock[3],15000367);assert.equal(saved.review.stream.end_us,17000367);
+    assert.deepEqual(saved.review.points[0].slice(0,3),[180,1350033,0]);
+    assert.ok(saved.review.points.every(p=>p[5]===null&&p[6]===null));
+    assert.equal(saved.review.points.length,4);
+    assert.doesNotMatch(JSON.stringify(videoRequests),/\.mp4|youtube|data:video|blob:|file:|source_identity/);
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS right-aligned variable frame rate, 90 kHz, no crop match, cancel, ambiguous gap and saved PTS');return;
+   }
    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',data);
    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
    await has('#tourVideoStreamList','対戦外の候補');await has('#tourVideoStreamGame1','00:01:02');
