@@ -2,26 +2,28 @@
 // name, other segments and the typed viewing link stay in the browser.
 function validateVideoPlaylist(value) {
   const check=ok=>{if(!ok)throw Error('playlist');};
-  check(value&&value.schema==='battle_video_playlist_v1'&&
+  check(value&&['battle_video_playlist_v1','battle_video_playlist_us_v1'].includes(value.schema)&&
     Object.keys(value).sort().join()==='reviews,schema,segments'&&
     Array.isArray(value.segments)&&value.segments.length>0&&value.segments.length<=100&&
     Array.isArray(value.reviews)&&value.reviews.length<=100);
+  const scale=value.schema==='battle_video_playlist_us_v1'?1:1000;
   let cursor=null,match=0,clock=null;
   for(const row of value.segments){
     check(Array.isArray(row)&&row.length===3);
     const [kind,a,b]=row;
     check(['match','non_battle','unknown'].includes(kind)&&Number.isInteger(a)&&
-      Number.isInteger(b)&&a>=0&&a<b&&b<=86400000&&(cursor===null||a===cursor));
+      Number.isInteger(b)&&a>=0&&a<b&&b*scale<=864e8&&(cursor===null||a===cursor));
     cursor=b;
     if(kind!=='match')continue;
     const doc=value.reviews[match++];
     validateLocalBattleReview(doc);
-    check(doc.stream&&doc.stream.offset_us+doc.clock[3]===a*1000&&doc.stream.offset_us+doc.stream.end_us===b*1000);
+    check(doc.stream&&doc.stream.offset_us+doc.clock[3]===a*scale&&doc.stream.offset_us+doc.stream.end_us===b*scale);
     const timing=[doc.asset,...doc.clock.slice(0,3),doc.stream.offset_us,doc.stream.boundary].join();
     check(clock===null||clock===timing);
     clock=timing;
   }
   check(match===value.reviews.length);
+  return value.segments.map(([kind,a,b])=>[kind,a*scale,b*scale]);
 }
 
 function videoStreamReview(measured,start,end,offset,boundary) {
@@ -163,9 +165,8 @@ function videoStreamPanel({make,accept,valid,release}) {
         if(input.size>3000000)throw Error('playlist');
         const data=JSON.parse(await input.text());
         if(!active())return;
-        validateVideoPlaylist(data);
+        ranges=validateVideoPlaylist(data);
         games=data.reviews;
-        ranges=data.segments.map(([kind,a,b])=>[kind,a*1000,b*1000]);
       }else{
         if(!offset.validity.valid||!Number.isFinite(offset.valueAsNumber)||!position.validity.valid)throw Error('layout');
         shift=Math.round(offset.valueAsNumber*1e6);

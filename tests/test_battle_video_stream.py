@@ -1,5 +1,6 @@
 """Separately generated local stream; no URL is resolved or passed to a downloader."""
 from copy import deepcopy
+from fractions import Fraction
 import importlib.util
 import json
 import os
@@ -38,6 +39,34 @@ def source():
 
 @skipUnless(shutil.which("node"),"uses shared JS detector")
 class StreamTests(TestCase):
+    def test_fractional_pts_have_one_boundary_from_detection_through_consult(self):
+        data,plan=source()
+        # 90 kHz clock, one non-integer millisecond offset and a short
+        # variable frame interval. Keep clip time zero on the opening frame.
+        data["video"].update(time_base="1/90000",first_video_pts=4950,duration_s="20.000367")
+        data["options"]["end_ms"]=None
+        for i,p in enumerate(data["frames"]):
+            ticks=45000*i+(33 if i>0 else 0)+(51 if i in (6,10) else 0)
+            p.update(pts=ticks+4950,t_us=round(Fraction(ticks*1000,90)),t_ms=round(Fraction(ticks,90)))
+        index,games=split(data,plan,auto=True)
+        doc=games[1][1]
+        self.assertEqual(doc["clock"][3],11000367)
+        self.assertEqual(doc["points"][0][:3],[22,994983,0])
+        self.assertEqual(doc["stream"]["end_us"],16500367)
+        self.assertEqual(moment(doc,3)["source_us"],72500367)
+        listed=playlist(index,games)
+        self.assertEqual(listed["schema"],"battle_video_playlist_us_v1")
+        self.assertEqual(listed["segments"][3],["match",71000367,76500367])
+        self.assertEqual(listed["segments"][-1][-1],80000367)
+        plan["match_inputs"]=[{},dict(window_ms=[11000,16500])]
+        with self.assertRaises(ValueError):
+            split(data,plan,auto=True)
+        plan["match_inputs"][1]=dict(window_us=[11000367,16500367])
+        split(data,plan,auto=True)
+        plan["match_inputs"][1]["scenario"]={}
+        with self.assertRaises(ValueError):
+            split(data,plan,auto=True,gm=Path("unused"))
+
     def test_auto_full_coverage_hud_occlusion_pts_and_permitted_manual_annotations(self):
         data,plan = source()
         data["frames"][8]["raw"]["self_hp"]=None

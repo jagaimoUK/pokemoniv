@@ -33,7 +33,14 @@ for(const v of ['https://www.youtube.com.example.org/watch?v=synthetic00','http:
                 'https://a@youtu.be/synthetic00','file:///test','javascript:alert(0)','https://youtu.be/synthetic000']){
   assert.equal(videoStreamUrl(v),null);
 }
-validateVideoPlaylist(report);
+const micros=structuredClone(report);
+micros.schema='battle_video_playlist_us_v1';
+assert.throws(()=>validateVideoPlaylist(micros));
+micros.segments=micros.segments.map(([k,a,b])=>[k,a*1000,b*1000]);
+assert.equal(JSON.stringify(validateVideoPlaylist(micros)),JSON.stringify(validateVideoPlaylist(report)));
+micros.segments[2][2]+=367;
+micros.segments[3][1]+=367;
+assert.throws(()=>validateVideoPlaylist(micros));
 assert.equal(videoSourceUs(report.reviews[1],0),71000000);
 for(const edit of [
   b=>b.reviews[1].asset='e'.repeat(64),

@@ -104,6 +104,8 @@ python tools/battle_video_stream.py observations.json plan.json --auto --output-
 
 編成・行動を試算する場合は、計画に `match_inputs` を追加する。試合順に1要素ずつ、仮定がない試合は空のオブジェクトを置く。該当要素にはファイル内のミリ秒境界 `window_ms` と、同じ source_identity と元のPTSを持つ `team`、`annotations` などを直接指定し、計算には `--gm gamemaster.json` を付ける。第2試合だけに前提を与える合成例は tests/test_battle_video_stream.py にある。異なる範囲への注記流用は拒否する。1回の出力で全試合が同一素材の照合値を共有する。その照合値はファイルの真正性や利用許諾を証明するものではない。
 
+自動検出した境界や素材の終了時刻に1ミリ秒未満の端数がある場合は、一覧全体をマイクロ秒単位で出力する。この場合、index.json の `file_window_us` をそのまま `window_us` に使う。配信時刻は `source_window_us`、試合一覧の形式は `battle_video_playlist_us_v1`。時刻を丸めて別の試合の注記を付けないよう、ミリ秒形式との混在は受け付けない。
+
 ### 許諾済み配信の手動区間
 
 処理可能な原本と許諾を確認できる場合だけ、終了時刻を指定してローカルで計測する。次の例は最初の30秒に2区間を指定する場合。source_identity は上記と同様に指定する。

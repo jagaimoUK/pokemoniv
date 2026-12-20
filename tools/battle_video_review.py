@@ -31,12 +31,12 @@ def automatic_steps(rows, team, by_pts):
     return dict(team,steps=steps)
 
 
-def build(data, scenario=None, gm=None, annotations=None, practice=None, team=None):
+def build(data, scenario=None, gm=None, annotations=None, practice=None, team=None, *, clip_us=None):
     check(data["schema"] == solver.SCHEMA)
     ref, video = data["source_identity"], data["video"]
     base = Fraction(video["time_base"])
     origin = video["first_video_pts"]
-    clip = data["options"]["start_ms"] * 1000
+    clip = data["options"]["start_ms"] * 1000 if clip_us is None else clip_us
     check(ref["measurement_time_reference"] == "first_video_frame")
     check(ref["first_video_pts_us"] == round(origin * base * 1_000_000))
     check(solver.HASH.fullmatch(ref["sha256"]))

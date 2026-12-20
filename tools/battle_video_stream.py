@@ -12,7 +12,7 @@ from pvpoke_child_env import child_environment
 DETECTOR = ROOT / "pvpoke_battle_video_stream.js"
 
 
-def automatic(data, end_ms):
+def automatic(data, end_us):
     """Run the same bounded segmenter used by the browser on actual timestamps."""
     samples = []
     def hp(value):
@@ -22,11 +22,11 @@ def automatic(data, end_ms):
         broken = bool(flags & (GAP_FLAGS | {"gap_across_excluded_phase"}) or row.get("phase"))
         samples.append([row["t_us"], hp(row["raw"]["self_hp"]), hp(row["raw"]["opponent_hp"]), broken])
     check(0 < len(samples) <= 250000)
-    payload = dict(samples=samples, start=data["options"]["start_ms"]*1000, end=end_ms*1000)
+    payload = dict(samples=samples, start=data["options"]["start_ms"]*1000, end=end_us)
     child = subprocess.run(["node",str(DETECTOR)],input=json.dumps(payload,allow_nan=False).encode(),
                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,check=True,
                            cwd=ROOT,env=child_environment({}))
-    return [[label,a//1000,b//1000] for label,a,b in json.loads(child.stdout)]
+    return json.loads(child.stdout)
 
 
 def split(data, plan, *, auto=False, gm=None):
@@ -35,20 +35,32 @@ def split(data, plan, *, auto=False, gm=None):
     shift = plan.get("source_offset_ms",0)
     check(type(shift) is int and 0 <= shift < 86400000)
     rows = data["frames"]
-    clock = Fraction(data["video"]["time_base"])*1000
+    clock = Fraction(data["video"]["time_base"])*1_000_000
     origin = data["video"]["first_video_pts"]
-    times = [(r["pts"]-origin)*clock for r in rows]
-    cursor = data["options"]["start_ms"]
-    end = data["options"]["end_ms"]
-    if auto and end is None:
-        end = round(Fraction(data["video"]["duration_s"])*1000)
-    check(type(cursor) is int and type(end) is int and 0<=cursor<end<=86400000-shift)
+    times = [round((r["pts"]-origin)*clock) for r in rows]
+    def ms(value):
+        check(type(value) is int)
+        return 1000*value
+    shift = ms(shift)
+    cursor = ms(data["options"]["start_ms"])
+    end_ms = data["options"]["end_ms"]
+    end = (round(Fraction(data["video"]["duration_s"])*1_000_000)
+           if auto and end_ms is None else ms(end_ms))
+    check(0<=cursor<end<=86_400_000_000-shift)
     check(times and cursor <= times[0] <= times[-1] < end)
-    check(all(row["t_us"]==round(t*1000) and (not i or t>times[i-1])
+    check(all(type(row["t_us"]) is int and row["t_us"]==t and (not i or t>times[i-1])
               for i,(row,t) in enumerate(zip(rows,times))))
     check(not auto or "segments" not in plan)
-    ranges = automatic(data,end) if auto else plan["segments"]
+    if auto:
+        ranges = automatic(data,end)
+    else:
+        check(type(plan["segments"]) is list)
+        ranges = [[kind,ms(a),ms(b)] for kind,a,b in plan["segments"]]
     check(type(ranges) is list and 1 <= len(ranges) <= 100)
+    # Do not move an opening frame into the previous range by rounding the
+    # detector's clock to milliseconds. Keep existing aligned exports unchanged.
+    precise = any(a%1000 or b%1000 for _,a,b in ranges)
+    unit,scale = ("us",1) if precise else ("ms",1000)
     options = plan.get("match_inputs",[])
     check(type(options) is list and (not options or len(options)==sum(k=="match" for k,_,_ in ranges)))
     boundary = "auto" if auto else "manual"
@@ -61,24 +73,30 @@ def split(data, plan, *, auto=False, gm=None):
         while offset < len(times) and times[offset] < b:
             offset += 1
         cursor = b
-        summary = dict(kind=kind, source_window_ms=[a+shift,b+shift],
-                       file_window_ms=[a,b], sampled_frames=offset-start)
+        summary = {"kind":kind, "sampled_frames":offset-start,
+                   "source_window_"+unit:[(a+shift)//scale,(b+shift)//scale],
+                   "file_window_"+unit:[a//scale,b//scale]}
         if kind == "match":
             check(start < offset)
-            part = dict(data, frames=rows[start:offset], options=dict(data["options"],start_ms=a,end_ms=b))
+            part = dict(data, frames=rows[start:offset],
+                        options=dict(data["options"],start_ms=a//1000,end_ms=(b+999)//1000))
             inputs = options[len(games)] if options else {}
-            check(type(inputs) is dict and not inputs.keys()-{"window_ms","scenario","annotations","practice","team"})
+            window = "window_"+unit
+            check(type(inputs) is dict and not inputs.keys()-{window,"scenario","annotations","practice","team"})
             if inputs:
-                check(inputs.get("window_ms")==[a,b])
+                check(inputs.get(window)==summary["file_"+window] and all(type(v) is int for v in inputs[window]))
+                for key,value in inputs.items():
+                    if key != window:
+                        check(type(value) is dict and value.get("source_identity")==data["source_identity"])
                 if any(k in inputs for k in ("scenario","team","practice")):
                     check(gm is not None)
-            review = build(part,gm=gm,**{k:v for k,v in inputs.items() if k!="window_ms"})
+            review = build(part,gm=gm,clip_us=a,**{k:v for k,v in inputs.items() if k!=window})
             # One export uses one salted binding. Equal time bases alone do
             # not establish that two clips originated in the same file.
             if games:
                 review["asset"] = games[0][1]["asset"]
             review["stream"] = dict(schema="battle_video_stream_position_v1", boundary=boundary,
-                                    offset_us=shift*1000, end_us=b*1000)
+                                    offset_us=shift, end_us=b)
             validate(review)
             name = f"game-{len(games)+1:02d}.json"
             games.append((name, review))
@@ -86,12 +104,15 @@ def split(data, plan, *, auto=False, gm=None):
                            first_clip_us=review["points"][0][2], last_clip_us=review["points"][-1][2])
         segments.append(summary)
     check((games or auto) and cursor == end and offset == len(rows))
-    return dict(schema="battle_video_stream_review_v1", boundary_source=boundary, segments=segments), games
+    schema = "battle_video_stream_review_us_v1" if precise else "battle_video_stream_review_v1"
+    return dict(schema=schema, boundary_source=boundary, segments=segments), games
 
 
 def playlist(index,games):
-    return dict(schema="battle_video_playlist_v1",
-                segments=[[item["kind"],*item["source_window_ms"]] for item in index["segments"]],
+    precise = index["schema"]=="battle_video_stream_review_us_v1"
+    field = "source_window_us" if precise else "source_window_ms"
+    return dict(schema="battle_video_playlist_us_v1" if precise else "battle_video_playlist_v1",
+                segments=[[item["kind"],*item[field]] for item in index["segments"]],
                 reviews=[report for _,report in games])
 
 
