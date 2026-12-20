@@ -247,7 +247,7 @@ function simulate(path, make, input) {
     turns:terminal.info.turns,elapsed:terminal.info.elapsed_ms};
 }
 
-function run({doc, master, focus, candidate, actions, finish, scope=""}) {
+function run({doc, master, focus, candidate, actions, finish, scope="", consult}) {
   const make = sessionFactory(doc.team,master);
   const answers = new Map();
   let problem;
@@ -286,6 +286,11 @@ function run({doc, master, focus, candidate, actions, finish, scope=""}) {
   if (candidate===null) return {status:"ok",options};
   const chosen = answers.get(candidate);
   if (!chosen) return {status:"stale"};
+  if (consult) {
+    return require("./pvpoke_battle_video_consult.cjs").compare({
+      chosen, make, consult, spec:doc.team, master, sessionFactory, simulate, playerView,
+    });
+  }
   return simulate(chosen,make,{actions,finish});
 }
 

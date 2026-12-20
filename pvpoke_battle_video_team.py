@@ -111,7 +111,7 @@ def game_data():
     return path.read_bytes()
 
 
-def calculate(doc, focus, candidate=None, actions=(), finish=False, *, raw=None, scope=""):
+def calculate(doc, focus, candidate=None, actions=(), finish=False, *, raw=None, scope="", consult=None):
     from pvpoke_team_battle import stage_fixed_gamemaster
     spec = doc["team"]
     if not ENGINE_SLOTS.acquire(blocking=False):
@@ -131,7 +131,7 @@ def calculate(doc, focus, candidate=None, actions=(), finish=False, *, raw=None,
                 return {"status":"invalid_team"}
         with stage_fixed_gamemaster(raw, prefix="video-practice-") as pin:
             args = dict(doc=doc, master=str(pin), focus=focus, candidate=candidate, scope=scope,
-                        actions=actions, finish=finish)
+                        actions=actions, finish=finish, consult=consult)
             proc = subprocess.run(["node",str(WORKER)],input=json.dumps(args,allow_nan=False).encode(),
                                   stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True,
                                   cwd=ROOT, env=child_environment({"PVP_PVPOKE_SOURCE":str(ROOT/"vendor/pvpoke")}))
@@ -160,12 +160,10 @@ def selected(db, owner, ref, expected):
 
 
 def match_record(record, doc):
-    from pvpoke_tournament_event_analysis import _read_game
-    from pvpoke_tournament_registry import FIELDS
-    slots = json.loads(record.slots)
+    from pvpoke_tournament_event_analysis import _read_game, _list_slots
+    slots = _list_slots(record.slots)
     game = _read_game(record)
-    if (not game or type(slots) is not list or len(slots) != 6 or
-            any(type(s) is not dict or not set(FIELDS) <= s.keys() <= {*FIELDS,"cp"} for s in slots)):
+    if not game or not slots:
         return False
     entries = doc["team"]["teams"][1]
     opponent = [row[0] for row in entries]

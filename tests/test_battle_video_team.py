@@ -190,6 +190,8 @@ class SavedGame:
 @skipUnless(shutil.which("node"), "native engine requires Node")
 class PrivateRematch(SavedGame,TestCase):
     def test_separate_game_owner_version_and_idempotent_history(self):
+        self.assertEqual(len(self.records["rosters"][0]["slots"]),6)
+        self.assertTrue(all(r["outcome"]=="loss" and not r["unverified"] for r in self.records["records"]))
         doc = document(("fast","fast"))
         first,second = self.save(doc), self.save(doc,1)
         args = dict(candidate=None,actions=[],finish=False,save=False)

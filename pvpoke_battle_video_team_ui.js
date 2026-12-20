@@ -46,7 +46,7 @@ function videoAction(action, state) {
   return ({wait:'待機',shield_yes:'盾を使う',shield_no:'盾を使わない'})[action] || '不明';
 }
 
-function videoTeamPanel({make,host,request,go}) {
+function videoTeamPanel({make,host,request,go,onPlay}) {
   const panel=make('div','Team');
   const status=make('p','TeamStatus');
   status.setAttribute('role','status');
@@ -105,7 +105,7 @@ function videoTeamPanel({make,host,request,go}) {
         item.turns+'ターン・'+videoTrialResult(item.outcome);
       const restore=()=>{
         go(item.focus);
-        run(item.candidate,item.actions,item.finish,false);
+        run(item.candidate,item.actions,item.finish,false,item.id);
       };
       const row=button('History'+(++i),text,restore);
       row.title='前の条件で再計算';
@@ -146,6 +146,7 @@ function videoTeamPanel({make,host,request,go}) {
     return card;
   }
   function choices(list) {
+    onPlay(focus);
     options.replaceChildren();
     board.replaceChildren();
     actions.replaceChildren();
@@ -193,7 +194,7 @@ function videoTeamPanel({make,host,request,go}) {
       if(!data.saved_id) actions.append(button('Save','この練習を保存',()=>run(candidate,path,finish,true)));
     }
   }
-  async function run(candidate,path,finish,save) {
+  async function run(candidate,path,finish,save,restored=null) {
     if(!ready||pending) return;
     const token=++epoch;
     lock(true);
@@ -221,7 +222,10 @@ function videoTeamPanel({make,host,request,go}) {
       }
       if(data.history) { entries=data.history; drawHistory(); }
       if(data.options) choices(data.options);
-      else play(data,candidate,path,finish);
+      else {
+        play(data,candidate,path,finish);
+        onPlay(focus,candidate,data.saved_id||restored,!!path.length);
+      }
     } catch(e) {
       if(token===epoch) status.textContent=e.status===409?'記録が更新されました。選び直してください。':
         e.status===429?'試算が続いたため、少し待ってから再開できます。':'接続を確認してもう一度お試しください。';
@@ -246,5 +250,10 @@ function videoTeamPanel({make,host,request,go}) {
     change(i);
   }
   show(null,-1,false);
-  return {show,change};
+  function rehearse(point,id,action) {
+    go(point);
+    run(id,[action],false,false);
+    panel.scrollIntoView({block:'start'});
+  }
+  return {show,change,rehearse};
 }

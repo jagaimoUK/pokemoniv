@@ -115,7 +115,7 @@ async function scenario(width){
   {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
  ];
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
- const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
+ const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  try{
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
   assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -153,6 +153,10 @@ async function scenario(width){
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(action==='video-consult'||action==='video-team'||action==='save-video-review')videoRequests.push(payload);
+    if(action==='video-consult'&&fault){
+     fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+    }
     if(p1&&action==='list-records'&&limitWhole&&payload.page_size===256){
      limitWhole=false;return void send('Fetch.continueRequest',{requestId,postData:Buffer.from(JSON.stringify({...payload,page_size:4})).toString('base64')});
     }
@@ -336,6 +340,8 @@ async function scenario(width){
    }
    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
    if(fixture.team){
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','計算なし');
+    await has('#tourVideoConsultFindings','候補を選んでから');
     await select('#tourVideoTeamPoint',1);await tap('#tourVideoTeamInspect');
     await has('#tourVideoTeamStatus','候補 2件');
     await has('#tourVideoTeamOptions','エネルギー 3');await layout();
@@ -349,6 +355,24 @@ async function scenario(width){
     await tap('#tourVideoTeamFinish');await has('#tourVideoTeamBoard','試算結果');
     await tap('#tourVideoTeamSave');await has('#tourVideoTeamStatus','練習を保存しました');
     await has('#tourVideoTeamHistory','交代 → clodsire');await layout();
+    await has('#tourVideoConsultBasis','保存した3対3の練習');
+    fault=true;await tap('#tourVideoConsultStart');await has('#tourVideoConsultStatus','通信できません');
+    assert.equal(await text('#tourVideoConsultFindings'),'');
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','敗因の候補');
+    await has('#tourVideoConsultFindings','1.500秒');await has('#tourVideoConsultFindings','20組×先発3通り');
+    await has('#tourVideoConsultFindings','保存した練習');await captureP1('video-findings');
+    await select('#tourVideoConsultQuestion',1);await tap('#tourVideoConsultAsk');
+    await select('#tourVideoConsultLineup',59);await has('#tourVideoConsultLineupResult','wigglytuff');
+    await tap('#tourVideoConsultInput');await send('Input.insertText',{text:'abcdef'});
+    await tap('#tourVideoConsultAsk');await has('#tourVideoConsultStatus','分類できません');
+    await select('#tourVideoConsultQuestion',4);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','盾の選択はできません');
+    await tap('#tourVideoConsultInput');await send('Input.insertText',{text:'相手の意図は？'});
+    await tap('#tourVideoConsultAsk');await has('#tourVideoConsultResponse','相手の意図は仮説');
+    await select('#tourVideoConsultQuestion',7);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','同じ局面で1手');await layout();
+    await tap('#tourVideoConsultSave');await has('#tourVideoConsultStatus','相談を保存しました');
+    await has('#tourVideoConsultHistory','保存した相談（1件）');
    }
    await layout();await tap('#tourDeselectAllRecords');
    assert.ok(await js('document.querySelector("#tourVideoReview").hidden'));
@@ -359,9 +383,43 @@ async function scenario(width){
     await has('#tourVideoTeamHistory','交代 → clodsire');
     await tap('#tourVideoTeamHistory1');await has('#tourVideoTeamBoard','試算結果');
     await has('#tourVideoTeamStatus','1.500秒からの試算');await layout();
+    await tap('#tourVideoConsultHistory summary');await tap('#tourVideoConsultHistory0');
+    await has('#tourVideoConsultStatus','保存時の相談');await has('#tourVideoConsultResponse','相手の意図は仮説');
+    assert.equal(await js('document.querySelector("#tourVideoConsultLineup").selectedIndex'),59);
+    await has('#tourVideoConsultLineupResult','wigglytuff');
+    await has('#tourVideoConsultFindings','保存した練習');
+    await tap('#tourVideoConsultTrypracticefast');await has('#tourVideoTeamBoard','自分の手　通常技');
+    await has('#tourVideoTeamStatus','1.500秒からの試算');await layout();
+    assert.doesNotMatch(JSON.stringify(videoRequests),/相手の意図|review\.json|youtube\.com|data:video|blob:/);
+    assert.equal(videoRequests.filter(r=>r.operation==='video-consult'&&r.confirm).length,1);
+    assert.equal(videoRequests.filter(r=>r.operation==='video-team'&&r.save).length,1);
+    assert.ok(!calls.some(action=>action.includes('vertex')));
    }
    await has('#tourVideoAdvice',fixture.practice?'盾を使わず37ターン':'WATER_GUN');await select('#tourVideoTopic',3);
    await has('#tourVideoAdvice','ダメージ 0');await layout();
+   if(fixture.team){
+    // A different synthetic game has only a shield prompt and its resolution.
+    await tap(first+' label input');
+    const other='#tourRecordList article:nth-child(2) details';
+    await tap(other+' summary');await tap(other+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','まだ振り返りはありません');
+    assert.equal(await text('#tourVideoConsultHistory'),'');
+    await replacePreview(d=>{
+     delete d.practice;
+     Object.assign(d,{asset:'f'.repeat(64),clock:[1,1000,0,0],engine:null,windows:[],
+       points:[0,500,10000].map((t,i)=>[i,t,t*1000,null,null,null,null,'partial']),events:[[2,'self','shield']]});
+     d.team.teams[1][0][10]=60;d.team.shields=[2,2];d.team.reserves=[];
+     d.team.steps=[[1,'wait','charge_0'],[2,'shield_yes','wait']];
+    });
+    await has('#tourVideoMessage','未保存です');
+    await select('#tourVideoTimeline',2);await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    await tap('#tourVideoTeamInspect');await tap('#tourVideoTeamStart0');await has('#tourVideoTeamBoard','自分 quagsire');
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','敗因の候補');
+    await select('#tourVideoConsultQuestion',4);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','直前の判断前の盾は2枚');
+    await has('#tourVideoConsultResponse','盾を使わない');await has('#tourVideoConsultResponse','盾を使う');
+    await layout();await captureP1('video-shield');
+   }
    assert.deepEqual(errors,[]);console.log(width,'PASS video import, timeline, alternative, save and reload');return;
   }
   if(linked){

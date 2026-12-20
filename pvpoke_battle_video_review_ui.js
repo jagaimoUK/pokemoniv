@@ -160,7 +160,9 @@ function battleVideoReview({host,call,valid,caption,fail}){
    throw e;
   }
  };
- const teamPanel=videoTeamPanel({make,host:details,request:relatedRequest,go:jump});
+ const common={make,host:details,request:relatedRequest,go:jump};
+ const teamPanel=videoTeamPanel({...common,onPlay:(...args)=>consult.use(...args)});
+ const consult=videoConsultPanel({...common,rehearse:teamPanel.rehearse});
  const seconds=t=>(t/1000000).toFixed(3)+'秒';
  const names={fast_start:'通常技開始',fast_hit:'命中',fast_cancel:'取り消し',switch:'交代',shield:'盾',win:'勝ち',loss:'負け',draw:'引分',interrupt:'中断',unknown:'不明'};
  const who={self:'自分',opponent:'相手',result:'結果'};
@@ -169,7 +171,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  const span=r=>!r?'不明':r[0]===r[1]?String(r[0]):r.join('〜');
  function hpDrop(i){
   const p=doc.points[i],b=doc.points[i-1];
-  if(!b||b[3]==null||p[3]==null||['gap','excluded'].includes(p[7]))return null;
+  if(!b||b[3]==null||p[3]==null||[b,p].some(q=>['gap','excluded'].includes(q[7]))||
+     p[2]-b[2]>2000000||doc.events.some(([j,who])=>who==='result'&&j<i))return null;
   if(doc.events.some(([j,who,k])=>j>=i-1&&j<=i&&who==='self'&&k==='switch'))return null;
   return (b[3]-p[3])/10;
  }
@@ -230,6 +233,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   drill.hidden=!doc.practice;
   timeline.selectedIndex=state.focus;syncChoices();topic.value=state.topic;paint();details.hidden=false;
   teamPanel.show(doc,timeline.selectedIndex,!!persisted,persisted?.history||[]);
+  consult.show(doc,timeline.selectedIndex,!!persisted,persisted?.consultations||[]);
  }
  function syncChoices(){
   const available=doc.practice?.[0]===timeline.selectedIndex;
@@ -242,7 +246,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  drill.onclick=()=>{jump(doc.practice[0]);topic.value='shield';topic.onchange();};
  topic.onchange=()=>{syncChoices();paint();seek();message.textContent='未保存の変更があります。';};
- timeline.onchange=()=>{topic.onchange();teamPanel.change(timeline.selectedIndex);};
+ timeline.onchange=()=>{topic.onchange();teamPanel.change(timeline.selectedIndex);consult.use(timeline.selectedIndex);};
  function lock(value){busy=value;for(const el of [save,file,timeline,topic,drill])el.disabled=value;}
  async function sync(write){
   if(!record||busy)return;
@@ -282,6 +286,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
   epoch++;forgetMedia();record=row;doc=null;version=null;lock(false);
   teamPanel.show(null,-1,false);
+  consult.show(null,-1,false);
   section.hidden=!row;body.hidden=details.hidden=true;timeline.replaceChildren();
   title.textContent=row?caption(row):'';message.textContent=summary.textContent=source.textContent=advice.textContent='';
   url.value=second.value='';url.oninput();

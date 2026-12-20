@@ -19,7 +19,7 @@ OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-ga
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
                         "read-record-analysis", "list-practice-positions", "read-video-review", "save-video-review",
-                        "video-team"})
+                        "video-team", "video-consult"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -825,6 +825,9 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op == "video-consult":
+                from pvpoke_battle_video_consult import request_consultation
+                return request_consultation(self,owner,args)
             if op == "video-team":
                 from pvpoke_battle_video_team import request_team
                 return request_team(self, owner, args)

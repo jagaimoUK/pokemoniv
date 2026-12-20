@@ -194,6 +194,7 @@ def request_review(registry, owner, args):
             if saved:
                 scope = digest([*identity, record.raw, record.slots, saved["review"]])
                 output["history"] = history(db,owner,scope,"team")
+                output["consultations"] = history(db,owner,scope,"consult")
             return output
         if not save:
             return response(version, current)
