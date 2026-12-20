@@ -328,6 +328,15 @@ async function scenario(width){
    await has('#tourVideoAdvice','62.000秒');
    await attach('#tourVideoOriginal',mp4);await has('#tourVideoPlayback','照合済み');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-2)<0.06');
+   // Native controls must not leave the selected match on screen when
+   // seeking past its end, scrubbing back, or playing into the next gap.
+   const player=find('#tourVideoPlayer');
+   await js(player+'.currentTime=12');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
+   await js(player+'.currentTime=0');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
+   await js('(()=>{const e='+player+';e.currentTime=6.8;return e.play().then(()=>true)})()');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
    await tap('#tourVideoStreamGame2');await has('#tourVideoStreamSelected','元配信 00:01:11');
    await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 112640');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11)<0.06');
@@ -359,6 +368,10 @@ async function scenario(width){
    }
    await select('#tourVideoTimeline',5);await has('#tourVideoAdvice','71.500秒');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11.5)<0.06');
+   await tap('#tourVideoStreamPermission');
+   assert.ok(await js(player+'.hidden && !'+player+'.hasAttribute("src") && '+find('#tourVideoDetails')+'.hidden'));
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.hidden && !'+find('#tourVideoStreamList')+'.childElementCount'));
+   await allowed();
    await tap('#tourVideoStream > details > summary');
    await fill('#tourVideoStreamOffset','60');await attach('#tourVideoStreamFile',mp4);
    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
@@ -380,6 +393,10 @@ async function scenario(width){
    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','72.000秒');
    await has('#tourVideoConsultFindings','計算なし');
    await tap('#tourVideoConsultSave');await has('#tourVideoConsultStatus','相談を保存しました');
+   await fill('#tourVideoUrl','https://youtu.be/synthetic02');
+   assert.ok(await js(player+'.hidden && !'+player+'.hasAttribute("src") && !'+find('#tourVideoDetails')+'.hidden'));
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.hidden && !'+find('#tourVideoStreamPermission')+'.checked'));
+   await has('#tourVideoStreamSelected','配信URLは保存していません');
    await tap('#tourDeselectAllRecords');await send('Page.reload');
    await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
    await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');

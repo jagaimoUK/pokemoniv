@@ -43,7 +43,7 @@ function videoStreamReview(measured,start,end,offset,boundary) {
   return doc;
 }
 
-function videoStreamPanel({make,accept,valid}) {
+function videoStreamPanel({make,accept,valid,release}) {
   const box=make('details','Stream'), status=make('p','StreamStatus'),list=make('div','StreamList');
   const url=make('input','Url'),second=make('input','StreamSecond'),link=make('a','StreamLink','この時刻を動画で開く');
   const file=make('input','StreamFile'),permission=make('input','StreamPermission');
@@ -110,9 +110,11 @@ function videoStreamPanel({make,accept,valid}) {
     else if(!pending&&!file.files?.length)status.textContent='元のMP4か、解析した試合一覧を選んでください。';
   }
   function clear(){
+    const activeAsset=chosen;
     nonce++;pending=false;measured=null;media=null;chosen=null;selectedUrl='';
     list.replaceChildren();manual.hidden=true;manual.open=false;start.value=end.value='';
     status.textContent='';route(current,null,0);drawLink();
+    if(activeAsset)release(activeAsset);
   }
   function reset(){
     url.value=file.value='';permission.checked=false;second.value=offset.value='0';position.value='50';
