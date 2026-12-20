@@ -3454,7 +3454,7 @@ function storeBatchNotificationIntents(entries){
 const batchNotifyScope='/app/selection-notification/';
 let batchNotifyEpoch=0,batchNotifyEnabling=false;
 function batchNotifySupported(){
- return isSecureContext&&typeof Notification!=='undefined'&&navigator.serviceWorker&&navigator.locks;
+ return globalThis.isSecureContext===true&&typeof Notification!=='undefined'&&globalThis.navigator?.serviceWorker&&globalThis.navigator?.locks;
 }
 function clearBatchNotifications(){
  ++batchNotifyEpoch;batchNotifyEnabling=false;
@@ -3507,10 +3507,10 @@ function disableBatchNotifications(){clearBatchNotifications();updateBatchNotify
 if(el('batchNotifyEnable'))el('batchNotifyEnable').onclick=enableBatchNotifications;
 if(el('batchNotifyDisable'))el('batchNotifyDisable').onclick=disableBatchNotifications;
 document.addEventListener?.('visibilitychange',updateBatchNotifySettings);
-window.addEventListener?.('storage',event=>{
+globalThis.window?.addEventListener?.('storage',event=>{
  if(event.key===batchNotifyRevision||event.key===null){++batchNotifyEpoch;batchNotifyEnabling=false;updateBatchNotifySettings();}
 });
-navigator.permissions?.query({name:'notifications'}).then(permission=>{
+globalThis.navigator?.permissions?.query?.({name:'notifications'}).then(permission=>{
  permission.addEventListener('change',()=>{if(permission.state!=='granted')clearBatchNotifications();updateBatchNotifySettings();});
  updateBatchNotifySettings();
 }).catch(()=>{});
