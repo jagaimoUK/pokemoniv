@@ -1,0 +1,229 @@
+// Reject unexpected fields before any preview content can become a request body.
+function validateLocalBattleReview(d){
+ const check=value=>{if(!value)throw Error('invalid review');};
+ const int=(x,max=Number.MAX_SAFE_INTEGER,min=0)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
+ const tuple=(a,n)=>Array.isArray(a)&&a.length===n;
+ const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
+ check(Object.keys(d).sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
+ check(d.schema==='battle_video_review_v1'&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
+ check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
+ check(Array.isArray(d.points)&&d.points.length>0&&d.points.length<=260&&JSON.stringify(d).length<=22000);
+ let prev=[-1,0,-1];
+ for(const p of d.points){
+  check(tuple(p,8)&&int(p[0])&&int(p[1],Number.MAX_SAFE_INTEGER,-1e14)&&int(p[2],864e8)&&p[0]>prev[0]&&p[2]>prev[2]);
+  check(Math.abs((p[1]-d.clock[2])*d.clock[0]/d.clock[1]*1e6-p[2]-d.clock[3])<=.5001);
+  check(['ok','excluded','gap','partial'].includes(p[7])&&p.slice(3,7).every(x=>x===null||(int(x,1000)&&p[7]!=='excluded')));
+  prev=p;
+ }
+ check(Array.isArray(d.events)&&d.events.length<=160);
+ const seen=new Set(),shields={self:0,opponent:0};
+ let last=0,finished=false;
+ for(const e of d.events){
+  check(tuple(e,3)&&int(e[0],d.points.length-1,last)&&!finished);
+  const [i,who,kind]=e;last=i;
+  check(typeof who==='string'&&typeof kind==='string'&&!seen.has(e.join()));
+  seen.add(e.join());finished=who==='result';
+  check(finished?['win','loss','draw','interrupt','unknown'].includes(kind):
+   ['self','opponent'].includes(who)&&['fast_start','fast_hit','fast_cancel','switch','shield'].includes(kind));
+  if(kind==='shield')check(++shields[who]<=2);
+  check(!(seen.has([i,who,'fast_hit'].join())&&seen.has([i,who,'fast_cancel'].join())));
+ }
+ check(Array.isArray(d.windows)&&d.windows.length<=60);
+ check(d.windows.length?tuple(d.engine,3)&&hash(d.engine[0])&&hash(d.engine[1])&&typeof d.engine[2]==='boolean':d.engine===null);
+ last=0;
+ for(const w of d.windows){
+  check(tuple(w,5)&&int(w[0],d.points.length-1,last)&&int(w[1],d.points.length-1,w[0]+1));
+  last=w[1];
+  check(w[2]===null||(pair(w[2],60)&&w[2][1]<=Math.ceil((d.points[w[1]][2]-d.points[w[0]][2])/500000)+3));
+  for(const [n,side] of w.slice(3).entries()){
+   check(tuple(side,4));
+   const [status,counts,energy,moves]=side;
+   check(['contradiction','conditional_unique','unresolved'].includes(status)&&Array.isArray(counts)&&counts.length<=61);
+   check((status==='contradiction')===!counts.length&&(status!=='conditional_unique'||counts.length===1));
+   check(counts.every((x,i)=>w[2]&&int(x,w[2][1],i?counts[i-1]+1:0))&&(energy===null||pair(energy,100)));
+   check(Array.isArray(moves)&&moves.length<=24&&!!moves.length===!!counts.length);
+   for(const m of moves)check(tuple(m,4)&&typeof m[0]==='string'&&/^[A-Z0-9_]{1,60}$/.test(m[0])&&int(m[1],5,1)&&int(m[2],100)&&(m[3]===null||pair(m[3],5000)));
+   check(new Set(moves.map(m=>m[0])).size===moves.length);
+   if(status==='conditional_unique')check(moves.every(m=>counts[0]<=Math.ceil(w[2][1]/m[1])));
+   const hits=d.events.filter(([i,who,k])=>w[0]<i&&i<=w[1]&&who===(n?'opponent':'self')&&k==='fast_hit');
+   if(counts.length)check(hits.length<=counts[counts.length-1]);
+  }
+ }
+}
+
+// Local preview. Only a deliberate save sends a compact note to this owner's registry.
+function battleVideoReview({host,call,valid,caption,fail}){
+ const section=node('section');section.id='tourVideoReview';section.hidden=true;
+ section.style.cssText='min-width:0;overflow-wrap:anywhere;max-width:100%';
+ const make=(tag,id,text)=>{const e=node(tag,text);e.id='tourVideo'+id;return e;};
+ const open=make('button','Open','録画を振り返る'),body=make('div','Panel');
+ const message=make('p','Message');message.setAttribute('role','status');
+ const title=make('h4','Game'),details=make('div','Details'),summary=make('p','Focus');
+ const file=make('input','Import');file.type='file';file.accept='.json,application/json';file.style.maxWidth='100%';
+ const label=node('label','解析ファイルを開く（JSON）');label.append(file);
+ const timeline=make('select','Timeline'),topic=make('select','Topic'),save=make('button','Save','この試合に振り返りを保存');
+ for(const el of [open,save])el.type='button';
+ for(const el of [timeline,topic])el.style.cssText='width:100%;max-width:100%;min-width:0';
+ for(const [v,t] of [['timing','試合中の判断を見直す'],['selection','6体からの選出を見直す'],['fast','通常技を1回使うと仮定'],['wait','同じ時間待つと仮定']])topic.append(new Option(t,v));
+ const timeLabel=node('label','映像の時系列'),topicLabel=node('label','相談・別の手を試す（端末内の試算）');
+ timeLabel.append(timeline);topicLabel.append(topic);
+ const advice=make('p','Advice'),evidence=make('details','Evidence'),source=make('p','Source');
+ evidence.append(node('summary','元の時刻と計算条件'),source);
+ const original=make('input','Original'),local=make('video','Player'),playback=make('p','Playback');
+ const originalLabel=node('label','元動画で確認（任意・端末内だけで再生）');
+ original.type='file';original.accept='video/mp4';original.style.maxWidth='100%';originalLabel.append(original);
+ local.controls=true;local.playsInline=true;local.muted=true;local.hidden=true;
+ local.style.cssText='width:100%;max-height:46vh;background:#101721';
+ let videoURL='',mediaEpoch=0;
+ function forgetMedia(){
+  ++mediaEpoch;local.pause();local.removeAttribute('src');local.load();local.hidden=true;
+  if(videoURL)URL.revokeObjectURL(videoURL);
+  videoURL='';original.value='';playback.textContent='';
+ }
+ function seek(){
+  if(!videoURL||!local.readyState||!doc)return;
+  local.pause();
+  const target=(doc.clock[3]+doc.points[timeline.selectedIndex][2])/1000000;
+  if(target>=local.duration){playback.textContent='この時刻は再生範囲外です。';return;}
+  local.currentTime=target;playback.textContent='元のファイルと照合済み。再生位置は目安です。';
+ }
+ local.onloadedmetadata=seek;
+ local.onerror=()=>{if(videoURL)playback.textContent='この形式を再生できません。時系列は引き続き使えます。';};
+ original.onchange=async()=>{
+  const selected=original.files?.[0];if(!selected||!doc)return;
+  forgetMedia();const id=mediaEpoch,token=doc.asset;
+  if(selected.size>128*1024*1024){playback.textContent='大きな動画は端末のプレイヤーで表示時刻を確認してください。';return;}
+  playback.textContent='この端末で元動画を照合中…';
+  const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  try{
+   const key=await hash(new TextEncoder().encode(token.slice(0,32)+await hash(await selected.arrayBuffer())));
+   if(id!==mediaEpoch)return;
+   if(key.slice(0,32)!==token.slice(32)){playback.textContent='解析した動画とは異なります。';return;}
+   videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
+  }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
+ };
+ details.append(timeLabel,summary,originalLabel,playback,local,topicLabel,advice,evidence,save);
+ const links=node('details'),url=make('input','Url'),second=make('input','StreamSecond'),link=node('a','この時刻を動画で開く');
+ url.type='url';url.placeholder='YouTube URL';url.autocomplete='off';second.type='number';second.min='0';second.max='86400';
+ link.hidden=true;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';
+ const u=node('label','配信のURL'),s=node('label','開始秒');u.append(url);s.append(second);
+ links.append(node('summary','配信を時刻指定で見返す'),u,s,link,node('p','リンクはこの画面だけで使います。動画の取得・解析は行いません。','note'));
+ url.oninput=second.oninput=()=>{
+  link.hidden=true;link.removeAttribute('href');
+  try{
+   const x=new URL(url.value.trim()),t=second.valueAsNumber;
+   if(x.protocol!=='https:'||x.port||x.username||x.password||!Number.isInteger(t)||t<0||t>86400)return;
+   const id=x.hostname==='youtu.be'?x.pathname.slice(1):
+    ['youtube.com','www.youtube.com','m.youtube.com'].includes(x.hostname)?
+     (x.pathname==='/watch'?x.searchParams.get('v'):x.pathname.match(/^\/live\/([\w-]{11})$/)?.[1]):null;
+   if(!id||!/^[\w-]{11}$/.test(id))return;
+   link.href='https://www.youtube.com/watch?v='+id+'&t='+t+'s';link.hidden=false;
+  }catch{}
+ };
+ body.append(title,node('p','手元で計測した解析ファイルを選びます。技・計算条件はファイルの申告で、ここでは再検証しません。動画や音声は送信しません。','note'),label,message,details,links);
+ section.append(open,body);host.append(section);
+ let record=null,epoch=0,version=null,doc=null,busy=false;
+ const seconds=t=>(t/1000000).toFixed(3)+'秒';
+ const names={fast_start:'通常技開始',fast_hit:'命中',fast_cancel:'取り消し',switch:'交代',shield:'盾',win:'勝ち',loss:'負け',draw:'引分',interrupt:'中断',unknown:'不明'};
+ const who={self:'自分',opponent:'相手',result:'結果'};
+ const val=x=>x==null?'不明':(x/10)+'%';
+ const events=i=>doc.events.filter(e=>e[0]===i).map(e=>who[e[1]]+' '+names[e[2]]).join('・');
+ const span=r=>!r?'不明':r[0]===r[1]?String(r[0]):r.join('〜');
+ function hpDrop(i){
+  const p=doc.points[i],b=doc.points[i-1];
+  if(!b||b[3]==null||p[3]==null||['gap','excluded'].includes(p[7]))return null;
+  if(doc.events.some(([j,who,k])=>j>=i-1&&j<=i&&who==='self'&&k==='switch'))return null;
+  return (b[3]-p[3])/10;
+ }
+ function paint(){
+  const i=timeline.selectedIndex,p=doc.points[i],stamp=seconds(doc.clock[3]+p[2]);
+  const w=doc.windows.find(v=>v[1]===i)||doc.windows.find(v=>v[0]===i);
+  const blocked=w&&(!w[2]||w.slice(3).some(r=>r[0]==='contradiction'));
+  const uncertain=w&&(doc.points.slice(w[0],w[1]+1).some(x=>['gap','excluded'].includes(x[7]))||
+   doc.events.some(([idx,who,kind])=>(who==='result'&&idx<=i)||(idx>=w[0]&&idx<=w[1]&&['switch','shield'].includes(kind))));
+  const lines=['観測　自分HP '+val(p[3])+' ／ 相手HP '+val(p[4]),'ゲージの見た目　左 '+val(p[5])+' ／ 右 '+val(p[6])+'。相手の表示は不明。'];
+  if(events(i))lines.push('映像の注記　'+events(i));
+  if(p[7]!=='ok')lines.push({gap:'フレームの欠落あり',partial:'一部を読み取れません',excluded:'演出などの除外区間'}[p[7]]);
+  if(blocked)lines.push('矛盾あり。時刻・技・前提を見直してください。');
+  else if(uncertain)lines.push('途中に欠落・交代・盾・終了の注記があります。候補の連続性は未確認です。');
+  else if(w){
+   lines.push('推定　'+seconds(doc.points[w[0]][2])+'〜'+seconds(doc.points[w[1]][2])+' ／ '+span(w[2])+'ターン');
+   for(const [side,v] of [['自分',w[3]],['相手',w[4]]])
+    lines.push(side+'の通常技命中候補 '+v[1].join('・')+'回、区間末エネルギー候補 '+span(v[2])+'（'+(v[0]==='conditional_unique'?'仮定下で1候補':'未確定')+'）');
+  }else lines.push('推定　この時点に接続した計算区間はありません。');
+  summary.style.whiteSpace='pre-line';summary.textContent=lines.join('\n');
+  source.textContent='元動画 '+stamp+' ／ クリップ '+seconds(p[2])+' ／ PTS '+p[1]+' × '+doc.clock[0]+'/'+doc.clock[1]+
+   ' ／ '+(doc.method==='portrait'?'縦画面の輪郭検出':'校正した領域')+(doc.sampled?'（抜粋）':'')+
+   (doc.engine?' ／ GM '+doc.engine[0].slice(0,12)+'・エンジン '+doc.engine[1].slice(0,12)+(doc.engine[2]?'（ファイル上で指定版と照合。再検証なし）':'（対戦当時の版は未照合）'):'');
+  let note='';
+  if(topic.value==='selection'){
+   note='相手の選出は記録から'+new Set([record.lead,...record.picks].filter(x=>x!=null)).size+'枠を確認。初手と控えを分けて比較してください。映像の一場面だけでは選出が敗因とは判断できません。';
+  }else if(topic.value==='timing'){
+   const drop=hpDrop(i);
+   note=drop>0?'前の観測から自分のHPが'+drop+'ポイント減少。直前の交代と盾の有無を確認してください。減少だけでは技や相手の意図は判定できません。':
+    '前後の映像で行動の開始と命中を別々に確認してください。相手の意図は仮説です。';
+  }else{
+   const moves=!blocked&&!uncertain&&w&&w.slice(3).every(v=>v[0]==='conditional_unique')&&
+    i===w[1]&&p[7]!=='gap'&&p[7]!=='excluded'&&p[3]>0&&p[4]>0?w[3][3]:[];
+   note=moves.length?'両者が行動可能、相手は待機、交代・能力変化なしと仮定。'+moves.map(([name,t,g,d])=>{
+    const use=topic.value==='fast',range=w[3][2];
+    return name+'の'+t+'ターン後、自分のエネルギー '+span(range?.map(e=>Math.min(100,e+(use?g:0))))+'、相手へのダメージ '+(use?span(d):'0')+'。';
+   }).join(' '):'計算区間の末尾で双方のHPと通常技候補がある場面を選んでください。';
+  }
+  advice.textContent=stamp+' ｜ '+note+' 実戦記録は変わりません。';
+ }
+ function show(state){
+  if(doc?.asset!==state.review.asset)forgetMedia();
+  doc=state.review;timeline.replaceChildren();
+  for(const [i,p] of doc.points.entries()){
+   const mark=hpDrop(i)>=10?'HP低下 ':'';
+   const info=events(i)||(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':'');
+   timeline.append(new Option(seconds(p[2])+'　'+mark+info,String(i)));
+  }
+  timeline.selectedIndex=state.focus;topic.value=state.topic;paint();details.hidden=false;
+ }
+ timeline.onchange=topic.onchange=()=>{paint();seek();message.textContent='未保存の変更があります。';};
+ function lock(value){busy=value;for(const el of [save,file,timeline,topic])el.disabled=value;}
+ async function sync(write){
+  if(!record||busy)return;
+  const token=++epoch;lock(true);message.textContent=write?'保存中…':'読み込み中…';
+  try{
+   const args={ref:record.ref};
+   if(write)Object.assign(args,{previous:version,review:doc,focus:timeline.selectedIndex,topic:topic.value});
+   const data=await call(write?'save-video-review':'read-video-review',args);
+   if(token!==epoch||!valid())return;
+   if(data.errors?.length){message.textContent=data.errors[0].message;return;}
+   version=data.version;
+   if(data.saved)show(data.saved);
+   message.textContent=write?'振り返りを保存しました。':data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
+  }catch(e){
+   if(token!==epoch)return;
+   if([401,403].includes(e.status))fail(e);
+   else message.textContent=e.status===409?'記録が更新されました。選び直してください。':'接続できません。開き直すか、再度保存してください。';
+  }finally{if(token===epoch)lock(false);}
+ }
+ open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;return;}body.hidden=false;if(!doc)sync(false);};
+ save.onclick=()=>sync(true);
+ file.onchange=async()=>{
+  const selected=file.files?.[0];file.value='';if(!selected||busy)return;
+  const token=++epoch;
+  try{
+   if(selected.size>60000)throw Error();
+   const data=JSON.parse(await selected.text());
+   if(token!==epoch||!valid())return;
+   validateLocalBattleReview(data);
+   const old=doc,focus=timeline.selectedIndex,choice=topic.value;
+   try{show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing'});}
+   catch(e){doc=old;if(old)show({review:old,focus,topic:choice});throw e;}
+   message.textContent='未保存です。試合と時刻を確認してください。';
+  }catch{if(token===epoch)message.textContent='形式を確認してください。時刻・注記・技候補の矛盾や、区間の長さも確認してください。';}
+ };
+ return row=>{
+  if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
+  epoch++;forgetMedia();record=row;doc=null;version=null;lock(false);
+  section.hidden=!row;body.hidden=details.hidden=true;timeline.replaceChildren();
+  title.textContent=row?caption(row):'';message.textContent=summary.textContent=source.textContent=advice.textContent='';
+  url.value=second.value='';url.oninput();
+ };
+}

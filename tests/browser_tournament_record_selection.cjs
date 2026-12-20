@@ -290,6 +290,51 @@ async function scenario(width){
   await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
   assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
   assert.match(await text('#tourRecordList'),/未紐づけ/);
+  if(process.env.TEST_VIDEO_REVIEW){
+   const first='#tourRecordList article:first-child details';
+   const choose=async()=>{await tap(first+' summary');await tap(first+' label input');await tap('#tourVideoOpen');};
+   await choose();await has('#tourVideoMessage','まだ振り返りはありません');
+   await has('#tourVideoGame','大会未設定');
+   const root=(await send('DOM.getDocument')).root.nodeId;
+   const input=await send('DOM.querySelector',{nodeId:root,selector:'#tourVideoImport'});
+   await send('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW)]});
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   const fixture=JSON.parse(fs.readFileSync(process.env.TEST_VIDEO_REVIEW,'utf8'));
+   const replacePreview=async edit=>{
+    const d=JSON.parse(JSON.stringify(fixture));edit(d);
+    await js(`(()=>{const el=document.querySelector('#tourVideoImport'),dt=new DataTransfer();
+     dt.items.add(new File([${JSON.stringify(JSON.stringify(d))}],"review.json",{type:"application/json"}));
+     el.files=dt.files;el.dispatchEvent(new Event("change"));})()`);
+   };
+   await replacePreview(d=>{d.windows[0][3][1]=[40];d.metadata='unexpected';});
+   await has('#tourVideoMessage','形式を確認');
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   await replacePreview(d=>{d.events=[[30,'self','switch']];d.points[30][3]=50;});
+   await has('#tourVideoFocus','連続性は未確認');
+   assert.doesNotMatch(await text('#tourVideoAdvice'),/ポイント減少/);
+   assert.doesNotMatch(await text('#tourVideoTimeline'),/HP低下/);
+   await select('#tourVideoTopic',2);assert.doesNotMatch(await text('#tourVideoAdvice'),/WATER_GUN/);
+   await replacePreview(d=>{d.events=[[3,'opponent','fast_hit'],[20,'opponent','fast_hit']];});
+   await has('#tourVideoMessage','形式を確認');
+   await replacePreview(()=>{});
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   const player=await send('DOM.querySelector',{nodeId:root,selector:'#tourVideoOriginal'});
+   await send('DOM.setFileInputFiles',{nodeId:player.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW)]});
+   await has('#tourVideoPlayback','異なります');
+   await send('DOM.setFileInputFiles',{nodeId:player.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW.replace(/\.json$/,'.mp4'))]});
+   await has('#tourVideoPlayback','照合済み');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-1.5)<0.06');
+   await select('#tourVideoTopic',2);await has('#tourVideoAdvice','WATER_GUN');
+   await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+   await layout();await tap('#tourDeselectAllRecords');
+   assert.ok(await js('document.querySelector("#tourVideoReview").hidden'));
+   await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+   await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
+   await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
+   await has('#tourVideoAdvice','WATER_GUN');await select('#tourVideoTopic',3);
+   await has('#tourVideoAdvice','ダメージ 0');await layout();
+   assert.deepEqual(errors,[]);console.log(width,'PASS video import, timeline, alternative, save and reload');return;
+  }
   if(linked){
    const fixtureRows=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json','utf8')).slice(0,6)
     .map(({species,fast,charged1,charged2,atk,def,hp,level})=>({species,fast,charged1,charged2,atk,def,hp,level_override:level}));

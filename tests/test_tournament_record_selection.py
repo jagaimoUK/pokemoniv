@@ -59,6 +59,33 @@ class RecordSelection(TestCase):
                       if t not in ("tournament_record_events_v1","tournament_record_materials_v1","tournament_materials_v1")]
             return {t: db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
 
+    def test_video_review_is_private_versioned_and_never_part_of_analysis(self):
+        roster = self.roster()
+        self.game(roster)
+        self.game(roster)
+        first, second = self.refs()
+        original = self.analyze([first, second])["report"]
+        doc = dict(schema="battle_video_review_v1", asset="a"*64, clock=[1,1000,41,1000],
+                   engine=None, sampled=False, method="portrait", points=[[1,42,0,990,990,None,None,"partial"]],
+                   windows=[], events=[[0,"self","shield"]])
+        data = dict(ref=first, previous=None, review=doc, focus=0, topic="selection")
+        saved = self.call("save-video-review", **data)
+        self.assertEqual(saved, self.call("save-video-review", **data))
+        with self.assertRaises(Denied):
+            self.call("read-video-review", self.other, ref=first)
+        with self.assertRaises(Denied):
+            self.call("save-video-review", self.other, **data)
+        self.assertIsNone(self.call("read-video-review", ref=second)["saved"])
+        with self.assertRaises(Denied):
+            self.call("save-video-review", **{**data, "topic":"timing"})
+        for bad in ({"url":"https://example.invalid"}, {"clock":[1,1000,42,1000]},
+                    {"events":[[0,"result","win"]]}, {"events":[[0,"self","shield"]]*2},
+                    {"points":[[1,42,0,True,990,None,None,"partial"]]}):
+            args = dict(data, operation="save-video-review", previous=saved["version"], review={**doc, **bad})
+            self.assertTrue(self.store.request(self.owner,args)["errors"])
+        self.assertEqual(self.call("read-video-review", ref=first), saved)
+        self.assertEqual(original, self.analyze([first, second])["report"])
+
     def test_no_event_same_name_multiple_versions_and_readonly_snapshot(self):
         self.assertEqual(self.refs(), [])
         self.assertEqual(list(self.path.iterdir()), [])
