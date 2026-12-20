@@ -138,6 +138,10 @@ class StreamTests(TestCase):
         index,games=split(data,plan,auto=True)
         self.assertFalse(games)
         self.assertEqual(index["segments"][0]["kind"],"unknown")
+        for p in data["frames"]:
+            p["raw"]=dict(self_hp=None,opponent_hp=None)
+        index,games=split(data,plan,auto=True)
+        self.assertEqual(playlist(index,games)["segments"],[["unknown",60000,80000]])
         data["frames"][20]["t_us"]+=1
         with self.assertRaises(ValueError):
             split(data,plan,auto=True)
@@ -162,6 +166,23 @@ class StreamTests(TestCase):
         self.assertEqual(playlist(index,games)["segments"],
                          [["match",60000,65000],["unknown",65000,75000],["match",75000,80000]])
         self.assertEqual(games[0][1]["asset"],games[1][1]["asset"])
+
+    def test_return_after_long_occlusion_without_full_bars(self):
+        for after in (.9,.939,.85,.68):
+            with self.subTest(after=after):
+                data,plan=source()
+                for i,p in enumerate(data["frames"]):
+                    if i<10:
+                        hp=1 if not i else .85
+                    elif i<30:
+                        hp=None
+                    else:
+                        hp=after if i==30 else after-.17
+                    p["raw"]=dict(self_hp=hp,opponent_hp=None if hp is None else .95)
+                listing=playlist(*split(data,plan,auto=True))
+                expected=([["match",60000,65000],["unknown",65000,75000],["match",75000,80000]]
+                          if after>.85 else [["match",60000,80000]])
+                self.assertEqual(listing["segments"],expected)
 
     @skipUnless(importlib.util.find_spec("numpy") and shutil.which("ffmpeg") and shutil.which("ffprobe"),
                 "requires FFmpeg and NumPy")

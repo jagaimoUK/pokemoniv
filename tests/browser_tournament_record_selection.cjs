@@ -321,11 +321,28 @@ async function scenario(width){
    const link=await js(find('#tourVideoStreamLink')+'.href');
    assert.ok(link.startsWith('https://www.youtube.com/watch?v=')&&link.endsWith('&t=73s')&&!link.includes('si='));
    assert.ok(await js(find('#tourVideoStreamScan')+'.disabled && '+find('#tourVideoStreamFile')+'.disabled'));
+   if(process.env.TEST_VIDEO_GAP){
+    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+    await has('#tourVideoStreamGame1','00:00:00 〜 00:00:05');
+    await has('#tourVideoStreamList','判定不能　00:00:05 〜 00:00:15');
+    await has('#tourVideoStreamGame2','00:00:15 〜 00:00:20');
+    await tap('#tourVideoStreamGame2');await has('#tourVideoPlayback','照合済み');
+    await layout();assert.equal(calls.length,count);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.points.length,10);
+    assert.deepEqual(saved.review.points[0].slice(0,4),[150,153600,0,898]);
+    assert.ok(saved.review.points.every(p=>p[0]>=150&&p[0]<200));
+    assert.deepEqual(errors,[]);
+    console.log(width,'PASS 10s interruption without full HP; only 10 observations in game two saved');return;
+   }
    if(process.env.TEST_VIDEO_WIDE){
     await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
     await tap('#tourVideoStream > details > summary');
     await fill('#tourVideoStreamOffset','3600.123');
     await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','自動判定できません');
+    await has('#tourVideoStreamList','判定不能');
     assert.equal(await js('document.querySelectorAll("#tourVideoStreamList button").length'),0);
     await fill('#tourVideoStreamPosition','100');
     // A cancelled scan is never allowed to replace a later one.
@@ -373,10 +390,12 @@ async function scenario(width){
    await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 112640');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11)<0.06');
    if(process.env.TEST_VIDEO_COMPARE){
-    await select('#tourVideoTimeline',15);await has('#tourVideoStreamSelected','元配信 00:01:12.500');
+    await js(player+'.currentTime=12.5');await has('#tourVideoStreamSelected','元配信 00:01:12.500');
     await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-12.5)<0.06');
     await has('#tourVideoFocus','自分 命中');await has('#tourVideoFocus','相手 命中');
     await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const written=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(written.focus,15);assert.equal(written.review.points[written.focus][1],128000);
     await tap('#tourVideoTeamInspect');await has('#tourVideoTeamStatus','候補 1件');
     await has('#tourVideoTeamOptions','エネルギー 9');await tap('#tourVideoTeamStart0');
     await tap('#tourVideoTeamMoveswitch_1');await has('#tourVideoTeamBoard','交代まで 45秒');
@@ -413,13 +432,19 @@ async function scenario(width){
    await tap('#tourVideoStreamRange');await has('#tourVideoStreamSelected','手動区間');
    await tap('#tourVideoStreamGame2');await has('#tourVideoStreamSelected','自動検出の候補');
    await has('#tourVideoPlayback','照合済み');await has('#tourVideoSource','PTS 112640');
-   await select('#tourVideoTimeline',2);await has('#tourVideoAdvice','72.000秒');
+   await js(player+'.currentTime=12.17');
+   await has('#tourVideoAlign','72.170秒');
+   assert.ok(await js(find('#tourVideoSave')+'.disabled'));
+   await tap('#tourVideoUseTimeline');await wait('Math.abs('+player+'.currentTime-11)<0.06');
+   await js(player+'.currentTime=12.17');await has('#tourVideoAlign','72.170秒');
+   await tap('#tourVideoUseNearest');await has('#tourVideoAdvice','72.000秒');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-12)<0.06');
    assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=72s")'));
    assert.equal(calls.length,count);
    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
    const saved=videoRequests.find(r=>r.operation==='save-video-review');
    assert.equal(saved.review.clock[3],11000000);
+   assert.equal(saved.focus,2);assert.equal(saved.review.points[saved.focus][1],122880);
    assert.equal(saved.review.stream.offset_us,60000000);assert.equal(saved.review.stream.end_us,16500000);
    assert.equal(saved.review.points[0][1],112640);assert.equal(saved.review.points.length,11);
    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','72.000秒');

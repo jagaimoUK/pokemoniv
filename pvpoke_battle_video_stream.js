@@ -46,10 +46,12 @@ function detectVideoSegments(samples,startUs,endUs) {
       // on a sustained disappearance with an opening-like reset or a long gap.
       const opening=Math.min(a,b)>=940;
       const reset=opening&&Math.min(last[1],last[2])<840;
-      // An interruption can end a game with high HP on both sides. A long
-      // disappearance then full bars must not silently join two records.
-      uncertain=opening&&!reset&&gap>=3000000&&
-        (gap>=8000000||Math.max(a-last[1],b-last[2])>=30);
+      // The next opener can already be damaged by the time it is visible.
+      // Separate a recovery after prolonged occlusion from an uninterrupted
+      // charge animation. This can also be a switch, so retain the ambiguity.
+      const recovered=Math.max(a-last[1],b-last[2])>=30;
+      uncertain=!reset&&((gap>=8000000&&(opening||recovered))||
+        (gap>=3000000&&opening&&recovered));
       if(gap>15000000||(gap>=3000000&&reset)||uncertain)group=null;
     }
     if(!group){
@@ -87,7 +89,8 @@ function detectVideoSegments(samples,startUs,endUs) {
     out.push(['match',first,stop]);
     cursor=stop;offset=g.last+1;
   }
-  outside(endUs);
+  // With no verified bar movement the crop itself may be wrong.
+  outside(endUs,!out.length);
   check(out.length<=100);
   return out;
 }
