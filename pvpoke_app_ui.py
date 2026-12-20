@@ -3479,6 +3479,29 @@ function updateBatchNotifySettings(){
  disable.hidden=!(enabled||batchNotifyEnabling);
  status.textContent=!supported?'このブラウザは完了通知に対応していません。':denied?'通知が拒否されています。ブラウザのサイト設定で変更できます。':batchNotifyEnabling?'通知を設定しています。':enabled?'完了通知は有効です。':'完了通知はオフです。';
 }
+function waitForBatchNotificationWorker(registration){
+ const ready=()=>registration.active&&(!registration.active.state||registration.active.state==='activated');
+ if(ready())return Promise.resolve();
+ return new Promise((resolve,reject)=>{
+  let worker=null;
+  const finish=(error)=>{
+   clearTimeout(timer);registration.removeEventListener('updatefound',observe);
+   worker?.removeEventListener('statechange',observe);
+   if(error)reject(error);else resolve();
+  };
+  const observe=()=>{
+   if(ready()){finish();return;}
+   const next=registration.installing||registration.waiting||registration.active||null;
+   if(next!==worker){
+    worker?.removeEventListener('statechange',observe);
+    worker=next;worker?.addEventListener('statechange',observe);
+   }
+  };
+  const timer=setTimeout(()=>finish(Error()),5000);
+  registration.addEventListener('updatefound',observe);
+  observe();
+ });
+}
 async function enableBatchNotifications(){
  if(!batchNotifySupported()||batchNotifyEnabling)return;
  const epoch=++batchNotifyEpoch;
@@ -3490,6 +3513,7 @@ async function enableBatchNotifications(){
   const registration=await navigator.serviceWorker.register(batchNotifyScope+'worker.js',{scope:batchNotifyScope});
   if(epoch!==batchNotifyEpoch||revision!==localStorage.getItem(batchNotifyRevision)||Notification.permission!=='granted')return;
   if(typeof registration.showNotification!=='function')throw Error();
+  await waitForBatchNotificationWorker(registration);
   await navigator.locks.request(batchNotifyPending,()=>{
    if(epoch!==batchNotifyEpoch||revision!==localStorage.getItem(batchNotifyRevision)||Notification.permission!=='granted'||batchNotifyToken())return;
    localStorage.removeItem(batchNotifyPending);

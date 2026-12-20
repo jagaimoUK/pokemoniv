@@ -3,7 +3,7 @@ const u=fs.readFileSync('pvpoke_app_ui.py','utf8'),code=u.slice(u.indexOf('const
 const first='web-abcdefgh-xyzqrstuvw', second='web-abcdefgh-zyxqrstuvw',bid='d'.repeat(32);
 const d=new Map();let sent=0,seed=0,tail=Promise.resolve();
 const N={permission:'granted',requestPermission:async()=>N.permission};const sw={active:true,showNotification:async()=>sent++};
-function tab(){const dom=new Map();let pending=null;const c={isSecureContext:true,Notification:N,document:{},window:{},navigator:{locks:{request:(k,f)=>{tail=tail.then(f);return tail;}},serviceWorker:{register:async()=>pending?await pending:sw,getRegistration:async()=>sw}},el:k=>dom.get(k)||dom.set(k,{}).get(k),localStorage:{getItem:k=>d.get(k),setItem:(k,v)=>d.set(k,v),removeItem:k=>d.delete(k)},calculationRequestId:()=>first+(++seed),setupWait:p=>{pending=p;}};vm.createContext(c);vm.runInContext(code,c);return c;}
+function tab(){const dom=new Map();let pending=null;const c={isSecureContext:true,Notification:N,document:{},window:{},setTimeout,clearTimeout,navigator:{locks:{request:(k,f)=>{tail=tail.then(f);return tail;}},serviceWorker:{register:async()=>pending?await pending:sw,getRegistration:async()=>sw}},el:k=>dom.get(k)||dom.set(k,{}).get(k),localStorage:{getItem:k=>d.get(k),setItem:(k,v)=>d.set(k,v),removeItem:k=>d.delete(k)},calculationRequestId:()=>first+(++seed),setupWait:p=>{pending=p;}};vm.createContext(c);vm.runInContext(code,c);return c;}
 (async()=>{const x=tab(),y=tab();await x.enableBatchNotifications();
 await x.armBatchNotification(first);await y.armBatchNotification(second);await y.removeBatchNotification(second);
 await x.maybeNotifyBatchDone(first,bid);await y.maybeNotifyBatchDone(second,bid);A.equal(sent,1);
@@ -16,5 +16,17 @@ x.setupWait(null);await x.enableBatchNotifications();for(let i=0;i<18;i++)await 
 A.equal(JSON.parse(d.get('iv-selection-notify-intents-v3')).length,16);
 const old=JSON.parse(d.get('iv-selection-notify-intents-v3'));old[0].at-=25*60*60*1000;d.set('iv-selection-notify-intents-v3',JSON.stringify(old));
 await x.armBatchNotification(second);await x.maybeNotifyBatchDone(old[0].requestId,bid);A.equal(sent,3);await y.maybeNotifyBatchDone(second,bid);A.equal(sent,4);
+x.disableBatchNotifications();
+const installing = new EventTarget(), registration = new EventTarget();
+installing.state='installing';
+Object.assign(registration,{installing,showNotification:sw.showNotification});
+x.setupWait(Promise.resolve(registration));
+const enabling=x.enableBatchNotifications();
+await new Promise(resolve=>setImmediate(resolve));
+A.equal(x.batchNotifyToken(),undefined,'do not enable before the first worker activates');
+installing.state='activated'; registration.active=installing;
+installing.dispatchEvent(new Event('statechange'));
+await enabling;
+A.ok(x.batchNotifyToken(),'enable after confirmed activation');
 console.log('PASS: busy remove preserves A; sequential dual completion retained and deduped; cross-tab opt-out tombstone; TTL/cap');
 })().catch(e=>{console.error(e);process.exitCode=1});
