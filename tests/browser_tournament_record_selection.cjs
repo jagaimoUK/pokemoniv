@@ -105,6 +105,7 @@ async function scenario(width){
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
  let roleRequests=0;
+ const reverseRequests=[];
  const priorityCards=[
   {match_id:'M001',opponent:'Synthetic 2',round_label:'架空ラウンド',game:1,issues:['lead_pressure','shield_draw']},
   {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
@@ -187,7 +188,8 @@ async function scenario(width){
     }
    }
    if(roles&&request.url.endsWith('/team-battle/selection-roles')&&!JSON.parse(request.postData).role_ref){
-    roleRequests++;
+    const body=JSON.parse(request.postData);
+    if(body.side==='enemy')reverseRequests.push(body);else roleRequests++;
     assert.doesNotMatch(request.postData,/Private synthetic review|reported|video|notes/);
     if(!reviewRoles&&roleRequests===1)return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
    }
@@ -311,6 +313,20 @@ async function scenario(width){
     assert.equal(await js(find(box)+'.open'),false);
     await tap(summary);
     await has(box,'申告のない意図は不明');
+    const side=box+' .role-side',direction=box+' .role-direction';
+    const ownDirection=await text(direction);
+    await select(side,1);
+    await has(direction,'相手の選出を初期値に使用。自分側の選出は仮定');
+    await tap(box+' .role-run');
+    await has(box,'計算から分かる選出の理由');
+    await has(direction,'自分側の選出は仮定');
+    assert.equal(reverseRequests.length,1);
+    assert.deepEqual(reverseRequests[0].observed,[]);
+    assert.equal(reverseRequests[0].lead,null);
+    await layout();
+    await select(side,0);
+    assert.equal(await text(direction),ownDirection);
+    assert.equal(await js(find(box+' .role-stats')+'===null'),true);
     await tap(box+' button.role-swap');
     await tap(box+' .role-review > summary');
     await tap(box+' textarea');await send('Input.insertText',{text:'Private synthetic review'});

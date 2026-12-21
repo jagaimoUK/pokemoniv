@@ -5,6 +5,11 @@ const {test} = require("node:test");
 const pinned = process.env.PINNED_GM;
 const {applySwitch, compareFixedSwitch} = pinned ? require("../pvpoke_b06_switch_comparison.js") : {};
 const {createTeamSession} = pinned ? require("../pvpoke_rl_team_native.js") : {};
+test("opening always requires turn one, including selected rosters", {skip:!pinned}, () => {
+ for(const selected of [false,true]){
+  assert.throws(()=>applySwitch({observe:()=>({turn:2})},0,()=>{},selected),/fixture_unavailable/);
+ }
+});
 const card=(species,fast,charged1,charged2,level,cp)=>({
  species,fast,charged1,charged2,level,cp,atk:0,def:15,hp:15,combatant_id:species,roster_clause_id:species,
 });

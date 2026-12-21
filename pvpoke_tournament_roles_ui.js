@@ -135,8 +135,11 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
   const side=select(edit,'比較する側',[['own','自分の6体'],['enemy','相手の6体（自分が操作）']],note?.side);
   const recorded=match.own?.map(row=>mine.indexOf(roleSpecies(row.species)));
   const reuse=recorded?.length===3&&!recorded.includes(-1)&&new Set(recorded).size===3;
-  edit.append(node('p',reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
-   '自分の選出は未記録または現在の6体と一致しません。比較する3体と役割は仮置きです。'),panel);
+  side.className='role-side';
+  const direction=node('p');direction.className='role-direction';
+  const ownDirection=reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
+   '自分の選出は未記録または現在の6体と一致しません。比較する3体と役割は仮置きです。';
+  edit.append(direction,panel);
   const swap=button('交代役とフィニッシャーを交換','role-swap');
   const run=button('この3体と選外を比較','role-run');
   const memo=node('textarea');memo.placeholder='振り返り・次に試すこと';memo.maxLength=240;memo.value=note?.notes||'';
@@ -159,14 +162,20 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    panel.replaceChildren();
    inputs=roles.map((r,i)=>select(panel,r,options,plan?.[i]??i));
   }
-  fields(unchanged?note.plan.map(s=>roster().indexOf(s)):side.value==='own'&&reuse?recorded:null);
-  side.onchange=()=>{
-   reset();
-   const picked=selected;
-   fields(side.value==='own'&&reuse?recorded:side.value==='enemy'&&picked.length?[...new Set([...picked,...theirs])].slice(0,3).map(s=>theirs.indexOf(s)):null);
-   if(side.value==='enemy'&&picked.length===3)msg.textContent=lead?'登録先発を使用。控えの役割は仮定です。':'先発と役割は仮定です。実際の登場順は不明です。';
-   if(side.value==='enemy'&&picked.length>0&&picked.length<3)msg.textContent='判明した'+picked.length+'体を含む仮置きです。残りと役割は仮定です。';
-  };
+  function showSide(){
+   const saved=unchanged&&note.side===side.value;
+   const reverse=side.value==='enemy';
+   const picked=[...new Set([...selected,...theirs])].slice(0,3).map(s=>theirs.indexOf(s));
+   fields(saved?note.plan.map(s=>roster().indexOf(s)):reverse?picked:reuse?recorded:null);
+   if(!reverse){direction.textContent=ownDirection;return;}
+   const source=saved?'相手の保存済み役割案を初期値に使用。':
+    selected.length===3?'相手の選出を初期値に使用。':
+    selected.length?'相手の判明した'+selected.length+'体を初期値に使用。残りは仮定です。':'相手の選出は未記録のため仮置きです。';
+   direction.textContent=source+'自分側の選出は仮定です。'+
+    (saved?'保存した役割は仮説です。':lead?'登録先発を使用。控えの役割は仮定です。':'先発と役割は仮定です。実際の登場順は不明です。');
+  }
+  showSide();
+  side.onchange=()=>{reset();showSide();};
   panel.onchange=reset;
   const base=()=>inputs.map(s=>Number(s.value));
   swap.onclick=()=>{reset();const [a,b,c]=base();fields([a,c,b]);};
@@ -195,7 +204,8 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
      enemy:enemy.map((r,i)=>({species:theirs[i],fast:r.fast||'',charged1:r.charged1||'',charged2:r.charged2||'',cp:r.cp})),
      ruleset:'cp1500-lv50-v1',side:side.value,base:base(),
      // Use the same authenticated browser session as the destination page.
-     observed:selected.map(s=>theirs.indexOf(s)),lead:lead?theirs.indexOf(lead):null},'');
+     observed:side.value==='own'?selected.map(s=>theirs.indexOf(s)):[],
+     lead:side.value==='own'&&lead?theirs.indexOf(lead):null},'');
     if(!still())return;
     const {rows,info,cases}=reply;
     msg.textContent='計算 ｜ 理論120案中、比較可能 '+info.legal+'案。'+(reply.reason==='trial_limit'?'試行上限内に共通条件が収まらず、動的比較は未計算。':reply.reason==='time_budget'?'相性計算を打切り。動的比較は未計算。':reply.reason==='matrix'?'対面の計算が不足しています。動的比較は未評価。':reply.missing?'選んだ3体または対戦相手の技・種族制限を確認してください。':

@@ -93,7 +93,7 @@ def _run_stage(path, digest, prepared, trials, seconds):
     return rows + [{"status": "uncomputed", "reason": reason} for _ in range(len(trials) - len(rows))]
 
 
-def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=None, cancelled=lambda: False):
+def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=None, cancelled=lambda: False, on_final=None):
     """Evaluate missing cells in bounded stages, preserving deterministic results."""
     if not 1 <= len(trials) <= MAX_TRIALS:
         raise ValueError("3対3の比較予算を超えました")
@@ -125,8 +125,14 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
             results[key] = {"status": "uncomputed", "reason": "pending"}
     reused = len(keys) - len(pending)
     executed = 0
-    if not pending:
+
+    def finish():
+        if on_final is not None:
+            on_final(results, prepared, scope)
         return results, executed, reused, digest, revision
+
+    if not pending:
+        return finish()
     if on_progress:
         on_progress(results.copy(), executed, reused, digest, revision)
     if deadline is None:
@@ -168,7 +174,39 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
     for key in pending:
         if results[key].get("reason") == "pending":
             results[key] = {"status": "uncomputed", "reason": final_reason}
-    return results, executed, reused, digest, revision
+    return finish()
+
+
+def evaluate_policy_pair(cases, cards, master, *, left, right, foe_policy, cache=None,
+                         cancelled=lambda: False):
+    """Internal comparison only. No extra compute beyond the normal native budget."""
+    from pvpoke_dynamic_policy_provenance import compare_native
+
+    if (type(cases) is not dict or not 1 <= len(cases) <= MAX_TRIALS // 2
+            or any(p not in INTENTS for p in (left, right, foe_policy)) or left == right):
+        raise ValueError("Invalid policy-pair plan or comparison budget")
+    plan = cases.copy()
+    for case, pair in plan.items():
+        if (not isinstance(case, str) or not case or type(pair) is not tuple or len(pair) != 2
+                or any(type(team) is not tuple or len(team) != 3
+                       or any(not isinstance(k, str) or k not in cards for k in team)
+                       or len(set(team)) != 3 for team in pair)):
+            raise ValueError("Expected two valid ordered three-card rosters")
+    if len(set(plan.values())) != len(plan):
+        raise ValueError("Duplicate native scenario")
+    if len({k for pair in plan.values() for team in pair for k in team}) > 64:
+        raise ValueError("Native prepared-card budget exceeded")
+    trials = [(own, foe, policy, foe_policy) for own, foe in plan.values()
+              for policy in (left, right)]
+    summary = None
+
+    def compare(results, prepared, scope):
+        nonlocal summary
+        summary = compare_native(plan, results, prepared, scope, left=left, right=right,
+                                 foe_policy=foe_policy)
+
+    _native(trials, cards, master, cache=cache, cancelled=cancelled, on_final=compare)
+    return summary
 
 
 def tally(rows):
@@ -356,6 +394,42 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
     def progress(*args):
         on_progress(report(*args, running=True))
 
+    summary = None
+
+    def compare_final(results, prepared, scope):
+        from pvpoke_dynamic_policy_provenance import compare_native
+
+        nonlocal summary
+        # Compare only already-planned baseline fixed orders, holding the
+        # opponent policy fixed. Optimized orders and challenger plans must
+        # not silently contribute, even if they share a deduplicated cell.
+        keys = tuple(refs)
+        by_scenario = {}
+        for run in rows[0]["runs"]:
+            if (run["kind"] != "fixed" or run["foe"] != "standard"
+                    or run["self"] not in ("standard", "hold")):
+                continue
+            own, foe, _, _ = keys[run["cell"]]
+            case = f"order-{FIXED.index(tuple(run['slots'])) + 1}-case-{run['case'] + 1}"
+            by_scenario.setdefault((case, own, foe), set()).add(run["self"])
+        planned = {case: (own, foe) for (case, own, foe), policies in by_scenario.items()
+                   if policies == {"standard", "hold"}}
+        if not planned:
+            return
+        subset = {key: results[key] for own, foe in planned.values()
+                  for policy in ("standard", "hold")
+                  if (key := (own, foe, policy, "standard")) in results}
+        try:
+            summary = compare_native(planned, subset, prepared, scope,
+                                     left="standard", right="hold", foe_policy="standard")
+        except (TypeError, ValueError):
+            # A duplicate normalization or invalid provenance cannot make
+            # the existing report fail or change its recommendation.
+            return
+
     outcome = _native(refs, cards, master, cache=cache, cancelled=cancelled,
-                      on_progress=progress if on_progress else None)
-    return report(*outcome)
+                      on_progress=progress if on_progress else None, on_final=compare_final)
+    final = report(*outcome)
+    if summary is not None:
+        final["policy_comparison"] = summary
+    return final

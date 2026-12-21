@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - "pvpoke_party_*"
+      - "pvpoke_dynamic_policy_*.py"
+      - "tests/test_dynamic_policy_*.py"
       - "pvpoke_battle_policy.js"
       - "pvpoke_node_matrix.js"
       - "pvpoke_direct_backend.py"
@@ -99,6 +101,8 @@ jobs:
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
           node --test tests/test_party_selection_hint_ui.cjs
+          node --test tests/test_party_policy_comparison_ui.cjs
+          python -m unittest discover -s tests -p 'test_dynamic_policy_*.py' -v
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
           python -m unittest discover -s tests -p 'test_tournament_rehearsal.py' -v
@@ -135,7 +139,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_party_continuity.cjs --b05
-          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_quality_continuity.cjs
+          docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e PARTY_POLICY_COMPARISON=1 --entrypoint node pokemoniv-party-ci tests/browser_party_quality_continuity.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_manual_iv_persistence.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_development_flow.cjs
           docker run --rm --network none -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_export.cjs

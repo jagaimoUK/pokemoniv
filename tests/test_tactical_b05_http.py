@@ -98,6 +98,28 @@ class B05HTTPTests(unittest.TestCase):
                 "own_members": [rows[2], rows[0], rows[1]],
                 "opponent_members": [rows[4], rows[5], rows[3]]}
 
+    def test_selected_legacy_and_explicit_opening_match_through_first_step(self):
+        original = b05.B05Environment.open_fixture
+        calls, observations = [], []
+
+        def record(env, stage, *, selected=False):
+            calls.append((stage, selected))
+            return original(env, stage, selected=selected)
+
+        with mock.patch.object(b05.B05Environment, "open_fixture", record):
+            for extra in ({}, {"stage": b05.STAGES[0]}):
+                code, state = self.request("start", {**self.selected(), **extra})
+                self.assertEqual(code, 200)
+                bid = state["battle_id"]
+                self.battles.append((bid, None))
+                code, step = self.request("step", dict(battle_id=bid, revision=state["revision"], action="wait"))
+                self.assertEqual(code, 200)
+                observations.append((state["observation"], step["observation"]))
+                self.assertEqual(self.request("close", {"battle_id": bid})[0], 200)
+                self.battles.pop()
+        self.assertEqual(calls, [(b05.STAGES[0], True)] * 2)
+        self.assertEqual(observations[0], observations[1])
+
     def test_selected_opening_uses_ordered_exact_rosters_and_is_unsaved(self):
         payload = self.selected()
         code, state = self.request("start", payload)

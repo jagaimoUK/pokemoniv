@@ -42,7 +42,7 @@ function advanceSwitchPrefix(team, rounds, checkBudget, selected = false) {
     }
   }
   const before = team.observe(0);
-  if (!selected && before?.turn !== 1 + rounds * 5) throw new Uncomputed("fixture_unavailable");
+  if ((!selected || rounds === 0) && before?.turn !== 1 + rounds * 5) throw new Uncomputed("fixture_unavailable");
   return before;
 }
 

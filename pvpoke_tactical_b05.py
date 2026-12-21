@@ -121,10 +121,9 @@ class SwitchTimingReplay:
             opening, _ = environment.reset(seed=0)
             if not opening:
                 raise ValueError("B05 roster unavailable")
-            view, _, ended, stopped, _ = environment.open_fixture(
-                self.selected_stage or (STAGES[0] if self.problem_id == SELECTED_STAGE else self.problem_id),
-            selected=self.selected_stage is not None,
-            )
+            selected = self.problem_id == SELECTED_STAGE
+            stage = (self.selected_stage or STAGES[0]) if selected else self.problem_id
+            view, _, ended, stopped, _ = environment.open_fixture(stage, selected=selected)
             if not view or ended or stopped:
                 raise ValueError("B05 opening unavailable")
             return battle.public_observation(view, environment.ui_fast_timing(), environment.ui_hit_effects())
