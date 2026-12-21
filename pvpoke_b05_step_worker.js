@@ -3,6 +3,7 @@
 // Private transport for unsaved B05 fixtures; existing practice stays on the original worker.
 const readline = require("node:readline");
 const {createTeamSession} = require("./pvpoke_rl_team_native.js");
+const {applySwitch} = require("./pvpoke_b06_switch_comparison.js");
 const {advance} = require("./pvpoke_team_practice_review.js");
 const MAX_INPUT = 128 * 1024;
 const MAX_OUTPUT = 1024 * 1024;
@@ -49,23 +50,13 @@ async function main() {
         respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_b05_open") {
         const rounds = B05_OPENINGS.get(input.stage);
-        if (!team || !b05Fresh || !exact(input, ["op", "stage"]) || rounds === undefined) {
+        if (!team || !b05Fresh || !exact(input, ["op", "stage", "selected"]) || rounds === undefined ||
+            (Object.hasOwn(input,"selected") && input.selected !== true)) {
           throw Error("Invalid B05 opening");
         }
         // Internal synthetic bootstrap. Never accept a caller-supplied action list.
         b05Fresh = false;
-        for (let i = 0; i < rounds; i++) {
-          team.step(["fast", "fast"]);
-          for (let j = 0; j < 4; j++) team.step(["wait", "wait"]);
-        }
-        const before = team.observe(0);
-        if (before?.turn !== [1, 6, 11][rounds] || !team.observe(1)?.legal_actions.includes("switch_1")) {
-          throw Error("B05 timing unavailable");
-        }
-        const result = team.step(["wait", "switch_1"]);
-        const observed = result.observation?.recent_events.some(event =>
-          event.kind === "switch" && event.actor === "opponent" && event.turn === before.turn && event.forced === false);
-        if (result.terminated || result.truncated || !observed) throw Error("B05 opening unverified");
+        const result = applySwitch(team, rounds, () => {}, input.selected === true);
         respond({ok: true, result: teamResult(result)});
       } else if (input.op === "close") {
         if (!exact(input, ["op"])) throw Error("Invalid close request");

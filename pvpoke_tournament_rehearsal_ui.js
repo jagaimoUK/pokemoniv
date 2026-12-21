@@ -21,7 +21,13 @@ function setupTournamentRehearsal(){
   try{
    const r=await endpoint('rehearsal-events');
    if(version!==revision)return;
-   for(const id of r.event_ids)event.append(new Option(id,id));
+   const byId=new Map((r.events||[]).map(row=>[row.event_id,row]));
+   let unnamed=0;
+   for(const id of r.event_ids){
+    const row=byId.get(id);
+    const title=row?.name?[row.name,row.date].filter(Boolean).join('｜'):'旧大会 '+(++unnamed)+'（大会名未記録）';
+    event.append(new Option(title,id));
+   }
    event.disabled=r.event_ids.length===0;
    status.textContent=r.event_ids.length?(r.has_more?'先頭100件です。大会を選んでください。':'大会を選んでください。'):
     '大会ID付きで登録した試合がありません。';

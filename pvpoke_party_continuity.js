@@ -153,6 +153,36 @@ function intentAction(view, intent, used, standard = chooseTeamCpu(view)) {
   return standard;
 }
 
+// Role hypotheses are keyed by combatant, never by the order of reserves.
+// Only this side's public observation is available at the decision frontier.
+function roleAction(view, [mode, pivot, closer], standard = chooseTeamCpu(view)) {
+  if (mode === "standard") return standard;
+  const {team, active_slot:slot, shields} = view.own;
+  const legal = view.legal_actions, member = team[slot];
+  const prefer = mode === "pivot" || mode === "both";
+  const preserve = mode === "reserve" || mode === "both";
+  const saved = preserve && team.some(p => p.combatant_id === closer && p.hp > 0);
+  if (saved && legal.includes("shield_yes")) {
+    if (member.combatant_id === closer) return "shield_yes";
+    if (shields === 1 && legal.includes("shield_no")) return "shield_no";
+  }
+  const switches = legal.filter(a => a.startsWith("switch_"));
+  const id = a => team[Number(a.slice(7))].combatant_id;
+  const target = switches.find(a => id(a) === pivot);
+  // At half HP, bank lead energy and pivot if the switch clock allows it.
+  if (prefer && target && slot === 0 && member.hp * 2 <= member.max_hp) return target;
+  if (!standard.startsWith("switch_")) return standard;
+  if (prefer && target) return target;
+  if (!saved) return standard;
+  if (member.combatant_id === closer && legal.includes("fast")) return "fast";
+  const other = switches.filter(a => id(a) !== closer)
+    .sort((a,b) => id(a).localeCompare(id(b)));
+  if (other.length) return other[0];
+  // Do not volunteer the closer if staying is possible. Forced replacement
+  // with just one survivor always takes precedence.
+  return saved && legal.includes("fast") ? "fast" : standard;
+}
+
 function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy,
                  ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard") {
   const team = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
@@ -172,6 +202,9 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     contributionTarget = null, last = 0, decisions = 0;
   let result = {status:"uncomputed",reason:"decision_budget"}, alternative = null;
   const evidence = {};
+  const roles = Array.isArray(ownIntent);
+  const changes = [];
+  let divergence = null;
   let foeChanged = false;
   // The observer belongs to exactly this cell and cannot consume another
   // candidate, case, or process's pending prompt. Feed only public views.
@@ -179,7 +212,8 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
     const standard = chooseTeamCpu(view);
-    const action = ownIntent === "standard" ? standard : intentAction(view, ownIntent, alternative, standard);
+    const action = roles ? roleAction(view, ownIntent, standard) :
+      ownIntent === "standard" ? standard : intentAction(view, ownIntent, alternative, standard);
     const opposing = team.observe(1);
     if (action !== standard) {
       alternative = {turn:view.turn, species:active(prior).species,
@@ -192,6 +226,19 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     if (cpu !== cpuStandard) foeChanged = true;
     if (!view.legal_actions.includes(action) || !opposing.legal_actions.includes(cpu)) fail("illegal_native_action");
     const move = team.step([action,cpu]);decisions++;
+    if (roles) {
+      // Until the first different action the two policies share this exact state.
+      const [mode, pivot, closer] = ownIntent;
+      const other = divergence ? action : roleAction(view, mode === "both" ?
+        ["both", closer, pivot] : ["both", pivot, closer], standard);
+      if (action !== standard || action !== other) {
+        const label = a => a.startsWith("switch_") ? view.own.team[Number(a.slice(7))].species : a;
+        const step = {turn:view.turn, phase:view.phase, chosen:label(action), before:prior.own,
+          after:move.observation ? side(move.observation.own) : side(team.privateReplay().state.sides[0])};
+        if (action !== other) divergence = {...step, other:label(other)};
+        if (action !== standard) changes.push({...step, standard:label(standard)});
+      }
+    }
     if (!move.observation) {
       result = terminal(team, move, sha, own) ?? {status:"uncomputed",
         reason:move.info.outcome === "timeout" ? "timeout" : "unsupported",
@@ -249,6 +296,11 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     view = move.observation;prior=now;
   }
   delete evidence.pending_let_faint;
+  if (roles) {
+    const first = [firstKo,firstOwnSwitch].filter(Boolean).sort((a,b)=>a.after.turn-b.after.turn)[0];
+    result.role_trace = {count:changes.length, divergence, changes:changes.slice(0,6),
+      opening_end:first?.after.own, final:result.own};
+  }
   return {...result, decisions, opening:initial, first_ko:firstKo, first_replacement:firstReplacement,
     first_voluntary_switch:firstOwnSwitch, alternate_action:alternative, evidence};
 }
@@ -320,7 +372,10 @@ function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, 
     return boundedRows([{id:"team",roster}],1,1)[0].roster;
   }
   function evaluateTrial([ours, theirs, self, foe], index) {
-    if (!INTENTS.has(self) || !INTENTS.has(foe)) throw new TypeError("Invalid policy");
+    const roles = Array.isArray(self) && self.length === 3 &&
+      ["standard","pivot","reserve","both"].includes(self[0]) && self[1] !== self[2] &&
+      self.slice(1).every(id => ours.slice(1).some(i => cards[i].combatant_id === id));
+    if ((!roles && !INTENTS.has(self)) || !INTENTS.has(foe)) throw new TypeError("Invalid policy");
     if (performance.now() >= deadline) return {index,status:"uncomputed",reason:"time_budget"};
     try {
       const row = runCell(gamemasterPath, expectedSha256, seed, resolve(ours), resolve(theirs),
@@ -357,4 +412,4 @@ if (require.main === module) {
     catch {process.exitCode=2;}
   });
 }
-module.exports={evaluatePartyContinuity, evaluateConstruction, intentAction};
+module.exports={evaluatePartyContinuity, evaluateConstruction, intentAction, roleAction};

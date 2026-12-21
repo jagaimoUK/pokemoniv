@@ -36,11 +36,14 @@ if approved_bytes is not None:
         raise ValueError("Fixture requires exact approved GameMaster")
 gm = json.loads(approved_bytes) if approved_bytes is not None else json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 from copy import deepcopy
-if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
-    entry = next(row for row in gm['pokemon'] if row['speciesId'] == 'clodsire')
-    entry['chargedMoves'] = ['STONE_EDGE']
-    entry['eliteMoves'] = []
-    entry['moveset'] = [entry['fastMoves'][0], 'STONE_EDGE']
+single_charge = os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1'
+if single_charge:
+    mono = json.loads((ROOT / 'tests/fixtures/strategy_pyukumuku.json').read_bytes())
+    if approved:
+        assert next(p for p in gm['pokemon'] if p['speciesId'] == 'pyukumuku') == mono['pokemon']
+    else:
+        gm['pokemon'].append(mono['pokemon'])
+        gm["moves"].append(mono["extra_move"])
 if NATIVE and not approved:
     shadow = deepcopy(next(row for row in gm['pokemon'] if row['speciesId']=='quagsire'))
     shadow.update(speciesId='quagsire_shadow',speciesName='Synthetic Shadow Quagsire',tags=['shadow'])
@@ -65,7 +68,7 @@ if approved and hashlib.sha256(js_path.read_bytes()).hexdigest()!=FILES["Pokemon
     raise ValueError("Fixture requires exact approved CPM")
 js = js_path.read_text()
 (work/'Pokemon.js').write_text(js)
-if NATIVE and os.environ.get("PARTY_TEST_B05_SELECTED") == "1":
+if NATIVE and not approved and os.environ.get("PARTY_TEST_B05_SELECTED") == "1":
     # This fixture can add a synthetic Shadow variant. Pin only its disposable data here.
     import pvpoke_tactical_b05 as b05
     fixture_checksum = hashlib.sha256((work / "gamemaster.json").read_bytes()).hexdigest()
@@ -129,8 +132,8 @@ if OWNED_BUILD:
                     "ivs": {"attack": row["atk"], "defense": row["def"], "hp": hp},
                     "current_level": target["level"], "current_cp": target["cp"],
                     "current_moves": {"fast": row["fast"], "charged": [row["charged1"], row["charged2"]]}})
-if os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1':
-    next(row for row in fixture_rows if row['species'] == 'clodsire')['charged2'] = ''
+if single_charge:
+    fixture_rows[1] = mono['member']
 own_fixture = fixture_rows
 if NATIVE:
     own_fixture = deepcopy(fixture_rows)

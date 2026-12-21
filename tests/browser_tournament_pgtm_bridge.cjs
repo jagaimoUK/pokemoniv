@@ -220,6 +220,9 @@ if(!process.env.PGTM_TEST_WIDTH){
     for(const c of group.cards){const i=iconMap.get(c.iconIdentity);c.species=synthetic.ids[i];c.cpLabel='CP '+synthetic.slots[i].cp;}
    opp.player=savedName;
    for(const g of scoped.observed.games)for(const group of g.groups)if(group.player===opposite)group.player=savedName;
+   // Give the first visible group a non-canonical display order.
+   scoped.observed.games[0].groups.find(x=>x.player===savedName).cards
+     .sort((a,b)=>iconMap.get(b.iconIdentity)-iconMap.get(a.iconIdentity));
    const publish=()=>push({name:self,tournament,expires:Date.now()+60000,matches:[scoped]});
    const request= (operation,args={})=>page.evaluate(([operation,args])=>api('tournament-analysis',{operation,...args},key),[operation,args]);
    const staged=page.locator('.tour-pgtm-stage-observation');
@@ -258,6 +261,7 @@ if(!process.env.PGTM_TEST_WIDTH){
    await page.locator('#tourCsvStatus').getByText(/CSVの内容を登録しました/).waitFor();
    const series=(await request('list-series',{roster_id:synthetic.saved.roster_id})).series;
    assert.equal(series.length,1);
+   assert.deepEqual(series[0].games[0].display_order,[5,2,0]);
    assert.deepEqual(series[0].games.map(g=>[g.lead,g.bench,g.observed_picks,g.source_match]),[
     [null,[null,null],[0,2,5],scoped.match],[null,[null,null],[1,2,5],scoped.match]]);
    await request('save-roster',{name:savedName,opponent_id:synthetic.saved.opponent_id,slots:synthetic.slots.map(x=>({...x,cp:x.cp+1}))});

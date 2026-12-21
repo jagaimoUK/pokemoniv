@@ -742,17 +742,25 @@ class Handler(BaseHTTPRequestHandler):
                     f'<button type="button" data-b05-start="{stage}">{label}</button>'
                     for stage, label in zip(b05.STAGES, labels, strict=True)
                 )
+                options = ''.join(f'<option value="{stage}">{label}</option>'
+                                  for stage, label in zip(b05.STAGES, labels, strict=True))
                 if b06.enabled():
-                    options = ''.join(f'<option value="{stage}">{label}</option>'
-                                      for stage, label in zip(b05.STAGES, labels, strict=True))
                     buttons += ('<div id="b06-panel"><label>比較する局面 <select id="b06-stage">' +
                                 options + '</select></label>'
                                 '<button type="button" class="ghost" id="b06-compare">居座りと交代を比較</button>'
                                 '<div id="b06-result" aria-live="polite"></div></div>')
                 page = page.replace('<!--B05_START-->',
                                     '<fieldset><legend>仮想局面：相手の交代</legend>' + buttons + '</fieldset>')
+                selected_compare = (
+                    '<button id="b06-selected-compare" type="button">この編成で居座りと交代を比較</button>'
+                    '<div id="b06-selected-result" aria-live="polite"></div>' if b06.enabled() else ''
+                )
                 page = page.replace('<!--B05_SELECTED_START-->',
-                                    '<button id="b05-selected-start" type="button" hidden>この3体で交代直後から開始</button>')
+                    '<fieldset id="b05-selected-panel" hidden><legend>選んだ編成の仮想交代</legend>'
+                    '<p>相手が控え1体目に交代する例です。実戦の交代頻度は不明です。</p>'
+                    '<label>交代の時点 <select id="b05-selected-stage">' + options + '</select></label>'
+                    '<button id="b05-selected-start" type="button">この3体で交代直後から開始</button>'
+                    + selected_compare + '</fieldset>')
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -1427,7 +1435,8 @@ class Handler(BaseHTTPRequestHandler):
                         priority_cards=[]
                     result={**result,"priority_cards":priority_cards}
                 try:
-                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection,priority_cards=priority_cards)
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection,priority_cards=priority_cards,
+                                                           verified_record_refs=[t["ref"] for t in review_packet["timeline"]] if record_selection else None)
                     result={**result,"history_saved":True}
                 except (TournamentDenied,KeyError,ValueError,TypeError):
                     # Do not lose a valid paid result or cause a paid retry.
@@ -1549,6 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
                                            team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart',
                                            team_battle.APP_PATH + tactical_history.OPERATION,
+                                           team_battle.APP_PATH + 'selection-roles',
                                            team_battle.APP_PATH + party_continuity.OPERATION, team_battle.APP_PATH + b06.OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):

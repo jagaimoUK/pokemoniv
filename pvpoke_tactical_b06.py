@@ -20,7 +20,7 @@ def enabled():
 def validate(payload):
     if not enabled():
         raise battle.BattleRequestError(404, "Switch comparison is unavailable")
-    if type(payload) is not dict or set(payload) != {"stage"}:
+    if type(payload) is not dict or set(payload) not in ({"stage"}, {"stage", "own_members", "opponent_members"}):
         raise battle.BattleRequestError(400, "Invalid comparison request")
     stage = payload["stage"]
     if type(stage) is not str or stage not in b05.STAGES:
@@ -28,13 +28,17 @@ def validate(payload):
     return stage
 
 
-def compare(stage, gamemaster, **game_data):
+def compare(stage, gamemaster, *, selected=None, **game_data):
     base = Path(__file__).resolve().parent
     try:
         if not gamemaster.is_file() or not 0 < gamemaster.stat().st_size <= LIMIT:
             raise OSError("Unusable fixed GameMaster")
-        own, opponent = prepare_rosters(game_data)
-        payload = {"stage": stage, "gamemasterPath": str(gamemaster),
+        if selected is None:
+            own, opponent = prepare_rosters(game_data)
+        else:
+            own = b05.prepare_exact(selected["own_members"], "自分の3体", game_data)
+            opponent = b05.prepare_exact(selected["opponent_members"], "相手の3体", game_data)
+        payload = {"stage": stage, "gamemasterPath": str(gamemaster), "selected": selected is not None,
                    "handoff": {"schema": "rl-private-3v3-handoff-v1",
                                "ruleset_id": "cp1500-lv50-v1",
                                "own_team": own, "opponent_team": opponent}}

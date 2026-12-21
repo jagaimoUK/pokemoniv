@@ -9,7 +9,7 @@ const project=row=>Object.fromEntries(fieldKeys.filter(k=>row[k]!=null).map(k=>[
 function ids(rows){return rows.map(r=>r.species)}
 (async()=>{
  const server=spawn("python",["tests/party_strategy_fixture_server.py"],{
-   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_B05_SELECTED:"1",PVP_TACTICAL_B05_ENABLED:"1"}
+   stdio:["ignore","pipe","pipe"],env:{...process.env,PVP_TEAM_BATTLE_ENABLED:"1",PARTY_TEST_NATIVE_BATTLE:"1",PARTY_TEST_B05_SELECTED:"1",PVP_TACTICAL_B05_ENABLED:"1",PVP_TACTICAL_B06_ENABLED:process.argv.includes("--b05")?"1":"0"}
  });
  let browser;
  try {
@@ -100,6 +100,9 @@ function ids(rows){return rows.map(r=>r.species)}
     assert.equal(started.length,before,"No automatic battle on arrival");
     if(width===320){
      const field=page.locator("#quick-own-slots .slot-c1").first();
+     assert.equal(await field.isVisible(),false,"Lineup settings start collapsed");
+     await page.getByText("両チームの編成・技を確認、変更",{exact:true}).click();
+     await field.waitFor({state:"visible"});
      const original=await field.inputValue();
      const replacement=await field.evaluate(select=>Array.from(select.options).find(o=>o.value&&o.value!==select.value&&o.value!==select.closest(".builder-slot").querySelector(".slot-c2").value&&!o.disabled)?.value);
      assert(replacement,"Fixture must support a different legal charged move");
@@ -114,15 +117,31 @@ function ids(rows){return rows.map(r=>r.species)}
     const {payload,intent}=JSON.parse(incoming.incoming.packet);
     assert.equal(intent,"switch-opening");
     assert.deepEqual(payload.own_members,selection.request.practice_slots.map(i=>project(selection.request.members[i])));
+    const stage=width===320?"opponent-switch-opening-v1":"opponent-switch-one-fast-v1";
+    await page.locator("#b05-selected-stage").selectOption(stage);
+    const finalCompare=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/switch-compare"));
+    await page.locator("#b06-selected-compare").click();
+    const comparison=await finalCompare;
+    assert.equal(comparison.status(),200,await comparison.text());
+    assert.deepEqual(comparison.request().postDataJSON(),{stage,own_members:payload.own_members,opponent_members:payload.opponent_members});
+    const data=await comparison.json();
+    assert.equal(data.assumptions,"selected_rosters_same_seed_same_cpu_policy");
+    assert.equal(data.requested_pairs,4);
+    assert(data.completed_pairs>=0&&data.completed_pairs<=4,JSON.stringify(data));
+    assert.notEqual(data.uncomputed_reasons.version_mismatch,4,JSON.stringify(data));
+    if(data.completed_pairs===0)assert(data.choices.every(c=>c.wins===null),JSON.stringify(data));
+    console.log(width,'selected switch comparison',data.turn,data.completed_pairs,data.uncomputed_reasons);
+    await page.locator("#b06-selected-result").getByText(new RegExp("共通完走 "+data.completed_pairs+" / 4")).waitFor();
+    assert.equal(started.length,before);
     const reply=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/start"));
     await start.click();
     const received=await reply,body=await received.text();
     assert.equal(received.status(),200,'Selected B05 start: HTTP '+received.status()+' '+body.slice(0,300));
     const state=JSON.parse(body);
-    assert.deepEqual(started.at(-1),{tactical_problem:"opponent-switch-selected-opening-v1",own_members:payload.own_members,opponent_members:payload.opponent_members});
+    assert.deepEqual(started.at(-1),{tactical_problem:"opponent-switch-selected-opening-v1",stage,own_members:payload.own_members,opponent_members:payload.opponent_members});
     assert.deepEqual(state.observation.own.team.map(x=>x.species),ids(payload.own_members));
     assert.equal(state.observation.opponent.active_species,payload.opponent_members[1].species);
-    assert(state.observation.recent_events.some(e=>e.actor==="opponent"&&e.kind==="switch"&&e.turn===1&&!e.forced));
+    assert(state.observation.recent_events.some(e=>e.actor==="opponent"&&e.kind==="switch"&&e.turn===data.turn-1&&!e.forced));
     assert.equal(await page.locator("#save-practice-position").isVisible(),false);
     await page.locator("#close").click();
     await start.waitFor();

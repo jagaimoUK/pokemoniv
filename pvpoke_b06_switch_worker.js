@@ -6,8 +6,8 @@ try {
   const input=Buffer.alloc(8193); let size=0, n;
   while(size<input.length && (n=fs.readSync(0,input,size,input.length-size))>0)size+=n;
   if(size===input.length)throw Error("input too large");
-  const {handoff,gamemasterPath,stage}=JSON.parse(input.subarray(0,size));
-  process.stdout.write(JSON.stringify(compareFixedSwitch({handoff,gamemasterPath,stage})));
+  const {handoff,gamemasterPath,stage,selected}=JSON.parse(input.subarray(0,size));
+  process.stdout.write(JSON.stringify(compareFixedSwitch({handoff,gamemasterPath,stage,selected})));
 } catch {
   process.exitCode=1;
 }

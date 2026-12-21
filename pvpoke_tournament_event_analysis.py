@@ -294,20 +294,25 @@ class _Record:
     round_label: str | None
     played_on: str | None
     materials: str
+    edit_ref: str | None
+    own: str | None
 
     def ref(self, owner):
         # 64 URL-safe characters, including the roster index. 256 references
         # plus own party fit the existing gateway limit. Never trust the index.
         # 30 bytes of immutable identity = 40 base64 characters, then the version.
         identity = digest([owner, self.roster, self.source])[:28]
-        version = digest([identity, self.slots, self.raw, self.event, self.revision])[:36]
+        version_fields = [identity, self.slots, self.raw, self.event, self.revision]
+        if self.edit_ref is not None:
+            version_fields.extend((self.edit_ref, self.own))
+        version = digest(version_fields)[:36]
         return base64.urlsafe_b64encode(bytes.fromhex(self.roster + identity + version)).decode("ascii")
 
     def next_revision(self, ref, event):
         return digest([ref, event, self.slots, self.raw])
 
 
-def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, limit=MAX_GAMES+1, events_only=False, unassigned_only=False):
+def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, limit=MAX_GAMES+1, events_only=False, unassigned_only=False, series=None):
     """One effective relationship per original game, even before the first write.
 
     An explicit NULL overrides an imported event. A missing relation inherits it.
@@ -317,10 +322,11 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
     relation = "tournament_record_events_v1" in tables
     effective = "CASE WHEN b.revision IS NULL THEN g.original ELSE b.event_id END" if relation else "g.original"
     details = "tournament_workflow_series_details_v1" in tables
+    edited = "tournament_match_edits_v1" in tables
     links = """(SELECT json_group_object(m.kind,m.material_id) FROM tournament_record_materials_v1 m
                WHERE m.owner=r.owner AND m.roster=r.id AND m.source_key=g.source AND m.material_id IS NOT NULL
             )""" if "tournament_record_materials_v1" in tables else "'{}'"
-    bindings = dict(owner=owner, event=event, opponent=opponent, limit=limit, offset=offset,
+    bindings = dict(owner=owner, event=event, opponent=opponent, limit=limit, offset=offset, series=series,
                     unassigned_only=unassigned_only,
                     rosters=json.dumps(rosters) if rosters else None)
     sql = f"""
@@ -335,14 +341,17 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
                  CASE WHEN json_valid(u.record) THEN json_extract(u.record,'$.event') END,NULL,u.rowid
           FROM tournament_unassigned_games_v1 u WHERE u.owner=:owner
         )
-        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,g.record,g.source,
+        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,{"coalesce(ed.body,g.record)" if edited else "g.record"},g.source,
                {effective} AS event_id,{"b.revision" if relation else "NULL"},
-               g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links}
+               g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links},
+               {"ed.base_ref,ed.own" if edited else "NULL,NULL"}
         FROM games g JOIN tournament_rosters_v1 r ON r.owner=:owner AND r.id=g.roster
         JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
         {"LEFT JOIN tournament_record_events_v1 b ON b.owner=r.owner AND b.roster=r.id AND b.source_key=g.source" if relation else ""}
         {"LEFT JOIN tournament_workflow_series_details_v1 d ON d.owner=r.owner AND d.series_id=g.series" if details else ""}
+        {"LEFT JOIN tournament_match_edits_v1 ed ON ed.rowid=(SELECT max(x.rowid) FROM tournament_match_edits_v1 x WHERE x.owner=r.owner AND x.roster=r.id AND x.source_key=g.source)" if edited else ""}
         WHERE (:opponent IS NULL OR r.opponent=:opponent)
+          AND (:series IS NULL OR g.series=:series)
           AND (:rosters IS NULL OR r.id IN (SELECT value FROM json_each(:rosters)))
           AND (:event IS NULL OR {effective}=:event)
           AND (NOT :unassigned_only OR {effective} IS NULL)
@@ -359,7 +368,17 @@ def rehearsal(registry, owner, event):
     with _snapshot(registry) as db:
         if event is None:
             ids = _records(db, owner, events_only=True, limit=-1) if db is not None else []
-            return dict(event_ids=ids[:MAX_EVENTS], has_more=len(ids)>MAX_EVENTS)
+            visible = ids[:MAX_EVENTS]
+            events = []
+            if visible and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='tournament_workflow_events_v1'"
+            ).fetchone():
+                events = [dict(event_id=key, name=name, date=day) for key, name, day in db.execute(
+                    """SELECT event_id,name,happened_on FROM tournament_workflow_events_v1
+                       WHERE owner=? AND event_id IN (SELECT value FROM json_each(?))""",
+                    (owner, json.dumps(visible)),
+                )]
+            return dict(event_ids=visible, has_more=len(ids)>MAX_EVENTS, events=events)
         assigned, unknown = [], 0
         if db is not None:
             for r in _records(db, owner, event=event, limit=-1):
@@ -388,7 +407,7 @@ def _list_slots(raw):
     except (TypeError, ValueError):
         return []
     return slots if (type(slots) is list and len(slots) == 6 and
-                     all(type(slot) is dict and set(slot) == {*FIELDS, "cp"} for slot in slots)) else []
+                     all(type(slot) is dict and set(FIELDS) <= slot.keys() <= {*FIELDS, "cp"} for slot in slots)) else []
 
 
 def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
@@ -462,11 +481,18 @@ def link_records(db, owner, refs, event, *, material=None):
         current = row.ref(owner)
         if material is not None:
             kind, key = material
-            changed = json.loads(row.materials).get(kind) != key
+            previous = json.loads(row.materials).get(kind)
+            changed = previous != key
             if changed:
                 db.execute("""INSERT INTO tournament_record_materials_v1 VALUES (?,?,?,?,?)
                     ON CONFLICT(owner,roster,source_key,kind) DO UPDATE SET material_id=excluded.material_id""",
                     (owner,row.roster,row.source,kind,key))
+                if kind == "roles" and previous:
+                    # Identical notes on two matches share a content ID.
+                    db.execute("""DELETE FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?
+                                  AND NOT EXISTS (SELECT 1 FROM tournament_record_materials_v1
+                                                  WHERE owner=? AND kind='roles' AND material_id=?)""",
+                               (owner, previous, owner, previous))
         else:
             changed = row.event != event
         if changed:
@@ -557,10 +583,38 @@ def link_material(registry, owner, refs, kind, value):
     battle checkpoint is accepted as evidence of a played game. A private
     practice reference only bookmarks a separate simulation.
     """
-    if kind not in ("video","party","analysis","practice") or (value is not None and type(value) is not dict):
+    if kind not in ("video","party","analysis","practice","roles") or (value is not None and type(value) is not dict):
         raise Denied("invalid_input",400)
     summary = content = key = None
-    if kind == "practice" and value is not None:
+    if kind == "roles" and (type(refs) is not list or len(refs) != 1):
+        raise Denied("invalid_input",400)
+    if kind == "roles" and value is not None:
+        if (not value or
+                set(value)!={"video","reported","plan","side","own","notes"} or
+                value["side"] not in ("own","enemy")):
+            raise Denied("invalid_input",400)
+        with _snapshot(registry) as db:
+            row, = _selected(db,owner,refs)
+        enemy = [r["species"] for r in json.loads(row.slots)]
+        own = value["own"]
+        catalog = RosterCatalog(registry.load_catalog()).species
+        if (type(own) is not list or len(own)!=6 or
+                not all(type(s) is str and s in catalog for s in own + enemy) or
+                any(len({str(catalog[s].get("dex") or s.replace("_shadow", "")) for s in team}) != 6
+                    for team in (own, enemy))):
+            raise Denied("invalid_input",400)
+        plan, video, reported = value["plan"], value["video"], value["reported"]
+        if (type(plan) is not list or len(plan)!=3 or
+                not all(type(s) is str and s in (own if value["side"]=="own" else enemy) for s in plan)
+                or len(set(plan))!=3 or type(video) is not list or len(video)>12 or
+                any(type(e) is not list or len(e)!=2 or (e[0] is not None and e[0] not in enemy) or
+                    (e[1]!="lead" if i==0 else e[1] not in ("forced","switch","unknown"))
+                    for i,e in enumerate(video)) or type(reported) is not list or len(reported)!=3 or
+                not all(s is None or s in enemy for s in reported) or
+                type(value["notes"]) is not str or len(value["notes"])>240):
+            raise Denied("invalid_input",400)
+        summary = content = value
+    elif kind == "practice" and value is not None:
         if type(refs) is not list or len(refs) != 1 or set(value) != {"battle_id"}:
             raise Denied("invalid_input", 400)
         summary = content = _practice_material(owner, value)
@@ -607,6 +661,8 @@ def link_material(registry, owner, refs, kind, value):
         if key is not None and not any(m["id"]==key and m["kind"]==kind for m in materials):
             raise Denied("registry_not_found",404)
         result = link_records(db, owner, refs, None, material=(kind,key))
+        if kind == "roles" and result["changed"]:
+            materials = _materials(db, owner)
         return dict(**result, materials=materials, material_id=key)
 
 
@@ -706,7 +762,8 @@ def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_
         g["matches"].append(match)
         links=json.loads(row.materials)
         exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
-        timeline.append(dict(match_id=match["id"], set_number=row.set_number,
+        timeline.append(dict(match_id=match["id"], set_number=row.set_number, ref=row.ref(owner),
+                             display_order=[species(i) for i in record.get("display_order", ())],
                              materials=[m for m in materials if m["id"] in links.values()],
                              round_label=row.round_label, played_on=row.played_on,
                              exact_resume=exact_resume))

@@ -29,20 +29,24 @@ def accepts_selector(value):
 
 def validate(payload):
     selector = payload.get(SELECTOR) if type(payload) is dict else None
-    if not accepts_selector(selector) or payload.keys() != (
-        _SELECTED_KEYS if selector == SELECTED_STAGE else {SELECTOR}
+    expected = (_SELECTED_KEYS, _SELECTED_KEYS | {"stage"}) if selector == SELECTED_STAGE else ({SELECTOR},)
+    if not accepts_selector(selector) or payload.keys() not in expected or (
+        "stage" in payload and payload["stage"] not in STAGES
     ):
         raise battle.BattleRequestError(400, "Invalid B05 exercise selector")
     return selector
 
 
-def _prepare_exact(rows, label, game_data):
+def prepare_exact(rows, label, game_data):
     if type(rows) is not list or len(rows) != 3:
         raise battle.BattleRequestError(400, "Provide three exact members on each side")
     for row in rows:
         if type(row) is not dict or row.keys() != _SELECTED_FIELDS:
             raise battle.BattleRequestError(400, "Exact moves, IVs, and level are required")
-        if any(type(row[k]) is not str or not row[k] for k in ("species", *battle.MOVE_FIELDS)):
+        # An empty second slot is legal only for a verified single-move
+        # species. prepare_free_roster below checks both catalogs.
+        if any(type(row[k]) is not str or (not row[k] and k != "charged2")
+               for k in ("species", *battle.MOVE_FIELDS)):
             raise battle.BattleRequestError(400, "Exact species and moves are required")
         if any(type(row[k]) is not int or not 0 <= row[k] <= 15 for k in ("atk", "def", "hp")):
             raise battle.BattleRequestError(400, "Invalid IV")
@@ -72,11 +76,11 @@ def start(sessions, scope, payload, gamemaster, *, get_party=None, **game_data):
     def checked(content):
         if len(content) > _MAX_GAMEMASTER or sha256(content).hexdigest() != expected:
             raise battle.BattleRequestError(422, "承認済み対戦データを確認できません")
-        return SwitchTimingReplay(content, selector)
+        return SwitchTimingReplay(content, selector, payload.get("stage"))
 
     if selector == SELECTED_STAGE:
-        own = _prepare_exact(payload["own_members"], "自分の3体", game_data)
-        cpu = _prepare_exact(payload["opponent_members"], "相手の3体", game_data)
+        own = prepare_exact(payload["own_members"], "自分の3体", game_data)
+        cpu = prepare_exact(payload["opponent_members"], "相手の3体", game_data)
         try:
             with gamemaster.open("rb") as source:
                 replay = checked(source.read(_MAX_GAMEMASTER + 1))
@@ -97,14 +101,16 @@ class B05Environment(QuickPracticeEnvironment):
             )
         super()._start()
 
-    def open_fixture(self, stage):
-        return self._read_result(self._rpc({"op": "team_b05_open", "stage": stage}))
+    def open_fixture(self, stage, *, selected=False):
+        return self._read_result(self._rpc({"op": "team_b05_open", "stage": stage,
+                                           **({"selected": True} if selected else {})}))
 
 
 @dataclass(slots=True)
 class SwitchTimingReplay:
     gamemaster: bytes = field(repr=False)
     problem_id: str
+    selected_stage: str | None = None
     mode = "fixed_tactical_lesson"
     source = "synthetic_fixed"
     supports_rematch = False
@@ -116,7 +122,8 @@ class SwitchTimingReplay:
             if not opening:
                 raise ValueError("B05 roster unavailable")
             view, _, ended, stopped, _ = environment.open_fixture(
-                STAGES[0] if self.problem_id == SELECTED_STAGE else self.problem_id
+                self.selected_stage or (STAGES[0] if self.problem_id == SELECTED_STAGE else self.problem_id),
+            selected=self.selected_stage is not None,
             )
             if not view or ended or stopped:
                 raise ValueError("B05 opening unavailable")

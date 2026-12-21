@@ -4,6 +4,7 @@ from hashlib import sha256
 import http.client
 import json
 import os
+from pathlib import Path
 import sqlite3
 import stat
 import unittest
@@ -141,6 +142,51 @@ class SavedHistoryTests(unittest.TestCase):
             self.assertFalse(self.store.path.exists())
             self.assertEqual(self.app.request("close",self.app.reference(result))[0],200)
             self.app.battles.pop()
+
+    def test_single_charged_quick_history_keeps_the_only_legal_move(self):
+        # Use the same legal one-move species with the compact and pinned masters.
+        fixture = json.loads((Path(__file__).parent / "fixtures/strategy_pyukumuku.json").read_bytes())
+        pokemon = fixture["pokemon"]
+        sid = pokemon["speciesId"]
+        row = dict(species=sid, fast="COUNTER", charged1="MIRROR_COAT", charged2="")
+        directory = os.environ.get("TASK86_APPROVED_DATA_DIR")
+        if directory:
+            from pvpoke_data_snapshot import FILES
+            raw = (Path(directory) / "gamemaster.json").read_bytes()
+            self.assertEqual(sha256(raw).hexdigest(), FILES["gamemaster.json"][1])
+            self.assertEqual(next(p for p in json.loads(raw)["pokemon"] if p["speciesId"] == sid), pokemon)
+        else:
+            self.app.gm["pokemon"].append(pokemon)
+            self.app.gm["moves"].append(fixture["extra_move"])
+            self.app.species[sid] = pokemon
+            self.app.catalog[sid] = dict(fastMoves=pokemon["fastMoves"], chargedMoves=pokemon["chargedMoves"])
+            self.app.master.write_text(json.dumps(self.app.gm))
+        with patch.dict(os.environ, {"PVP_QUICK_POSITION_HISTORY_ENABLED":"1"}):
+            payload = dict(quick_three=True, own_members=[row,self.app.rows[0],self.app.rows[2]],
+                           opponent_members=self.app.rows[3:6])
+            for invalid in (dict(row,charged2=row["charged1"]), dict(self.app.rows[0],charged2="")):
+                bad = {**payload, "own_members":[invalid,self.app.rows[1 if invalid["species"]!=sid else 0],self.app.rows[2]]}
+                self.assertEqual(self.app.request("start",bad)[0],422)
+            code,state = self.app.request("start",payload)
+            self.assertEqual(code,200,state)
+            self.app.battles.append((state["battle_id"],None))
+            for _ in range(26):
+                view = state["observation"]
+                legal = view["legal_actions"]
+                self.assertNotIn("charge_1",legal)
+                if "charge_0" in legal:
+                    break
+                state = self.app.step(state,next(a for a in ("shield_yes","fast","wait") if a in legal))
+            self.assertIn("charge_0",legal)
+            self.assertEqual([m["move_id"] for m in view["own"]["team"][0]["charged_moves"]],[row["charged1"]])
+            code,result = self.app.request("history",dict(action="save",revision=state["revision"],**self.app.reference(state)))
+            self.assertEqual(code,200,result)
+            self.assertEqual(self.app.request("close",self.app.reference(state))[0],200)
+            self.app.battles.pop()
+            code,replay = self.app.request("history",dict(action="replay",**result["saved"]))
+            self.assertEqual(code,200,replay)
+            self.assertEqual(replay["session"]["observation"],view)
+            self.assertEqual(self.app.request("close",self.app.reference(replay["session"]))[0],200)
 
     def test_quick_saved_replay_preserves_supplied_swipe_damage(self):
         with patch.dict(os.environ, {"PVP_TACTICAL_TRIAL_ENABLED":"0","PVP_TACTICAL_FIXED_LESSONS_ENABLED":"0",

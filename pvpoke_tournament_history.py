@@ -63,7 +63,7 @@ class TournamentHistory:
             raise
 
     def save_completed(self, actor, request_id, report, result, *, private_alias="", registry_link=None, event_link=None,
-                       record_selection=False, priority_cards=None):
+                       record_selection=False, priority_cards=None, verified_record_refs=None):
         owner, key = _owner(actor), _request_id(request_id)
         alias=validate_alias(private_alias)
         if registry_link is not None:
@@ -110,6 +110,12 @@ class TournamentHistory:
                 payload["priority_cards"]=priority_cards
         if record_selection:
             payload["record_selection"]=True
+            if verified_record_refs is not None:
+                if (type(verified_record_refs) is not list or len(verified_record_refs) != len(matches)
+                    or any(not isinstance(ref,str) or not re.fullmatch(r"[A-Za-z0-9_-]{64}",ref)
+                           for ref in verified_record_refs)):
+                    raise Denied("invalid_history_request",400)
+                payload["verified_record_refs"]=verified_record_refs
         if "opponent_moves" in report:
             payload["opponent_moves"] = report["opponent_moves"]
         encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
