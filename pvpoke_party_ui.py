@@ -1581,12 +1581,14 @@ function reviewSelectionReflection(parent,handoff){
  const save=node('button','練習の振り返りを保存');
  save.type='button';save.disabled=true;
  select.onchange=()=>{save.disabled=!select.value;};
- const id=crypto.randomUUID().replaceAll('-','');
+ const attempts=new Map();
  feedback.setAttribute('role','status');
  save.onclick=async()=>{
   if(!handoff.inputsStillMatch()||!select.value)return;
   save.disabled=select.disabled=true;
   try{
+   const id=attempts.get(select.value)||crypto.randomUUID().replaceAll('-','');
+   attempts.set(select.value,id);
    const {counts}=await api('tournament-analysis',{operation:'save-selection-reflection',id,reason:select.value,
     ...selectionReflectionContext(request.members,request.ruleset),picks:request.practice_slots,opponents:request.opponents.map(fields)});
    feedback.textContent='保存済み。この編成・ルールで同じ判断を振り返った回数 '+counts[select.value]+'件。';
@@ -2468,7 +2470,7 @@ function showSelectOnlyPractice(result,handoff=null,practiceThinking=null){
   const ids=row.selection.map(id=>result.labels[id]);
   return ids[0]===observed[0]&&ids.slice(1).every(id=>observed.slice(1).includes(id));
  });
- const practiceOpponent=reviewed?fromMatch?.selection:practiceGroup?.leads[0].selection;
+ const practiceOpponent=observed||reviewed?.switching?fromMatch?.selection:practiceGroup?.leads[0].selection;
  if(reviewed?.switching && !document.querySelector('nav a[data-b05-selection="1"]'))
   addLine(pane,'この環境では交代直後の設定を開けません。選んだ条件で最初からの練習は利用できます。');
  let selectedForContrast=null;

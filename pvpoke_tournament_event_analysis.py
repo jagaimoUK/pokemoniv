@@ -341,10 +341,10 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
                  CASE WHEN json_valid(u.record) THEN json_extract(u.record,'$.event') END,NULL,u.rowid
           FROM tournament_unassigned_games_v1 u WHERE u.owner=:owner
         )
-        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,{"coalesce(ed.body,g.record)" if edited else "g.record"},g.source,
+        SELECT r.opponent,o.name,r.id,r.slots,g.series,g.game,g.record,g.source,
                {effective} AS event_id,{"b.revision" if relation else "NULL"},
                g.number,{"d.round_label,d.played_on" if details else "NULL,NULL"},{links},
-               {"ed.base_ref,ed.own" if edited else "NULL,NULL"}
+               {"ed.base_ref,ed.own,ed.body" if edited else "NULL,NULL,NULL"}
         FROM games g JOIN tournament_rosters_v1 r ON r.owner=:owner AND r.id=g.roster
         JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
         {"LEFT JOIN tournament_record_events_v1 b ON b.owner=r.owner AND b.roster=r.id AND b.source_key=g.source" if relation else ""}
@@ -359,7 +359,19 @@ def _records(db, owner, *, event=None, opponent=None, rosters=None, offset=0, li
     if events_only:
         return [key for key, in db.execute(f"SELECT DISTINCT event_id FROM ({sql}) WHERE event_id IS NOT NULL ORDER BY event_id",
                                            bindings) if _atom(key, EVENT_ID)]
-    return (_Record(*row) for row in db.execute(sql, bindings))
+    return (_effective_record(_Record(*row[:-1]), row[-1]) for row in db.execute(sql, bindings))
+
+
+def _effective_record(row, body):
+    """Corrections own the editable fields. PGTM evidence can arrive later."""
+    if body is None:
+        return row
+    original = _read_game(row)
+    if "observed_picks" in original:
+        edited = _stored_game(json.loads(body))
+        if edited["lead"] is None and edited["bench"] == [None, None]:
+            body = _json(dict(original, outcome=edited["outcome"]))
+    return replace(row, raw=body)
 
 
 def rehearsal(registry, owner, event):

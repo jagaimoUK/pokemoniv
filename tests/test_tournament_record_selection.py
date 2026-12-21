@@ -147,6 +147,43 @@ class RecordSelection(TestCase):
         self.assertEqual(saved["result"]["match_numbers"]["M002"],2)
         self.assertEqual(saved["matches"][1]["observation"]["outcome"], "win")
 
+    def test_later_unordered_import_cannot_hide_an_explicit_correction(self):
+        rid = self.roster()["roster_id"]
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome"
+        game = f"合成同名,{rid},demo,1,1,?,?,?,loss"
+        self.call("import-games", csv=header+"\n"+game, preview=False)
+        ref = self.call("correct-match-review", ref=self.refs()[0], lead=0, bench=[1, 2],
+                        outcome="win", own=None)["ref"]
+        csv = header+",observed1,observed2,observed3\n"+game+",skarmory,lanturn,altaria"
+        before = self.original()
+        for preview in (True, False):
+            result = self.store.request(self.owner, dict(operation="import-games", csv=csv, preview=preview))
+            self.assertIn("既存記録は変更しません", result["errors"][0]["message"])
+        self.assertEqual(self.refs(), [ref])
+        self.assertEqual(self.original(), before)
+
+    def test_later_pgtm_order_keeps_correction_and_invalidates_stale_ref(self):
+        rid = self.roster()["roster_id"]
+        event, match = "aa000000-0000-4000-8000-000000000001", "bb000000-0000-4000-8000-000000000002"
+        raw = ("opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3,source_match,PGTM表示順\n"
+               f"合成同名,{rid},{event},1,2,?,?,?,loss,skarmory,lanturn,altaria,{match},1")
+        legacy = raw.replace(",PGTM表示順", "")[:-2]
+        self.assertEqual(self.call("import-games", csv=legacy, preview=False)["errors"], [])
+        ref = self.call("correct-match-review", ref=self.refs()[0], lead=None,
+                        bench=[None, None], outcome="win", own=None)["ref"]
+        self.assertEqual(self.call("import-games", csv=raw, preview=False)["errors"], [])
+        new = self.refs()[0]
+        self.assertNotEqual(ref, new)
+        observation = self.call("read-match-review", ref=new)["matches"][0]["observation"]
+        self.assertEqual(observation["outcome"], "win")
+        self.assertIsNone(observation["lead"])
+        self.assertEqual(self.analyze([new])["timeline"][0]["display_order"], ["skarmory", "lanturn", "altaria"])
+        game = self.call("list-series", roster_id=rid)["series"][0]["games"][0]
+        self.assertEqual(game["display_order"], observation["display_order"])
+        self.assertEqual(game["outcome"], "win")
+        self.assertEqual(self.call("import-games", csv=legacy, preview=False)["errors"], [])
+        self.assertEqual(self.refs(), [new])
+
     def test_display_order_forced_entry_reentry_claims_and_roles_are_separate(self):
         rid = self.roster()["roster_id"]
         event,match = "aa000000-0000-4000-8000-000000000001","bb000000-0000-4000-8000-000000000002"

@@ -104,6 +104,8 @@ if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
         register_if_missing=True,
     )
 fixture_rows = json.loads((ROOT/'tests/fixtures/strategy_rows.json').read_text())
+if single_charge:
+    fixture_rows[1] = mono['member']
 if OWNED_BUILD:
     from pvpoke_mega import compute_cp
     for i,row in enumerate(fixture_rows[:6]):
@@ -113,7 +115,7 @@ if OWNED_BUILD:
         ownership.confirm('fixture-build-event-'+str(i),'fixture-build-instance-'+str(i),
              expected_revision=0,state='confirmed_owned',register_if_missing=True,
              observation={'species_id':row['species'],'ivs':ivs,'current_level':level,'current_cp':cp,
-                          'current_moves':{'fast':row['fast'],'charged':[row['charged1'],row['charged2']]}})
+                          'current_moves':{'fast':row['fast'],'charged':list(filter(None, [row['charged1'],row['charged2']]))}})
     if os.environ.get('PARTY_TEST_QUALITY_LOW_CP') == '1':
         stats={"attack":1,"defense":14,"hp":13}
         lv=10
@@ -131,9 +133,7 @@ if OWNED_BUILD:
                 observation={"species_id": row["species"],
                     "ivs": {"attack": row["atk"], "defense": row["def"], "hp": hp},
                     "current_level": target["level"], "current_cp": target["cp"],
-                    "current_moves": {"fast": row["fast"], "charged": [row["charged1"], row["charged2"]]}})
-if single_charge:
-    fixture_rows[1] = mono['member']
+                    "current_moves": {"fast": row["fast"], "charged": list(filter(None, [row["charged1"], row["charged2"]]))}})
 own_fixture = fixture_rows
 if NATIVE:
     own_fixture = deepcopy(fixture_rows)

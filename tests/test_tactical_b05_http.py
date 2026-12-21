@@ -44,7 +44,7 @@ class B05HTTPTests(unittest.TestCase):
     def test_flags_auth_and_extra_input(self):
         payload = {"tactical_problem": b05.STAGES[0]}
         self.assertIn(b'data-b05-start=', self.page())
-        self.assertEqual(self.request("start", payload, headers={})[0], 401)
+        self.assertEqual(self.request("start", payload, headers={}, headers_only=True)[0], 401)
         self.assertEqual(self.request("start", {**payload, "actions": ["switch_1"]})[0], 400)
         with mock.patch.dict(os.environ, {b05.ENABLE: "0"}):
             self.assertNotIn(b'data-b05-start=', self.page())
@@ -139,7 +139,7 @@ class B05HTTPTests(unittest.TestCase):
 
     def test_selected_refuses_partial_invalid_or_illegal_rosters_without_start(self):
         valid = self.selected()
-        self.assertEqual(self.request("start", valid, headers={})[0], 401)
+        self.assertEqual(self.request("start", valid, headers={}, headers_only=True)[0], 401)
         with mock.patch.dict(os.environ, {b05.ENABLE: "0"}):
             self.assertNotIn(b'id="b05-selected-start"', self.page())
             self.assertEqual(self.request("start", valid)[0], 404)

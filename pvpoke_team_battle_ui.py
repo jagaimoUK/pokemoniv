@@ -895,7 +895,7 @@ function supportedSavedRows(party, rows){
       throw Error('この対戦に未対応の保存メンバーです: '+raw);
     }
     if(!entry.fastMoves?.includes(row.fast) || !entry.chargedMoves?.includes(row.charged1) ||
-       !validSecond(entry,row)){
+       !validSecond(entry,{...row,charged2:row.charged2??''})){
       throw Error('現在の対戦データと保存技が一致しません: '+raw);
     }
   }
@@ -3292,7 +3292,7 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
     if(same('own_members')&&same('opponent_members'))payload.role_ref=roleOpening.role_ref;
   }
   current=payload.role_ref?await roleRequest('start',payload):await api(route+'start',payload);
-  roleOpening=null;
+  if(!payload.role_ref)roleOpening=null;
   beginOpening();
   if(side){
     const ex={side,species:lead.species,moveId:lead.fast,battleId:current.battle_id};

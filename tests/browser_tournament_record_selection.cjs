@@ -57,7 +57,7 @@ for i in range(2):
     saved=call("import-rosters",csv=rosters,preview=False)
     assert len(saved["saved"])==6
 outcomes=["loss","win","win" if os.environ.get("PARTY_TEST_MATCH_REVIEW")=="1" else "draw","?"]
-games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 else "?",
+games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 and not (i==0 and j==0 and os.environ.get("PARTY_TEST_UNKNOWN_LEAD")=="1") else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
     assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
@@ -97,15 +97,15 @@ async function scenario(width){
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:roles?(process.env.TASK34_APPROVED_DATA_DIR||''):'',
   PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked||reviewSwitch)?'1':'0',
   ...(reviewRoles||reviewSwitch?{PVP_TACTICAL_B05_ENABLED:'1',PARTY_TEST_B05_SELECTED:'1'}:{}),
-  PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',PARTY_TEST_P1:p1?'1':'0',PARTY_TEST_MATCH_REVIEW:matchReview?'1':'0',PARTY_TEST_REVIEW_EDGES:reviewEdges?'1':'0',
-  PARTY_TEST_SINGLE_CHARGED:roles?'1':'0',
+  PARTY_TEST_CP_EVIDENCE:cpEvidence||reviewSwitch?'1':'0',PARTY_TEST_P1:p1?'1':'0',PARTY_TEST_MATCH_REVIEW:matchReview?'1':'0',PARTY_TEST_REVIEW_EDGES:reviewEdges?'1':'0',
+  PARTY_TEST_SINGLE_CHARGED:roles?'1':'0',PARTY_TEST_UNKNOWN_LEAD:matchReview&&!reviewRoles&&!reviewSwitch?'1':'0',
   ...(reviewRoles&&process.env.TASK34_APPROVED_DATA_DIR?{PVP_TACTICAL_B06_ENABLED:'1'}:{}),
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
  let roleRequests=0;
- const reverseRequests=[];
+ const reverseRequests=[],reflectionIds=[];
  const priorityCards=[
   {match_id:'M001',opponent:'Synthetic 2',round_label:'架空ラウンド',game:1,issues:['lead_pressure','shield_draw']},
   {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
@@ -159,6 +159,13 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(matchReview&&action==='save-selection-reflection'){
+     reflectionIds.push(payload.id);
+     if(reflectionIds.length===1){
+      lostCorrectionResponses.add(requestId);
+      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+     }
+    }
     if(matchReview&&fault&&action==='correct-match-review'){
      fault=false;
      lostCorrectionResponses.add(requestId);
@@ -460,13 +467,29 @@ async function scenario(width){
    await has(review+' [role=status]','試合の訂正を保存しました');
    await has('#tourReviewConsult','2戦目');
    await has(review+' .trv-match[aria-pressed=true]','引分');
+   if(reviewSwitch){
+    await tap('#tourReviewCompareRoles');
+    await tap('#tourReviewRoles .role-review summary');
+    await tap('#tourReviewRoles textarea');await send('Input.insertText',{text:'Unsaved role memo'});
+    await tap('#tourReviewCalculations > summary');
+    await tap('#tourReviewCalculate');
+    await has(review+' [role=status]','対面計算を確認しました');
+    assert.equal(await js(find('#tourReviewRoles textarea')+'.value'),'Unsaved role memo');
+   }else{
+    await tap(review+' .trv-match:first-of-type');
+    await has('#tourReviewConsult','1戦目');
+   }
    await tap('#tourReviewConsult');
    await tap(reviewSwitch?'#tourReviewSwitch':'#tourReviewPractice');
    await wait('document.querySelector("#practicePick")?.innerText.includes("学習モード")');
    await tap('#practicePick .think-modes button:first-child');
    for(const i of [0,2,1])await tap('#practicePick .tools button:nth-child('+(i+1)+')');
    await tap('#practicePick > button');
-   await has('#practiceReview','この試合で観測');
+   await has('#practiceReview',reviewSwitch?'この試合で観測':'選んだ3体で最初から練習');
+   if(!reviewSwitch){
+    await has('#practiceReview','実際の選出ではありません');
+    assert.doesNotMatch(await text('#practiceReview'),/この試合で観測/);
+   }
    assert.deepEqual(starts.at(-1).practice_slots,[0,2,1]);
    if(reviewSwitch){
     await tap('#reviewSwitchStats summary');
@@ -505,7 +528,12 @@ async function scenario(width){
    await tap('#practiceReview details:has(select) > summary');
    await select('#practiceReview details:has(select) select',4);
    await tap('#practiceReview details:has(select) button');
+   await has('#practiceReview','保存を確認できません');
+   await select('#practiceReview details:has(select) select',2);
+   await tap('#practiceReview details:has(select) button');
    await has('#practiceReview','振り返った回数 1件');
+   assert.equal(reflectionIds.length,2);
+   assert.notEqual(reflectionIds[0],reflectionIds[1]);
    assert.equal(mockedRuns.length,2);
    assert.equal(realStarts.length,0);
    assert.equal(calls.filter(x=>x==='correct-match-review').length,2);
@@ -707,9 +735,13 @@ async function scenario(width){
    await has('body','仮定条件で最初から練習');await has('body','交代役 ナマコブシ ／ フィニッシャー マリルリ');
    assert.equal(realStarts.length,0);assert.deepEqual(errors,[]);
    assert.equal(await js('quickOwnSlots.find(r=>r.species==="pyukumuku").charged2'),'');
+   assert.equal(await js('(()=>{const row=quickOwnSlots.find(r=>r.species==="pyukumuku");for(const charged2 of [null,undefined,""]){const saved={...row,charged2};if(charged2===undefined)delete saved.charged2;supportedSavedRows({},[...quickOwnSlots,...quickCpuSlots].map(r=>r===row?saved:r));}return true;})()'),true);
    await layout();await captureP1('role-practice');
    await tap('#quick-start');await wait('current?.status==="battle"&&!busy');
    assert.equal(realStarts.length,1);assert.ok(realStarts[0].role_ref);
+   await tap('#close');await wait('!current&&!busy');
+   await tap('#quick-start');await wait('current?.status==="battle"&&!busy');
+   assert.equal(realStarts.length,2);assert.equal(realStarts[1].role_ref,realStarts[0].role_ref);
    assert.deepEqual(await js('current.observation.own.team.find(r=>r.species==="pyukumuku").charged_moves.map(m=>m.move_id)'),['MIRROR_COAT']);
    assert.ok(!calls.some(x=>x.includes('vertex')));assert.deepEqual(errors,[]);
    console.log(width,'PASS G2 role change, alternatives, single charge, manual practice');return;

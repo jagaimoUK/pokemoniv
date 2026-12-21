@@ -86,7 +86,9 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
  host.ontoggle=()=>{
   if(!host.open||host.children.length>1||!current())return;
   const own=getMon(), mine=own.map(m=>roleSpecies(m?.species)), theirs=Array.from(enemy,m=>roleSpecies(m?.species));
-  const unchanged=JSON.stringify(mine)===JSON.stringify(note?.own);
+  const snapshot=partyBattleState();
+  const unchanged=JSON.stringify(mine)===JSON.stringify(note?.own)&&
+   note.plan.every(s=>(note.side==='enemy'?theirs:mine).includes(s));
   const facts=node('div');
   facts.append(node('p','観測 ｜ 相手の選出 '+names(selected)+'（控え順不同）'),
    node('p','登録された先発 '+label(lead)+' ／ PGTM表示順 '+names(line?.display_order||[])));
@@ -129,6 +131,9 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
   }
   const issue=roleRosterIssue(mine,'自分',catalog)||roleRosterIssue(theirs,'相手',catalog);
   if(issue){msg.textContent=issue;return;}
+  if(selected.length>3||selected.some(s=>!theirs.includes(s))){
+   msg.textContent='相手の選出記録がこの6体と一致しません。試合の記録を確認してください。';return;
+  }
   if(cpRule()!=='cp1500-lv50'||own.some(r=>r.mega_level!=null||r.charged3)){
    msg.textContent='自分の6体と通常GLの設定を確認してください。大会・メガ条件は対象外です。';return;
   }
@@ -179,19 +184,24 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
   panel.onchange=reset;
   const base=()=>inputs.map(s=>Number(s.value));
   swap.onclick=()=>{reset();const [a,b,c]=base();fields([a,c,b]);};
+  function rosterCurrent(){
+   if(!current())return false;
+   if(snapshot===partyBattleState())return true;
+   reset();msg.textContent='自分の編成が変わりました。試合を開き直してください。';return false;
+  }
   persist.onclick=async()=>{
    const video=readVideo();
    if(new Set(base()).size!==3){
     msg.textContent='比較する3体を重複なく指定してください。';return;
    }
-   if(!current())return;
+   if(!rosterCurrent())return;
    await save({side:side.value,plan:base().map(i=>roster()[i]),own:mine,
     video:video.some(([s])=>s)?video.map(([s,t])=>[s||null,t]):[],reported:readReported(),notes:memo.value});
   };
   const project=r=>Object.fromEntries(SELECT_PRACTICE_FIELDS.filter(k=>r[k]!=null||k==='charged2')
     .map(k=>[k,r[k]??'']));
   run.onclick=async()=>{
-   if(!current())return;
+   if(!rosterCurrent())return;
    reset();
    if(new Set(base()).size!==3){msg.textContent='比較する3体を重複なく指定してください。';return;}
    const id=version,stamp=partyBattleState();

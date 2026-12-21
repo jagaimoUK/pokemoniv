@@ -119,6 +119,19 @@ class SelectionRoles(unittest.TestCase):
         bad["own"][1]["charged1"] = bad["own"][1]["charged2"]
         self.assertTrue(roles.compare("owner", bad, self.master, self.data)["missing"])
 
+    def test_reverse_practice_uses_registered_team_against_hypothetical_own_team(self):
+        payload = deepcopy(self.payload)
+        payload.update(side="enemy", observed=[0, 1, 2], lead=0)
+        payload["enemy"].reverse()
+        result = roles.compare("owner", payload, self.master, self.data)
+        self.assertEqual(result["info"]["consistent"], 0)
+        row, j, packet = next((r, j, c["practice"]) for r in result["rows"] for j, c in enumerate(r["cells"])
+                              if "practice" in c)
+        own, foe, plan = roles.resolve("owner", packet, self.master)
+        self.assertEqual(own, [battle.prepared_card(self.right[5-i]) for i in roles.physical(row["plan"])])
+        self.assertEqual(foe, [battle.prepared_card(self.left[i]) for i in result["cases"][j]])
+        self.assertEqual(plan, [self.right[5-i]["species"] for i in row["plan"]])
+
     def test_partial_cut_does_not_create_a_win_or_an_opening(self):
         def stop(path, digest, prepared, trials, seconds):
             return ([dict(status="completed", outcome=dynamic.WIN)] +

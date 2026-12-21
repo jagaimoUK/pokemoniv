@@ -28,9 +28,9 @@ class B06HTTPTests(unittest.TestCase):
         request = {"stage": b05.STAGES[0]}
         with mock.patch.dict(os.environ, {"PVP_TACTICAL_B06_ENABLED": "1"}):
             self.assertIn(b'id="b06-compare"', self.page())
-            self.assertEqual(self.request(b06.OPERATION, request, headers={})[0], 401)
+            self.assertEqual(self.request(b06.OPERATION, request, headers={}, headers_only=True)[0], 401)
             self.assertEqual(self.request(b06.OPERATION, request, headers={
-                **self.root, "Origin": "https://untrusted.example.invalid"})[0], 403)
+                **self.root, "Origin": "https://untrusted.example.invalid"}, headers_only=True)[0], 403)
             self.assertEqual(self.request(b06.OPERATION, {**request, "seeds": [0]})[0], 400)
             self.assertEqual(self.request(b06.OPERATION, {"stage": b05.SELECTED_STAGE})[0], 400)
             with mock.patch.object(previous.real.web, "try_reserve_compute", return_value=None):

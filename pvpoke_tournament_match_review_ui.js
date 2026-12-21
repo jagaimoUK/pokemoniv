@@ -138,7 +138,7 @@ function mountTournamentMatchReview(host, options) {
   },({payload,value})=>{
    report=payload;cp=value;checked=false;busy=false;
    announce.textContent='対面計算を確認しました。';
-   render();
+   render(host.querySelector('#tourReviewRoles'));
   }),'tourReviewCalculate'));
   if (cp) {
    const list = el('ul');
@@ -315,7 +315,7 @@ function mountTournamentMatchReview(host, options) {
   link.textContent=matchName(target)+'の選出理由と3役を比べる'+(target.roles?'（メモあり）':'');
   return panel;
  };
- const render = () => {
+ const render = (existingRoles=null) => {
   if (!selected) return;
   const reviewing=page==='review', consulting=page==='consult';
   const title=el('h3',reviewing?'大会の振り返り':consulting?'詳しいAI相談':matchName(selected)+'を編集');
@@ -374,7 +374,7 @@ function mountTournamentMatchReview(host, options) {
   summary.append(button('計算の根拠を見る',openCalc));
   host.append(summary,calc());
   if(reviewing){
-   if(selected.observation)host.append(rolePanel());
+   if(selected.observation)host.append(existingRoles||rolePanel());
    host.append(practicePanel());
    const footer=el('footer',null,'trv-footer');
    footer.append(button(matchName(selected)+'を詳しくAIに相談',()=>show('consult'),'tourReviewConsult'));

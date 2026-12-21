@@ -29,7 +29,7 @@ finally:test.doCleanups()
 `;
 const labels=['opponent-switch-opening-v1','opponent-switch-one-fast-v1','opponent-switch-two-fast-v1'];
 async function check(browser,width,on){
- const child=spawn('python',['-B','-c',fixture],{env:{...process.env,PYTHONPATH:'.:tests',PVP_API_KEY:key,AUTH0_DOMAIN:'',
+ const child=spawn('python',['-B','-c',fixture],{env:{...process.env,PYTHONPATH:['.','tests'].join(require('node:path').delimiter),PVP_API_KEY:key,AUTH0_DOMAIN:'',
    PVP_TACTICAL_B05_ENABLED:on?'1':'0',PVP_TACTICAL_B06_ENABLED:'1'}});
  let stderr='';child.stderr.on('data',d=>{stderr=(stderr+d).slice(-4000);});
  const lines=createInterface({input:child.stdout});

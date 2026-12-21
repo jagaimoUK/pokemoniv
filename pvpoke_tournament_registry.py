@@ -264,6 +264,22 @@ def _stored_game(record):
     return result
 
 
+def _saved_relation(db, owner, series, game, prior, incoming):
+    relation = _record_relation(json.loads(prior), incoming)
+    if relation != "enrich":
+        return relation
+    # Unordered evidence cannot silently replace a corrected lead or bench.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tournament_match_edits_v1'").fetchone():
+        edit = db.execute("""SELECT body FROM tournament_match_edits_v1
+            WHERE owner=? AND source_key=? ORDER BY rowid DESC LIMIT 1""",
+            (owner, f"bo3:{series}:{game}")).fetchone()
+        if edit:
+            corrected = _stored_game(json.loads(edit[0]))
+            if corrected["lead"] is not None or corrected["bench"] != [None, None]:
+                return "conflict"
+    return relation
+
+
 def _record_relation(prior, incoming):
     """Allow only additive evidence for an otherwise identical unplaced game."""
     try:
@@ -554,7 +570,7 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 if resolved is not None:
                     prior=db.execute("SELECT record FROM tournament_games_v1 WHERE owner=? AND series=? AND game=?",
                                      (owner,resolved,game)).fetchone()
-                    if prior is not None and _record_relation(json.loads(prior[0]),record)=="conflict":
+                    if prior is not None and _saved_relation(db,owner,resolved,game,prior[0],record)=="conflict":
                         raise Invalid("保存済みの同じ試合と一致しません。既存記録は変更しません")
             output.append(row)
         except Invalid as exc:
@@ -763,7 +779,7 @@ class TournamentRegistry:
             raise Denied("registry_series_full",409)
         raw = _json(row)
         if game in records:
-            relation=_record_relation(json.loads(records[game]),row)
+            relation=_saved_relation(db,owner,series,game,records[game],row)
             if relation=="conflict":
                 raise Denied("registry_game_conflict",409)
             if relation=="enrich":
