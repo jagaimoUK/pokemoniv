@@ -5,10 +5,15 @@ const {spawn}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {setTimeout:sleep}=require('node:timers/promises');
 const linked=process.argv.includes('--linked-practice');
+const reviewSwitch=process.argv.includes('--review-switch');
+const reviewRoles=process.argv.includes('--review-roles');
+const matchReview=reviewRoles||reviewSwitch||process.argv.includes('--match-review');
+const reviewEdges=process.argv.includes('--review-corrections');
 const p1=process.argv.includes('--direct-p1');
 const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
-const evidence=process.argv.includes('--evidence')||hypothesis||cpEvidence;
+const roles=reviewRoles||process.argv.includes('--roles');
+const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'/usr/bin/chromium');
 const fixture=String.raw`
@@ -16,29 +21,10 @@ import json,os,runpy
 from pathlib import Path
 from pvpoke_tournament_registry import TournamentRegistry
 from pvpoke_tournament_ai import server_actor
-# Windows select() accepts sockets only. Keep the real worker, inputs, output
-# validation and calculations. Adapt only the test process's pipe transport.
-if os.name=="nt":
-    import threading
-    from pvpoke_direct_backend import DirectMatrixClient,MAX_REQUEST_BYTES
-    def exchange(self,request,*,timeout_message):
-        frame=json.dumps(request,allow_nan=False).encode()+b"\n"
-        assert len(frame)<=MAX_REQUEST_BYTES
-        with self._io_lock:
-            proc=self.proc
-            os.set_blocking(proc.stdin.fileno(),True)
-            os.set_blocking(proc.stdout.fileno(),True)
-            timer=threading.Timer(self.timeout_seconds,proc.kill)
-            timer.start()
-            try:
-                assert proc.stdin.write(frame)==len(frame)
-                data=proc.stdout.readline(self.max_response_bytes+1)
-                assert data.endswith(b"\n") and len(data)<=self.max_response_bytes
-                return json.loads(data)
-            finally:
-                timer.cancel()
-    DirectMatrixClient._exchange_frame=exchange
 gm=json.loads(Path("tests/fixtures/strategy_gamemaster.json").read_text(encoding="utf8"))
+if os.environ.get("PARTY_TEST_SINGLE_CHARGED")=="1":
+    mono=json.loads(Path("tests/fixtures/strategy_pyukumuku.json").read_bytes())
+    gm["pokemon"].append(mono["pokemon"])
 cat=dict(ready=True,species={p["speciesId"]:p for p in gm["pokemon"]})
 db=TournamentRegistry(Path(os.environ["PVP_TOURNAMENT_AI_STORAGE_DIR"]),lambda:cat)
 actor=server_actor(private_root_key=True)
@@ -48,9 +34,14 @@ def call(operation,**kw):
     return result
 rows=json.loads(Path("tests/fixtures/strategy_rows.json").read_text(encoding="utf8"))[:6]
 if os.environ["PARTY_TEST_NATIVE_BATTLE"]=="1":
+    # Keep the opponent's original six. The bulky mirror has no completed
+    # reference trial, so it cannot demonstrate a measured role difference.
+    own_rows=list(rows)
+    if os.environ.get("PARTY_TEST_SINGLE_CHARGED")=="1":
+        own_rows[1]=mono["member"]
     from pvpoke_party_backend import PartyBuilder
     PartyBuilder(Path(os.environ["PVP_ARCHIVE_DIR"])).save_party(dict(name="Explicit synthetic levels",
-        ruleset="cp1500-lv50",members=[dict(r,level_override=r["level"]) for r in rows]))
+        ruleset="cp1500-lv50",members=[dict(r,level_override=r["level"]) for r in own_rows]))
 names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
@@ -65,13 +56,18 @@ rosters="\n".join(",".join([n]+["|".join([p["species"],p["fast"],p["charged1"],p
 for i in range(2):
     saved=call("import-rosters",csv=rosters,preview=False)
     assert len(saved["saved"])==6
-outcomes=["loss","win","draw","?"]
-games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 else "?",
+outcomes=["loss","win","win" if os.environ.get("PARTY_TEST_MATCH_REVIEW")=="1" else "draw","?"]
+games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 and not (i==0 and j==0 and os.environ.get("PARTY_TEST_UNKNOWN_LEAD")=="1") else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
     assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
 event_b=call("save-event",name="Synthetic Cup B",date="2026-12-12")["event"]["event_id"]
 event_a=call("save-event",name="Synthetic Cup A",date="2026-12-11")["event"]["event_id"]
+if os.environ.get("PARTY_TEST_REVIEW_EDGES")=="1":
+    header="相手名,編成ID,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗"
+    rid=next(x["rosters"][0]["id"] for x in call("list-opponents")["opponents"] if x["name"]==names[-1])
+    records=[",".join([names[-1],rid,"legacy-private-event-156","61",str(j),*[p["species"] for p in rows[:3]],"win"]) for j in [1,2]]
+    call("import-games",csv="\n".join([header,*records]),preview=False)
 if os.environ.get("PARTY_TEST_P1")=="1":
     records=call("list-records")
     call("link-records",event_id=event_a,refs=[r["ref"] for r in records["records"]])
@@ -98,25 +94,31 @@ function firstLine(stage,child,stream,re){
 }
 async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
- const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
-  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked)?'1':'0',
-  PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',PARTY_TEST_P1:p1?'1':'0',
+ const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:roles?(process.env.TASK34_APPROVED_DATA_DIR||''):'',
+  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked||reviewSwitch)?'1':'0',
+  ...(reviewRoles||reviewSwitch?{PVP_TACTICAL_B05_ENABLED:'1',PARTY_TEST_B05_SELECTED:'1'}:{}),
+  PARTY_TEST_CP_EVIDENCE:cpEvidence||reviewSwitch?'1':'0',PARTY_TEST_P1:p1?'1':'0',PARTY_TEST_MATCH_REVIEW:matchReview?'1':'0',PARTY_TEST_REVIEW_EDGES:reviewEdges?'1':'0',
+  PARTY_TEST_SINGLE_CHARGED:roles?'1':'0',PARTY_TEST_UNKNOWN_LEAD:matchReview&&!reviewRoles&&!reviewSwitch?'1':'0',
+  ...(reviewRoles&&process.env.TASK34_APPROVED_DATA_DIR?{PVP_TACTICAL_B06_ENABLED:'1'}:{}),
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
- const mockedRuns=[];
+ const mockedRuns=[], lostCorrectionResponses=new Set();
+ let roleRequests=0;
+ const reverseRequests=[],reflectionIds=[];
  const priorityCards=[
   {match_id:'M001',opponent:'Synthetic 2',round_label:'架空ラウンド',game:1,issues:['lead_pressure','shield_draw']},
   {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
  ];
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
+ let closing=false;
  try{
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
   assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
   console.log(width,'Python fixture ready');
   browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
-   '--no-sandbox','--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
+   ...(process.platform==='win32'?[]:['--no-sandbox']),'--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
    '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
    '--disable-default-apps','--blink-settings=imagesEnabled=false','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',
    '--remote-debugging-port=0','--user-data-dir='+path.join(folder,'profile'),'about:blank'],
@@ -132,7 +134,12 @@ async function scenario(width){
   send=(method,params={},sessionId=session)=>new Promise((ok,bad)=>{
    const id=++next;
    const timer=setTimeout(()=>bad(Error('timeout '+method)),15000);
-   pending.set(id,res=>{clearTimeout(timer);res.error?bad(Error(method+' '+res.error.message)):ok(res.result);});
+   pending.set(id,res=>{
+    clearTimeout(timer);
+    if(!res.error)return ok(res.result);
+    if(closing&&method.startsWith('Fetch.')&&/browser closed|Invalid InterceptionId/.test(res.error.message))return ok();
+    bad(Error(method+' '+res.error.message));
+   });
    ws.send(JSON.stringify({id,method,params,sessionId:sessionId||undefined}));
   });
   ws.onmessage=({data})=>{
@@ -141,13 +148,29 @@ async function scenario(width){
    if(method==='Inspector.targetCrashed'||method==='Target.detachedFromTarget')console.log(method);
    if(method==='Runtime.exceptionThrown')errors.push(params.exceptionDetails.exception?.description);
    if(method==='Network.responseReceived'&&params.response.url.endsWith('/app-api/tournament-analysis'))http.push(params.response.status);
-   if(method!=='Fetch.requestPaused')return;
+   if(method!=='Fetch.requestPaused'||closing)return;
    const {requestId,request}=params;
    if(!request.url.startsWith(conf.url+'/')){
     errors.push('non-local request');return void send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
+    if(matchReview&&params.responseStatusCode&&lostCorrectionResponses.delete(requestId)){
+     assert.equal(params.responseStatusCode,200);
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+    }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(matchReview&&action==='save-selection-reflection'){
+     reflectionIds.push(payload.id);
+     if(reflectionIds.length===1){
+      lostCorrectionResponses.add(requestId);
+      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+     }
+    }
+    if(matchReview&&fault&&action==='correct-match-review'){
+     fault=false;
+     lostCorrectionResponses.add(requestId);
+     return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+    }
     if(p1&&action==='list-records'&&limitWhole&&payload.page_size===256){
      limitWhole=false;return void send('Fetch.continueRequest',{requestId,postData:Buffer.from(JSON.stringify({...payload,page_size:4})).toString('base64')});
     }
@@ -160,10 +183,10 @@ async function scenario(width){
        event_report:{observations:{sample:{games:12},matches:[{id:'M001',outcome:'win',lead:null,selected:[]}]}}}};
      return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
     }
-    if(p1&&action==='run-record-vertex-review'){
+    if((p1||matchReview)&&action==='run-record-vertex-review'){
      mockedRuns.push(payload);
      const result=denyBudget==='partial'?{status:'partial',reason:'budget_limit',analysis:null,manual_available:true}:
-      denyBudget?{error:'budget_limit',manual_available:true}:{status:'complete',history_saved:true,budgeted_output:true,priority_cards:priorityCards,analysis:{
+      denyBudget?{error:'budget_limit',manual_available:true}:{status:'complete',history_saved:!matchReview,budgeted_output:true,priority_cards:priorityCards,analysis:{
       observations:['M001'],calculation_facts:[],hypotheses:[{kind:'lead_pressure',evidence:['M001'],counterexamples:[],confidence:'limited'}]}};
      return void send('Fetch.fulfillRequest',{requestId,responseCode:denyBudget===true?429:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(result)).toString('base64')});
     }
@@ -171,8 +194,14 @@ async function scenario(width){
      fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
    }
+   if(roles&&request.url.endsWith('/team-battle/selection-roles')&&!JSON.parse(request.postData).role_ref){
+    const body=JSON.parse(request.postData);
+    if(body.side==='enemy')reverseRequests.push(body);else roleRequests++;
+    assert.doesNotMatch(request.postData,/Private synthetic review|reported|video|notes/);
+    if(!reviewRoles&&roleRequests===1)return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+   }
    if(request.url.endsWith('/app-api/party/start'))starts.push(JSON.parse(request.postData));
-   if(request.url.endsWith('/team-battle/party-continuity'))comparisons.push(JSON.parse(request.postData));
+   if(request.url.endsWith('/team-battle/party-continuity')||request.url.endsWith('/team-battle/switch-compare'))comparisons.push(JSON.parse(request.postData));
    if(request.url.endsWith('/team-battle/start'))realStarts.push(JSON.parse(request.postData));
    void send('Fetch.continueRequest',{requestId});
   };
@@ -225,10 +254,294 @@ async function scenario(width){
   await send('Page.navigate',{url:conf.url+'/app/party'});
   await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
   await tap('#partyLibraryOpen');
-  const party=evidence?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
+  const party=(evidence||reviewSwitch)?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
   assert.ok(party>0);await select('#saved',party);await tap('#load');
   await has('#partyLibraryMessage','読み込みました');await tap('#partyLibraryClose');
-  await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');
+  await tap('.tabs [data-tab=selection]');
+  if(reviewEdges){
+   await tap('#tourReadEvents');
+   await wait('[...document.querySelector("#tourWorkflowEvent").options].some(o=>o.value==="legacy-private-event-156")');
+   const events=await js('[...document.querySelector("#tourWorkflowEvent").options].map(o=>({value:o.value,text:o.text}))');
+   const legacy=events.findIndex(o=>o.value==='legacy-private-event-156');
+   assert.doesNotMatch(events[legacy].text,/legacy-private-event-156/);
+   await tap('#selectionTournamentSources');
+   const suggestions='#tourStepPractice section[aria-label="大会のおすすめ練習"] select';
+   await wait(find(suggestions)+'?.options.length>1');
+   const rehearsal=await js('[...'+find(suggestions)+'.options].find(o=>o.value==="legacy-private-event-156")?.text');
+   assert.ok(rehearsal);
+   assert.doesNotMatch(rehearsal,/legacy-private-event-156/);
+   await select('#tourWorkflowEvent',legacy);
+   const who=await js('[...document.querySelector("#tourOpponent").options].findIndex(o=>o.text.includes("Synthetic 6"))');
+   assert.ok(who>0);await select('#tourOpponent',who);
+   await wait('[...document.querySelector("#tourSeries").options].some(o=>o.text.includes("セット 61"))');
+   const legacySeries=await js('[...document.querySelector("#tourSeries").options].findIndex(o=>o.text.includes("セット 61"))');
+   await select('#tourSeries',legacySeries);
+   await wait('!document.querySelector("#tourClosedSeries").hidden');
+   await select('#tourEventAnalysisScope',0);
+   await tap('#tourPrepareEventAnalysis');
+   await has('#tourEventSummary','2試合');
+   await showTimeline();
+   await tap('#tourRecordTimeline li button:nth-of-type(2)');
+   const review='.tour-match-review';
+   await has(review+' h3','大会の振り返り');
+   await tap('#tourReviewEdit');
+   await select(review+' fieldset>label:first-of-type select',2);
+   await tap('#tourReviewCorrect');
+   await has(review+' [role=status]','試合の訂正を保存しました');
+   await tap(review+' header .trv-header-nav > button:first-child');
+   await has('#tourGameTitle','第3試合');
+   await tap('#tourPicks [data-slot="0"]');
+   await tap('#tourPicks [data-slot="1"]');
+   await tap('#tourPicks [data-slot="2"]');
+   await tap('#tourSaveGame');
+   await has('#tourPastGames','第3試合');
+   assert.equal(calls.filter(op=>op==='save-game').length,1);
+   assert.deepEqual(errors,[]);
+   console.log(width,'PASS legacy event label and append after correction from event timeline');
+   return;
+  }
+  await tap('#tourContinueAnalysis');
+  if(matchReview){
+   const rows='#tourRecordList article:first-child details';
+   await tap(rows+' summary');await tap(rows+' .tour-record-review-entry:first-of-type button');
+   const review='.tour-match-review';
+   await has(review+' h3','大会の振り返り');await has(review+' .trv-score','2 – 1　WIN');
+   await tap(review+' .trv-match:nth-of-type(2)');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp'});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowUp',code:'ArrowUp'});
+   await has('#tourReviewConsult','1戦目');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown'});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowDown',code:'ArrowDown'});
+   await has('#tourReviewConsult','2戦目');
+   if(reviewRoles){
+    const box='#tourReviewRoles', summary='#tourReviewCompareRoles';
+    await has(summary,'2戦目');
+    assert.equal(await js(find('#tourReviewCalculations')+'.open'),false);
+    assert.equal(await js(find(box)+'.open'),false);
+    await tap(summary);
+    await has(box,'申告のない意図は不明');
+    const side=box+' .role-side',direction=box+' .role-direction';
+    const ownDirection=await text(direction);
+    await select(side,1);
+    await has(direction,'相手の選出を初期値に使用。自分側の選出は仮定');
+    await tap(box+' .role-run');
+    await has(box,'計算から分かる選出の理由');
+    await has(direction,'自分側の選出は仮定');
+    assert.equal(reverseRequests.length,1);
+    assert.deepEqual(reverseRequests[0].observed,[]);
+    assert.equal(reverseRequests[0].lead,null);
+    await layout();
+    await select(side,0);
+    assert.equal(await text(direction),ownDirection);
+    assert.equal(await js(find(box+' .role-stats')+'===null'),true);
+    await tap(box+' button.role-swap');
+    await tap(box+' .role-review > summary');
+    await tap(box+' textarea');await send('Input.insertText',{text:'Private synthetic review'});
+    await tap(box+' .role-save');
+    await has(summary,'メモあり');
+    await tap(review+' header .trv-header-nav > button:first-child');
+    await tap(rows+' summary');
+    await tap(rows+' .tour-record-review-entry:nth-of-type(2) button');
+    await has(summary,'2戦目');
+    await has(summary,'メモあり');
+    await tap(summary);
+    await tap(box+' .role-review > summary');
+    assert.equal(await js(find(box+' textarea')+'.value'),'Private synthetic review');
+    await tap(box+' .role-run');
+    await has(box,'計算から分かる選出の理由');
+    await has(box,'交代役 マリルリ');await has(box,'フィニッシャー ナマコブシ');
+    assert.equal(roleRequests,1);
+    assert.equal(await js(find(box+' .role-stats')+'.open'),false);
+    assert.equal(await js('document.querySelectorAll("#tourReviewRoles .role-reason").length'),3);
+    assert.equal(await js(find(review)+'.scrollWidth>'+find(review)+'.clientWidth'),false);
+    const alt=box+' .role-reason:has(.role-switch-practice)';
+    await has(box+' .role-reason','先発の残りHP');
+    await tap(alt+' .role-example > summary');
+    await has(alt,'別案 ｜ ');
+    const colors=await js('(()=>{const s=getComputedStyle('+find(alt)+');return [s.color,s.backgroundColor]})()');
+    const luminance=rgb=>rgb.match(/[0-9]+/g).slice(0,3).map(Number).reduce((sum,v,i)=>{
+     const c=v/255;
+     return sum+[0.2126,0.7152,0.0722][i]*(c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
+    },0);
+    const light=colors.map(luminance);
+    assert.ok((Math.max(...light)+0.05)/(Math.min(...light)+0.05)>=4.5,'readable alternative contrast');
+    await has(alt,'対 ');
+    await layout();await captureP1('review-role-choice');
+    assert.equal(realStarts.length,0);assert.equal(mockedRuns.length,0);
+    await tap(alt+' .role-switch-practice');
+    await wait('location.pathname==="/app/team-battle"');
+    await has('#status','比較した3体で交代判断を練習');
+    assert.equal(realStarts.length,0);
+    await wait('document.querySelector("#b05-selected-start")?.getBoundingClientRect().height>0');
+    assert.equal(await js(find('#b05-selected-start')+'.getBoundingClientRect().bottom<=innerHeight'),true);
+    assert.equal(await js(find('#quick-editor')+'.parentNode.open'),false);
+    const stages=['opponent-switch-opening-v1','opponent-switch-one-fast-v1','opponent-switch-two-fast-v1'];
+    const turns=[];
+    for(const [i,stage] of stages.entries()){
+     await select('#b05-selected-stage',i);
+     await layout();
+     if(i===1)await captureP1('review-role-switch');
+     let compared;
+     if(env.TASK34_APPROVED_DATA_DIR){
+      await tap('#b06-selected-compare');
+      await has('#b06-selected-result','共通完走');
+      const result=await text('#b06-selected-result');
+      assert.doesNotMatch(result,/計算データ版が異なる/);
+      const turn=result.match(/(\d+)ターン目の応手/);
+      assert.ok(turn,result);
+      compared=Number(turn[1]);
+      assert.equal(realStarts.length,i,'Comparison must not start a battle');
+      assert.equal(comparisons.length,i+1);
+      console.log(width,stage,result.split('。')[0]);
+     }
+     await tap('#b05-selected-start');
+     await has('#fixed-lesson-result','仮想局面');
+     await wait('current?.status==="battle"&&!busy');
+     assert.equal(realStarts.length,i+1);
+     const transfer=realStarts[i];
+     assert.equal(transfer.tactical_problem,'opponent-switch-selected-opening-v1');
+     assert.equal(transfer.stage,stage);
+     assert.ok(transfer.role_ref);
+     if(i)assert.deepEqual(transfer,{...realStarts[0],stage});
+     if(compared)assert.deepEqual(transfer,{...comparisons[i],tactical_problem:transfer.tactical_problem});
+     for(const row of [...transfer.own_members,...transfer.opponent_members])
+      assert.deepEqual(Object.keys(row).sort(),['charged1','charged2','fast','species']);
+     assert.doesNotMatch(JSON.stringify(transfer),/Private synthetic review|notes|seed/);
+     const turn=await js('current.observation.recent_events.find(e=>e.kind==="switch"&&e.actor==="opponent"&&!e.forced)?.turn');
+     assert.ok(Number.isInteger(turn));
+     if(compared)assert.equal(turn+1,compared,'Start on the compared decision turn');
+     turns.push(turn);
+     await layout();
+     if(i===1)await captureP1('review-role-battle');
+     await tap('#close');await wait('!current&&!busy');
+    }
+    assert.ok(turns[0]===1&&turns[0]<turns[1]&&turns[1]<turns[2],String(turns));
+    assert.deepEqual(errors,[]);
+    console.log(width,'PASS match 2 to private role note, reopen, alternatives and explicit hypothetical switches',turns);
+    return;
+   }
+   await layout();await captureP1('match-review');
+   await tap('#tourReviewConsult');
+   await has(review+' h3','詳しいAI相談');
+   await has(review,'自分の選出　未記録');
+   await has(review,'静的 未実行 ／ 動的 未実行');
+   assert.equal(mockedRuns.length,0);
+   await layout();await captureP1('match-consult');
+   await tap(review+' #tourReviewCalculations > summary');
+   await tap('#tourReviewDynamic');
+   await has('#tourReviewCalculations','観測済みの対戦から勝ち筋を試す');
+   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.matchCopy=t}}})');
+   await tap('#tourReviewCopy');await wait('window.matchCopy');
+   assert.equal(JSON.parse(await js('window.matchCopy')).observations.sample.games,1);
+   assert.doesNotMatch(await js('window.matchCopy'),/Synthetic|1480|roster_id|event_id/);
+   await tap(review+' input[type=checkbox]');await tap('#tourReviewSeries');
+   assert.equal(await js('document.querySelector("#tourReviewVertex").disabled'),true);
+   await tap('#tourReviewCopy');await wait('JSON.parse(window.matchCopy).observations.sample.games===3');
+   await tap('#tourReviewSave');await has(review,'振り返りに保存済み');
+   await tap('#tourReviewQuestion');await send('Input.insertText',{text:'Private name test'});
+   await tap(review+' .trv-question button');
+   await has('#tourReviewTurns','この質問には端末内で回答できません');
+   denyBudget=true;
+   await tap(review+' input[type=checkbox]');await tap('#tourReviewVertex');
+   await has(review+' [role=status]','利用上限に達しました');
+   assert.equal(mockedRuns.length,1);
+   denyBudget=false;
+   await tap('#tourReviewCopy');
+   await wait('JSON.parse(window.matchCopy).observations.sample.games===3');
+   await tap(review+' input[type=checkbox]');await tap('#tourReviewVertex');
+   await has(review+' [role=status]','履歴の保存は未確認');
+   assert.equal(mockedRuns.length,2);
+   for(const body of mockedRuns){
+    assert.equal(body.refs.length,3);assert.equal(body.consent,true);
+    assert.doesNotMatch(JSON.stringify(body),/Private name test|Synthetic|composition|question/);
+   }
+   await tap(review+' header .trv-header-nav > button:first-child');await has('#tourReviewConsult','2戦目');
+   await tap('#tourReviewEdit');
+   await has(review+' h3','2戦目を編集');
+   const outcome=review+' fieldset>label:first-of-type select';
+   await select(outcome,3);
+   fault=true;await tap('#tourReviewCorrect');
+   await has(review+' [role=status]','通信結果を確認できません');
+   assert.equal(await js(find(outcome)+'.value'),'draw');
+   await tap('#tourReviewCorrect');
+   await has(review+' [role=status]','試合の訂正を保存しました');
+   await has('#tourReviewConsult','2戦目');
+   await has(review+' .trv-match[aria-pressed=true]','引分');
+   if(reviewSwitch){
+    await tap('#tourReviewCompareRoles');
+    await tap('#tourReviewRoles .role-review summary');
+    await tap('#tourReviewRoles textarea');await send('Input.insertText',{text:'Unsaved role memo'});
+    await tap('#tourReviewCalculations > summary');
+    await tap('#tourReviewCalculate');
+    await has(review+' [role=status]','対面計算を確認しました');
+    assert.equal(await js(find('#tourReviewRoles textarea')+'.value'),'Unsaved role memo');
+   }else{
+    await tap(review+' .trv-match:first-of-type');
+    await has('#tourReviewConsult','1戦目');
+   }
+   await tap('#tourReviewConsult');
+   await tap(reviewSwitch?'#tourReviewSwitch':'#tourReviewPractice');
+   await wait('document.querySelector("#practicePick")?.innerText.includes("学習モード")');
+   await tap('#practicePick .think-modes button:first-child');
+   for(const i of [0,2,1])await tap('#practicePick .tools button:nth-child('+(i+1)+')');
+   await tap('#practicePick > button');
+   await has('#practiceReview',reviewSwitch?'この試合で観測':'選んだ3体で最初から練習');
+   if(!reviewSwitch){
+    await has('#practiceReview','実際の選出ではありません');
+    assert.doesNotMatch(await text('#practiceReview'),/この試合で観測/);
+   }
+   assert.deepEqual(starts.at(-1).practice_slots,[0,2,1]);
+   if(reviewSwitch){
+    await tap('#reviewSwitchStats summary');
+    const vm=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json','utf8'));
+    const fields=await js('[...document.querySelectorAll("#reviewSwitchStats input")].map(e=>[e.dataset.species,e.dataset.stat])');
+    assert.equal(fields.length,12);
+    await tap('#reviewSwitchStats button');
+    assert.equal(await js('location.pathname'),'/app/party');
+    assert.equal(realStarts.length,0);
+    for(const [id,stat] of fields){
+     const data=vm.find(r=>r.species===id);
+     assert.ok(data);
+     await tap('#reviewSwitchStats input:nth-of-type(1)[data-species="'+id+'"][data-stat="'+stat+'"]');
+     await send('Input.insertText',{text:String(data[stat==='level_override'?'level':stat])});
+    }
+    await tap('#reviewSwitchStats button');
+    await wait('location.pathname==="/app/team-battle"');
+    assert.equal(realStarts.length,0);
+    await wait('document.querySelector("#b05-selected-start") && !document.querySelector("#b05-selected-start").disabled');
+    await tap('#b05-selected-start');
+    await wait('document.querySelector("#fixed-lesson-result")?.innerText.includes("仮想局面")');
+    assert.equal(realStarts.length,1);
+    const transfer=realStarts[0];
+    assert.equal(transfer.tactical_problem,'opponent-switch-selected-opening-v1');
+    assert.deepEqual(transfer.own_members.map(r=>r.species),[0,2,1].map(i=>vm[i].species));
+    for(const row of [...transfer.own_members,...transfer.opponent_members]){
+     const entry=vm.find(r=>r.species===row.species);
+     assert.deepEqual([row.atk,row.def,row.hp,row.level_override,row.fast,row.charged1,row.charged2],
+      [entry.atk,entry.def,entry.hp,entry.level,entry.fast,entry.charged1,entry.charged2]);
+    }
+    assert.deepEqual(transfer.opponent_members.map(r=>r.species).sort(),vm.slice(0,3).map(r=>r.species).sort());
+    await layout();
+    console.log(width,'PASS match review to B05, explicit IV/PL, exact rosters and no automatic start');
+    return;
+   }
+   await tap('#practiceReview details:has(select) > summary');
+   await select('#practiceReview details:has(select) select',4);
+   await tap('#practiceReview details:has(select) button');
+   await has('#practiceReview','保存を確認できません');
+   await select('#practiceReview details:has(select) select',2);
+   await tap('#practiceReview details:has(select) button');
+   await has('#practiceReview','振り返った回数 1件');
+   assert.equal(reflectionIds.length,2);
+   assert.notEqual(reflectionIds[0],reflectionIds[1]);
+   assert.equal(mockedRuns.length,2);
+   assert.equal(realStarts.length,0);
+   assert.equal(calls.filter(x=>x==='correct-match-review').length,2);
+   await layout();
+   assert.deepEqual(errors,[]);
+   console.log(width,'PASS match 2, one/three anonymous copies, mocked budget/success, reflection, 502 retains edit, exact 6-to-3 picks');
+   return;
+  }
   if(p1){
    await has('#tourRecordCount','表示 4試合');
    assert.equal(await js('document.querySelector("#tourRunEventAnalysis").disabled'),true);
@@ -375,6 +688,64 @@ async function scenario(width){
   assert.deepEqual(matches.map(m=>[m.roster,m.game,m.outcome]),
    [['R001',1,'loss'],['R001',2,'win'],['R001',3,'draw'],['R002',1,'win']]);
   console.log(width,'PASS saved-record selection and single anonymous analysis');
+  if(roles){
+   const box='#tourEventPracticeCards article:first-child .tour-roles';
+   await tap('#tourRecordTimeline article:first-of-type li:nth-child(2) .tour-compare-roles');
+   await has('#tourEventPracticeCards article:first-child','第2試合');
+   await has(box,'PGTM表示順 不明');await has(box,'申告のない意図は不明');
+   await tap(box+' .role-swap');await layout();
+   await tap(box+' .role-review > summary');
+   await tap(box+' textarea');await send('Input.insertText',{text:'Private synthetic review'});
+   await tap(box+' .role-save');
+   await wait(find(box+' textarea')+'?.value==="Private synthetic review"&&'+find(box)+'?.open');
+   await has('#tourEventPracticeCards article:first-child','第2試合');
+   await layout();await captureP1('reopened');
+   await tap(box+' .role-delete');
+   await wait(find(box+' textarea')+'?.value===""&&'+find(box)+'?.open&&!'+find(box+' .role-delete'));
+   await has('#tourEventPracticeCards article:first-child','第2試合');
+   await tap(box+' .role-swap');
+   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+   await tap(box+' .role-run');await has(box,'自動再送はしません');
+   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+   assert.equal(roleRequests,1);assert.equal(realStarts.length,0);
+   await tap(box+' .role-run');await has(box,'動的標本');assert.equal(roleRequests,2);
+   await has(box,'標本外');
+   await tap(box+' .role-stats > summary');await has(box,'CP別候補の感度確認');
+   await has(box,'うち方針のみ変更');await has(box,'重複を除いた完走');
+   await has(box,'試行上限で除外した条件');
+   await has(box,'交代役 マリルリ');await has(box,'フィニッシャー ナマコブシ');
+   await js(find(box+' [role=status]')+'.scrollIntoView({block:"start",behavior:"instant"})');
+   await layout();await captureP1('reasons');
+   await tap(box+' .role-replace > summary');await has(box,'評価済み候補内');
+   await layout();await captureP1('alternatives');
+   await tap(box+' .role-swap:not(button) > summary');
+   await tap(box+' .role-swap > details > summary');
+   await has(box,'逆転条件');await layout();
+   const trial=await js('Array.from('+find(box)+'.querySelectorAll(".role-swap > details > details")).findIndex(e=>e.querySelector(".role-practice"))');
+   assert.ok(trial>=0);
+   await tap(box+' .role-swap > details > details:nth-of-type('+(trial+1)+') > summary');
+   await has(box,'標準CPUとの行動差');await has(box,'同じ局面で初めて分かれた行動');
+   const firstDifference=(await text(box+' .role-swap > details > details[open]')).split('\n').find(s=>s.includes('同じ局面で初めて分かれた行動'));
+   assert.match(firstDifference,/24ターン、基準のマリルリへ交代 → ナマコブシへ交代。直前 盾1・交代まで0秒.*直後 盾1・交代まで45秒/);
+   await layout();await captureP1('roles');
+   console.log(width,(await text(box)).split('計算 ｜ ').at(-1).slice(0,420));
+   assert.equal(await js(find('#tourEventReport')+'.value'),raw);
+   await tap(box+' .role-swap .role-practice');
+   await wait('location.pathname==="/app/team-battle"');
+   await has('body','仮定条件で最初から練習');await has('body','交代役 ナマコブシ ／ フィニッシャー マリルリ');
+   assert.equal(realStarts.length,0);assert.deepEqual(errors,[]);
+   assert.equal(await js('quickOwnSlots.find(r=>r.species==="pyukumuku").charged2'),'');
+   assert.equal(await js('(()=>{const row=quickOwnSlots.find(r=>r.species==="pyukumuku");for(const charged2 of [null,undefined,""]){const saved={...row,charged2};if(charged2===undefined)delete saved.charged2;supportedSavedRows({},[...quickOwnSlots,...quickCpuSlots].map(r=>r===row?saved:r));}return true;})()'),true);
+   await layout();await captureP1('role-practice');
+   await tap('#quick-start');await wait('current?.status==="battle"&&!busy');
+   assert.equal(realStarts.length,1);assert.ok(realStarts[0].role_ref);
+   await tap('#close');await wait('!current&&!busy');
+   await tap('#quick-start');await wait('current?.status==="battle"&&!busy');
+   assert.equal(realStarts.length,2);assert.equal(realStarts[1].role_ref,realStarts[0].role_ref);
+   assert.deepEqual(await js('current.observation.own.team.find(r=>r.species==="pyukumuku").charged_moves.map(m=>m.move_id)'),['MIRROR_COAT']);
+   assert.ok(!calls.some(x=>x.includes('vertex')));assert.deepEqual(errors,[]);
+   console.log(width,'PASS G2 role change, alternatives, single charge, manual practice');return;
+  }
   if(cpEvidence){
    await tap('#tourPrepareCpEvidence');
    await has('#tourCpEvidenceStatus','同意後のVertex分析に計算根拠が入ります');
@@ -651,15 +1022,22 @@ async function scenario(width){
   console.log(width,'PASS 6/36/15 -> 2/4, copy, 502, timeline, practice x2 + review, link/move/unlink, event regression, no overflow',calls.length);
  }catch(e){
   console.error(width,e.message,errors,calls,'browser exit',browser?.exitCode,'diagnostics',[...startup]);
-  if(ws?.readyState===1&&calls.length)console.error((await send('Runtime.evaluate',{expression:'[...document.querySelectorAll("#status,#tourRecordStatus,#tourEventAnalysisStatus,#tourNotice,#tourEventPracticeCards [role=status]")].map(e=>e.innerText).slice(0,6)',returnByValue:true})).result.value);
+  if(ws?.readyState===1&&calls.length)console.error((await send('Runtime.evaluate',{expression:'[...document.querySelectorAll("#status,#tourRecordStatus,#tourEventAnalysisStatus,#tourNotice,#tourReviewRoles [role=status],.tour-match-review>[role=status],#tourEventPracticeCards [role=status]")].map(e=>e.innerText).slice(0,6)',returnByValue:true})).result.value);
   throw e;
  }finally{
-  if(send&&ws.readyState===1)await send('Browser.close',{},null).catch(()=>{});
+  // A final page navigation can leave an intercepted icon or stylesheet in
+  // flight. Disable interception before closing the socket, so its commands
+  // settle even when the next viewport has already started.
+  closing=true;
+  if(send&&ws.readyState===1){
+   if(session)await send('Fetch.disable').catch(()=>{});
+   await send('Browser.close',{},null).catch(()=>{});
+  }
   ws?.close();browser?.kill();server.kill();
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--linked-practice'&&x!=='--cp-evidence').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ const selected=process.argv.slice(2).filter(x=>x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
  assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
  for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

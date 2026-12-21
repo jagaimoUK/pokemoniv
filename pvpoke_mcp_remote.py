@@ -70,6 +70,8 @@ _TOURNAMENT_GATEWAY = None
 _TOURNAMENT_GATEWAY_LOCK = threading.Lock()
 _TOURNAMENT_DOCUMENT_SLOT = threading.BoundedSemaphore(1)
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_b05 as b05
+import pvpoke_tactical_b06 as b06
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -734,6 +736,31 @@ class Handler(BaseHTTPRequestHandler):
                     '<button class="ghost" id="switch-catch-start" type="button">交代受けを練習</button>')
             if switch_clock.enabled():
                 page = page.replace('<!--SWITCH_CLOCK_START-->', switch_clock.menu())
+            if b05.enabled():
+                labels = ("開幕直後", "通常技1回のあと", "通常技2回のあと")
+                buttons = ''.join(
+                    f'<button type="button" data-b05-start="{stage}">{label}</button>'
+                    for stage, label in zip(b05.STAGES, labels, strict=True)
+                )
+                options = ''.join(f'<option value="{stage}">{label}</option>'
+                                  for stage, label in zip(b05.STAGES, labels, strict=True))
+                if b06.enabled():
+                    buttons += ('<div id="b06-panel"><label>比較する局面 <select id="b06-stage">' +
+                                options + '</select></label>'
+                                '<button type="button" class="ghost" id="b06-compare">居座りと交代を比較</button>'
+                                '<div id="b06-result" aria-live="polite"></div></div>')
+                page = page.replace('<!--B05_START-->',
+                                    '<fieldset><legend>仮想局面：相手の交代</legend>' + buttons + '</fieldset>')
+                selected_compare = (
+                    '<button id="b06-selected-compare" type="button">この編成で居座りと交代を比較</button>'
+                    '<div id="b06-selected-result" aria-live="polite"></div>' if b06.enabled() else ''
+                )
+                page = page.replace('<!--B05_SELECTED_START-->',
+                    '<fieldset id="b05-selected-panel" hidden><legend>選んだ編成の仮想交代</legend>'
+                    '<p>相手が控え1体目に交代する例です。実戦の交代頻度は不明です。</p>'
+                    '<label>交代の時点 <select id="b05-selected-stage">' + options + '</select></label>'
+                    '<button id="b05-selected-start" type="button">この3体で交代直後から開始</button>'
+                    + selected_compare + '</fieldset>')
             if generated_shield.enabled():
                 page = page.replace('<!--GENERATED_SHIELD_START-->',
                                     '<details class="subbox" id="generated-shield-panel">'
@@ -741,6 +768,8 @@ class Handler(BaseHTTPRequestHandler):
                                     '<button id="generated-shield-start" type="button"></button></details>')
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
+            if link and b05.enabled():
+                link = link.replace('<a ', '<a data-b05-selection="1" ', 1)
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
             if tournament_gateway.synthetic_menu_available(os.environ):
                 page=page.replace('<!--TOURNAMENT_SYNTHETIC_SMOKE-->',
@@ -844,6 +873,10 @@ class Handler(BaseHTTPRequestHandler):
                 status = 503
             diagnostic = (team_battle.diagnostic_message(cause.headers.get(team_battle.DIAGNOSTIC_HEADER))
                           if status == 422 and isinstance(cause, HTTPError) and cause.headers else None)
+            if operation == b06.OPERATION:
+                message = {400: '比較する局面を選び直してください', 409: '別の計算中です。少し待ってから比較してください'}.get(
+                    status, '交代の比較を利用できません。対戦練習は続けられます')
+                return self.respond(status, {'error': message})
             if status in (404, 422) and operation == 'start' and generated_shield.SELECTOR in args:
                 return self.respond(status, {'error': 'この編成では比較できる盾の局面を確認できません'})
             if status in (404, 422) and operation == 'start' and fixed_lessons.SELECTOR in args:
@@ -853,6 +886,10 @@ class Handler(BaseHTTPRequestHandler):
                     label = '交代受け'
                 elif selector == switch_clock.PROBLEM_ID:
                     label = '交代時計'
+                elif selector == b05.SELECTED_STAGE:
+                    return self.respond(status, {'error': 'この編成では交代直後の局面を作れません。編成は変更していません。'})
+                elif selector in b05.STAGES:
+                    label = '相手の交代（仮想局面）'
                 return self.respond(status, {'error': label + 'の固定局面を確認できません'})
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
@@ -1398,7 +1435,8 @@ class Handler(BaseHTTPRequestHandler):
                         priority_cards=[]
                     result={**result,"priority_cards":priority_cards}
                 try:
-                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection,priority_cards=priority_cards)
+                    TournamentHistory(storage).save_completed(actor,args["request_id"],args["report"],result,private_alias=private_alias,registry_link=history_link,event_link=event_link,record_selection=record_selection,priority_cards=priority_cards,
+                                                           verified_record_refs=[t["ref"] for t in review_packet["timeline"]] if record_selection else None)
                     result={**result,"history_saved":True}
                 except (TournamentDenied,KeyError,ValueError,TypeError):
                     # Do not lose a valid paid result or cause a paid retry.
@@ -1520,7 +1558,8 @@ class Handler(BaseHTTPRequestHandler):
                          (self.path in (team_battle.APP_PATH + 'start', team_battle.APP_PATH + 'review',
                                            team_battle.APP_PATH + 'scenario-review', team_battle.APP_PATH + 'restart',
                                            team_battle.APP_PATH + tactical_history.OPERATION,
-                                           team_battle.APP_PATH + party_continuity.OPERATION)
+                                           team_battle.APP_PATH + 'selection-roles',
+                                           team_battle.APP_PATH + party_continuity.OPERATION, team_battle.APP_PATH + b06.OPERATION)
                           and team_battle.enabled()))
         if compute_route and not self.rate_allowed('compute-owner', 12, 60):
             return

@@ -133,6 +133,7 @@ class DirectMemoryTelemetryTests(unittest.TestCase):
 class DirectMatrixClientLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
+        self.workers = {}
         self.gm_path = Path("tests/fixtures/strategy_gamemaster.json").resolve()
         self.log_dir = Path(self.tmpdir.name)
         self.cands = [dict(atk=1, **{"def": 11}, hp=8)]
@@ -143,6 +144,11 @@ class DirectMatrixClientLifecycleTests(unittest.TestCase):
 
     def _assert_dead(self, pid: int | None):
         if pid is None:
+            return
+        if os.name == "nt":
+            # Windows os.kill(pid, 0) terminates a process. Only inspect
+            # the handle of this test's own synthetic worker.
+            self.assertIsNotNone(self.workers[pid].poll())
             return
         try:
             os.kill(pid, 0)
@@ -169,7 +175,9 @@ class DirectMatrixClientLifecycleTests(unittest.TestCase):
         def fake_popen(cmd, *args, **kwargs):
             if isinstance(cmd, list) and len(cmd) >= 2 and cmd[1].endswith("pvpoke_node_matrix.js"):
                 new_cmd = [sys.executable, "-u", "-c", py_code]
-                return orig_popen(new_cmd, *args, **kwargs)
+                proc = orig_popen(new_cmd, *args, **kwargs)
+                self.workers[proc.pid] = proc
+                return proc
             return orig_popen(cmd, *args, **kwargs)
 
         with patch("subprocess.Popen", side_effect=fake_popen):

@@ -40,8 +40,12 @@ def settings(options):
 
 
 def _supported(card, species, moves):
+    from pvpoke_batch_v2 import valid_charged_pair, charged_move_pool
     sid = card["species"]
-    if (not card.get("charged2") or card.get("mega_level") or card.get("charged3")
+    if not valid_charged_pair(card.get("charged1"), card.get("charged2"),
+                              charged_move_pool(species.get(sid, {}))):
+        return False
+    if (card.get("mega_level") or card.get("charged3")
             or is_mega_form(sid) or not battle._is_legal_cpu_species(
                 sid, species.get(sid), allow_cramorant=True)
             or battle._unsupported_move(card, moves)):
@@ -89,7 +93,7 @@ def _run_stage(path, digest, prepared, trials, seconds):
     return rows + [{"status": "uncomputed", "reason": reason} for _ in range(len(trials) - len(rows))]
 
 
-def _native(trials, cards, master, *, cache=None, on_progress=None, cancelled=lambda: False, on_final=None):
+def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=None, cancelled=lambda: False, on_final=None):
     """Evaluate missing cells in bounded stages, preserving deterministic results."""
     if not 1 <= len(trials) <= MAX_TRIALS:
         raise ValueError("3対3の比較予算を超えました")
@@ -131,7 +135,8 @@ def _native(trials, cards, master, *, cache=None, on_progress=None, cancelled=la
         return finish()
     if on_progress:
         on_progress(results.copy(), executed, reused, digest, revision)
-    deadline = time.monotonic() + WALL_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + WALL_SECONDS
     final_reason = "time_budget"
     with battle.stage_fixed_gamemaster(staged, prefix="pokemoniv-construction-") as path:
         for offset in range(0, len(pending), STAGE_TRIALS):
@@ -149,6 +154,8 @@ def _native(trials, cards, master, *, cache=None, on_progress=None, cancelled=la
                 value = {k: row[k] for k in ("status", "reason", "outcome", "turns", "decisions",
                                               "elapsed_ms") if k in row}
                 value["facts"] = _evidence(row)
+                if isinstance(key[2], tuple):
+                    value["role_trace"] = row.get("role_trace", {})
                 results[key] = value
                 if value["status"] == "completed" or value.get("reason") in CACHEABLE:
                     updates[keys[key]] = value
