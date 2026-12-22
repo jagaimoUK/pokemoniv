@@ -23,6 +23,24 @@ function videoValidateStream(doc,{check,int}) {
   check(int(s.offset_us,864e8)&&int(s.end_us,864e8-s.offset_us,doc.clock[3]+doc.points.at(-1)[2]+1));
 }
 
+// Same stable_hp_rise_v1 rule as the offline scorer, on the observations
+// actually present in this review. Never produce a replay action from HP.
+function videoSwitchCandidates(points) {
+  const matches=[];
+  for(let i=2;i+1<points.length;i++){
+    const rows=points.slice(i-2,i+2);
+    if(rows.some((r,j)=>['gap','excluded'].includes(r[7])||
+      (j&&(r[2]<=rows[j-1][2]||r[2]-rows[j-1][2]>750000))))continue;
+    const [a,b,c,d]=rows;
+    const rising=[3,4].filter(k=>b[k]!=null&&c[k]!=null&&c[k]-b[k]>=150);
+    if(rising.length!==1)continue;
+    const k=rising[0];
+    if(a[k]!=null&&d[k]!=null&&Math.abs(a[k]-b[k])<=30&&Math.abs(c[k]-d[k])<=30)
+      matches.push({index:i,side:k===3?'self':'opponent'});
+  }
+  return matches;
+}
+
 function detectVideoSegments(samples,startUs,endUs) {
   // A single bright frame or a static menu is insufficient evidence.
   const check=ok=>{if(!ok)throw Error('stream_clock');};
@@ -96,7 +114,7 @@ function detectVideoSegments(samples,startUs,endUs) {
 }
 
 if(typeof module!=='undefined'&&module.exports){
-  module.exports={detectVideoSegments,videoSourceUs,videoStreamUrl,videoValidateStream};
+  module.exports={detectVideoSegments,videoSourceUs,videoStreamUrl,videoValidateStream,videoSwitchCandidates};
   if(require.main===module){
     const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
     process.stdout.write(JSON.stringify(detectVideoSegments(input.samples,input.start,input.end)));

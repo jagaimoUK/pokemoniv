@@ -182,14 +182,75 @@ class SavedGame:
         self.assertFalse(result.get("errors"),result)
         return result
 
-    def save(self,doc,index=0,previous=None):
+    def save(self,doc,index=0,previous=None,**options):
         value = self.call("save-video-review",ref=self.refs[index],review=doc,focus=1,
-                          previous=previous,topic="timing")
+                          previous=previous,topic="timing",**options)
         return dict(ref=self.refs[index],version=value["version"],focus=1)
 
 
 @skipUnless(shutil.which("node"), "native engine requires Node")
 class PrivateRematch(SavedGame,TestCase):
+    def visual_document(self):
+        doc = document(("fast","fast"),("wait","wait"),("wait","wait"),times=[500,750,1000])
+        del doc["team"]["steps"][1]
+        doc["clock"][2:] = [-243, 250_000]
+        doc["stream"] = dict(schema="battle_video_stream_position_v1",boundary="manual",
+                             offset_us=60_000_000,end_us=2_000_000)
+        return doc, [[60_750_000,"self","switch"], [61_000_000,"opponent","shield"]]
+
+    def team_request(self, ref):
+        preview = dict(candidate=None,actions=[],finish=False,save=False)
+        option, = self.call("video-team",**ref,**preview)["options"]
+        return dict(ref,candidate=option["id"],actions=["switch_1"],finish=True,save=True)
+
+    def test_saved_visual_times_keep_native_result_and_history(self):
+        doc, marks = self.visual_document()
+        ref = self.save(doc,visual=marks)
+        args = self.team_request(ref)
+        preview = self.call("video-team",**dict(args,save=False),visual_us=marks[0][0])
+        self.assertEqual(preview["status"],"ok")
+        self.assertNotIn("saved_id",preview)
+        self.assertEqual(self.call("read-video-review",ref=ref["ref"])["history"],[])
+        with patch("pvpoke_battle_video_team.calculate", wraps=calculate) as engine:
+            legacy = self.call("video-team",**args)
+            self.assertEqual(legacy["status"],"ok")
+            legacy_call = engine.call_args
+            self.assertNotIn("visual_us",legacy["history"][0])
+            for stamp, _, _ in marks:
+                with self.subTest(stamp=stamp):
+                    linked = self.call("video-team",**args,visual_us=stamp)
+                    self.assertEqual(engine.call_args,legacy_call)
+                    self.assertEqual({k:v for k,v in linked.items() if k not in {"saved_id","history"}},
+                                     {k:v for k,v in legacy.items() if k not in {"saved_id","history"}})
+                    self.assertEqual(linked,self.call("video-team",**args,visual_us=stamp))
+        read = self.call("read-video-review",ref=ref["ref"])
+        self.assertEqual(read["saved"]["visual"],marks)
+        self.assertEqual(read["history"],linked["history"])
+        self.assertCountEqual([(item["focus"],item.get("visual_us")) for item in read["history"]],
+                              [(1,None),(1,60_750_000),(1,61_000_000)])
+        self.assertEqual(self.call("list-records"),self.records)
+
+    def test_visual_time_requires_saved_mark_and_its_latest_team_step(self):
+        doc, marks = self.visual_document()
+        first = self.save(doc,visual=marks)
+        second = self.save(doc,1,visual=[[61_250_000,"opponent","switch"]])
+        args = self.team_request(first)
+        other_args = self.team_request(second)
+
+        for case, request in {
+            "unrecorded source time": dict(args,visual_us=60_750_001),
+            "elapsed time": dict(args,visual_us=500_000),
+            "boolean": dict(args,visual_us=True),
+            "earlier focus": dict(args,visual_us=60_750_000,focus=0),
+            "later focus": dict(args,visual_us=61_000_000,focus=3),
+            "other game's mark": dict(other_args,visual_us=60_750_000),
+        }.items():
+            with self.subTest(case=case):
+                result = self.store.request(self.actor,dict(operation="video-team",**request))
+                self.assertTrue(result.get("errors"),result)
+        for ref in (first, second):
+            self.assertEqual(self.call("read-video-review",ref=ref["ref"])["history"],[])
+
     def test_separate_game_owner_version_and_idempotent_history(self):
         self.assertEqual(len(self.records["rosters"][0]["slots"]),6)
         self.assertTrue(all(r["outcome"]=="loss" and not r["unverified"] for r in self.records["records"]))

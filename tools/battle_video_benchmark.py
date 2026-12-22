@@ -6,8 +6,9 @@ import json
 import math
 from pathlib import Path
 import re
+from statistics import median
 
-from battle_video_score import evaluate, FIELDS
+from battle_video_score import evaluate, relative_event_labels, score_event_classes, FIELDS
 
 SPLITS = ("development", "calibration", "frozen")
 METRICS = (*FIELDS, "self_fast", "opponent_fast")
@@ -61,6 +62,8 @@ def lock(folder):
             require(groups.setdefault(group, split) == split, "recording crosses splits")
         a, b = g["window_ms"]
         require(type(a) is int and type(b) is int and 0 <= a < b, "invalid scope")
+        if "event_labels" in labels:
+            score_event_classes({}, relative_event_labels(labels, ident), [a*1000,b*1000], ledger["tolerance_us"])
         spans = hashes.setdefault(source, [])
         require(not any(a < end and start < b for start, end in spans), "duplicate source window")
         spans.append((a,b))
@@ -78,6 +81,36 @@ def lock(folder):
                         for row in hud["samples"]), "HUD sample outside locked scope")
         cases.append((g, labels))
     return digest.hexdigest(), ledger["tolerance_us"], cases
+
+
+def event_summary(rows):
+    """Pool individual detections. Missing detectors are a separate coverage gap."""
+    scored = [r for r in rows if r["status"] == "scored"]
+    tp, fp, fn = (sum(r[k] for r in scored) for k in ("tp", "fp", "fn"))
+    errors = [e for r in scored for e in r["signed_interval_errors_us"]]
+    return dict(
+        scored_games=len(scored),
+        unreviewed_games=sum(r["status"] == "unreviewed" for r in rows),
+        unavailable_games=sum(r["status"] == "detector_unavailable" for r in rows),
+        unavailable_truth=sum(r["truth_count"] for r in rows if r["status"] == "detector_unavailable"),
+        unscored_candidates=sum(r["unscored_candidates"] for r in rows),
+        tp=tp if scored else None, fp=fp if scored else None, fn=fn if scored else None,
+        precision=tp/(tp+fp) if tp+fp else None, recall=tp/(tp+fn) if tp+fn else None,
+        median_signed_interval_error_us=median(errors) if errors else None,
+        median_abs_interval_error_us=median(map(abs, errors)) if errors else None,
+    )
+
+
+def event_metrics(games):
+    groups = defaultdict(lambda: defaultdict(list))
+    for game in games.values():
+        for name, row in game["events"].items():
+            groups[name][row["visibility"]].append(row)
+    metrics = {}
+    for name, by_visibility in groups.items():
+        metrics[name] = event_summary([row for group in by_visibility.values() for row in group])
+        metrics[name]["by_visibility"] = {k:event_summary(rows) for k,rows in by_visibility.items()}
+    return metrics
 
 
 def summarize(folder, expected, split, revision):
@@ -127,7 +160,7 @@ def summarize(folder, expected, split, revision):
                       assertions_on_unknown=c["assertions_on_unknown"]) for k,c in totals.items()}
     return dict(schema="battle_video_cohort_v1", split=split, ledger_sha256=actual,
                 declared_revision=revision, event_tolerance_us=tolerance,
-                games=results, metrics=summary, events=events, strata=coverage,
+                games=results, metrics=summary, events=events, event_metrics=event_metrics(results), strata=coverage,
                 frozen_game_count=len(results) if split == "frozen" else 0,
                 insufficient_metrics=[k for k,r in summary.items() if r["games_with_labels"] < 30 or
                                       r["fraction"] is None or r["fraction"] < .95],

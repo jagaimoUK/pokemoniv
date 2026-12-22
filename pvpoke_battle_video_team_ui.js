@@ -46,7 +46,7 @@ function videoAction(action, state) {
   return ({wait:'待機',shield_yes:'盾を使う',shield_no:'盾を使わない'})[action] || '不明';
 }
 
-function videoTeamPanel({make,host,request,go,onPlay}) {
+function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
   const panel=make('div','Team');
   const status=make('p','TeamStatus');
   status.setAttribute('role','status');
@@ -63,13 +63,15 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     e.onclick=fn;
     return e;
   };
+  const anchorInfo=make('p','TeamAnchor');
   const inspect=button('Inspect','この局面を照合',()=>run(null,[],false,false));
   const hint=make('p','TeamHint','3対3の練習には、双方の編成と時刻を含む解析ファイルが必要です。時系列はこのまま確認できます。');
   hint.className='note';
   panel.style.cssText='margin-top:14px;padding:10px 0;border-top:1px solid #a3b9c8;overflow-wrap:anywhere';
-  panel.append(node('h4','3対3で別の手を試す'),label,inspect,status,options,board,actions,history);
+  panel.append(node('h4','3対3で別の手を試す'),label,anchorInfo,inspect,status,options,board,actions,history);
   host.append(hint,panel);
-  let epoch=0, review=null, focus=-1, entries=[], ready=false, pending=false;
+  let epoch=0, review=null, focus=-1, entries=[], ready=false, pending=false, anchor=null;
+  let observation=-1, source=null;
   const time=i=>(videoSourceUs(review,i)/1e6).toFixed(3)+'秒';
   function lock(busy) {
     pending=busy;
@@ -81,14 +83,21 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     status.textContent='';
     lock(false);
   }
-  function change(i) {
+  function change(i,sourceUs=null) {
     if(!review?.team) return;
     clear();
+    observation=i;source=sourceUs;
     const indices=[review.team.start,...review.team.steps.map(s=>s[0])];
-    focus=indices.includes(i)?i:indices.filter(n=>n<i).at(-1)??indices[0];
+    const prior=indices.filter(n=>sourceUs===null?n<=i:videoSourceUs(review,n)<=sourceUs).at(-1);
+    focus=prior??indices[0];
+    anchor=prior===undefined?null:sourceUs;
+    anchorInfo.textContent=sourceUs===null?'':anchor===null?
+      '注記より前の局面はありません。練習の開始は注記より後の'+time(focus)+'です。':
+      '目視注記 '+battleVideoVisual.seconds(anchor)+' ／ 試算の開始 '+time(focus)+'。注記までの最後の手順を照合します。';
+    anchorInfo.hidden=sourceUs===null;
     select.value=String(focus);
     if(!ready) status.textContent='振り返りを保存すると、この試合の局面から練習できます。';
-    else if(i!==focus) status.textContent='近くの局面を表示中。選ぶと映像の時刻も移動します。';
+    else if(i!==focus&&sourceUs===null) status.textContent='近くの局面を表示中。選ぶと映像の時刻も移動します。';
     drawHistory();
   }
   select.onchange=()=>go(Number(select.value));
@@ -101,10 +110,12 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     if(entries.length>6)history.append(node('p','この局面の練習 '+rows.length+'件。別の局面は上の時刻から選べます。'));
     let i=0;
     for(const item of list) {
-      const text=time(item.focus)+'　'+videoAction(item.actions[0],item.start)+' ／ '+
+      const text=(item.visual_us==null?'':'注記 '+battleVideoVisual.seconds(item.visual_us)+' ／ 試算 ')+
+        time(item.focus)+'　'+videoAction(item.actions[0],item.start)+' ／ '+
         item.turns+'ターン・'+videoTrialResult(item.outcome);
       const restore=()=>{
-        go(item.focus);
+        if(item.visual_us!=null)goVisual(item.visual_us);
+        else go(item.focus);
         run(item.candidate,item.actions,item.finish,false,item.id);
       };
       const row=button('History'+(++i),text,restore);
@@ -146,7 +157,8 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     return card;
   }
   function choices(list) {
-    onPlay(focus);
+    // Until a candidate is selected the consultation describes the observation.
+    onPlay(observation,null,null,false,source);
     options.replaceChildren();
     board.replaceChildren();
     actions.replaceChildren();
@@ -160,7 +172,7 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
         // This view was just calculated for this owner's candidate. The
         // server still replays and validates every action, consult and save.
         play({state:opt.initial},opt.id,[],false);
-        onPlay(focus,opt.id,null,false);
+        onPlay(focus,opt.id,null,false,anchor);
       }));
       options.append(card);
     }
@@ -205,7 +217,9 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     lock(true);
     status.textContent='行動と時刻を照合中…';
     try {
-      const data=await request('video-team',{focus,candidate,actions:path,finish,save});
+      const args={focus,candidate,actions:path,finish,save};
+      if(save&&anchor!==null)args.visual_us=anchor;
+      const data=await request('video-team',args);
       if(token!==epoch||!data) return;
       if(data.status!=='ok') {
         const why={
@@ -229,7 +243,7 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
       if(data.options) choices(data.options);
       else {
         play(data,candidate,path,finish);
-        onPlay(focus,candidate,data.saved_id||restored,!!path.length);
+        onPlay(focus,candidate,data.saved_id||restored,!!path.length,anchor);
       }
     } catch(e) {
       if(token===epoch) status.textContent=e.status===409?'記録が更新されました。選び直してください。':
@@ -238,10 +252,11 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
       if(token===epoch) lock(false);
     }
   }
-  function show(doc,i,saved,rows=[]) {
+  function show(doc,i,saved,rows=[],sourceUs=null) {
     ready=saved;
     entries=rows;
     review=doc;
+    anchor=null;anchorInfo.textContent='';
     clear();
     history.replaceChildren();
     select.replaceChildren();
@@ -252,11 +267,12 @@ function videoTeamPanel({make,host,request,go,onPlay}) {
     for(const [n,id] of [spec.start,...spec.steps.map(s=>s[0])].entries()) {
       select.append(new Option(time(id)+(n?'　'+n+'手順後':'　開始'),String(id)));
     }
-    change(i);
+    change(i,sourceUs);
   }
   show(null,-1,false);
-  function rehearse(point,id,action) {
-    go(point);
+  function rehearse(point,id,action,sourceUs=null) {
+    if(sourceUs===null)go(point);
+    else goVisual(sourceUs);
     run(id,[action],false,false);
     panel.scrollIntoView({block:'start'});
   }

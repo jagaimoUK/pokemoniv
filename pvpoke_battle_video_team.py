@@ -154,9 +154,32 @@ def selected(db, owner, ref, expected):
         WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
     if not row or row[0] != expected:
         raise Denied("stale_input",409)
-    doc = json.loads(row[1])["review"]
+    snapshot = json.loads(row[1])
+    doc = snapshot["review"]
     scope = digest([*identity,record.raw,record.slots,doc])
-    return record, doc, scope
+    return record, doc, scope, snapshot.get("visual", [])
+
+
+def visual_anchor(doc, visual, args, *, team):
+    """A bookmark identifies a saved source time, never a synthetic engine step."""
+    if "visual_us" not in args:
+        return None
+    stamp = args["visual_us"]
+    if type(stamp) is not int or not any(t == stamp for t, _, _ in visual):
+        raise Invalid("保存した目視注記の時刻を確認してください。")
+    origin = doc.get("stream", {}).get("offset_us", 0) + doc["clock"][3]
+    clip = stamp - origin
+    if team:
+        spec = doc.get("team")
+        if not spec:
+            raise Invalid("この注記に対応する3対3の局面がありません。")
+        indices = [spec["start"], *(s[0] for s in spec["steps"])]
+        focus = next((i for i in reversed(indices) if doc["points"][i][2] <= clip), None)
+    else:
+        focus = min(range(len(doc["points"])), key=lambda i: abs(doc["points"][i][2] - clip))
+    if focus != args["focus"]:
+        raise Invalid("目視注記と選んだ局面の時刻を確認してください。")
+    return stamp
 
 
 def match_record(record, doc):
@@ -200,10 +223,10 @@ def persist(db, owner, scope, kind, payload):
 
 
 def request_team(registry, owner, args):
-    _keys(args, ("ref","version","focus","candidate","actions","finish","save"))
+    _keys(args, ("ref","version","focus","candidate","actions","finish","save"), ("visual_us",))
     with closing(registry._db()) as db, db:
         db.execute("BEGIN")
-        record,doc,scope = selected(db,owner,args["ref"],args["version"])
+        record,doc,scope,visual = selected(db,owner,args["ref"],args["version"])
         if "team" not in doc:
             return {"status":"missing_team"}
         if not match_record(record,doc):
@@ -217,6 +240,7 @@ def request_team(registry, owner, args):
             (candidate is not None and not is_hash(candidate)) or
             (actions and candidate is None) or ((finish or args["save"]) and not actions)):
         raise Invalid("選んだ時刻と行動を確認してください。")
+    anchor = visual_anchor(doc, visual, args, team=True)
     if any(i <= focus and who == "result" for i,who,_ in doc["events"]):
         return {"status":"finished"}
     result = calculate(doc,focus,candidate,actions,finish,scope=scope)
@@ -232,6 +256,8 @@ def request_team(registry, owner, args):
             payload = dict(focus=focus, candidate=candidate, actions=actions, finish=finish,
                            outcome=result["outcome"],turns=result["turns"],elapsed=result["elapsed"],
                            start=result["start"],state=result["state"],steps=result["steps"])
+            if anchor is not None:
+                payload["visual_us"] = anchor
             result["saved_id"] = persist(db,owner,scope,"team",payload)
             result["history"] = history(db,owner,scope,"team")
     return result

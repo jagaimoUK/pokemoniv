@@ -15,7 +15,7 @@ function videoQuestion(input) {
   return patterns.find(([,pattern])=>pattern.test(input.normalize('NFKC')))?.[0];
 }
 
-function videoConsultPanel({make,host,request,go,rehearse}) {
+function videoConsultPanel({make,host,request,go,goVisual,rehearse}) {
   const panel=make('div','Consult'), basis=make('p','ConsultBasis');
   const status=make('p','ConsultStatus'), findings=make('div','ConsultFindings');
   const response=make('div','ConsultResponse'), history=make('div','ConsultHistory');
@@ -45,8 +45,8 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     start,status,findings,follow,history);
   host.append(panel);
 
-  let doc,ready,focus,candidate,exercise,report,entries,topics,lineup,token=0,pending=false;
-  const seconds=value=>(value/1e6).toFixed(3)+'秒';
+  let doc,ready,focus,candidate,exercise,report,entries,topics,lineup,anchor,token=0,pending=false;
+  const seconds=battleVideoVisual.seconds;
   const stamp=i=>seconds(videoSourceUs(doc,i));
   const outcome=r=>({win:'勝ち',loss:'負け',draw:'引分',unknown:'不明',interrupt:'中断'})[r]||'不明';
   const eventName=k=>({switch:'交代',fast_start:'通常技開始',fast_hit:'命中',fast_cancel:'通常技中止',shield:'盾'})[k];
@@ -57,19 +57,20 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     pending=active;
     for(const el of panel.querySelectorAll('button,input,select'))el.disabled=active||!ready;
   }
-  function use(i,id=null,saved=null,unsaved=false) {
+  function use(i,id=null,saved=null,unsaved=false,sourceUs=null) {
+    anchor=sourceUs;
     ++token;focus=i;candidate=id;exercise=saved;report=null;topics=[];lineup=null;
     pick.value='review';typed.value='';response.replaceChildren();findings.replaceChildren();
     follow.hidden=true;start.hidden=false;
     status.textContent=ready?'':'この試合に振り返りを保存すると分析できます。';
-    basis.textContent=doc?stamp(i)+' ／ '+(saved?'保存した3対3の練習を参照':
+    basis.textContent=doc?(anchor===null?'':'注記 '+seconds(anchor)+' ／ 観測 ')+stamp(i)+' ／ '+(saved?'保存した3対3の練習を参照':
       id?'選んだ3対3の候補を参照'+(unsaved?'。未保存の手は比較に含めません。':''):
       '映像の観測と記録のみ。3対3の候補を選ぶと手を比較できます。'):'';
     drawHistory();lock(false);
   }
-  function show(review,i,saved,rows=[]) {
+  function show(review,i,saved,rows=[],sourceUs=null) {
     doc=review;ready=saved;entries=rows;panel.hidden=!doc;
-    use(i);
+    use(i,null,null,false,sourceUs);
   }
   function drawHistory() {
     history.replaceChildren();
@@ -77,10 +78,12 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     const list=node('details');
     list.append(node('summary','保存した相談（'+entries.length+'件）'));
     for(const [i,row] of entries.entries()){
-      const label=stamp(row.focus)+'　'+videoQuestions[row.questions.at(-1)];
+      const label=(row.report.visual_us==null?stamp(row.focus):'注記 '+seconds(row.report.visual_us))+
+        '　'+videoQuestions[row.questions.at(-1)];
       list.append(btn('History'+i,label,()=>{
-        go(row.focus);
-        use(row.focus,row.report.candidate,row.report.exercise);
+        if(row.report.visual_us==null)go(row.focus);
+        else goVisual(row.report.visual_us);
+        use(row.focus,row.report.candidate,row.report.exercise,false,row.report.visual_us);
         lineup=row.lineup??null;
         render(row.report,row.questions,true);
         status.textContent='保存時の相談を開きました。再計算はしていません。';
@@ -107,6 +110,17 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
   function evidence() {
     const list=node('details');
     list.append(node('summary','重要場面と元の時刻（'+report.evidence.length+'件）'));
+    if(report.visual?.length){
+      list.append(node('h5','相談時の目視注記（最大10件）'));
+      for(const [i,[t,side,kind]] of report.visual.entries()){
+        const label=side==='result'?outcome(kind):player(side)+'の'+eventName(kind);
+        list.append(btn('Visual'+i,seconds(t)+' '+label,()=>{
+          goVisual(t);
+          document.getElementById('tourVideoVisualTime').scrollIntoView({block:'center'});
+        }));
+      }
+      list.append(node('h5','解析した観測'));
+    }
     for(const p of report.evidence){
       const row=node('div');
       row.append(btn('Scene'+p.focus,seconds(p.source_us)+'を確認',()=>{
@@ -158,9 +172,16 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
   }
   function reviewSummary() {
     const c=report.calculation,p=report.evidence.find(p=>p.focus===report.focus);
-    const lastDrop=report.evidence.find(p=>p.focus!==report.focus&&p.drops?.some(row=>row[0]===0));
+    const at=report.visual_us??p.source_us;
+    const lastDrop=report.evidence.findLast(q=>q.source_us<at&&q.drops?.some(row=>row[0]===0));
     const title=report.result==='loss'?'敗因の候補':'試合の振り返り';
     const lines=[stamp(report.focus)+' ｜ 記録の結果　'+outcome(report.result),'観測・注記　'+recorded(p)];
+    const finish=report.visual?.find(([,side])=>side==='result');
+    if(finish)lines.push('目視した結果　'+seconds(finish[0])+' '+outcome(finish[2])+
+      (report.result&&finish[2]!==report.result?'。大会記録と異なります。':''));
+    const lastAction=report.visual?.findLast(([t,side])=>t<=at&&side!=='result');
+    if(lastAction)lines.push('直近の目視注記　'+seconds(lastAction[0])+' '+player(lastAction[1])+'の'+eventName(lastAction[2])+
+      '。試算の行動は解析ファイルの仮定を使います。');
     if(lastDrop)lines.push(seconds(lastDrop.source_us)+'に自分のHPが低下。映像で命中・交代と照らし合わせてください。');
     if(c.status!=='ok')lines.push(c.status==='choose_candidate'?
       '計算なし。3対3の候補を選んでから分析できます。':'計算なし。編成と行動が足りないため、映像から原因を特定できません。');
@@ -180,10 +201,13 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     const c=report.calculation, title=videoQuestions[topic];
     if(topic==='selection')return selection(c,true);
     if(topic==='intent'){
-      const seen=report.evidence.filter(p=>p.focus<=report.focus).reverse()
-        .flatMap(p=>p.labels.filter(([a,k])=>a==='opponent'&&['switch','shield'].includes(k)).map(([,k])=>[p,k]))[0];
-      return block(title,[seen?seconds(seen[0].source_us)+'の相手の'+eventName(seen[1])+'が手掛かりです。'+
-        (seen[1]==='shield'?'次の技まで場に残す狙いだった可能性があります。':'対面を変えたかった可能性があります。')+
+      const at=report.visual_us??videoSourceUs(doc,report.focus);
+      const seen=[...report.evidence.flatMap(p=>p.labels.map(([a,k])=>[p.source_us,a,k,'解析'])),
+        ...(report.visual||[]).map(r=>[...r,'目視'])]
+        .filter(([t,a,k])=>t<=at&&a==='opponent'&&['switch','shield'].includes(k))
+        .sort((a,b)=>a[0]-b[0]).at(-1);
+      return block(title,[seen?seen[3]+'注記　'+seconds(seen[0])+'の相手の'+eventName(seen[2])+'が手掛かりです。'+
+        (seen[2]==='shield'?'次の技まで場に残す狙いだった可能性があります。':'対面を変えたかった可能性があります。')+
         ' 直後の行動・残りHPでも確かめてください。':'相手の交代・盾を裏付ける注記がこの場面にありません。',
         '相手の意図は仮説です。CPUの行動から本人の意図は判断できません。']);
     }
@@ -212,7 +236,7 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     for(const line of rows){
       const a=line[0],summary=videoAction(a,from)+'　'+result(line);
       card.append(node('p',summary));
-      if(!previous&&line[1]!=='unsupported')card.append(btn('Try'+topic+a,'この手で練習',()=>rehearse(report.focus,report.candidate,a)));
+      if(!previous&&line[1]!=='unsupported')card.append(btn('Try'+topic+a,'この手で練習',()=>rehearse(report.focus,report.candidate,a,report.visual_us)));
     }
     if(previous&&c.previous)card.append(btn('Prior','直前の時刻へ戻る',()=>go(c.previous.point)));
     return card;
@@ -241,7 +265,9 @@ function videoConsultPanel({make,host,request,go,rehearse}) {
     lock(true);status.textContent=write?'同じ計算結果か確認して保存中…':'元の時刻と行動を比較中…';
     const questions=write?topics:['review'];
     try{
-      const result=await request('video-consult',{focus,candidate,exercise,questions,lineup,confirm:write?report.calculation_id:null});
+      const args={focus,candidate,exercise,questions,lineup,confirm:write?report.calculation_id:null};
+      if(anchor!==null)args.visual_us=anchor;
+      const result=await request('video-consult',args);
       if(id!==token||!result)return;
       if(result.status!=='ok'){
         const why={busy:'他の計算中です。',timeout:'計算が時間内に終わりませんでした。',version:'対戦データかエンジン版が異なります。',

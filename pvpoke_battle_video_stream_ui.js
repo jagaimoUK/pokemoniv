@@ -33,10 +33,11 @@ function videoStreamReview(measured,start,end,offset,boundary) {
   let prior=-1;
   const points=Array.from({length:count},(_,i)=>{
     const j=count<=1?0:Math.round(i*(selected.length-1)/(count-1));
-    const [time,own,foe,,index,pts]=selected[j];
+    const [time,own,foe,,index,pts,left=null,right=null]=selected[j];
     const gap=selected.slice(prior+1,j+1).some(row=>row[3]);
     prior=j;
-    return [index,pts,time-start,own,foe,null,null,gap?'gap':'partial'];
+    const quality=gap?'gap':[own,foe,left,right].includes(null)?'partial':'ok';
+    return [index,pts,time-start,own,foe,left,right,quality];
   });
   const doc={schema:'battle_video_review_v1',asset:measured.asset,method:'portrait',sampled:true,
     points,clock:[1,measured.denom,0,start],events:[],windows:[],engine:null,
@@ -45,7 +46,7 @@ function videoStreamReview(measured,start,end,offset,boundary) {
   return doc;
 }
 
-function videoStreamPanel({make,accept,valid,release}) {
+function videoStreamPanel({make,accept,valid,release,knownAsset}) {
   const box=make('details','Stream'), status=make('p','StreamStatus'),list=make('div','StreamList');
   const url=make('input','Url'),second=make('input','StreamSecond'),link=make('a','StreamLink','この時刻を動画で開く');
   const file=make('input','StreamFile'),permission=make('input','StreamPermission');
@@ -64,10 +65,10 @@ function videoStreamPanel({make,accept,valid,release}) {
     b.style.cssText='max-width:100%;white-space:normal;min-height:42px;margin:4px 0';return b;
   };
   const stamp=t=>{
-    const ms=Math.round(t/1000),sec=Math.floor(ms/1000);
+    const sec=Math.floor(t/1e6),fraction=t%1e6;
     const two=v=>String(v).padStart(2,'0');
     return two(Math.floor(sec/3600))+':'+two(Math.floor(sec%3600/60))+':'+two(sec%60)+
-      (ms%1000?'.'+String(ms%1000).padStart(3,'0'):'');
+      (fraction?'.'+String(fraction).padStart(6,'0').replace(/^(\d{3}\d*?)0+$/,'$1'):'');
   };
   for(const a of [link,current]){
     a.hidden=true;a.target='_blank';a.rel='noopener noreferrer';a.referrerPolicy='no-referrer';
@@ -80,6 +81,7 @@ function videoStreamPanel({make,accept,valid,release}) {
   for(const el of [offset,second,position,start,end]){
     el.type='number';el.min='0';el.max='86400';el.step='0.001';
   }
+  second.step='0.000001';
   second.value=offset.value='0';position.value='50';position.max='100';
   const settings=node('details');
   settings.append(node('summary','MP4が配信の途中から始まる場合・画面の位置'),
@@ -94,7 +96,7 @@ function videoStreamPanel({make,accept,valid,release}) {
   box.append(node('summary','YouTube配信を振り返る'),field('配信のURL',url),field('見たい時刻（配信の秒数）',second),link,
     node('p','URLだけなら時刻リンクを使えます。動画の取得や外部への送信は行いません。','note'),
     approval,field('許諾済みMP4 または手元で作った playlist.json',file),settings,inspect,cancel,status,list,manual);
-  let nonce=0,pending=false,measured=null,media=null,chosen=null,selectedUrl='',shift=0;
+  let nonce=0,pending=false,measured=null,media=null,chosen=null,selectedUrl='',shift=0,shownUs=null;
   function route(el,source,t){
     el.hidden=true;el.removeAttribute('href');
     if(!source||!Number.isFinite(t)||t<0||t>86400)return;
@@ -119,6 +121,7 @@ function videoStreamPanel({make,accept,valid,release}) {
     if(activeAsset)release(activeAsset);
   }
   function reset(){
+    shownUs=null;
     url.value=file.value='';permission.checked=false;second.value=offset.value='0';position.value='50';
     box.open=settings.open=false;selected.textContent='';clear();
   }
@@ -126,19 +129,25 @@ function videoStreamPanel({make,accept,valid,release}) {
   second.oninput=drawLink;
   permission.onchange=()=>{if(!permission.checked)file.value='';clear();};
   file.onchange=offset.oninput=position.oninput=clear;
-  function mark(doc,index){
+  function mark(doc,index,fileUs=null){
     selected.textContent='';
     route(current,null,0);
-    if(!doc?.stream)return;
-    const t=videoSourceUs(doc,index),s=doc.stream;
-    selected.textContent='元配信 '+stamp(t)+' ／ 試合内 '+stamp(doc.points[index][2])+
+    if(!doc?.stream){shownUs=null;return;}
+    const s=doc.stream,t=fileUs===null?videoSourceUs(doc,index):s.offset_us+fileUs;
+    // Restore the exact source time even before a URL is supplied. Repainting
+    // the same scene must not overwrite a manually entered viewing position.
+    if(t!==shownUs){
+      shownUs=t;second.value=String(t/1e6);
+      route(link,videoStreamUrl(url.value),t/1e6);
+    }
+    selected.textContent='元配信 '+stamp(t)+' ／ 試合内 '+stamp(t-s.offset_us-doc.clock[3])+
       '（'+(s.boundary==='auto'?'自動検出の候補':'手動区間')+'）。';
     if(chosen===doc.asset&&selectedUrl===videoStreamUrl(url.value))route(current,selectedUrl,t/1e6);
-    else selected.textContent+='配信URLは保存していません。上の時刻リンクに入力できます。';
+    else selected.textContent+='配信URLは保存していません。上の「YouTube配信を振り返る」にURLを入れると秒単位のリンクを作れます。';
   }
   function open(doc,source){
     if(!valid()||pending||!permission.checked||!source||source!==videoStreamUrl(url.value))return;
-    chosen=doc.asset;selectedUrl=source;second.value=String(videoSourceUs(doc,0)/1e6);
+    chosen=doc.asset;selectedUrl=source;shownUs=null;
     drawLink();
     if(!accept(doc,media))return;
     status.textContent='選択した区間を開きました。試合と時刻を確認してから保存してください。';
@@ -172,7 +181,7 @@ function videoStreamPanel({make,accept,valid,release}) {
         shift=Math.round(offset.valueAsNumber*1e6);
         const data=await measureLocalStream(input,position.valueAsNumber,active,pct=>{
           if(active())status.textContent='MP4を端末内で解析中　'+pct+'%';
-        });
+        },knownAsset?.());
         if(!active())return;
         if(shift+data.end>864e8)throw Error('layout');
         const result=detectVideoSegments(data.frames,0,data.end);

@@ -30,6 +30,91 @@ class SourceAnchors(TestCase):
         self.assertEqual(entries[5]["labels"],[["result","loss"]])
 
 
+class VisualConsultations(SavedGame, TestCase):
+    def test_saved_marks_anchor_consultation_without_replacing_game_facts(self):
+        doc = document((None, None), (None, None))
+        del doc["team"]
+        doc["clock"][3] = 6_000_000
+        doc["stream"] = dict(schema="battle_video_stream_position_v1", boundary="manual",
+                             offset_us=4_000_000, end_us=7_500_000)
+        doc["events"] = [[2, "result", "loss"]]
+        for point, hp in zip(doc["points"], [(950, 900), (650, 790), (610, 790)], strict=True):
+            point[1] += 6000
+            point[3:5] = hp
+
+        switch_us = 10_300_000
+        marks = [[switch_us, "self", "switch"], [10_400_000, "opponent", "shield"],
+                 [10_750_000, "result", "win"]]
+        save_args = dict(ref=self.refs[0], review=doc, focus=1, topic="timing")
+        saved = self.call("save-video-review", **save_args, previous=None, visual=marks)
+        args = dict(ref=self.refs[0], version=saved["version"], focus=1, candidate=None,
+                    exercise=None, questions=["review"], confirm=None)
+        report = self.call("video-consult", **args)["report"]
+        self.assertEqual(report["visual"], marks)
+        self.assertEqual(report["result"], "loss")
+        evidence = {point["focus"]: point for point in report["evidence"]}
+        self.assertEqual(evidence[1]["source_us"], 10_500_000)
+        self.assertEqual(evidence[1]["drops"], [[1, 110, 0]])
+        self.assertEqual(evidence[2]["labels"], [["result", "loss"]])
+
+        anchored_args = dict(args, visual_us=switch_us)
+        anchored = self.call("video-consult", **anchored_args)["report"]
+        self.assertEqual(anchored["visual_us"], switch_us)
+        self.assertEqual(anchored["visual"], marks)
+        self.assertNotEqual(anchored["calculation_id"], report["calculation_id"])
+        for injected in (dict(visual_us=10_500_000), dict(visual_us=switch_us, focus=0),
+                         dict(visual=[[switch_us, "opponent", "switch"]])):
+            with self.subTest(injected=injected):
+                request = dict(args, operation="video-consult")
+                request.update(injected)
+                self.assertTrue(self.store.request(self.actor, request)["errors"])
+
+        confirm = anchored["calculation_id"]
+        answer = self.call("video-consult", **dict(anchored_args, confirm=confirm))
+        restored = self.call("read-video-review", ref=self.refs[0])
+        original, = restored["consultations"]
+        self.assertEqual(original["id"], answer["saved_id"])
+        self.assertEqual(original["report"], anchored)
+        self.assertEqual(restored["saved"]["visual"], marks)
+
+        edited_marks = [marks[0], [10_425_000, "opponent", "shield"], marks[2]]
+        updated = self.call("save-video-review", **save_args, previous=saved["version"], visual=edited_marks)
+        updated_args = dict(anchored_args, version=updated["version"])
+        for stale_args in (anchored_args, updated_args):
+            with self.subTest(version=stale_args["version"]), self.assertRaises(Denied):
+                self.call("video-consult", **dict(stale_args, confirm=confirm))
+        current = self.call("video-consult", **updated_args)["report"]
+        self.assertEqual(current["visual"], edited_marks)
+        self.assertNotEqual(current["calculation_id"], confirm)
+        self.assertEqual(current["visual_us"], switch_us)
+        restored = self.call("read-video-review", ref=self.refs[0])
+        self.assertEqual(restored["consultations"], [original])
+        self.assertEqual(restored["saved"]["visual"], edited_marks)
+        self.assertEqual(self.call("list-records"), self.records)
+
+    def test_editing_a_mark_outside_the_report_invalidates_confirmation(self):
+        doc = document((None, None))
+        del doc["team"]
+        doc["points"][1][1:3] = [250007, 250_000_000]
+        marks = [[2_000_000 + 24_000_000 * i, ("self", "opponent")[i % 2], "switch"]
+                 for i in range(11)]
+        save_args = dict(ref=self.refs[0], review=doc, focus=1, topic="timing")
+        saved = self.call("save-video-review", **save_args, previous=None, visual=marks)
+        args = dict(ref=self.refs[0], version=saved["version"], focus=1, candidate=None,
+                    exercise=None, questions=["review"], confirm=None)
+        report = self.call("video-consult", **args)["report"]
+        self.assertEqual(report["visual"], marks[1:])
+
+        edited = [[3_000_000, "self", "switch"], *marks[1:]]
+        updated = self.call("save-video-review", **save_args, previous=saved["version"], visual=edited)
+        current_args = dict(args, version=updated["version"])
+        current = self.call("video-consult", **current_args)["report"]
+        self.assertEqual(current["visual"], report["visual"])
+        self.assertNotEqual(current["calculation_id"], report["calculation_id"])
+        with self.assertRaises(Denied):
+            self.call("video-consult", **dict(current_args, confirm=report["calculation_id"]))
+
+
 @skipUnless(shutil.which("node"), "native engine requires Node")
 class Consultations(SavedGame,TestCase):
     def context(self,doc,index=0):

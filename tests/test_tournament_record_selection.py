@@ -86,6 +86,146 @@ class RecordSelection(TestCase):
         self.assertEqual(self.call("read-video-review", ref=first), saved)
         self.assertEqual(original, self.analyze([first, second])["report"])
 
+    def video_review_fixture(self, *, stream=False):
+        review = dict(
+            schema="battle_video_review_v1", asset="b" * 64, clock=[1, 1000, 41, 123_000],
+            engine=None, sampled=False, method="portrait", windows=[], events=[[1, "result", "loss"]],
+            points=[[0, 164, 0, 990, 990, None, None, "partial"],
+                    [1, 664, 500_000, 900, 950, None, None, "partial"]],
+        )
+        if stream:
+            review["stream"] = dict(schema="battle_video_stream_position_v1", boundary="manual",
+                                    offset_us=60_000_000, end_us=800_000)
+        return review
+
+    def test_video_review_manual_annotations_are_versioned_and_isolated(self):
+        roster = self.roster()
+        self.game(roster)
+        self.game(roster)
+        records = self.call("list-records")["records"]
+        self.assertEqual([r["outcome"] for r in records], ["loss", "loss"])
+        first, second = [r["ref"] for r in records]
+        report = self.analyze([first, second])["report"]
+        review = self.video_review_fixture(stream=True)
+        data = dict(ref=first, previous=None, review=review, focus=0, topic="selection")
+        visual = [[60_123_000, "self", "switch"], [60_124_001, "self", "shield"],
+                  [60_799_999, "result", "win"], [60_799_999, "opponent", "switch"]]
+
+        saved = self.call("save-video-review", **data, visual=visual)
+        self.assertEqual(saved["saved"], dict(review=review, focus=0, topic="selection", visual=visual))
+        self.assertEqual(self.call("read-video-review", ref=first), saved)
+        self.assertEqual(self.call("save-video-review", **data, visual=visual), saved)
+        self.assertEqual(self.call("list-records")["records"], records)
+        self.assertEqual(self.analyze([first, second])["report"], report)
+        with self.assertRaises(Denied):
+            self.call("read-video-review", self.other, ref=first)
+        self.assertIsNone(self.call("read-video-review", ref=second)["saved"])
+        second_visual = [[60_200_000, "opponent", "shield"]]
+        second_saved = self.call("save-video-review", **dict(data, ref=second), visual=second_visual)
+        self.assertEqual(second_saved["saved"]["visual"], second_visual)
+        self.assertEqual(self.call("read-video-review", ref=first), saved)
+
+        legacy_update = dict(data, previous=saved["version"], focus=1, topic="timing")
+        kept = self.call("save-video-review", **legacy_update)
+        self.assertEqual(kept["saved"], dict(review=review, focus=1, topic="timing", visual=visual))
+        self.assertNotEqual(kept["version"], saved["version"])
+        self.assertEqual(self.call("read-video-review", ref=first), kept)
+        with self.assertRaises(Denied):
+            self.call("save-video-review", **legacy_update, visual=[])
+        self.assertEqual(self.call("read-video-review", ref=first), kept)
+
+        cleared = self.call("save-video-review", **dict(legacy_update, previous=kept["version"]), visual=[])
+        self.assertEqual(cleared["saved"], dict(review=review, focus=1, topic="timing"))
+        self.assertNotEqual(cleared["version"], kept["version"])
+        self.assertEqual(self.call("read-video-review", ref=first), cleared)
+        self.assertEqual(self.call("read-video-review", ref=second), second_saved)
+
+    def test_legacy_video_review_reanalysis_inherits_marks_only_for_same_interval(self):
+        roster = self.roster()
+        self.game(roster)
+        ref, = self.refs()
+        review = self.video_review_fixture(stream=True)
+        mark = [60_145_000, "self", "switch"]
+        data = dict(ref=ref, previous=None, review=review, focus=0, topic="selection")
+        saved = self.call("save-video-review", **data, visual=[mark])
+
+        reanalyzed = deepcopy(review)
+        reanalyzed["points"][0][3] -= 1
+        kept = self.call("save-video-review", **dict(data, previous=saved["version"], review=reanalyzed))
+        self.assertNotEqual(kept["version"], saved["version"])
+        self.assertEqual(kept["saved"]["review"], reanalyzed)
+        self.assertEqual(kept["saved"]["visual"], [mark])
+        self.assertEqual(self.call("read-video-review", ref=ref), kept)
+
+        later_start = deepcopy(review)
+        later_start["clock"][3] += 1_000
+        for point in later_start["points"]:
+            point[1] += 1
+        variants = {
+            "asset": dict(review, asset="c" * 64),
+            "start": later_start,
+            "end": dict(review, stream=dict(review["stream"], end_us=801_000)),
+            "offset": dict(review, stream=dict(review["stream"], offset_us=60_001_000)),
+        }
+        latest = kept
+        for name, changed in variants.items():
+            with self.subTest(interval_part=name):
+                args = dict(data, previous=latest["version"])
+                baseline = self.call("save-video-review", **args, visual=[mark])
+                latest = self.call("save-video-review", **dict(args, previous=baseline["version"], review=changed))
+                self.assertNotIn("visual", latest["saved"])
+                self.assertEqual(self.call("read-video-review", ref=ref), latest)
+
+        local = self.video_review_fixture()
+        zero_offset_stream = dict(local, stream=dict(review["stream"], offset_us=0, end_us=623_001))
+        args = dict(data, previous=latest["version"], review=local)
+        baseline = self.call("save-video-review", **args, visual=[[145_000, "self", "switch"]])
+        streamed = self.call("save-video-review",
+                             **dict(args, previous=baseline["version"], review=zero_offset_stream))
+        self.assertNotIn("visual", streamed["saved"])
+        self.assertEqual(self.call("read-video-review", ref=ref), streamed)
+
+    def test_video_review_manual_annotations_reject_invalid_rows_without_writing(self):
+        roster = self.roster()
+        self.game(roster)
+        self.game(roster)
+        local, streamed = self.refs()
+        # A local review includes its final observation at 623,000 µs.
+        for ref, stream, start, end in ((local, False, 123_000, 623_001),
+                                        (streamed, True, 60_123_000, 60_800_000)):
+            with self.subTest(stream=stream):
+                review = self.video_review_fixture(stream=stream)
+                data = dict(ref=ref, previous=None, review=review, focus=0, topic="selection")
+                first = [start, "self", "shield"]
+                last = [end - 1, "opponent", "switch"]
+                valid = [first, [start + 1, "self", "shield"], [start + 2, "opponent", "shield"],
+                         [start + 3, "opponent", "shield"], last]
+                saved = self.call("save-video-review", **data, visual=valid)
+                self.assertEqual(saved["saved"]["visual"], valid)
+
+                invalid_rows = {
+                    "null": None,
+                    "object": {"visual": [first]},
+                    "row shape": [[start, "self"]],
+                    "before start": [[start - 1, "self", "switch"]],
+                    "end is exclusive": [[end, "self", "switch"]],
+                    "fractional time": [[start + 0.5, "self", "switch"]],
+                    "wrong actor": [[start, "team", "switch"]],
+                    "wrong action": [[start, "opponent", "win"]],
+                    "wrong result": [[start, "result", "switch"]],
+                    "engine action": [[start, "self", "fast_hit"]],
+                    "out of order": [last, first],
+                    "duplicate": [first, first],
+                    "third own shield": [first, [start + 1, "self", "shield"], [start + 2, "self", "shield"]],
+                    "second result": [[start, "result", "draw"], [start, "result", "interrupt"]],
+                    "action after result": [[start, "result", "unknown"], last],
+                }
+                for case, visual in invalid_rows.items():
+                    with self.subTest(case=case):
+                        args = dict(data, operation="save-video-review", previous=saved["version"], visual=visual)
+                        self.assertTrue(self.store.request(self.owner, args)["errors"])
+                        self.assertEqual(self.call("read-video-review", ref=ref), saved)
+
     def test_no_event_same_name_multiple_versions_and_readonly_snapshot(self):
         self.assertEqual(self.refs(), [])
         self.assertEqual(list(self.path.iterdir()), [])

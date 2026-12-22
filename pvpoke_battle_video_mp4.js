@@ -156,7 +156,67 @@ function videoBar(image,y0,y1,x0,x1) {
   return answer?Math.round(1000*answer.size/98):null;
 }
 
-async function measureLocalStream(file,position,active,progress) {
+// Match tools/battle_video_portrait.py's visible button depth at 360 × 800.
+// This is a display measurement only. A missing boundary is not zero energy.
+function videoGauge(image,cx) {
+  const cy=716;
+  let bright=0,contour=0;
+  for(let i=0;i<96;i++){
+    const angle=i*Math.PI/48,dx=Math.cos(angle),dy=Math.sin(angle);
+    const pos=r=>4*(360*Math.round(cy+r*dy)+Math.round(cx+r*dx));
+    const outer=pos(33);
+    if(Math.min(image[outer],image[outer+1],image[outer+2])>202)bright++;
+    for(let r=25;r<=29;r++){
+      const a=pos(r-1),b=pos(r+1);
+      if(Math.max(Math.abs(image[a]-image[b]),Math.abs(image[a+1]-image[b+1]),
+          Math.abs(image[a+2]-image[b+2]))>14){contour++;break;}
+    }
+  }
+  if(bright>96*.45||contour<96*.51)return null;
+  const candidates=[];
+  for(let d=-25;d<=25;d++){
+    const half=Math.floor(Math.sqrt(27**2-(Math.abs(d)+1)**2))-2;
+    if(half<5)continue;
+    const delta=[],sum=[0,0,0],squares=[0,0,0];
+    let left=0,right=0;
+    for(let x=-half;x<half;x++){
+      const base=4*((cy+d+1)*360+cx+x);
+      let rise=-255;
+      for(let c=0;c<3;c++){
+        const v=image[base+c];
+        sum[c]+=v;squares[c]+=v*v;
+        rise=Math.max(rise,v-image[base+c-2*360*4]);
+      }
+      delta.push(rise);
+      if(rise>=29){if(x<0)left++;else right++;}
+    }
+    const agreement=Math.min(left,right)/half,n=delta.length;
+    if(agreement<.57)continue;
+    const deviation=sum.reduce((v,s,i)=>v+Math.sqrt(Math.max(0,squares[i]/n-(s/n)**2)),0)/3;
+    if(deviation>=46)continue;
+    delta.sort((a,b)=>a-b);
+    candidates.push({depth:d,strength:agreement*(delta[half-1]+delta[half])/2});
+  }
+  candidates.sort((a,b)=>b.strength-a.strength||b.depth-a.depth);
+  const best=candidates[0];
+  if(!best||Math.abs(best.depth)>24||
+      candidates.some(c=>Math.abs(c.depth-best.depth)>3&&c.strength>=.65*best.strength))return null;
+  return Math.round(1000*(28-best.depth)/56);
+}
+
+// A fresh salt keeps unrelated imports separate. Reuse only a verified asset
+// from the selected record so rescanning its MP4 can recover its annotations.
+async function streamAsset(buffer,knownAsset=null) {
+  const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+  const raw=hex(await crypto.subtle.digest('SHA-256',buffer));
+  const key=async salt=>salt+hex(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(salt+raw))).slice(0,32);
+  if(typeof knownAsset==='string'&&/^[a-f0-9]{64}$/.test(knownAsset)&&
+      await key(knownAsset.slice(0,32))===knownAsset)return knownAsset;
+  return key(hex(crypto.getRandomValues(new Uint8Array(16))));
+}
+
+async function measureLocalStream(file,position,active,progress,knownAsset=null) {
   if(!window.VideoDecoder||!window.EncodedVideoChunk||!crypto.subtle)throw Error('decoder');
   if(!file.size||file.size>128*1024*1024)throw Error('large');
   const buffer=await file.arrayBuffer();
@@ -181,7 +241,8 @@ async function measureLocalStream(file,position,active,progress) {
       if(s.time<next)return;
       ctx.drawImage(frame,left,0,cropWidth,height,0,0,360,800);
       const pixels=ctx.getImageData(0,0,360,800).data;
-      frames.push([s.time,videoBar(pixels,310,542,14,149),videoBar(pixels,175,398,160,250),gap,s.index,s.pts]);
+      frames.push([s.time,videoBar(pixels,310,542,14,149),videoBar(pixels,175,398,160,250),gap,s.index,s.pts,
+        videoGauge(pixels,111),videoGauge(pixels,248)]);
       next=(Math.floor(s.time/500000)+1)*500000;
       gap=false;
     }catch(e){issue=e;}
@@ -203,11 +264,8 @@ async function measureLocalStream(file,position,active,progress) {
     await decoder.flush();
     if(issue||seen!==ordered.length)throw Error('clock');
   }finally{if(decoder.state!=='closed')decoder.close();}
-  const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
-  const salt=hex(crypto.getRandomValues(new Uint8Array(16)));
-  const raw=hex(await crypto.subtle.digest('SHA-256',buffer));
-  const asset=salt+hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+raw))).slice(0,32);
+  const asset=await streamAsset(buffer,knownAsset);
   return {frames,denom,asset,end};
 }
 
-if(typeof module!=='undefined'&&module.exports)module.exports={readVideoSamples,videoBar};
+if(typeof module!=='undefined'&&module.exports)module.exports={readVideoSamples,videoBar,videoGauge,streamAsset};

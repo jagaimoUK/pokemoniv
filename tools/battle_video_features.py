@@ -15,6 +15,11 @@ import sys
 from decimal import Decimal, ROUND_HALF_UP
 from fractions import Fraction
 
+if __package__:
+    from .battle_video_infer import GAP_FLAGS, frame_valid_fields
+else:
+    from battle_video_infer import GAP_FLAGS, frame_valid_fields
+
 SCHEMA = "battle_video_features_v1"
 SIDE = 32  # can retain original pixels separately; these are only coarse change cues
 MAX_WINDOW_MS = 120_000
@@ -220,6 +225,44 @@ def align_bar_changes(observations, visual, audio, start_us, end_us):
             "status": "unverified_coincidences_not_move_labels"}
 
 
+def switch_candidates(observations, visual, start_us, end_us):
+    """Screen for a stable HP step. A rise alone is not a confirmed switch."""
+    sides = ("self", "opponent")
+    output = {side+"_switch": dict(method="stable_hp_rise_v1", candidates_us=[]) for side in sides}
+    frames = {r["t_us"]: r.get("frame_index") for r in visual}
+    samples = []
+    for row in observations["frames"]:
+        t = row.get("t_us")
+        if type(t) is not int or not start_us <= t < end_us:
+            samples.clear()
+            continue
+        flags = row.get("quality_flags", [])
+        if (t not in frames or (frames[t] is not None and frames[t] != row.get("frame_index")) or
+                row.get("phase") or GAP_FLAGS.intersection(flags)):
+            samples.clear()
+            continue
+        if samples and not 0 < t-samples[-1][0] <= 750_000:
+            samples.clear()
+        valid = frame_valid_fields(flags)
+        values = {}
+        for side in sides:
+            field = side+"_hp"
+            value = row["raw"].get(field)
+            if field in valid and type(value) in (float, int) and 0 <= value <= 1:
+                values[side] = round(1000*Fraction(str(value)))
+        samples.append((t, values))
+        if len(samples) < 4:
+            continue
+        (_, a), (_, b), (stamp, c), (_, d) = samples
+        samples.pop(0)
+        rising = [s for s in sides if s in b and s in c and c[s]-b[s] >= 150]
+        if len(rising) == 1:
+            s = rising[0]
+            if s in a and s in d and abs(a[s]-b[s]) <= 30 and abs(c[s]-d[s]) <= 30:
+                output[s+"_switch"]["candidates_us"].append(stamp)
+    return output
+
+
 def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metadata=None):
     if not 0 <= start_ms < end_ms or end_ms - start_ms > MAX_WINDOW_MS:
         raise ValueError(f"supply a positive half-open interval up to {MAX_WINDOW_MS} ms")
@@ -271,6 +314,8 @@ def analyse(source, start_ms, end_ms, *, observations=None, bgm="unknown", metad
             "video": visual, "audio": audio, "coincidences": matches}
     if observations is not None:
         report["bar_alignment"] = align_bar_changes(observations, visual, audio, start_us, end_us)
+        if observations.get("source_identity") == identity:
+            report["event_candidates"] = switch_candidates(observations, visual, start_us, end_us)
     return report
 
 

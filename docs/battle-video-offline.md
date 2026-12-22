@@ -240,6 +240,34 @@ No detector or no reliable annotation means unavailable or unreviewed,
 not zero. The coarse audio-peak and motion-change streams do not become
 event-class labels. Automatic OCR/audio identification is not implemented.
 
+With `--observations-json`, the feature extractor checks the source identity
+and matches the video presentation times and frame indices. The experimental
+`stable_hp_rise_v1` detector records `self_switch` and `opponent_switch`
+candidates at the first higher reading. Four samples must have consecutive
+gaps of at most 750 ms. A rise of at least 15 percentage points must separate
+two pairs with variation of at most 3 points each. Simultaneous rises are
+excluded. This misses switches to lower HP and can misclassify HUD changes.
+Keep independent labels blind to these predictions and to the review UI.
+
+Event labels use microseconds from the first video frame by default.
+For container timestamps set `label_time_reference` to `container_pts`
+on the event class or the label document. The two declarations must agree
+when both are present. The evaluator subtracts the verified
+`source_identity.first_video_pts_us` from both reviewed windows and event
+intervals before scoring or finding nearby audio peaks. A stream link time
+also includes the broadcast offset and cannot be used directly. The end
+of the feature window is exclusive.
+
+The cohort report groups `event_metrics` by kind and `by_visibility`.
+Precision and recall pool individual matches. Signed timing errors are
+negative for early detections and positive for late ones, with zero inside
+the labeled interval. Both timing medians pool all matches. A missing
+detector contributes to `unavailable_truth` and `unavailable_games`.
+Inspect these alongside recall. Missing detectors cannot establish correct
+recognition. Visibility describes viewing conditions and does not decide
+eligibility. Exclude unjudgeable intervals from `reviewed_us` and record
+their reasons in the independent review notes.
+
 Use `fast_unknown_windows` entries with `window_ms`, `side` and
 `reason` to record unscorable counts (actor attribution, visibility,
 overlap, missing frames or unresolved timing). A known zero is still a

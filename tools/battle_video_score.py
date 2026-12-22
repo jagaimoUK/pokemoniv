@@ -330,21 +330,63 @@ EVENT_KINDS.update(f"{side}_{event}" for side in ("self", "opponent")
                    for event in ("fast_start", "fast_hit", "fast_cancel", "switch", "shield"))
 
 
+def relative_event_labels(labels, source):
+    """Normalize once for both scoring and the visual references in audio review."""
+    result = {}
+    for name, item in labels.get("event_labels", {}).items():
+        clock = item.get("label_time_reference", labels.get("label_time_reference", "first_video_frame"))
+        if "label_time_reference" in labels and labels["label_time_reference"] != clock:
+            raise ValueError("conflicting event label time references")
+        if clock == "first_video_frame":
+            result[name] = item
+            continue
+        if clock != "container_pts":
+            raise ValueError("unsupported event label time reference")
+        if (not source or source != labels.get("source_identity") or
+                not re.fullmatch("[a-f0-9]{64}", source.get("sha256", "")) or
+                type(source.get("stream_index")) is not int or
+                type(source.get("first_video_pts_us")) is not int or
+                source.get("measurement_time_reference") != "first_video_frame"):
+            raise ValueError("container event labels require the same source identity and first-frame PTS")
+        shift = source["first_video_pts_us"]
+        normalized = dict(item, label_time_reference="first_video_frame")
+        for field in ("events_us", "reviewed_us"):
+            normalized[field] = []
+            for a, b in item.get(field, []):
+                if type(a) is not int or type(b) is not int:
+                    raise ValueError("event timestamps must be integer microseconds")
+                normalized[field].append([a-shift, b-shift])
+        result[name] = normalized
+    return result
+
+
 def score_event_classes(event_data, event_labels, window, tolerance_us):
     output = {}
     for name, annotation in event_labels.items():
         if name not in EVENT_KINDS:
             raise ValueError(f"unsupported event class: {name}")
         windows = annotation.get("reviewed_us", [])
+        truth = annotation.get("events_us", [])
+        if annotation.get("label_time_reference", "first_video_frame") != "first_video_frame":
+            raise ValueError("normalize event labels to the first video frame before scoring")
+        if any(a >= window[1] for a, _ in map(span, truth)):
+            raise ValueError("event label outside the half-open feature window")
+        visibility = annotation.get("visibility", "unspecified")
+        if not isinstance(visibility, str) or not visibility.strip():
+            raise ValueError("expected a visibility label")
         if any(not window[0]<=a<=b<=window[1] for a,b in map(span,windows)):
             raise ValueError("reviewed event window outside feature span")
         detector = event_data.get(name)
         if detector is None:
+            # Missing predictions must not bypass validation of the locked truth.
+            score([], truth, windows, tolerance_us)
             output[name] = {**score([],[],[],0),"status":"detector_unavailable"}
         else:
-            output[name] = {**score(detector["candidates_us"],annotation.get("events_us",[]),
-                                    windows,tolerance_us),"candidate_method":detector["method"]}
-        output[name]["visibility"] = annotation.get("visibility", "unspecified")
+            raw = detector["candidates_us"]
+            times = [t for t in raw if window[0] <= integer(t) < window[1]]
+            output[name] = {**score(times,truth,windows,tolerance_us),"candidate_method":detector["method"]}
+            output[name]["unscored_candidates"] += len(raw) - len(times)
+        output[name].update(visibility=visibility, truth_count=len(truth))
     return output
 
 
@@ -418,17 +460,22 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
                 raise ValueError("count window outside feature span")
         result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
     if "event_labels" in labels:
+        source = features.get("source_identity")
+        if (source and "video_origin_source_pts_us" in features and
+                features["video_origin_source_pts_us"] != source.get("first_video_pts_us")):
+            raise ValueError("inconsistent event video origin")
+        events = relative_event_labels(labels, source)
         event_data = dict(features.get("event_candidates", {}))
         if measurement is not None:
             for side in ("opponent", "self"):
                 event_data[f"{side}_hp_drop"] = {"candidates_us":visible_hp_drops(measurement, f"{side}_hp"),
                                                 "method":"displayed_hp_decline"}
-        result["event_classes"] = score_event_classes(event_data,labels["event_labels"],coverage_window,tolerance_us)
+        result["event_classes"] = score_event_classes(event_data,events,coverage_window,tolerance_us)
     if "audio_audit_windows" in labels:
         result["audio_audit"] = window_audit(features["audio"], labels["audio_audit_windows"],
                                               coverage_window, span, score, tolerance_us)
     if review_radius_us is not None:
-        result["audio_review"] = audio_context(features, labels.get("event_labels",{}), review_radius_us)
+        result["audio_review"] = audio_context(features, events if "event_labels" in labels else {}, review_radius_us)
     return result
 
 

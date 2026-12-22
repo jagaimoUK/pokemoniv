@@ -9,6 +9,9 @@ const p1=process.argv.includes('--direct-p1');
 const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
 const evidence=process.argv.includes('--evidence')||hypothesis||cpEvidence;
+const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
+if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!process.env.TEST_VIDEO_WIDE,
+ 'TEST_VIDEO_VISUAL requires TEST_VIDEO_STREAM pointing to the synthetic two-game playlist');
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'/usr/bin/chromium');
 const fixture=String.raw`
@@ -88,7 +91,40 @@ if os.environ.get("PARTY_TEST_P1")=="1":
         call("save-game",roster_id=r["roster_id"],event_id=event,lead=None,bench=[1,2],outcome=None)
 runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
 `;
+// Some Windows hosts deny Node's named pipes. Capture just the startup
+// handshake through an unlinked temporary file on these hosts.
+function launch(folder,program,args,options){
+ if(!videoVisual||process.platform!=='win32')return spawn(program,args,options);
+ const name=path.join(folder,'startup-'+options.stdio.indexOf('pipe'));
+ const fd=fs.openSync(name,'wx+');
+ try{
+  fs.unlinkSync(name);
+  const child=spawn(program,args,{...options,stdio:options.stdio.map(s=>s==='pipe'?fd:s)});
+  child.startupFd=fd;
+  return child;
+ }catch(e){fs.closeSync(fd);throw e;}
+}
 function firstLine(stage,child,stream,re){
+ if(child.startupFd!==undefined)return (async()=>{
+  const buffer=Buffer.alloc(65536);
+  let failed;
+  child.once('error',e=>{failed=e;});
+  try{
+   const until=Date.now()+20000;
+   while(Date.now()<until){
+    if(failed)throw failed;
+    const n=fs.readSync(child.startupFd,buffer,0,buffer.length,0);
+    const m=buffer.toString('utf8',0,n).match(re);
+    if(m)return m[1];
+    if(child.exitCode!==null){
+     const diagnostics=stage==='Browser'?buffer.toString('utf8',0,n).match(/[\w.-]+\.cc[:(]\d+|0x[0-9a-f]+/gi):[];
+     throw Error(stage+' startup exit '+child.exitCode+' '+(diagnostics||[]).slice(-8).join(' '));
+    }
+    await sleep(50);
+   }
+   throw Error(stage+' startup timeout');
+  }finally{fs.closeSync(child.startupFd);}
+ })();
  return new Promise((resolve,reject)=>{
   let buf='';
   const timer=setTimeout(()=>reject(Error(stage+' startup timeout')),20000);
@@ -104,10 +140,11 @@ function firstLine(stage,child,stream,re){
 async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:'',
+  ...(videoVisual?{PARTY_TEST_WINDOWS_WORK:path.join(folder,'strategy')}:{}),
   PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked)?'1':'0',
   PARTY_TEST_CP_EVIDENCE:cpEvidence?'1':'0',PARTY_TEST_P1:p1?'1':'0',
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
- const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
+ const server=launch(folder,'python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[];
  const priorityCards=[
@@ -120,13 +157,13 @@ async function scenario(width){
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
   assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
   console.log(width,'Python fixture ready');
-  browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
+  browser=launch(folder,browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
    '--no-sandbox','--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
    '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
    '--disable-default-apps','--blink-settings=imagesEnabled=false','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',
    '--remote-debugging-port=0','--user-data-dir='+path.join(folder,'profile'),'about:blank'],
    {windowsHide:true,stdio:['ignore','ignore','pipe']});
-  browser.stderr.on('data',chunk=>{
+  browser.stderr?.on('data',chunk=>{
    for(const m of String(chunk).matchAll(/(ERROR|FATAL):[^\]\n]*?([\w.-]+\.cc:\d+)\]/g))startup.add(m[2]);
   });
   const endpoint=await firstLine('Browser',browser,browser.stderr,/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-f0-9-]+)\s/);
@@ -389,6 +426,11 @@ async function scenario(width){
    await tap('#tourVideoStreamGame2');await has('#tourVideoStreamSelected','元配信 00:01:11');
    await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 112640');
    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11)<0.06');
+   if(videoVisual){
+    const runVisualReview=require('./browser_battle_video_visual_review.cjs');
+    await runVisualReview({width,conf,first,mp4,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,attach});
+    return;
+   }
    if(process.env.TEST_VIDEO_COMPARE){
     await js(player+'.currentTime=12.5');await has('#tourVideoStreamSelected','元配信 00:01:12.500');
     await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-12.5)<0.06');

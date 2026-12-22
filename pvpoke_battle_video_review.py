@@ -181,12 +181,47 @@ def validate_practice(doc):
             check(result[2] is None)
 
 
+def _visual_interval(review):
+    stream = review.get("stream", {})
+    start = review["clock"][3]
+    # Without an explicit segment end only the observed span is known.
+    stop = stream.get("end_us", start + review["points"][-1][2] + 1)
+    return review["asset"], stream.get("offset_us"), start, stop
+
+
+def validate_visual(review, rows):
+    """Manual marks use source microseconds, independent of sampled event indices."""
+    check(type(rows) is list)
+    _, offset, start, stop = _visual_interval(review)
+    offset = offset or 0
+    previous = offset + start
+    seen = set()
+    shields = dict.fromkeys(SUBJECTS, 0)
+    finish = None
+    for row in rows:
+        check(type(row) is list and len(row) == 3)
+        stamp, side, kind = row
+        previous = number(stamp, offset + stop - 1, previous)
+        check(type(side) is str and type(kind) is str and tuple(row) not in seen)
+        seen.add(tuple(row))
+        check(finish is None or stamp == finish)
+        if side == "result":
+            check(finish is None and kind in RESULTS)
+            finish = stamp
+        else:
+            check(side in SUBJECTS and kind in ("switch", "shield"))
+            if kind == "shield":
+                shields[side] += 1
+                check(shields[side] <= 2)
+
+
 def request_review(registry, owner, args):
     from pvpoke_battle_video_team import history, match_record
     from pvpoke_tournament_event_analysis import _selected, _read_game
     from pvpoke_tournament_registry import _keys, Invalid
     save = args["operation"] == "save-video-review"
-    _keys(args, ("ref", "previous", "review", "focus", "topic") if save else ("ref",))
+    _keys(args, ("ref", "previous", "review", "focus", "topic") if save else ("ref",),
+          ("visual",) if save else ())
     with closing(registry._db()) as db, db:
         db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
         record, = _selected(db, owner, [args["ref"]])
@@ -207,6 +242,11 @@ def request_review(registry, owner, args):
         try:
             review, topic = args["review"], args["topic"]
             result = validate(review)
+            # An older client can resample the same clip without sending marks.
+            visual = args.get("visual", [])
+            if "visual" not in args and current and _visual_interval(current["review"]) == _visual_interval(review):
+                visual = current.get("visual", [])
+            validate_visual(review, visual)
             focus = number(args["focus"], len(review["points"])-1)
             check(topic in ("selection", "timing", "fast", "wait") or
                   (topic in ("shield", "hold") and "practice" in review and review["practice"][0] == focus))
@@ -218,6 +258,8 @@ def request_review(registry, owner, args):
         if "team" in review and not match_record(record,review):
             raise Invalid("相手の先発・控え・登録CP・技と仮定した編成が異なります。試合を確認してください。")
         snapshot = dict(review=review, topic=topic, focus=focus)
+        if visual:
+            snapshot["visual"] = visual
         if current == snapshot:
             return response(version, current)
         if args["previous"] != version:

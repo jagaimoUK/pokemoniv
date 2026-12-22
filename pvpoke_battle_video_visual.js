@@ -172,5 +172,5 @@
     mounted.set(host,destroy);
     return {snapshot:() => copy(rows),destroy};
   }
-  return {validate,edit,nearest,timeline,mount};
+  return {validate,edit,nearest,timeline,mount,seconds};
 })()
