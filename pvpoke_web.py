@@ -1188,16 +1188,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(404, {"error": "job_not_found"})
             return self.respond(200, result)
         if action == "catalog":
-            return self.respond(200, investment_source.catalog_response(
-                WORK, investment.LEAGUES, meta_presets.listing(WORK)["items"],
-                {"targets": investment.MAX_TARGETS, "opponents": investment.MAX_OPPONENTS}))
+            try:
+                result = investment_source.catalog_response(
+                    WORK, investment.LEAGUES, meta_presets.listing(WORK)["items"],
+                    {"targets": investment.MAX_TARGETS, "opponents": investment.MAX_OPPONENTS})
+            except (OSError, ValueError, KeyError, TypeError):
+                return self.respond(503, {"error": "investment_unavailable"})
+            return self.respond(200, result)
         if action != "start":
             return self.respond(404, {"error": "not_found"})
         token = try_reserve_compute("investment")
         if token is None:
             return self.respond(409, {"error": "compute_busy"})
         try:
-            catalog, species, cpms, game = investment_source.load_context(WORK)
+            try:
+                catalog, species, cpms, game = investment_source.load_context(WORK)
+            except (OSError, ValueError, KeyError, TypeError):
+                release_compute(token)
+                return self.respond(503, {"error": "investment_unavailable"})
             result = INVESTMENT.start(payload, catalog=catalog, species=species, cpms=cpms,
                                       engine=game, work=WORK, global_lock=LOCK,
                                       global_status=STATUS, release_owner=lambda: release_compute(token))

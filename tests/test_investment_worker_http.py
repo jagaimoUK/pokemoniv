@@ -106,3 +106,12 @@ class InvestmentWorkerHTTP(unittest.TestCase):
         worker.INVESTMENT_JOB_SCOPES[jid] = "a"*64
         self.assertEqual(self.post("status", {"job_id": jid}),
                          (404, {"error": "job_not_found"}))
+
+    def test_bad_bundled_reference_is_503_without_owning_busy_state(self):
+        with (patch.object(worker.investment_source, 'catalog_response', side_effect=OSError('absent')),
+              patch.object(worker.investment_source, 'load_context', side_effect=ValueError('hash mismatch'))):
+            failure = (503, {'error': 'investment_unavailable'})
+            self.assertEqual(self.post('catalog'), failure)
+            self.assertEqual(self.post('start'), failure)
+        self.assertIsNone(worker.COMPUTE_OWNER)
+        self.assertEqual(worker.STATUS['state'], 'idle')

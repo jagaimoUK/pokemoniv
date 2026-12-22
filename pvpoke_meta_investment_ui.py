@@ -357,7 +357,7 @@ async function watchJob(job_id){
       note('このログインでは前の計算結果を取得できません。有効期限切れの場合は、条件を確認してから計算し直してください。',true);
     }else{
       $('progressText').textContent='結果未確認';
-      note(error.status===401?'ログインし直してから同じタブで結果を確認してください。':'結果の確認が中断されました。「結果を再確認」は新しい計算を開始しません。',true);
+      note(error.status===401?'前の結果を開けるのは同じログインが有効な間だけです。ログインし直した場合は、条件を確認してから手動で計算してください。':'結果の確認が中断されました。「結果を再確認」は新しい計算を開始しません。',true);
       $('login').hidden=error.status!==401;
     }
   }finally{watching=false;setBusy();}

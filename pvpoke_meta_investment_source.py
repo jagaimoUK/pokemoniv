@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from pvpoke_party_core import digest
 
 
 MANIFEST = Path(__file__).with_name("data") / "pvpoke_meta_investment_reference.json"
+RUNTIME_SEED = MANIFEST.parent / "pvpoke_investment_runtime"
 REFERENCE = "investment-reference:"
 MOVE_FIELDS = (
     "type", "power", "energy", "energyGain", "cooldown", "buffs", "buffTarget", "buffApplyChance",
@@ -45,9 +47,26 @@ def reference_entry(league):
     }
 
 
+def seed_snapshots(fetch):
+    """Called during image build; runtime never downloads in bundled-only mode."""
+    source = manifest()
+    for mode in ("current", "previous"):
+        snapshot = source[mode]
+        install_snapshot(RUNTIME_SEED / snapshot["commit"], fetch,
+                         commit=snapshot["commit"], files=snapshot["files"])
+
+
+def _missing_bundled_reference(_url):
+    raise OSError("Pinned investment reference is missing or invalid")
+
+
 def _open_snapshot(snapshot, work, fetch):
-    data = work / "meta_investment_data" / snapshot["commit"]
-    install_snapshot(data, fetch, commit=snapshot["commit"], files=snapshot["files"])
+    commit = snapshot["commit"]
+    data = work / "meta_investment_data" / commit
+    if os.environ.get("PVP_META_INVESTMENT_BUNDLED_ONLY") == "1":
+        fetch = _missing_bundled_reference
+    install_snapshot(data, fetch, commit=commit, files=snapshot["files"],
+                     seed=RUNTIME_SEED / commit)
     return data
 
 

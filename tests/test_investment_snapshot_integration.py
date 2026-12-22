@@ -52,3 +52,26 @@ class InvestmentSnapshotIntegration(unittest.TestCase):
             target.load_context(self.root)
         self.assertEqual(self.main.read_bytes(), b'unchanged-default-runtime')
         self.assertEqual(list((self.root / 'meta_investment_data').rglob('gamemaster.json')), [])
+
+    def test_bundled_snapshots_boot_without_upstream(self):
+        with patch.object(target, "RUNTIME_SEED", self.root/"image_seed"):
+            target.seed_snapshots(self.fetch)
+            self.assertEqual(self.fetch.call_count, 4)
+            self.fetch.reset_mock()
+            with patch.dict("os.environ", {"PVP_META_INVESTMENT_BUNDLED_ONLY": "1"}):
+                _, _, _, game = target.load_context(self.root/"empty_volume")
+                _, moves = target.previous_moves(self.root/"empty_volume")
+                self.assertEqual(game.moves["FIXTURE_MOVE"]["energy"], 9)
+                self.assertEqual(moves["FIXTURE_MOVE"]["energy"], 8)
+            self.fetch.assert_not_called()
+
+    def test_bundled_only_rejects_missing_or_bad_seed_without_upstream(self):
+        with (patch.object(target, "RUNTIME_SEED", self.root/"image_seed"),
+              patch.dict("os.environ", {"PVP_META_INVESTMENT_BUNDLED_ONLY": "1"})):
+            broken = target.RUNTIME_SEED / self.source["current"]["commit"]
+            broken.mkdir(parents=True)
+            (broken/"gamemaster.json").write_bytes(b"broken")
+            with self.assertRaisesRegex(OSError, "reference is missing or invalid"):
+                target.load_context(self.root/"empty_volume")
+        self.fetch.assert_not_called()
+        self.assertEqual(self.main.read_bytes(), b"unchanged-default-runtime")

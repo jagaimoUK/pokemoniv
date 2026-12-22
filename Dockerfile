@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS node-runtime
 FROM python:3.12-slim-trixie@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159 AS runtime
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PVP_ENGINE=direct PVP_ALLOW_BROWSER=0
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PVP_ENGINE=direct PVP_ALLOW_BROWSER=0 PVP_META_INVESTMENT_BUNDLED_ONLY=1
 RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 libc-bin libc6 zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy login.defs passwd \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 3.0.4 \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
@@ -65,7 +65,7 @@ COPY data/pvpoke_recommended_moves.json /app/data/pvpoke_recommended_moves.json
 COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evolutions_20261019.json
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
 COPY data/pvpoke_meta_investment_reference.json /app/data/pvpoke_meta_investment_reference.json
-RUN python -c "from pvpoke_meta_investment_source import manifest; assert set(manifest()['leagues']) == {'great', 'great_mega'}"
+RUN python -c "from pvpoke_meta_investment_source import seed_snapshots; from pvpoke_batch_v2 import urlget; seed_snapshots(urlget)"
 RUN python -c "from pvpoke_app_catalog import load_pvpoke_gl_update_info; info = load_pvpoke_gl_update_info(); assert info['status'] == 'ok' and 'MYSTICAL_FIRE' in info['moves'].get('clefable', [])"
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
 RUN python -c "from pvpoke_team_battle_ui import HTML; assert 'function createBattleDiagnostics(' in HTML and '/*BATTLE_DIAGNOSTICS_ADAPTER*/' not in HTML"
@@ -77,6 +77,7 @@ COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
 COPY start.sh /app/start.sh
 COPY volume_bootstrap.sh /app/volume_bootstrap.sh
 COPY tests/smoke_minior_direct.py /tmp/pvpoke-build-smoke.py
+COPY tests/smoke_meta_investment_direct.py /tmp/pvpoke-investment-smoke.py
 RUN chmod +x /app/start.sh /app/volume_bootstrap.sh && chown -R appuser:appuser /app
 # The real build validates proxy configuration with the runtime's unprivileged UID.
 USER appuser
@@ -91,6 +92,9 @@ USER root
 CMD ["/app/volume_bootstrap.sh"]
 
 # Browser binaries are isolated to a CI-only target, never the default deployment.
+# Exercise the bundled feature with egress off and the real unprivileged UID.
+RUN --network=none PYTHONPATH=/app python /tmp/pvpoke-investment-smoke.py
+
 FROM runtime AS browser-check
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
