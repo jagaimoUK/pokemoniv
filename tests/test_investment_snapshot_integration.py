@@ -17,6 +17,9 @@ class InvestmentSnapshotIntegration(unittest.TestCase):
         self.addCleanup(target.previous_moves.cache_clear)
         self.tmp = self.enterContext(TemporaryDirectory())
         self.root = Path(self.tmp)
+        # Test both loader modes explicitly, independent of the image's ENV.
+        self.enterContext(patch.dict("os.environ", {"PVP_META_INVESTMENT_BUNDLED_ONLY": "0"}))
+        self.enterContext(patch.object(target, "RUNTIME_SEED", self.root/"test-image-seed"))
         self.main = self.root / 'gamemaster.json'
         self.main.write_bytes(b'unchanged-default-runtime')
         self.source = {}
