@@ -64,6 +64,8 @@ COPY data/pvpoke_gl_overall_79782032.json /app/data/pvpoke_gl_overall_79782032.j
 COPY data/pvpoke_recommended_moves.json /app/data/pvpoke_recommended_moves.json
 COPY data/pokemon_species_evolutions_20261019.json /app/data/pokemon_species_evolutions_20261019.json
 COPY data/pvpoke_meta_presets.json /app/data/pvpoke_meta_presets.json
+COPY data/pvpoke_meta_investment_reference.json /app/data/pvpoke_meta_investment_reference.json
+RUN python -c "from pvpoke_meta_investment_source import manifest; assert set(manifest()['leagues']) == {'great', 'great_mega'}"
 RUN python -c "from pvpoke_app_catalog import load_pvpoke_gl_update_info; info = load_pvpoke_gl_update_info(); assert info['status'] == 'ok' and 'MYSTICAL_FIRE' in info['moves'].get('clefable', [])"
 RUN python -c "from pvpoke_flashcards import page; assert '/*CORE*/' not in page()"
 RUN python -c "from pvpoke_team_battle_ui import HTML; assert 'function createBattleDiagnostics(' in HTML and '/*BATTLE_DIAGNOSTICS_ADAPTER*/' not in HTML"

@@ -97,8 +97,12 @@ def setup():
 
 def game_data(refresh=False):
     install_snapshot(DATA, urlget, refresh=refresh)
-    master = DATA / 'gamemaster.json'
-    pokemon_js = DATA / 'Pokemon.js'
+    return read_game_data(DATA)
+
+
+def read_game_data(data):
+    master = data / 'gamemaster.json'
+    pokemon_js = data / 'Pokemon.js'
     gm = json.loads(master.read_text(encoding='utf-8'))
     src = pokemon_js.read_text(encoding='utf-8')
     match = re.search(r'\bvar\s+cpms\s*=\s*\[([^\]]+)\]', src, re.S)

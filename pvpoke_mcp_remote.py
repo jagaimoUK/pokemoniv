@@ -77,6 +77,11 @@ import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
 import pvpoke_tactical_history as tactical_history
 
+INVESTMENT_PAGE_PATH = "/app/meta-investment"
+INVESTMENT_APP_PATH = "/app-api/meta-investment/"
+INVESTMENT_APP_ROUTES = frozenset(
+    INVESTMENT_APP_PATH + operation for operation in ("catalog", "start", "status", "cancel")
+)
 APP_ACCESS = AppAccess()
 
 IV_RUNNER = IVWorkflow(backend)
@@ -766,6 +771,11 @@ class Handler(BaseHTTPRequestHandler):
                                     '<details class="subbox" id="generated-shield-panel">'
                                     '<summary id="generated-shield-label"></summary>'
                                     '<button id="generated-shield-start" type="button"></button></details>')
+        elif self.path == INVESTMENT_PAGE_PATH:
+            if os.environ.get('PVP_META_INVESTMENT_WORKER_ENABLED') != '1':
+                return self.respond(404, {'error': 'Not found'})
+            from pvpoke_meta_investment_ui import HTML as investment_html
+            page = investment_html
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
             if link and b05.enabled():
@@ -810,6 +820,8 @@ class Handler(BaseHTTPRequestHandler):
             tools = ('<a href="/app/missing">不足分析</a>' if missing_enabled() else '')
             if sandbox_enabled():
                 tools += '<a href="/app/sandbox">Sandbox</a>'
+            if os.environ.get('PVP_META_INVESTMENT_WORKER_ENABLED') == '1':
+                tools += '<a href="/app/meta-investment">確保・育成必要度</a>'
             page = APP_HTML.replace('<!--MISSING_ANALYSIS_NAV-->', tools)
             if sandbox_enabled():
                 page = page.replace('data-sandbox="0"', 'data-sandbox="1"', 1)
@@ -894,9 +906,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
-    def app_request(self, reader_instance=None, *, battle_scope=None, record_owner=None):
+    def app_request(self, reader_instance=None, *, battle_scope=None, record_owner=None, investment_scope=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
-        if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
+        if self.path not in team_battle.APP_ROUTES and not (investment_scope is not None and self.path in INVESTMENT_APP_ROUTES) and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
                              '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
@@ -932,6 +944,21 @@ class Handler(BaseHTTPRequestHandler):
                               parse_constant=_reject_constant)
             if not isinstance(args, dict):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
+            if investment_scope is not None and self.path in INVESTMENT_APP_ROUTES:
+                if not origin or origin not in (APP_ORIGIN, f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'):
+                    return self.respond(403, {'error': 'Origin not allowed'})
+                endpoint = '/api/meta-investment/' + self.path.removeprefix(INVESTMENT_APP_PATH)
+                try:
+                    result = backend._request(endpoint, args, headers={
+                        'X-PvPoke-Token': backend._token(),
+                        'X-PvPoke-Investment-Scope': investment_scope,
+                    }, timeout=35)
+                except backend.BridgeError as exc:
+                    for status, message in ((400, '入力を確認してください'), (404, 'このログインで利用できる計算が見つかりません'), (409, '別の計算が進行中です')):
+                        if f'HTTP {status}:' in str(exc):
+                            return self.respond(status, {'error': message})
+                    return self.respond(503, {'error': '確保・育成の計算サービスに接続できません'})
+                return self.respond(200, result)
             if self.path == purification.APP_PATH:
                 # Like the existing browser routes, accept only the configured
                 # app origin; do not admit remote integrations to this UX.
@@ -1161,7 +1188,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != '/health':
             is_app_shell = (
-                self.path in ('/', '/app', '/app/party', '/app/migration',
+                self.path in ('/', '/app', '/app/party', '/app/migration', INVESTMENT_PAGE_PATH,
                               MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH, SANDBOX_PAGE_PATH + '?observed=1')
                 or self.path.startswith('/app?')
             )
@@ -1197,7 +1224,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ('/flashcards', '/app/party', '/app/migration', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
+        if self.path in ('/flashcards', '/app/party', '/app/migration', INVESTMENT_PAGE_PATH, MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
                          SANDBOX_PAGE_PATH + '?observed=1'):
             return self.app_page()
         # This one read-only route contains only global, fixed PvP rankings
@@ -1549,9 +1576,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.unauthorized()
         if self.path == WEB_SYNC_PATH and not (strong_auth or cookie_ok):
             return self.unauthorized()
+        investment_scope = None
+        if self.path in INVESTMENT_APP_ROUTES:
+            if os.environ.get('PVP_META_INVESTMENT_WORKER_ENABLED') != '1':
+                return self.respond(404, {'error': 'Not found'})
+            if not (strong_auth or cookie_ok):
+                return self.unauthorized()
+            if strong_auth:
+                credential = 'bearer:' + token
+            else:
+                cookies = SimpleCookie(self.headers.get('Cookie', ''))
+                credential = 'cookie:' + cookies[BROWSER_LOGIN.COOKIE_NAME].value
+            investment_scope = hmac.new(
+                API_KEY.encode(), ('meta-investment:' + credential).encode(), 'sha256').hexdigest()
         compute_route = (self.path in ('/app-api/run', '/app-api/selection-diff', '/app-api/party/start',
                                         '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                                         '/app-api/batch-start', '/app-api/batch-resume', purification.APP_PATH) or
+                         (investment_scope is not None and self.path == INVESTMENT_APP_PATH + 'start') or
                          (self.path == '/app-api/battles/simulate' and
                           os.environ.get('PVP_BATTLE_API_ENABLED') == '1') or
                          (self.path == MISSING_APP_PATH and missing_enabled()) or
@@ -1580,7 +1621,9 @@ class Handler(BaseHTTPRequestHandler):
             if not APP_REQUEST_SLOTS.acquire(blocking=False):
                 return self.respond(503, {'error': '処理中です。少し待って再試行してください'})
             try:
-                if battle_scope is None:
+                if investment_scope is not None:
+                    self.app_request(investment_scope=investment_scope)
+                elif battle_scope is None:
                     self.app_request()
                 else:
                     self.app_request(battle_scope=battle_scope, record_owner=record_owner)

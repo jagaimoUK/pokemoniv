@@ -39,6 +39,8 @@ import pvpoke_archive as archives
 import pvpoke_result_cache as result_cache
 from pvpoke_calculation_version import calculation_version, content_hash, force_recalculate
 import pvpoke_meta_live as meta_live
+import pvpoke_meta_investment as investment
+import pvpoke_meta_investment_source as investment_source
 import pvpoke_meta_presets as meta_presets
 import pvpoke_flashcards as flashcards
 import pvpoke_meta_variants as meta_variants
@@ -87,6 +89,11 @@ BATCH_OUTPUT = WORK / 'batch24_results'
 MAX_CAND = MAX_CANDIDATES
 MAX_OPPS = 100
 PARTY = PartyBuilder(WORK)
+INVESTMENT = investment.InvestmentBuilder(WORK)
+INVESTMENT_WORKER_ROUTES = frozenset(investment.API_PATH + action for action in ("catalog", "start", "status", "cancel"))
+# Private preview jobs fail closed after a worker restart.
+INVESTMENT_JOB_SCOPES = {}
+MAX_INVESTMENT_JOB_SCOPES = 128
 TEAM_BATTLES = team_battle.BattleSessions()
 PRESETS = [
     ('マリルリ', 'azumarill', 'BUBBLE', 'ICE_BEAM', 'PLAY_ROUGH'),
@@ -1159,13 +1166,64 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, ValueError, TypeError, KeyError):
             return 503, {"error": "local_evidence_unavailable"}
 
+    def investment_worker_request(self, action, payload):
+        scopes = self.headers.get_all("X-PvPoke-Investment-Scope") or []
+        if len(scopes) != 1 or not re.fullmatch(r"[a-f0-9]{64}", scopes[0]):
+            return self.respond(403, {"error": "investment_scope_required"})
+        scope = scopes[0]
+        if action in ("status", "cancel"):
+            job_id = payload.get("job_id")
+            if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{32}", job_id):
+                return self.respond(404, {"error": "job_not_found"})
+            with LOCK:
+                allowed = INVESTMENT_JOB_SCOPES.get(job_id) == scope
+            if not allowed:
+                return self.respond(404, {"error": "job_not_found"})
+            if action == "cancel":
+                return self.respond(200, INVESTMENT.cancel(job_id))
+            try:
+                result = INVESTMENT.run_status(job_id)
+            except ValueError:
+                # The bounded result store can expire before the scope entry.
+                return self.respond(404, {"error": "job_not_found"})
+            return self.respond(200, result)
+        if action == "catalog":
+            return self.respond(200, investment_source.catalog_response(
+                WORK, investment.LEAGUES, meta_presets.listing(WORK)["items"],
+                {"targets": investment.MAX_TARGETS, "opponents": investment.MAX_OPPONENTS}))
+        if action != "start":
+            return self.respond(404, {"error": "not_found"})
+        token = try_reserve_compute("investment")
+        if token is None:
+            return self.respond(409, {"error": "compute_busy"})
+        try:
+            catalog, species, cpms, game = investment_source.load_context(WORK)
+            result = INVESTMENT.start(payload, catalog=catalog, species=species, cpms=cpms,
+                                      engine=game, work=WORK, global_lock=LOCK,
+                                      global_status=STATUS, release_owner=lambda: release_compute(token))
+            with LOCK:
+                INVESTMENT_JOB_SCOPES[result["job_id"]] = scope
+                while len(INVESTMENT_JOB_SCOPES) > MAX_INVESTMENT_JOB_SCOPES:
+                    del INVESTMENT_JOB_SCOPES[next(iter(INVESTMENT_JOB_SCOPES))]
+        except (OSError, RuntimeError, ValueError) as exc:
+            release_compute(token)
+            if isinstance(exc, ValueError):
+                return self.respond(400, {"error": "invalid_investment_input"})
+            return self.respond(503, {"error": "investment_unavailable"})
+        except Exception:
+            release_compute(token)
+            raise
+        return self.respond(200, result)
+
     def do_POST(self):
         global CANCEL_REQUESTED, BATTLE_RUNNING
         if not self._trusted_local_host():
             return self.respond(403, {'error': 'Local host required'})
         path = urlparse(self.path).path
         is_team_battle = path in team_battle.API_ROUTES
-        if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
+        is_investment = (os.environ.get("PVP_META_INVESTMENT_WORKER_ENABLED") == "1" and
+                         path in INVESTMENT_WORKER_ROUTES)
+        if not is_team_battle and not is_investment and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
                         '/api/party/list','/api/party/get','/api/party/save',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
@@ -1202,6 +1260,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if is_team_battle:
                 return self.team_battle_request(path.removeprefix(team_battle.API_PATH), payload)
+            if is_investment:
+                return self.investment_worker_request(path.removeprefix(investment.API_PATH), payload)
             if path == tournament_cp.API_PATH:
                 tournament_cp.validate(payload)
                 return self.tournament_cp_matchups(payload)
