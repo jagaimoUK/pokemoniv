@@ -26,9 +26,12 @@ finally:
  try{
   const {value:origin}=await createInterface({input:s.stdout})[Symbol.asyncIterator]().next();
   assert.match(origin||"",/^http:\/\/127\.0\.0\.1:\d+$/);
-  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH});
+  assert.notEqual(process.getuid?.(),0,"Sandboxed browser fixtures require a non-root runner");
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH,
+    args:["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]});
   for(const width of [320,390]){
-   const c=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
+   const c=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:"block"});
+   await c.route("**/*", r=>new URL(r.request().url()).origin===origin?r.fallback():r.abort());
    try{
     const p=await c.newPage(), errors=[];
     p.setDefaultTimeout(8000);

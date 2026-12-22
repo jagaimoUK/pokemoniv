@@ -26,11 +26,14 @@ finally:
  try{
   const {value:origin}=await createInterface({input:s.stdout})[Symbol.asyncIterator]().next();
   assert.match(origin||"",/^http:\/\/127\.0\.0\.1:\d+$/);
-  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH});
+  assert.notEqual(process.getuid?.(),0,"Sandboxed browser fixtures require a non-root runner");
+  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH,
+    args:["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]});
   // UI-only fault fixture: real authenticated replay supplies the position and
   // session; the browser receives a synthetic terminal/storage status. The
   // Python HTTP suite exercises the true terminal KO and SQLite failure.
-  const c=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const c=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:"block"});
+   await c.route("**/*", r=>new URL(r.request().url()).origin===origin?r.fallback():r.abort());
   try{
    const p=await c.newPage();p.setDefaultTimeout(8000);
    const errors=[];p.on("pageerror",e=>errors.push(e.message));
