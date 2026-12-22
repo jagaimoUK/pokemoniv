@@ -87,14 +87,13 @@ RUN PORT=8787 python /app/pvpoke_proxy_config.py \
     && PYTHONPATH=/app python /tmp/pvpoke-build-smoke.py \
     && python -m pip inspect > /app/runtime-python-packages.json \
     && dpkg-query -W > /app/runtime-os-packages.txt
+# Exercise the bundled feature with egress off and the real unprivileged UID.
+RUN --network=none test "$(id -u)" -ne 0 && PYTHONPATH=/app python /tmp/pvpoke-investment-smoke.py
 # Initialize the root-owned Railway mount once, then drop to appuser.
 USER root
 CMD ["/app/volume_bootstrap.sh"]
 
 # Browser binaries are isolated to a CI-only target, never the default deployment.
-# Exercise the bundled feature with egress off and the real unprivileged UID.
-RUN --network=none PYTHONPATH=/app python /tmp/pvpoke-investment-smoke.py
-
 FROM runtime AS browser-check
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \

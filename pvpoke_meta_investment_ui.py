@@ -100,7 +100,12 @@ async function api(action,body={}){
     method:'POST',credentials:'same-origin',headers,body:JSON.stringify(body)
   });
   const data=await response.json().catch(()=>({}));
-  if(!response.ok){const error=Error(data.error||'サーバーから応答がありません');error.status=response.status;throw error;}
+  if(!response.ok){
+    const message=action==='catalog'&&response.status===503
+      ?'評価の参照データを準備できません。時間をおいて画面を開き直してください。既存の厳選は引き続き使えます。'
+      :(data.error||'サーバーから応答がありません');
+    const error=Error(message);error.status=response.status;throw error;
+  }
   return data;
 }
 
