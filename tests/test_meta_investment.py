@@ -149,3 +149,34 @@ class MetaInvestmentTests(unittest.TestCase):
             owner.confirm("owner-second", "owner-instance", expected_revision=1, state="confirmed_owned",
                           observation=observation, preserve_identity=True)
             check("ready", 0, 0)
+
+    def test_scope_truncation_stale_ledger_and_missing_form_never_mean_absent(self):
+        build = {"species": "testmon"}
+        result = {"items": [{"status": "evaluated", "build": build, "need_percent": 44.5}]}
+        scope = {"current": True, "complete": True, "absence_confirmed": True,
+                 "scope": {"search": "", "box_range": [1, 100000]}}
+        catalog = {"testmon": {}}
+        for name, data, overrides, current, expected in [
+            ("whole", catalog, {}, 4, "absent"),
+            ("pages", catalog, {"has_more": True}, 4, "unverified"),
+            ("scopes", catalog, {"scopes_truncated": True}, 4, "unverified"),
+            ("stale snapshot", catalog, {"ledger_revision": 3}, 4, "unverified"),
+            ("changed midway", catalog, {}, 5, None),
+            ("missing parent", {"testmon": {"family": {"parent": "missing"}}}, {}, 4, "unverified"),
+            ("missing target", {}, {}, 4, "unverified"),
+            ("known parent missing scope", {"testmon": {"family": {"parent": "baby"}}, "baby": {}}, {}, 4, "unverified"),
+        ]:
+            with self.subTest(name=name):
+                revisions = iter((4, current))
+                def snapshot(*, species_id, limit, scope_limit):
+                    self.assertIn(species_id, data)
+                    return {"ledger_revision": 4, "items": [], "has_more": False,
+                            "scopes_truncated": False,
+                            "scopes": [scope] if species_id == "testmon" else [], **overrides}
+                inventory = SimpleNamespace(revision=lambda: next(revisions), list_snapshot=snapshot)
+                actual = personal_requirements(result, inventory, data, [])
+                if expected is None:
+                    self.assertEqual(actual, {"items": []})
+                else:
+                    self.assertEqual(actual["items"][0]["state"], expected)
+                    self.assertEqual(actual["items"][0]["acquire_percent"], 44.5 if expected == "absent" else None)

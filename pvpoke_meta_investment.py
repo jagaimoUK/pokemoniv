@@ -427,22 +427,28 @@ def personal_requirements(result, inventory, catalog, cpms):
             continue
         build = item["build"]
         sid = build["species"]
-        related = [sid, *pre_evolutions_for_target(sid, catalog)]
+        declared = [sid, *pre_evolutions_for_target(sid, catalog)]
+        related = [form for form in declared if form in catalog]
+        complete_family = len(related) == len(declared) and all(
+            not isinstance(parent := (catalog[form].get("family") or {}).get("parent"), str)
+            or parent in catalog
+            for form in related
+        )
         for form in related:
             if form not in snapshots:
                 snapshots[form] = inventory.list_snapshot(species_id=form, limit=128, scope_limit=64)
         possibilities = {
             _owned_build_state(record, build, catalog, cpms)
             for form in related for record in snapshots[form]["items"]
-            if record["state"] == "confirmed_owned"
+            if sid in catalog and record["state"] == "confirmed_owned"
         }
-        capture_forms = related[1:] if is_mega_form(sid) else related
+        capture_forms = [form for form in related if form != sid] if is_mega_form(sid) else related
         current = all(snapshots[form]["ledger_revision"] == revision for form in related)
         if current and "ready" in possibilities:
             state = "ready"
         elif current and "training_required" in possibilities:
             state = "training_required"
-        elif current and not possibilities and capture_forms and all(
+        elif current and complete_family and not possibilities and capture_forms and all(
                 not snapshots[form]["has_more"] and not snapshots[form]["scopes_truncated"]
                 and _whole_box_absent(snapshots[form]) for form in capture_forms):
             state = "absent"
