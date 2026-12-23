@@ -126,10 +126,10 @@ function qualityCard(c){
 function qualityApply(pane,result,plan,still){
  const filled=result.search?.filled_slots||[],q=result.quality;
  if(!filled.length&&plan===q.plans[0])return;
- const button=node('button','この6体を入力に反映（未保存）'),msg=node('p');button.type='button';button.dataset.qualityApply='true';
+ const button=node('button',result.kind==='strategic_preview'&&result.source==='theory'?'理想案を入力に反映（未保存・保有未確認）':'この6体を入力に反映（未保存）'),msg=node('p');button.type='button';button.dataset.qualityApply='true';
  pane.append(button,msg);
  button.onclick=async()=>{
-  const valid=()=>button.isConnected&&!activeJob&&latest===result&&still();
+  const valid=()=>button.isConnected&&!activeJob&&(result.kind==='strategic_preview'||latest===result)&&still();
   if(!valid()){msg.textContent='入力変更または計算中です。再分析してください。';return;}
   button.disabled=true;
   try{
@@ -177,7 +177,7 @@ function renderPolicyComparison(root,quality){
     !p.every(v=>outcomes.includes(v))))return;
 
  const block=node('section',null,'quality-policy-comparison');
- const subject=quality.intent==='build'?'自動補完した基準編成':'現在の構築';
+ const subject=quality.intent==='build'?'最初の6体（自動作成）':'現在の構築';
  block.append(node('h5',subject+'：ゲージを温存すると？'));
  addLine(block,'同じ選出順・相手方針で '+completed+' / '+total+' 組が比較可能。'+
   (excluded?'比較に使えない条件 '+excluded+' 組。':''));
@@ -204,9 +204,10 @@ function renderPartyQuality(result,still,resume){
   addLine(pane,'下に静的な相性結果を表示します。');return;
  }
  const label=k=>partyDisplay(result.labels[k].species),line=ids=>ids.map(label).join(' → ');
+ if(q.intent==='build')addLine(pane,'最初の6体は入力済みの枠を残し、従来の探索で双方が盾2枚の1対1を中心に選んだ比較用の案です。別の盾配分と相手の後続は「補完と選出を比較」で検証できます。');
  const base=q.plans[0];
  const ids=[0,...q.ranking.filter(i=>i!==0)];
- const planName=i=>i===0?'現在の構築':'案 '+String.fromCharCode(64+i);
+ const planName=i=>i===0?(q.intent==='build'?'最初の6体（自動作成）':'現在の構築'):'案 '+String.fromCharCode(64+i);
  const verdict={baseline:'比較の基準',current_reference:'育成後の参考',incomplete:'共通の完走不足',
   uncertain:'未決着次第で優劣が変化',selection_risk:'別の相手順で悪化または不確実',history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',balanced_tradeoff:'全体で改善、一部の対戦は悪化',more_matched_wins:'同条件で勝ちが増加'};
  const reasons={timeout:'試合の時間切れ（240秒）',decision_budget:'行動判定の上限（300回）',

@@ -100,7 +100,7 @@ jobs:
           node --test tests/test_tournament_roles.cjs
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
-          node --test tests/test_party_selection_hint_ui.cjs
+          node --test tests/test_party_selection_hint_ui.cjs tests/test_party_field.cjs
           node --test tests/test_party_policy_comparison_ui.cjs tests/test_party_cpu_native.cjs
           python -m unittest discover -s tests -p 'test_dynamic_policy_*.py' -v
           python -m unittest discover -s tests -p 'test_party*.py' -v

@@ -8,6 +8,7 @@ import hashlib
 import re
 import sqlite3
 from pvpoke_input_limits import MAX_APP_REQUEST_BYTES
+import pvpoke_party_scenarios as party_scenarios
 from pvpoke_battle_service import MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 import base64
 import threading
@@ -901,7 +902,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
                              '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
                              '/app-api/party/start', '/app-api/party/status', '/app-api/party/cancel',
-                             '/app-api/party/meta-weights', '/app-api/party/owned-candidates',
+                             '/app-api/party/meta-weights', '/app-api/party/owned-candidates', party_scenarios.APP_PATH,
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                              '/app-api/selection-diff', purification.APP_PATH,
                              '/app-api/battles/simulate', MISSING_APP_PATH, SANDBOX_APP_PATH,
@@ -918,7 +919,8 @@ class Handler(BaseHTTPRequestHandler):
             workspace = self.path in (MISSING_APP_PATH, SANDBOX_APP_PATH)
             battle = self.path in ('/app-api/battles/simulate', SANDBOX_APP_PATH)
             limit = {MISSING_APP_PATH: MAX_MISSING_REQUEST_BYTES, WEB_SYNC_PATH: 8192, READER_SYNC_PATH: 8192,
-                     purification.APP_PATH: purification.MAX_REQUEST_BYTES}.get(
+                     purification.APP_PATH: purification.MAX_REQUEST_BYTES,
+                     party_scenarios.APP_PATH: party_scenarios.MAX_REQUEST_BYTES}.get(
                 self.path, MAX_BATTLE_REQUEST_BYTES if battle else MAX_APP_REQUEST_BYTES)
             if is_team_battle:
                 limit = team_battle.MAX_REQUEST_BYTES
@@ -985,11 +987,29 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(503, {'error': 'Battle result incomplete'})
                 return self.respond(200, result)
             if self.path.startswith('/app-api/party/'):
+                scoped = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
+                                       '/app-api/party/status', '/app-api/party/cancel')
+                headers = {'X-PvPoke-Token': backend._token()}
+                if scoped:
+                    if record_owner is None:
+                        return self.unauthorized()
+                    headers[tactical_history.OWNER_HEADER] = record_owner
                 try:
                     result = backend._request('/api/party/' + self.path.rsplit('/', 1)[-1], args,
-                                              headers={'X-PvPoke-Token': backend._token()}, timeout=75)
+                                              headers=headers, timeout=75)
                     return self.respond(200, result)
                 except backend.BridgeError as exc:
+                    if self.path == party_scenarios.APP_PATH:
+                        upstream = re.fullmatch(r'ローカルアプリ HTTP (400|409|413|503): (.*)', str(exc))
+                        if upstream:
+                            try:
+                                detail = json.loads(upstream[2])
+                            except ValueError:
+                                detail = {}
+                            message = detail.get('error') if type(detail) is dict else None
+                            if type(message) is str and 1 <= len(message) <= 240:
+                                return self.respond(int(upstream[1]), {'error': message})
+                        return self.respond(503, {'error': 'シナリオを操作できませんでした'})
                     if 'HTTP 409:' in str(exc):
                         return self.respond(409, {'error': '保存競合、または他の計算中です'})
                     raise
@@ -1534,6 +1554,10 @@ class Handler(BaseHTTPRequestHandler):
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
 
+        if authenticated and self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
+                                           '/app-api/party/status', '/app-api/party/cancel'):
+            record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
+                            if oauth_ok else tactical_history.owner_for())
         if not authenticated:
             if not self.rate_allowed('unauth-entry', 180, 60):
                 return
@@ -1580,7 +1604,7 @@ class Handler(BaseHTTPRequestHandler):
             if not APP_REQUEST_SLOTS.acquire(blocking=False):
                 return self.respond(503, {'error': '処理中です。少し待って再試行してください'})
             try:
-                if battle_scope is None:
+                if battle_scope is None and record_owner is None:
                     self.app_request()
                 else:
                     self.app_request(battle_scope=battle_scope, record_owner=record_owner)
