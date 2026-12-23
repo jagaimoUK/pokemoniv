@@ -27,7 +27,9 @@ def normal(s):
 
 def build(source):
     gm = json.loads((source / 'gamemaster.json').read_text())
-    raw_species = {p['speciesId']: p for p in gm['pokemon']}
+    # Upstream duplicate aliases are not independent playable forms.
+    raw_species = {p['speciesId']: p for p in gm['pokemon']
+                   if 'duplicate' not in (p.get('tags') or ())}
     enriched = {sid: {'name': p['speciesName'], 'fastMoves': p['fastMoves'],
                       'chargedMoves': charged_move_pool(p, 10000)} for sid, p in raw_species.items()}
     enrich_catalog(enriched, raw_species)
