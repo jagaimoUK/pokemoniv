@@ -81,7 +81,7 @@ def _correct(db, registry, owner, ref, args):
     if "observed_picks" in observed:
         if game["lead"] is not None or game["bench"] != [None, None]:
             raise Denied("linked_match_selection", 422)
-        game.update({k: observed[k] for k in ("observed_picks", "observed_source", "source_match", "display_order") if k in observed})
+        game.update({k: observed[k] for k in ("observed_picks", "observed_source", "source_match", "display_order", "own_pgtm") if k in observed})
     if game == observed and own == row.own:
         return {"ref": ref}
     body = _json(game)

@@ -13,6 +13,8 @@ const oracle='https://www.pg-tournament-manager.com',
 const code=`
 import importlib.util,os,runpy,sys,tempfile
 storage=tempfile.TemporaryDirectory()
+import pvpoke_tournament_public
+pvpoke_tournament_public.bracket=lambda tid:dict(rows=[dict(name="SyntheticSelf",matches=[["bb000000-0000-4000-8000-000000000002","○2-1"],["bb000000-0000-4000-8000-000000000003","●0-2"]])])
 os.environ.update(PVP_TOURNAMENT_AI_STORAGE_DIR=storage.name,PVP_TOURNAMENT_AI_ENABLED="0")
 candidate=os.environ.get("PGTM_UI_CANDIDATE")
 if candidate:
@@ -33,9 +35,9 @@ const fixture=(url)=>{
  return '<main><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">'+self+' vs '+opposite+'</h2><span data-slot="badge">BO3</span><span data-slot="badge">R7 · テーブル1</span><span data-slot="badge">確定済み</span></header></div><div data-slot="card-content">パーティ・選出情報はプレイヤーとスタッフのみ閲覧可能です</div><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">ゲーム履歴</h2></header>'+game(1,self)+game(2,self)+'</div></main>';
 };
 if(!process.env.PGTM_TEST_WIDTH){
- for(const width of [320,390]){
+ for(const width of [320,390])for(const scenario of ['public','bridge']){
   const child=spawnSync(process.execPath,[__filename],{
-   env:{...process.env,PGTM_TEST_WIDTH:String(width)},stdio:'inherit'});
+   env:{...process.env,PGTM_TEST_WIDTH:String(width),PGTM_SCENARIO:scenario},stdio:'inherit'});
   if(child.error)throw child.error;
   if(child.status!==0)process.exit(child.status||1);
  }
@@ -61,7 +63,8 @@ if(!process.env.PGTM_TEST_WIDTH){
     const u=route.request().url();
     if(u.startsWith(conf.url+'/')){if(u.endsWith('/app-api/tournament-analysis')){
      assert.equal(route.request().headers().authorization,'Bearer '+conf.key);
-     requests.push(route.request().postDataJSON());
+     const body=route.request().postDataJSON();
+     requests.push(body);
     }return route.continue();}
     if(u.startsWith(oracle+season))return route.fulfill({body:'<!doctype html><html lang="ja"><meta charset="utf-8">'+fixture(u),contentType:'text/html'});
     external.push(u);return route.abort();
@@ -101,7 +104,27 @@ if(!process.env.PGTM_TEST_WIDTH){
    assert.deepEqual(enriched.observed.games.map(g=>g.groups.map(r=>r.cards.length)),[[3,3],[3,3]]);
    await page.goto(conf.url+'/app/party');await page.locator('#key').fill(conf.key);await page.locator('#login').tap();
    await page.waitForSelector('#workspace:not([hidden])');await page.locator('[data-tab=selection]').tap();
-   await page.locator('#tourPgtm > summary').tap();await page.locator('#tourPgtmSelf').fill(self);
+   await page.locator('#tourPgtm > summary').tap();
+   if(process.env.PGTM_SCENARIO==='public'){
+    await page.locator('#tourPgtmUrl').fill(oracle+season+'/bracket');
+    await page.locator('#tourPgtmPublic').tap();
+    await page.locator('#tourPgtmParticipant').selectOption('0');
+    await page.getByText(/自分の行を保存しました/).waitFor();
+    assert.match(await page.locator('#tourPgtmScores').innerText(),/セット 1勝1敗 . ゲーム 2勝3敗/);
+    await page.reload();
+    await page.waitForSelector('#workspace:not([hidden])');await page.locator('[data-tab=selection]').tap();
+    await page.locator('#tourRegistryKey').fill(conf.key);
+    await page.getByRole('button',{name:'接続して復元'}).tap();
+    await page.locator('#tourRegistryReconnect').waitFor({state:'hidden'});
+    await page.locator('#tourPgtm > summary').tap();
+    await page.locator('#tourPgtmScores').getByText(/セット 1勝1敗/).waitFor();
+    assert.equal(await page.locator('#tourPgtmSelf').inputValue(),self);
+    assert.equal(requests.filter(x=>x.operation==='pgtm-bracket').length,1);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    console.log(width,'public row and reload PASS');return;
+   }
+   await page.locator('#tourPgtmSelf').fill(self);
    await page.locator('#tourPgtmUrl').fill('https://untrusted.invalid/ja/tournaments/'+tournament);
    assert.equal(await page.locator('#tourPgtmOpen').isVisible(),false);
    await page.locator('#tourPgtmUrl').fill(oracle+season+'/bracket');
@@ -198,7 +221,8 @@ if(!process.env.PGTM_TEST_WIDTH){
    assert.match(await page.locator('#tourPgtmRows').innerText(),/SyntheticRival.+第1試合/);
    // Opening Selection restores the owner’s registry once. Receiving/staging
    // an extension observation is local and must not cause a database write.
-   assert.deepEqual(requests,[{operation:'list-opponents'}]);
+   assert.deepEqual(requests.filter(x=>x.operation!=='pgtm-recent'),[{operation:'list-opponents'}]);
+   const request= (operation,args={})=>page.evaluate(([operation,args])=>api('tournament-analysis',{operation,...args},key),[operation,args]);
    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
 
    // Real API via the authenticated fixture only: explicit registered opponent
@@ -212,6 +236,14 @@ if(!process.env.PGTM_TEST_WIDTH){
    },savedName);
    assert.equal(synthetic.ids.length,6);
    const scoped=structuredClone(enriched);
+   const ownCards=scoped.observed.rosters.find(x=>x.player===self).cards;
+   const ownIcons=new Map(ownCards.map((c,i)=>[c.iconIdentity,i]));
+   ownCards.forEach((c,i)=>{c.species=synthetic.ids[i];});
+   for(const game of scoped.observed.games){
+    const cards=game.groups.find(g=>g.player===self).cards;
+    for(const c of cards)c.species=synthetic.ids[ownIcons.get(c.iconIdentity)];
+    cards.sort((a,b)=>ownIcons.get(b.iconIdentity)-ownIcons.get(a.iconIdentity));
+   }
    scoped.match=width===320?match:second;scoped.opponent=savedName;
    const opp=scoped.observed.rosters.find(x=>x.player===opposite);
    const iconMap=new Map();
@@ -224,7 +256,6 @@ if(!process.env.PGTM_TEST_WIDTH){
    scoped.observed.games[0].groups.find(x=>x.player===savedName).cards
      .sort((a,b)=>iconMap.get(b.iconIdentity)-iconMap.get(a.iconIdentity));
    const publish=()=>push({name:self,tournament,expires:Date.now()+60000,matches:[scoped]});
-   const request= (operation,args={})=>page.evaluate(([operation,args])=>api('tournament-analysis',{operation,...args},key),[operation,args]);
    const staged=page.locator('.tour-pgtm-stage-observation');
    const separateForm=structuredClone(scoped);
    separateForm.observed.rosters.find(x=>x.player===savedName).cards[0].form='Unverified separate form';
@@ -262,6 +293,10 @@ if(!process.env.PGTM_TEST_WIDTH){
    const series=(await request('list-series',{roster_id:synthetic.saved.roster_id})).series;
    assert.equal(series.length,1);
    assert.deepEqual(series[0].games[0].display_order,[5,2,0]);
+   const mine=series[0].games[0].own_pgtm;
+   assert.equal(mine.slots.length,6);
+   assert.equal(mine.picks.length,3);
+   assert.deepEqual(mine.display_order,[...mine.picks].reverse());
    assert.deepEqual(series[0].games.map(g=>[g.lead,g.bench,g.observed_picks,g.source_match]),[
     [null,[null,null],[0,2,5],scoped.match],[null,[null,null],[1,2,5],scoped.match]]);
    await request('save-roster',{name:savedName,opponent_id:synthetic.saved.opponent_id,slots:synthetic.slots.map(x=>({...x,cp:x.cp+1}))});

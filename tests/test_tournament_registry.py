@@ -137,6 +137,23 @@ class RegistryStore(TestCase):
         with self.assertRaises(Denied):
             self.store.request(self.other,{"operation":"list-series","roster_id":one["roster_id"]})
 
+    def test_public_bracket_only_links_to_same_tournament_and_scoped_recent(self):
+        from pvpoke_tournament_public import _Table
+        tid = "aa000000-0000-4000-8000-000000000001"
+        match = "bb000000-0000-4000-8000-000000000002"
+        parser = _Table(tid)
+        path = f"/ja/tournaments/{tid}/matches/{match}"
+        parser.feed(f'<table><tr><td>架空</td><td><a href="{path}">○2-1</a></td>'
+                    f'<td><a href="https://untrusted.invalid{path}">●0-2</a></td>'
+                    f'<td><a href="{path.replace(tid,match)}">●0-2</a></td></tr></table>')
+        self.assertEqual(parser.rows,[dict(name="架空", matches=[[match,"○2-1"]])])
+        self.assertTrue(self.call("pgtm-bracket", tournament="../x")["errors"])
+        row = dict(tournament=tid, **parser.rows[0])
+        self.call("pgtm-remember", **row)
+        self.assertEqual(self.call("pgtm-recent")["recent"],row)
+        self.assertIsNone(self.store.request(self.other,{"operation":"pgtm-recent"})["recent"])
+        self.assertFalse(self.call("list-records")["records"])
+
     def test_pgtm_weather_ball_uses_only_selected_form_legal_variant(self):
         catalog = deepcopy(CAT)
         catalog["species"].update({

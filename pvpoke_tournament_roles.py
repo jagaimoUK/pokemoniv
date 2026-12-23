@@ -262,7 +262,7 @@ def compare(scope, payload, master, game_data):
         seen, lead = [], None
     plans, opposing = _plans(left), sorted(set(map(physical, _plans(right))))
     base = tuple(base)
-    info = dict(version=VERSION, theoretical=120, legal=len(plans), opposing=len(opposing),
+    info = dict(version=VERSION, seed=dynamic.paired.SEED, theoretical=120, legal=len(plans), opposing=len(opposing),
                 own=own_info, enemy=enemy_info, limit=dynamic.MAX_TRIALS)
     if base not in plans or not opposing:
         return dict(info=info, missing=True)

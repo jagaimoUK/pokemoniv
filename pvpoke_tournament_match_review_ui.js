@@ -1,3 +1,56 @@
+// Clipboard only. Never pass this projection to the provider or persist it as a report.
+function consultationTrials({info,cases=[],rows=[],reason},side){
+ const {version,engine,data,seed,primary,requested,completed,timeouts,cut,other_uncomputed,
+        primary_skipped,sensitivity_skipped,own,enemy}=info;
+ return {side,ruleset:'cp1500-lv50-v1',version,engine,data,seed,primary,requested,completed,
+  timeouts,cut,other_uncomputed,primary_skipped,sensitivity_skipped,own,enemy,
+  conditions:'試算。全快・盾各2。枠は0始まり。planは操作側の先発、交代役、終盤役。casesは対戦側の先発と控え。swapは同じ3体で役割交換、replaceは選外と交換。standardは標準、pivotは交代、reserveは盾温存、bothは両方。先頭primary列が主条件、残りは別のCP候補。defaultは既定値で実個体不明。時間切れは勝敗外。',
+  uncomputed:rows.length?undefined:reason||'missing_inputs',cases,
+  rows:rows.map(({plan,mode,kind,cells,paired})=>({plan,mode,kind,common:paired?.common,
+   cells:cells.map(({status,outcome,reason,turns})=>({status,outcome,reason,turns}))}))};
+}
+
+function tournamentConsultation({report,timeline,groups},games,chosen,comparison,notes,cp){
+ const out={schema:'tournament-consult-v1'};
+ if(!chosen.size)return null;
+ const stale=()=>{throw Object.assign(Error(),{status:409});};
+ const rows=report.observations.matches.map(m=>{
+  const ref=timeline.find(x=>x.match_id===m.id)?.ref;
+  const item=games.find(g=>g.ref===ref);
+  if(!item||!ref)stale();
+  return {m,item,source:item.observation?.own_pgtm};
+ });
+ if(rows.length!==games.length||new Set(rows.map(x=>x.item.ref)).size!==games.length)stale();
+ const member=({species,fast,charged1,charged2,cp})=>({species,fast,charged1,charged2,cp});
+ if(chosen.has('teams')){
+  out.currentOwn=report.own;
+  out.opponents=report.opponents.map(({id,slots})=>({
+   id,slots:(groups?.find(g=>g.id===id)?.slots??slots).map(member)
+  }));
+  out.registeredOwn=rows.map(({m,source})=>({id:m.id,slots:source?.slots.map(member)??null}));
+ }
+ const observations={};
+ if(chosen.has('games'))observations.matches=rows.map(({m,item,source})=>({
+  id:m.id,series:m.series,game:m.game,roster:m.roster,outcome:m.outcome,
+  enemy:m.selected,enemyLead:m.lead,enemyAppearances:item.roles?.video??[],
+  own:item.own?.map(x=>x.species).sort()??
+   (source?.picks.length?source.picks.map(i=>source.slots[i].species).sort():null),
+  ownLead:item.own?.[0]?.species??null,
+  ownSource:item.own?'manual':source?.picks.length?'unordered':null
+ }));
+ if(chosen.has('summary'))observations.sample=report.observations.sample;
+ if(Object.keys(observations).length)out.observations=observations;
+ if(chosen.has('cp'))out.matchups=cp?.copy_report?.analysis?.static??{uncomputed:'no_current_matchups'};
+ if(chosen.has('simulation'))out.trials=rows.map(({m,item})=>({
+  id:m.id,roster:m.roster,...(comparison(item.ref)??{uncomputed:'no_current_comparison'})
+ }));
+ if(chosen.has('notes'))out.notes=rows.flatMap(({m,item})=>{
+  const note=notes.get(item.ref)?.trim();
+  return note?[{id:m.id,note}]:[];
+ });
+ return out;
+}
+
 function mountTournamentMatchReview(host, options) {
  const el = (tag, text, cls) => node(tag, text, cls);
  const button = (text, act, id) => {
@@ -17,8 +70,11 @@ function mountTournamentMatchReview(host, options) {
  let packet, selected, page = 'review', sameSeries = false, generation = 0;
  let report, paid, cp, context, checked = false, busy = false, saved = false, turns = [];
  let calculationOpen = false, dynamicPanel, dynamicCounts;
+ const comparisons=new Map();
+ let suspendedRoles;
  const current = () => host.isConnected && options.current();
  const reset = () => {
+  suspendedRoles=null;
   generation++;
   report = paid = cp = dynamicPanel = dynamicCounts = undefined;
   checked = busy = saved = calculationOpen = false;
@@ -29,6 +85,7 @@ function mountTournamentMatchReview(host, options) {
  const contextKey = () => JSON.stringify([options.own(),options.builds(),options.rule()]);
  const updateContext = () => {
   if (context === contextKey()) return;
+  comparisons.clear();
   reset();
   announce.textContent = 'パーティまたはルールが変わりました。';
   render();
@@ -44,8 +101,10 @@ function mountTournamentMatchReview(host, options) {
   selected.set_number ? 'セット '+selected.set_number : null,packet.name].filter(Boolean).join(' ｜ ');
  const read = ref => options.request('read-match-review',{ref});
  const show = (next, focus) => {
+  if(next==='consult')suspendedRoles=host.querySelector('#tourReviewRoles');
   page = next;
-  render();
+  render(next==='review'?suspendedRoles:null);
+  if(next==='review')suspendedRoles=null;
   host.scrollTop = 0;
   (host.querySelector(focus||'h3'))?.focus();
  };
@@ -68,7 +127,14 @@ function mountTournamentMatchReview(host, options) {
   });
   return grid;
  };
- const ownLine = () => '自分の選出　'+(selected.own ? '先発 '+display(selected.own[0].species)+' ／ 控え（順不同） '+selected.own.slice(1).map(x=>display(x.species)).join('・') : '未記録');
+ const ownLine = () => {
+  const {own,observation}=selected;
+  const captured=observation?.own_pgtm;
+  const names=rows=>rows.map(x=>display(x.species)).join('・');
+  if(own)return '自分の選出　先発 '+display(own[0].species)+' ／ 控え（順不同） '+names(own.slice(1));
+  if(!captured?.picks.length)return '自分の選出　未記録';
+  return '自分の選出　先発不明（順不同） '+names(captured.picks.map(i=>captured.slots[i]));
+ };
  const calculationLine = () => '静的 '+(cp?.evidence?.rows?.some(r=>r.conditions?.length) ? 'CP対面あり' : '未実行')+' ／ 動的 '+(dynamicCounts?dynamicCounts.completed+'案完走・'+dynamicCounts.uncomputed+'案未計算':'未実行');
  const facts = () => {
   const o = selected.observation;
@@ -102,7 +168,7 @@ function mountTournamentMatchReview(host, options) {
   for (const b of host.querySelectorAll('button[data-review-mutation]')) b.disabled = true;
   try {
    const value = await action(valid);
-   if (valid()) apply(value);
+   if (valid()) await apply(value);
   } catch (e) {
    if (valid()) announce.textContent = failure(e);
   } finally {
@@ -211,8 +277,9 @@ function mountTournamentMatchReview(host, options) {
   resultField.append(outcome);
   const choices = el('fieldset');
   const ownAction=el('select');
-  ownAction.append(new Option(existing?'記録済みの選出を保持':'未記録のまま','keep'),new Option('現在の6体から記録','edit'));
-  if(existing) ownAction.append(new Option('未記録に訂正','clear'));
+  const imported=o.own_pgtm?.picks.length;
+  ownAction.append(new Option(existing||imported?'記録済みの選出を保持':'未記録のまま','keep'),new Option('現在の6体から先発と控えを記録','edit'));
+  if(existing) ownAction.append(new Option(imported?'手入力を解除して取込時の選出に戻す':'未記録に訂正','clear'));
   const ownLabel=el('label','自分の選出');
   ownLabel.append(ownAction);
   const picks=el('div');
@@ -287,10 +354,15 @@ function mountTournamentMatchReview(host, options) {
   const active=()=>current()&&panel.isConnected&&selected===target&&context===contextKey();
   const match={lead:species(observation.lead),
    selected:(observation.observed_picks||[observation.lead,...observation.bench]).map(species).filter(Boolean),
-   own:target.own};
+   own:target.own,unordered:observation.own_pgtm?.picks.map(i=>observation.own_pgtm.slots[i])};
   const line={display_order:(observation.display_order||[]).map(species),
    materials:target.roles?[{...target.roles,kind:'roles'}]:[]};
   mountTournamentRoles(panel,{match,group:packet,line,current:active,cpRule:options.rule,
+   onResult:(reply,side)=>{
+    if(!active())return;
+    comparisons.delete(target.ref);
+    if(reply)comparisons.set(target.ref,{context,data:consultationTrials(reply,side)});
+   },
    proof:async()=>{await read(target.ref);return active();},
    save:material=>transact(async valid=>{
     const prior=target.ref;
@@ -370,6 +442,14 @@ function mountTournamentMatchReview(host, options) {
   const summary=card(el('h4',matchName(selected)+(reviewing?'の振り返り':'')),badge(selected));
   if(consulting)summary.append(observations(selected));
   summary.append(el('p',ownLine()),el('p',calculationLine(),'trv-calc-status'));
+  const captured=selected.observation?.own_pgtm;
+  if(captured){
+   const source=el('details');
+   source.append(el('summary','自分の登録6体とPGTMの表示順'),
+    el('p',captured.slots.map(m=>display(m.species)+(m.cp?' CP'+m.cp:'')).join('・')),
+    el('p','表示順（先発は未確認） '+(captured.display_order.map(i=>display(captured.slots[i].species)).join('・')||'不明')));
+   summary.append(source);
+  }
   if(canEdit)summary.append(editButton(reviewing?'試合を編集':'対戦記録'));
   summary.append(button('計算の根拠を見る',openCalc));
   host.append(summary,calc());
@@ -419,16 +499,67 @@ function mountTournamentMatchReview(host, options) {
   host.append(sections);
   host.append(practicePanel());
   const methods=card(el('h4','分析する範囲　'+games().length+'試合'));
-  const consent=el('input');consent.type='checkbox';consent.checked=checked;
+  const consent=el('input');consent.type='checkbox';consent.checked=checked;consent.id='tourReviewConsent';
   const label=el('label','選んだ'+games().length+'試合の匿名データ'+(cp?.token?'とCP対面の計算':'')+'をVertexに送ることに同意');
   label.prepend(consent);
-  const output=el('textarea');output.readOnly=true;output.hidden=true;output.setAttribute('aria-label','匿名の分析データ');
-  const copy=actionButton('AI用分析データをコピー（APIなし）',()=>transact(prepare,async value=>{
-   report=value;
-   const data=JSON.stringify(cp?.copy_report||report.report,null,2);
-   try{await navigator.clipboard.writeText(data);if(output.isConnected)announce.textContent='匿名データをコピーしました。';}
-   catch{if(output.isConnected){output.hidden=false;output.value=data;output.focus();output.select();}}
-  }),'tourReviewCopy');
+  const output=el('textarea');output.readOnly=true;output.hidden=true;output.setAttribute('aria-label','選んだ相談内容');
+  const group=el('section'),heading=el('h4','外部AIに相談する項目');
+  group.style.cssText='background:#ebe8da;color:#596057;border-left:3px solid #a4ad96;padding:10px';
+  heading.style.cssText='color:#475245;border-bottom:1px solid #b3b7a0;padding-bottom:6px';
+  group.append(heading);
+  const picks=new Map(),notes=new Map();
+  const comparison=ref=>{
+   const cached=comparisons.get(ref);
+   return cached?.context===contextKey()?cached.data:null;
+  };
+  const hasTrials=games().some(g=>comparison(g.ref));
+  for(const [key,caption] of [['teams','登録編成・CPと計算に使う自分の編成'],['games','試合ごとの選出・確認した登場順・勝敗'],
+   ['summary','観測集計'],['cp','CP対面の計算'],['simulation','3役の試算と条件'+(hasTrials?'':'（未計算）')],
+   ['notes','本人メモ']]){
+   const field=el('label',caption),box=el('input');
+   field.style.cssText='display:flex;align-items:center;gap:8px;min-height:44px';
+   box.type='checkbox';box.checked=false;box.autocomplete='off';box.id='tourCopy-'+key;
+   field.prepend(box);picks.set(key,box);group.append(field);
+  }
+  const redact=value=>{
+   for(const word of [packet.name,...games().flatMap(g=>[g.event_name,g.round_label])]){
+    if(word)value=value.replaceAll(word,'[非表示]');
+   }
+   return value.replace(/https?:\/\/\S+|\S+@\S+|[a-z0-9_-]{16,}/gi,'[非表示]');
+  };
+  const preview=el('div');preview.hidden=true;
+  preview.append(el('p','メモに残っている名前や連絡先を除いてください。ここでの編集は原文に影響しません。'));
+  for(const item of games())if(item.roles?.notes){
+   const edit=el('textarea'),caption=el('label',matchName(item)+'のメモ');
+   edit.value=redact(item.roles.notes);edit.maxLength=240;
+   notes.set(item.ref,edit);caption.append(edit);preview.append(caption);
+  }
+  group.append(preview);
+  picks.get('notes').disabled=!notes.size;
+  const chosen=()=>new Set([...picks].filter(([,v])=>v.checked).map(([k])=>k));
+  let revision=0;
+  group.oninput=()=>{
+   revision++;output.hidden=true;output.value='';
+   preview.hidden=!picks.get('notes').checked;
+  };
+  const copy=actionButton('相談内容をコピー（APIなし）',()=>{
+   if(!chosen().size){announce.textContent='相談する項目を選んでください。';return;}
+   const stamp=revision;
+   return transact(()=>options.request('prepare-record-analysis',plan()),async value=>{
+    if(!output.isConnected||stamp!==revision)return;
+    if(cp&&value.digest!==report?.digest)throw Object.assign(Error(),{status:409});
+    const edited=new Map([...notes].map(([ref,x])=>[ref,redact(x.value)]));
+    const payload=tournamentConsultation(value,games(),chosen(),comparison,edited,cp);
+    const data=JSON.stringify(payload);
+    try{
+     await navigator.clipboard.writeText(data);
+     if(output.isConnected)announce.textContent='相談内容をコピーしました。使いたいAIに貼り付けてください。';
+    }catch{
+     if(output.isConnected&&stamp===revision){output.hidden=false;output.value=data;output.focus();output.select();}
+    }
+   });
+  },'tourReviewCopy');
+  group.append(copy,output);
   const run=actionButton('VertexでAI分析（アプリ内）',()=>{
    if(!checked || busy) return;
    checked=false;consent.checked=false;
@@ -450,7 +581,7 @@ function mountTournamentMatchReview(host, options) {
   },'tourReviewVertex');
   run.disabled=!checked||busy;
   consent.addEventListener('change',()=>{checked=consent.checked;run.disabled=!checked||busy;});
-  methods.append(copy,output,label,run);
+  methods.append(group,el('h4','アプリ内で分析'),label,run);
   if(sameSeries)methods.append(button('この試合だけに戻す',()=>{sameSeries=false;reset();render();}));
   host.append(methods);
   const log=el('section');log.id='tourReviewTurns';

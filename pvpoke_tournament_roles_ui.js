@@ -63,7 +63,7 @@ function primaryRoleEvidence(rows,primary,index){
   standard:control.cells[j],chosen:base.cells[j]};
 }
 
-function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save}){
+function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,onResult}){
  const roles=['先発','交代役','フィニッシャー'], enemy=Array.isArray(group.slots)?group.slots:[];
  const {lead,selected}=roleObservations(match);
  const label=s=>s?partyDisplay(s):'不明';
@@ -138,11 +138,12 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    msg.textContent='自分の6体と通常GLの設定を確認してください。大会・メガ条件は対象外です。';return;
   }
   const side=select(edit,'比較する側',[['own','自分の6体'],['enemy','相手の6体（自分が操作）']],note?.side);
-  const recorded=match.own?.map(row=>mine.indexOf(roleSpecies(row.species)));
+  const recorded=(match.own||match.unordered)?.map(row=>mine.indexOf(roleSpecies(row.species)));
   const reuse=recorded?.length===3&&!recorded.includes(-1)&&new Set(recorded).size===3;
   side.className='role-side';
   const direction=node('p');direction.className='role-direction';
-  const ownDirection=reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
+  const ownDirection=reuse&&!match.own?'自分の選出3体を使用。先発と役割は仮定です。':
+   reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
    '自分の選出は未記録または現在の6体と一致しません。比較する3体と役割は仮置きです。';
   edit.append(direction,panel);
   const swap=button('交代役とフィニッシャーを交換','role-swap');
@@ -160,6 +161,7 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
   const roster=()=>side.value==='own'?mine:theirs;
   let inputs,version=0;
   function reset(){
+   onResult?.(null);
    version++;out.replaceChildren();msg.textContent='';
   }
   function fields(plan){
@@ -218,6 +220,7 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
      lead:side.value==='own'&&lead?theirs.indexOf(lead):null},'');
     if(!still())return;
     const {rows,info,cases}=reply;
+    onResult?.(reply,side.value);
     msg.textContent='計算 ｜ 理論120案中、比較可能 '+info.legal+'案。'+(reply.reason==='trial_limit'?'試行上限内に共通条件が収まらず、動的比較は未計算。':reply.reason==='time_budget'?'相性計算を打切り。動的比較は未計算。':reply.reason==='matrix'?'対面の計算が不足しています。動的比較は未評価。':reply.missing?'選んだ3体または対戦相手の技・種族制限を確認してください。':
      '静的 '+info.static+'案 → 動的標本 '+info.sample+'案（'+info.sampled_trios+'組）。主条件で1件以上完走 '+info.tested+'案・'+info.trios+'/'+info.legal_trios+'組。標本外 '+(info.legal-info.sample)+'案、標本内で完走なし '+(info.sample-info.tested)+'案。');
     if(reply.missing)return;
