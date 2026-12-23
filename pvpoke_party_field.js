@@ -25,8 +25,10 @@ function trainingEstimate(base,iv,level,cpms,minimum=1,maximum=50){
 }
 function attachTrainingEstimate(card){
  const field=k=>card.querySelector('[data-field="'+k+'"]');
+ const label=field('hp')?.parentElement;
+ if(!label)return;
  const output=node('output',null,'party-estimate');
- output.setAttribute('aria-live','polite');field('hp').parentElement.after(output);
+ output.setAttribute('aria-live','polite');label.after(output);
  function update(){
   output.replaceChildren();output.hidden=true;
   const id=field('species').dataset.species,entry=catalog[id];
@@ -218,7 +220,7 @@ function renderFieldInventory(root,e){
 function bindField(){
  for(let i=0;i<6;i++){
   const label=node('label'),field=node('input');field.type='checkbox';field.value=String(i);
-  label.append(field,(i+1)+'枠目');$('fieldWatch').append(label);
+  label.append(field,document.createTextNode((i+1)+'枠目'));$('fieldWatch').append(label);
  }
  $('partyScenarios').addEventListener('party-scenarios-change',()=>{
   if($('partyFieldResult').dataset.future==='true')$('partyFieldResult').replaceChildren();
