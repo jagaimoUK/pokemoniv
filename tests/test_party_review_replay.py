@@ -95,7 +95,7 @@ class PartyReviewReplayTest(unittest.TestCase):
         self.assertEqual((report["legal_teams"], report["evaluated_static"], report["shortlisted"]),
                          (28, 28, 6))
         self.assertEqual(report["all_orders"]["requested"], 120)
-        self.assertEqual(report["other_orders"]["requested"], 114 if LEGACY else 108)
+        self.assertEqual(report["other_orders"]["requested"], 114 if LEGACY else 72)
         iv = report["sableye_iv"]
         self.assertEqual((iv["before_cp"], iv["after_cp"]), (1499, 1492))
         self.assertEqual((iv["before_level"], iv["after_level"]), (49.5, 48.5))

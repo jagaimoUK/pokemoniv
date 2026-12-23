@@ -35,7 +35,7 @@ SPLITS = [
 ]
 # Fresh independent confirmation after the first negative selection result.
 # Fixed seed and count. No filtering on battle outcomes or move compatibility.
-for seed in range(2026122300,2026122348):
+for seed in range(2026122300,2026122396):
     sample = Random(seed).sample(range(56),14)
     SPLITS.append((tuple(sample[:8]),tuple(sample[8:])))
 
@@ -76,6 +76,16 @@ def plan(r, split, *, exhaustive_check=True):
                 p["lost_answers"] = r.search.lost_answers(base,p["roster"],foes,matrix)
         report = r.dynamic.evaluate(plans,mapping,foes,matrix,r.master,{},cache=cache,
                                     **({"deadline":deadline} if improved else {}))
+        interrupted = []
+        # Reproduce the application's resume path, recording first-pass
+        # shortfalls and the full time spent. Never silently drop a split.
+        if improved:
+            for _ in range(3):
+                if not report["retryable"] or screen.get("retryable"):
+                    break
+                assert report["mandatory_incomplete"] and report["recommended"]==0
+                interrupted.append(dict(retryable=report["retryable"],executed=report["executed"]))
+                report = r.dynamic.evaluate(plans,mapping,foes,matrix,r.master,{},cache=cache)
         elapsed = round(perf_counter()-start,3)
         assert not screen.get("retryable") and not report["retryable"], (screen,report["reasons"])
         if improved:
@@ -125,7 +135,8 @@ def plan(r, split, *, exhaustive_check=True):
                 warm_executed=warm["executed"], selection=picks(winner), original=picks(report["plans"][0]),
                 finalists=[[ids.index(x) for x in p["roster"]] for p in plans],
                 screened=screen, selected=report["recommended"], seconds=elapsed,
-                executed=report["executed"], reused=report["reused"], reasons=report["reasons"],
+                interrupted=interrupted, executed=report["executed"]+sum(a["executed"] for a in interrupted),
+                reused=report["reused"], reasons=report["reasons"],
                 fixed=winner["counts"], common=winner["paired"]["common"],
                 measured=stats["evaluated"], cases=[[ids.index(x)-8 for x in group] for group in report["cases"]])
 

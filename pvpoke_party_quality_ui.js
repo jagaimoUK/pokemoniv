@@ -560,7 +560,7 @@ function renderPartyQuality(result,still,resume){
     if(!trials.open||trials.dataset.loaded)return;trials.dataset.loaded='true';
     for(const r of p.runs){
      const c=q.cells[r.cell],mine=r.slots.map(i=>p.roster[i]),enemy=q.cases[r.case];
-     const trial=section(trials,(r.kind==='fixed'?'固定':r.kind==='optional'?'追加':r.kind==='validation'?'検証':'探索')+' '+policy[r.self]+' ／ '+outcome(c)+' ｜ '+line(mine));
+     const trial=section(trials,(r.kind==='fixed'?'固定':r.kind==='rotation'?'全員先発':r.kind==='optional'?'追加':r.kind==='validation'?'検証':'探索')+' '+policy[r.self]+' ／ '+outcome(c)+' ｜ '+line(mine));
      addLine(trial,'相手 '+line(enemy)+' ／ '+policy[r.foe]);
      const f=c.facts;
      for(const a of f.checkpoints||[]){

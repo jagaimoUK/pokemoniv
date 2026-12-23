@@ -16,8 +16,8 @@ from pvpoke_tactical_history import engine_revision
 MAX_TRIALS = 192
 # The role/practice API retains its 192-cell contract. Construction separately
 # caps *unique* cells, reuses screening cells and shares one elapsed deadline.
-CONSTRUCTION_LIMIT = 744
-CONSTRUCTION_SECONDS = 18
+CONSTRUCTION_LIMIT = 1320
+CONSTRUCTION_SECONDS = 30
 SCREEN_LIMIT = 144
 STAGE_TRIALS = 48
 WALL_SECONDS = 12
@@ -125,7 +125,12 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
             continue
         payload = (*scope, [prepared[k] for k in own], [prepared[k] for k in foe], self_policy, foe_policy)
         keys[key] = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    cached = cache.quality_results(keys.values()) if cache else {}
+    cached = {}
+    if cache:
+        # Preserve compatibility with SQLite builds limited to 999 parameters.
+        fingerprints = list(keys.values())
+        for start in range(0,len(fingerprints),512):
+            cached.update(cache.quality_results(fingerprints[start:start+512]))
     pending = []
     for key, fingerprint in keys.items():
         if fingerprint in cached:
@@ -148,12 +153,15 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
     if deadline is None:
         deadline = time.monotonic() + WALL_SECONDS
     final_reason = "time_budget"
+    # Amortize startup and master parsing on large construction runs.
+    # Preserve the smaller role/practice batch and per-row streaming.
+    stage_size = 96 if construction else STAGE_TRIALS
     with battle.stage_fixed_gamemaster(staged, prefix="pokemoniv-construction-") as path:
-        for offset in range(0, len(pending), STAGE_TRIALS):
+        for offset in range(0, len(pending), stage_size):
             seconds = deadline - time.monotonic()
             if cancelled() or seconds < 1.0:
                 break
-            stage = pending[offset:offset + STAGE_TRIALS]
+            stage = pending[offset:offset + stage_size]
             used_here = list(dict.fromkeys(k for own, foe, _, _ in stage for k in (*own, *foe)))
             index = {k: i for i, k in enumerate(used_here)}
             inputs = [[[index[k] for k in own], [index[k] for k in foe], self_policy, foe_policy]
@@ -179,7 +187,7 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
             if stage_reasons == {"native_unavailable"}:
                 final_reason = "native_unavailable"
                 break
-            if on_progress and offset + STAGE_TRIALS < len(pending):
+            if on_progress and offset + stage_size < len(pending):
                 on_progress(results.copy(), executed, reused, digest, revision)
     for key in pending:
         if results[key].get("reason") == "pending":
@@ -479,14 +487,18 @@ def _best(runs, cells, *, separate=False):
     best = None
     for (slots, policy), group in grouped.items():
         split = len(group) if separate else 2
-        train = tally([group[i] for i in range(split)])
+        # IV/move counterfactuals can leave a gap between the first six
+        # orders and the two additional panels. Only use explore rows.
+        training = list(group.values()) if separate else [group[i] for i in range(split)]
+        train = tally(training)
         if any(v.get("reason") in (*RETRYABLE,"pending") for v in group.values()):
             return None
         if train["other_uncomputed"] or not train["completed"]:
             continue
         # Compare the conservative end of each interval. Five known wins
         # plus a clock finish cannot be outranked by six verified losses.
-        key = (train["wins"], -train["losses"]-train["timeouts"], -train["timeouts"])
+        panels = [tally(training[i:i+6])["wins"] for i in range(0,len(training),6)]
+        key = (train["wins"], -train["losses"]-train["timeouts"], min(panels), -train["timeouts"])
         if best is None or key > best[0]:
             check = ({r["case"]:cells[r["cell"]] for r in runs if r["kind"]=="validation"
                       and tuple(r["slots"])==slots and r["self"]==policy} if separate else
@@ -649,13 +661,27 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
                 slots = tuple(canonical[(lead+j)%6] for j in pattern)
                 cases = ((lead+offset)%6, (lead+offset+3)%6)
                 block("rotation", [[slots]]*len(rows), cases, "standard", "standard")
+    training_blocks = [(range(original_count), "standard")]
+    if separate:
+        # Balance exposure over the three panels together. Each opposing
+        # Pokemon appears nine times, leading once per policy. A single
+        # lucky alignment must not serve as the whole sample for a lead.
+        enemy = groups[0]+groups[1]
+        counter = tendency if tendency not in ("standard","catch") else "save_shield"
+        for policy, patterns in (
+                (counter, ((0,1,5),(1,2,3),(2,0,3),(3,1,4),(4,0,1),(5,3,4))),
+                ("catch", ((0,2,5),(1,2,4),(2,3,5),(3,0,1),(4,0,3),(5,2,4)))):
+            start = len(groups)
+            groups.extend(tuple(enemy[i] for i in slots) for slots in patterns)
+            training_blocks.append((range(start,len(groups)),policy))
     # Recover the cross-stage evidence for the two fixed trios. They are
     # independent choices competing against the static top lineups. These
     # aliases consume no extra simulations or votes in the exchange ranking.
     for policy in ("standard","hold"):
         lineups = ([list(dict.fromkeys([*p,*axes[:2]])) for p in selections]
                    if policy == "standard" else [p[:2] for p in selections])
-        block("explore", lineups, range(original_count), policy, "standard")
+        for cases,foe in training_blocks:
+            block("explore", lineups, cases, policy, foe)
     started = time.monotonic()
     if deadline is None:
         deadline = started + CONSTRUCTION_SECONDS
@@ -692,7 +718,7 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             recommended=0 if running else ranking[0], plans=plans,
             mandatory_incomplete=_interrupted(plans,cells),
             cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
-            discovery_cases=original_count, fixed_cases=original_count+min(len(alternatives),2),
+            discovery_cases=sum(len(cases) for cases,_ in training_blocks), fixed_cases=original_count+min(len(alternatives),2),
             reasons=dict(reasons), retryable=sum(reasons[r] for r in RETRYABLE),
             opponent_order=order, tendency=tendency, evidence=evidence, seed=paired.SEED,
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),

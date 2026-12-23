@@ -49,7 +49,7 @@ if __name__=="__main__":
     args = parser.parse_args()
     rows = [json.loads(s) for f in args.files
             for s in f.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
-    assert sorted(row["split"] for row in rows) == list(range(40,64))
+    assert sorted(row["split"] for row in rows) in (list(range(40,64)),list(range(64,112)))
     assert all(Counter(slot[i] for slot in SLOTS) == Counter(range(6)) for i in range(3))
     r = Replay(Path(__file__).resolve().parents[1])
     reports = [verify(r,row) for row in rows]

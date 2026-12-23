@@ -73,6 +73,8 @@ def report(rows):
                     max_s=max(p["seconds"] for p in results),
                     warm_median_s=median(p["warm_seconds"] for p in results),
                     warm_executed=sum(p["warm_executed"] for p in results),
+                    retries=sum(len(p.get("interrupted",[])) for p in results),
+                    first_pass_retryable=sum(p["interrupted"][0]["retryable"] for p in results if p.get("interrupted")),
                     median_trials=median(p["executed"]+p["screened"].get("executed",0) for p in results),
                     uncomputed=dict(diagnostics))
     def by_set(row):
@@ -98,7 +100,7 @@ if __name__=="__main__":
             for s in Path(file).read_text(encoding="utf-8-sig").splitlines() if s.strip()]
     assert len(rows)==len(set(r["split"] for r in rows))
     groups = {"development":range(5),"initial_review":range(5,16),"confirmation":range(16,40),
-              "balanced":range(40,64)}
+              "balanced":range(40,64), "lineups":range(64,112)}
     assert all(any(r["split"] in group for group in groups.values()) for r in rows)
     output = {}
     for name,group in groups.items():

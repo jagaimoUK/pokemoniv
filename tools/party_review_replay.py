@@ -206,8 +206,12 @@ class Replay:
         variant, = self.normalize([dict(cards[7], atk=1)])
         changed_cards = cards[:7] + [variant] + cards[8:]
         variant_runs = opponents_in_all_orders((3, 7, 5), changed_cards)
-        unused = [i for i, order in enumerate(orders)
-                  if order not in {tuple(index[x] for x in case) for case in report["cases"]}]
+        def equivalent(order):
+            if hasattr(self.dynamic, "screen"):
+                return order[0],frozenset(order[1:])
+            return order
+        used = {equivalent(tuple(index[x] for x in case)) for case in report["cases"]}
+        unused = [i for i, order in enumerate(orders) if equivalent(order) not in used]
         return dict(
             legal_teams=len(teams), evaluated_static=search_stats["evaluated"], shortlisted=len(plans),
             shortlisted_recommendation=species(report["plans"][report["recommended"]]["roster"]),

@@ -89,15 +89,64 @@ class ReliabilityTests(TestCase):
 
     def test_validation_cannot_change_the_order_used_to_select_a_line(self):
         plans = [dict(roster=BASE)]
-        first, _ = evaluated(plans,lambda _:complete(dynamic.WIN))
-        validation = {tuple(group) for group in first["cases"][6:]}
-        second, _ = evaluated(plans,lambda key:complete(dynamic.LOSS if key[1] in validation else dynamic.WIN))
-        a,b=first["plans"][0]["best"],second["plans"][0]["best"]
-        self.assertEqual((a["slots"],a["policy"],a["counts"]),(b["slots"],b["policy"],b["counts"]))
-        self.assertEqual((a["validation"]["wins"],b["validation"]["losses"]),(6,6))
-        self.assertEqual({group[0] for group in validation},set(FOES))
-        training={(g[0],frozenset(g[1:])) for g in first["cases"][:6]}
-        self.assertTrue(training.isdisjoint((g[0],frozenset(g[1:])) for g in validation))
+        first, _ = evaluated(plans, lambda _: complete(dynamic.WIN))
+        initial = first["plans"][0]
+        training_by_line = {}
+        for own, foe, policy, response in scenarios(first, initial, "explore"):
+            training_by_line.setdefault((own, policy), []).append((foe, response))
+        training = {case for cases in training_by_line.values() for case in cases}
+        validation = {foe for _, foe, _, _ in scenarios(first, initial, "validation")}
+        training_orders = {foe for foe, _ in training}
+        self.assertEqual(first["discovery_cases"], 18)
+        self.assertEqual(len(training), 18)
+        self.assertEqual(len(training_orders), 18)
+        for cases in training_by_line.values():
+            self.assertEqual(len(cases), 18)
+            self.assertEqual(set(cases), training)
+        self.assertEqual(len(validation), 6)
+        self.assertTrue({tuple(foe) for foe in first["cases"][:6]}.issubset(training_orders))
+        self.assertEqual(Counter(foe[0] for foe in training_orders), dict.fromkeys(FOES, 3))
+        self.assertEqual(Counter(member for foe in training_orders for member in foe), dict.fromkeys(FOES, 9))
+        self.assertEqual(Counter(foe[0] for foe in validation), dict.fromkeys(FOES, 1))
+        for lead in FOES:
+            self.assertEqual(Counter(response for foe, response in training if foe[0] == lead),
+                             {"standard": 1, "save_shield": 1, "catch": 1})
+        all_orders = [*training_orders, *validation]
+        self.assertEqual(len({(foe[0], frozenset(foe[1:])) for foe in all_orders}), 24)
+
+        second, _ = evaluated(plans, lambda key: complete(dynamic.LOSS if key[1] in validation else dynamic.WIN))
+        a, b = initial["best"], second["plans"][0]["best"]
+        self.assertEqual((a["slots"], a["policy"], a["counts"]), (b["slots"], b["policy"], b["counts"]))
+        self.assertEqual((a["counts"]["wins"], a["validation"]["wins"], b["validation"]["losses"]),
+                         (18, 6, 6))
+
+    def test_move_hypotheses_remain_fixed_and_do_not_influence_lineup_selection(self):
+        plans = [dict(roster=BASE)]
+        hypotheses = ((FOES[0], "lanturn_other_moves", FOES[2]),
+                      (FOES[3], FOES[4], "feraligatr_other_moves"))
+        control, _ = evaluated(plans, lambda _: complete(dynamic.WIN))
+        before = control["plans"][0]
+        validation = {foe for _, foe, _, _ in scenarios(control, before, "validation")}
+        losses = {*hypotheses, *validation}
+        changed, _ = evaluated(plans, lambda key: complete(dynamic.LOSS if key[1] in losses else dynamic.WIN),
+                               extra_cases=hypotheses)
+        after = changed["plans"][0]
+        fixed = scenarios(changed, after, "fixed")
+        self.assertEqual({foe for _, foe, _, _ in fixed if foe in hypotheses}, set(hypotheses))
+        self.assertEqual([case for case in fixed if case[1] not in hypotheses],
+                         scenarios(control, before, "fixed"))
+        self.assertEqual(changed["hypotheses_used"], 2)
+        self.assertEqual(changed["fixed_cases"], control["fixed_cases"] + 2)
+        self.assertEqual(changed["discovery_cases"], control["discovery_cases"])
+        self.assertEqual(set(changed["variant_controls"].values()), {0, 1})
+        for kind in ("explore", "validation"):
+            cases = scenarios(changed, after, kind)
+            self.assertEqual(cases, scenarios(control, before, kind))
+            self.assertFalse({foe for _, foe, _, _ in cases}.intersection(hypotheses))
+        for key in ("slots", "policy", "counts"):
+            self.assertEqual(before["best"][key], after["best"][key])
+        self.assertEqual(after["best"]["counts"]["wins"], 18)
+        self.assertEqual(after["best"]["validation"]["losses"], 6)
 
     def test_short_previews_cannot_use_validation_as_a_screening_result(self):
         for size in (3,4,5):
