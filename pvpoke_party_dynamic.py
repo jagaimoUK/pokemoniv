@@ -194,8 +194,17 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
                 on_progress(results.copy(), executed, reused, digest, revision)
     for key in pending:
         if results[key].get("reason") == "pending":
-            results[key] = {"status": "uncomputed", "reason": final_reason}
+            results[key] = {"status": "uncomputed", "reason": final_reason, "not_submitted": True}
     return finish()
+
+
+def _dispatch_counts(rows):
+    """Separate untouched batches from submitted jobs without a result."""
+    counts = Counter("not_submitted" if row.get("not_submitted") else "execution_unknown"
+                     for row in rows if row.get("not_submitted") or
+                     (row.get("reason") in ("worker_timeout","native_unavailable")
+                      and not row.get("decisions")))
+    return dict(not_submitted=counts["not_submitted"], execution_unknown=counts["execution_unknown"])
 
 
 def evaluate_policy_pair(cases, cards, master, *, left, right, foe_policy, cache=None,
@@ -428,8 +437,7 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
     stats = dict(teams=len(indexed), opposing_orders=len(groups), unique=len(keys), counts=counts, executed=executed,
                  cached=cached, omitted=len(frontier)-len(indexed), limit=SCREEN_LIMIT)
     stats["retryable"] = sum(row.get("reason") in RETRYABLE for row in results.values())
-    stats["execution_unknown"] = sum(row.get("reason") in ("worker_timeout","native_unavailable")
-                                     and not row.get("decisions") for row in results.values())
+    stats.update(_dispatch_counts(results.values()))
     if stats["retryable"]:
         # A partial stage must not favour an early candidate.
         return plans, stats
@@ -725,8 +733,7 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
             discovery_cases=sum(len(cases) for cases,_ in training_blocks), fixed_cases=original_count+min(len(alternatives),2),
             reasons=dict(reasons), retryable=sum(reasons[r] for r in RETRYABLE),
-            execution_unknown=sum(row.get("reason") in ("worker_timeout","native_unavailable")
-                                  and not row.get("decisions") for row in cells),
+            **_dispatch_counts(cells),
             opponent_order=order, tendency=tendency, evidence=evidence, seed=paired.SEED,
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
             ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,

@@ -107,6 +107,28 @@ class QualityTest(unittest.TestCase):
                             for left, right, own_policy, foe_policy in inputs]
                 self.assertEqual(replayed, keys[10:])
 
+    def test_construction_marks_only_the_unsent_trial_when_the_worker_is_unavailable(self):
+        own = tuple(f"own{i}" for i in range(6))
+        foe = ("foe0", "foe1", "foe2")
+        keys = [(order, foe, "standard", "standard") for order in islice(permutations(own, 3), 97)]
+        cards = {key: {"species": key} for key in (*own, *foe)}
+        unavailable = dict(status="uncomputed", reason="native_unavailable")
+        with (patch("pvpoke_party_dynamic.engine_revision", return_value="fixture-engine"),
+              patch("pvpoke_party_dynamic.battle.quick_gamemaster_bytes", return_value=b"{}"),
+              patch("pvpoke_party_dynamic._supported", return_value=True),
+              patch("pvpoke_party_dynamic.battle.prepared_card", side_effect=lambda card: card),
+              patch("pvpoke_party_dynamic._run_stage", return_value=[unavailable] * 96) as worker):
+            results, executed, reused, _, _ = _native(
+                keys, cards, {"pokemon": [], "moves": []}, construction=True)
+        worker.assert_called_once()
+        self.assertEqual(len(worker.call_args.args[3]), 96)
+        self.assertEqual((executed, reused), (0, 0))
+        self.assertEqual(len(results), 97)
+        for key in keys[:96]:
+            self.assertEqual(results[key]["reason"], "native_unavailable")
+            self.assertNotIn("not_submitted", results[key])
+        self.assertEqual(results[keys[-1]], dict(unavailable, not_submitted=True))
+
     def test_construction_reads_cache_in_chunks_of_no_more_than_512_sql_variables(self):
         own, foe = [tuple(f"{side}{i}" for i in range(6)) for side in ("own", "foe")]
         keys = [(left, right, "standard", "standard")

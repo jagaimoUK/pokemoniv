@@ -341,11 +341,15 @@ function renderPartyQuality(result,still,resume){
  if(conditions){
   if(q.search?.screen?.teams){
    const s=q.search.screen;
-   addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規実行を確認 '+s.executed+'、着手不明 '+(s.execution_unknown||0)+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
+   addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規実行を確認 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
   }
   if(q.search?.guarded_targets)addLine(conditions,'唯一の担当を失うか確認した相手 '+q.search.guarded_targets+'条件。');
   addLine(conditions,'相手の指定順 '+line(q.cases[0])+' ／ '+policy[q.tendency]+'（'+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'）。乱数 '+q.seed+'。');
-  addLine(conditions,'本比較の要求 '+q.requested+'、再利用 '+q.reused+'（保存済み結果 '+(q.cached||0)+'）、今回実行を確認 '+q.executed+'、着手不明 '+(q.execution_unknown||0)+'。本比較の上限 '+q.limit+'戦。');
+  addLine(conditions,'本比較の要求 '+q.requested+'、再利用 '+q.reused+'（保存済み結果 '+(q.cached||0)+'）、今回実行を確認 '+q.executed+'。本比較の上限 '+q.limit+'戦。');
+  for(const [label,counts] of [['事前対戦',q.search?.screen],['本比較',q]]){
+   if(counts?.execution_unknown||counts?.not_submitted)
+    addLine(conditions,label+'の未計算のうち、未送信 '+(counts.not_submitted||0)+'件、送信を試みたものの着手を確認できなかった対戦 '+(counts.execution_unknown||0)+'件。');
+  }
   addLine(conditions,'実測 '+(q.total_seconds??q.seconds)+'秒。技・IVの別仮説 '+q.hypotheses_used+'件、対象外 '+q.hypotheses_omitted+'件。');
   if(q.variants_omitted||q.pool_omitted||q.inventory?.has_more||q.inventory?.compared_subset)addLine(conditions,'取得・探索上限のため候補の一部を比較しました。');
   if(q.selection_history)addLine(conditions,q.selection_history.status==='ok'?'厳選履歴の仮案 '+q.selection_history.loaded+'件。所持と鮮度は未照合。':'厳選履歴は取得できませんでした。');
