@@ -179,7 +179,10 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
                     updates[keys[key]] = value
             if cache:
                 cache.save_quality_results(updates)
-            executed += sum(row.get("reason") != "time_budget" or row.get("decisions", 0) > 0
+            # A killed worker may never have begun the unreported suffix.
+            # Count only confirmed attempts, including a clock finish and a
+            # partial time-budget result that recorded decisions.
+            executed += sum(row.get("reason") not in RETRYABLE or row.get("decisions", 0) > 0
                             for row in rows)
             stage_reasons = {row.get("reason") for row in rows}
             if stage_reasons & {"time_budget", "worker_timeout"}:
@@ -425,6 +428,8 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
     stats = dict(teams=len(indexed), opposing_orders=len(groups), unique=len(keys), counts=counts, executed=executed,
                  cached=cached, omitted=len(frontier)-len(indexed), limit=SCREEN_LIMIT)
     stats["retryable"] = sum(row.get("reason") in RETRYABLE for row in results.values())
+    stats["execution_unknown"] = sum(row.get("reason") in ("worker_timeout","native_unavailable")
+                                     and not row.get("decisions") for row in results.values())
     if stats["retryable"]:
         # A partial stage must not favour an early candidate.
         return plans, stats
@@ -720,6 +725,8 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
             discovery_cases=sum(len(cases) for cases,_ in training_blocks), fixed_cases=original_count+min(len(alternatives),2),
             reasons=dict(reasons), retryable=sum(reasons[r] for r in RETRYABLE),
+            execution_unknown=sum(row.get("reason") in ("worker_timeout","native_unavailable")
+                                  and not row.get("decisions") for row in cells),
             opponent_order=order, tendency=tendency, evidence=evidence, seed=paired.SEED,
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
             ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,
