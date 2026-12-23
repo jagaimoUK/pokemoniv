@@ -113,6 +113,23 @@ class PartySelectionHintTests(unittest.TestCase):
         self.assertEqual(saved['locked_slots'], [0])
         self.assertEqual(saved['revision'], b['revision'])
 
+    def test_single_charged_snapshot_produces_confirmed_candidate_hint(self):
+        fast, charged, _ = self.moves()
+        self.catalog[self.sid]['chargedMoves'] = [charged]
+        self.species[self.sid]['chargedMoves'] = [charged]
+        self.capture('single-charged', observed_moves=[fast, charged])
+        self.save_party([self.other, dict(self.row, charged2='')])
+        candidate = dict(ivs='/'.join(map(str, self.ivs().values())), role='important',
+                         moves=[fast, charged, ''], evidence=[], instance_id='single-charged')
+        payload = dict(action='selection_save', request_id=self.next_id(),
+                       species_id=self.sid, **self.context, candidates=[candidate])
+        rev = app_operation(self.store, payload, self.catalog,
+                            species_catalog=self.catalog)['revision']
+        self.assertEqual(self.run_hint(rev)['confirmed_candidates'], 1)
+        self.inventory.confirm(self.next_id(), 'single-charged', expected_revision=1,
+                               state='confirmed_absent')
+        self.assertEqual(self.run_hint(rev)['status'], 'no_confirmed_links')
+
     def test_no_link_no_hint_and_does_not_open_party_storage(self):
         self.save_party()
         rev = self.save_selection([None])

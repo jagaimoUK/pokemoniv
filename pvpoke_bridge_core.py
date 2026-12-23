@@ -187,7 +187,7 @@ def start(candidate: dict, ivs: str, opponents: list[dict], shields: str = 'all'
 
 
 def validate_24(candidate: dict, ivs: str, batch_mode: str = 'simple') -> dict:
-    if not isinstance(candidate, dict) or any(not candidate.get(k) for k in ('species','fast','charged1','charged2')):
+    if not isinstance(candidate, dict) or any(not candidate.get(k) for k in ('species','fast','charged1')) or not isinstance(candidate.get('charged2'), str):
         raise BridgeError('candidateのspecies・技3つを指定してください')
     if not isinstance(ivs, str) or not ivs.strip():
         raise BridgeError('個体値リストが空です')

@@ -71,8 +71,9 @@ def load_pvpoke_gl_updates() -> tuple[dict, str]:
 def legal_moves(moves, entry):
     return (isinstance(moves, (list, tuple)) and len(moves) == 3
             and moves[0] in entry.get('fastMoves', [])
-            and all(m in entry.get('chargedMoves', []) for m in moves[1:])
-            and moves[1] != moves[2])
+            and moves[1] in entry.get('chargedMoves', [])
+            and ((moves[2] == '' and len(set(entry.get('chargedMoves', []))) == 1)
+                 or (moves[2] in entry.get('chargedMoves', []) and moves[1] != moves[2])))
 
 
 def enrich_catalog(payload: dict, species: dict) -> None:
@@ -175,9 +176,9 @@ def enrich_catalog(payload: dict, species: dict) -> None:
             # curated PvPoke GL recommendation becomes available.
             moves = ('ROLLOUT', 'POWER_GEM', 'ACROBATICS')
             move_source = 'メテノ暫定技（最適技を保証しない）'
-        if (moves and moves[0] in entry.get('fastMoves', [])
-                and all(m in entry.get('chargedMoves', []) for m in moves[1:])
-                and moves[1] != moves[2]):
+        if isinstance(moves, (list, tuple)) and len(moves) == 2:
+            moves = (*moves, '')
+        if legal_moves(moves, entry):
             entry['default_moves'] = dict(zip(('fast', 'charged1', 'charged2'), moves))
             entry['default_moves_source'] = move_source
 

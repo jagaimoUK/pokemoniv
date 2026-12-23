@@ -34,8 +34,8 @@ def _canonical(candidate: dict, ivs: str, batch_mode: str) -> tuple[dict, str, t
         raise ValueError("batch_mode must be simple or detailed")
     if not isinstance(candidate, dict) or any(
         not isinstance(candidate.get(key), str) or not candidate[key].strip()
-        for key in ("species", "fast", "charged1", "charged2")
-    ):
+        for key in ("species", "fast", "charged1")
+    ) or not isinstance(candidate.get("charged2"), str):
         raise ValueError("candidate requires species, fast, charged1, charged2")
     own = {"species": candidate["species"].strip().lower()}
     for key in ("fast", "charged1", "charged2"):

@@ -192,6 +192,112 @@ class SelectionHistoryTests(unittest.TestCase):
             self.assertEqual(response['snapshot']['revision'], written['revision'])
             reserve.assert_not_called()
 
+    def test_single_charged_replay_and_fresh_request_after_catalog_change(self):
+        payload = self.payload()
+        for row in payload['candidates']:
+            row['moves'][2] = ''
+        catalog = {'quagsire': {'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['STONE_EDGE']}}
+        save = lambda body, cat: app_operation(self.store, body, self.species, species_catalog=cat)
+        first = save(payload, catalog)
+        self.assertEqual(self.latest('quagsire')['candidates'][0]['moves'],
+                         ['MUD_SHOT', 'STONE_EDGE', ''])
+        new_catalog = copy.deepcopy(catalog)
+        new_catalog['quagsire']['chargedMoves'].append('MUD_BOMB')
+        before = backup.sqlite_inventory(self.store.path)
+        for cat in (catalog, new_catalog, None):
+            self.assertEqual(save(payload, cat), first)
+        with self.assertRaises(OwnershipConflict):
+            save(dict(payload, policy_version='different'), new_catalog)
+        with self.assertRaises(ValueError):
+            save(dict(payload, request_id='new-invalid'), new_catalog)
+        self.assertEqual(backup.sqlite_inventory(self.store.path), before)
+
+        newer = self.payload('new-valid')
+        newer['preserve_existing'] = True
+        newer['candidates'] = [newer['candidates'][1]]
+        save(newer, new_catalog)
+        self.assertEqual(self.latest('quagsire')['protected_candidates'][0]['moves'],
+                         ['MUD_SHOT', 'STONE_EDGE', ''])
+        self.assertEqual(self.history()['items'][0]['evaluation']['moves'][2], '')
+        foreign = BattleStore(self.store.path, owner_scope='other')
+        self.assertIsNone(self.latest('quagsire', foreign))
+
+    def test_single_charged_new_write_requires_exact_evaluated_catalog(self):
+        old = self.operation(self.payload())
+        payload = self.payload('single')
+        payload['candidates'][0]['moves'][2] = ''
+        cat = {'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['STONE_EDGE']}
+        bad = [None, {}, {'fastMoves': None, 'chargedMoves': ['STONE_EDGE']},
+               {'fastMoves': 'MUD_SHOT', 'chargedMoves': ['STONE_EDGE']},
+               {'fastMoves': {'MUD_SHOT': 1}, 'chargedMoves': ['STONE_EDGE']},
+               {'fastMoves': [[]], 'chargedMoves': ['STONE_EDGE']},
+               {'fastMoves': ['OTHER'], 'chargedMoves': ['STONE_EDGE']},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': None},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': 'STONE_EDGE'},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': {'STONE_EDGE': 1}},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': [[]]},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': []},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['OTHER']},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['STONE_EDGE', 'MUD_BOMB']},
+               {'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['STONE_EDGE', 'STONE_EDGE']}]
+        before = backup.sqlite_inventory(self.store.path)
+        for entry in bad:
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                app_operation(self.store, payload, self.species,
+                              species_catalog={'quagsire': entry, 'wooper_paldean': cat})
+        for moves in (['', 'STONE_EDGE', ''], ['MUD_SHOT', '', ''],
+                      ['MUD_SHOT', 'STONE_EDGE', None], ['MUD_SHOT', 'STONE_EDGE']):
+            invalid = copy.deepcopy(payload)
+            invalid['candidates'][0]['moves'] = moves
+            with self.subTest(moves=moves), self.assertRaises(ValueError):
+                app_operation(self.store, invalid, self.species,
+                              species_catalog={'quagsire': cat})
+        self.assertEqual(backup.sqlite_inventory(self.store.path), before)
+        self.assertEqual(self.latest('quagsire')['revision'], old['revision'])
+
+    def test_single_charged_http_entry_and_conflicting_replay(self):
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        payload = self.payload()
+        for row in payload['candidates']:
+            row['moves'][2] = ''
+        catalog = {'species': {'quagsire': {'fastMoves': ['MUD_SHOT'],
+                                              'chargedMoves': ['STONE_EDGE']}}}
+        server = ThreadingHTTPServer(('127.0.0.1', 0), web.Handler)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        def post(body, token=web.TOKEN):
+            con = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            try:
+                con.request('POST', web.MISSING_API_PATH, json.dumps(body),
+                            {'Content-Type':'application/json','X-PvPoke-Token':token})
+                r = con.getresponse()
+                return r.status, json.loads(r.read())
+            finally:
+                con.close()
+        try:
+            with (patch.dict('os.environ', {'PVP_MISSING_ANALYSIS_ENABLED': '1'}),
+                  patch.object(web, 'CATALOG', catalog),
+                  patch.object(web.BattleStore, 'from_volume', return_value=self.store),
+                  patch.object(web, 'try_reserve_compute') as reserve):
+                self.assertEqual(post(payload, 'invalid')[0], 403)
+                status, result = post(payload)
+                self.assertEqual(status, 200)
+                catalog['species']['quagsire']['chargedMoves'].append('MUD_BOMB')
+                self.assertEqual(post(payload), (200, result))
+                self.assertEqual(post(dict(payload, policy_version='other'))[0], 409)
+                self.assertEqual(post(dict(payload, request_id='new'))[0], 400)
+                status, r = post(dict(action='selection_latest', species_id='quagsire'))
+                self.assertEqual(status, 200)
+                self.assertEqual(r['snapshot']['revision'], result['revision'])
+                self.assertEqual(r['snapshot']['candidates'][0]['moves'][2], '')
+                reserve.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(5)
+
     def test_pool_uses_only_latest_requested_forms_in_owner_scope(self):
         query = dict(action='selection_pool', species_ids=['quagsire', 'wooper', 'wooper_paldean', 'quagsire'])
         self.assertEqual(self.operation(query), {'snapshots': {}})
