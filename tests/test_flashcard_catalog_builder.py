@@ -14,7 +14,8 @@ class CatalogBuilderDuplicateTests(unittest.TestCase):
         self.addCleanup(self.root.cleanup)
         self.path = Path(self.root.name)
         (self.path / 'data').mkdir()
-        (self.path / 'pvpoke_meta_opponents.csv').write_text('')
+        (self.path / 'pvpoke_meta_opponents.csv').write_text(
+            'swalot,MUD_SHOT,ICE_BEAM,SLUDGE_BOMB\n')
         (self.path / 'move_names.csv').write_text('move_id,local_language_id,name\n')
         self.normal = dict(speciesId='swalot', speciesName='Swalot', dex=317,
                            fastMoves=['MUD_SHOT'], chargedMoves=['ICE_BEAM', 'SLUDGE_BOMB'])
@@ -48,6 +49,10 @@ class CatalogBuilderDuplicateTests(unittest.TestCase):
         self.assertEqual(clean['species'], duplicate['species'])
         self.assertEqual(clean['moves'], duplicate['moves'])
         self.assertEqual(clean['leagues'], duplicate['leagues'])
+        self.assertEqual(clean['decks'], duplicate['decks'])
+        self.assertEqual(duplicate['decks'][0]['rows'], [
+            {'species': 'swalot', 'fast': ['MUD_SHOT'],
+             'charged': ['ICE_BEAM', 'SLUDGE_BOMB']}])
         self.assertIn('swalot_shadow', duplicate['species'])
         self.assertIn('MYSTICAL_FIRE', duplicate['species']['clefable']['charged'])
 
