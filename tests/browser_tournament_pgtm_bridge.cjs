@@ -35,7 +35,8 @@ const fixture=(url)=>{
  return '<main><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">'+self+' vs '+opposite+'</h2><span data-slot="badge">BO3</span><span data-slot="badge">R7 · テーブル1</span><span data-slot="badge">確定済み</span></header></div><div data-slot="card-content">パーティ・選出情報はプレイヤーとスタッフのみ閲覧可能です</div><div data-slot="card"><header data-slot="card-header"><h2 data-slot="card-title">ゲーム履歴</h2></header>'+game(1,self)+game(2,self)+'</div></main>';
 };
 if(!process.env.PGTM_TEST_WIDTH){
- for(const width of [320,390])for(const scenario of ['public','bridge']){
+ // Independent sessions keep the onboarding, reconnect and bulk flows below the real request limit.
+ for(const width of [320,390])for(const scenario of ['public','bridge','review']){
   const child=spawnSync(process.execPath,[__filename],{
    env:{...process.env,PGTM_TEST_WIDTH:String(width),PGTM_SCENARIO:scenario},stdio:'inherit'});
   if(child.error)throw child.error;
@@ -299,6 +300,38 @@ if(!process.env.PGTM_TEST_WIDTH){
    assert.deepEqual(mine.display_order,[...mine.picks].reverse());
    assert.deepEqual(series[0].games.map(g=>[g.lead,g.bench,g.observed_picks,g.source_match]),[
     [null,[null,null],[0,2,5],scoped.match],[null,[null,null],[1,2,5],scoped.match]]);
+   if(process.env.PGTM_SCENARIO==='review'){
+    // Reconnect through the normal UI. A reversed PGTM display order is never a lead.
+    await page.reload();
+    await page.waitForSelector('#workspace:not([hidden])');await page.locator('[data-tab=selection]').tap();
+    await page.locator('#tourRegistryKey').fill(conf.key);
+    await page.getByRole('button',{name:'接続して復元'}).tap();
+    await page.locator('#tourRegistryReconnect').waitFor({state:'hidden'});
+    await page.locator('#tourContinueAnalysis').tap();
+    const rows=page.locator('#tourRecordList article:first-child details').first();
+    await rows.locator('summary').first().tap();
+    await rows.locator('.tour-record-review-entry button').first().tap();
+    const view=page.locator('.tour-match-review');
+    assert.match(await view.locator('.trv-match[aria-pressed=true] .trv-recorded-own').innerText(),/自分の選出.*先発不明/);
+    await view.getByText('自分の登録6体とPGTMの表示順',{exact:true}).tap();
+    await view.getByText(/表示順（先発は未確認）/).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>window.fixtureConsultCopy=t}}));
+    await page.locator('#tourReviewConsult').tap();
+    for(const key of ['games','teams','simulation'])await page.locator('#tourCopy-'+key).tap();
+    await page.locator('#tourReviewCopy').tap();await page.waitForFunction(()=>!!window.fixtureConsultCopy);
+    const copied=await page.evaluate(()=>JSON.parse(window.fixtureConsultCopy));
+    assert.equal(copied.observations.matches[0].ownLead,null);
+    assert.equal(copied.observations.matches[0].own.length,3);
+    assert.equal(copied.observations.matches[0].enemyLead,null);
+    assert.equal(copied.registeredOwn[0].slots.length,6);
+    assert.equal(copied.opponents[0].slots[0].cp,1456);
+    assert.equal(copied.trials[0].uncomputed,'no_current_comparison');
+    assert.doesNotMatch(JSON.stringify(copied),/Synthetic|source_match|roster_id/);
+    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
+    console.log('PASS',width,'PGTM full save -> reconnect -> review -> unknown lead -> anonymous copy');
+    return;
+   }
    await request('save-roster',{name:savedName,opponent_id:synthetic.saved.opponent_id,slots:synthetic.slots.map(x=>({...x,cp:x.cp+1}))});
    for(const c of opp.cards)c.cpLabel='';
    for(const g of scoped.observed.games)for(const group of g.groups)if(group.player===savedName)
@@ -351,7 +384,7 @@ if(!process.env.PGTM_TEST_WIDTH){
 
    assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
 
-   console.log('PGTM rendered own row and wins → actual Party unsaved CSV draft: '+width+'px PASS');
+   console.log(width,'PASS PGTM draft, registration and conflicts');
    await context.close();await browser.close();browser=null;
   }
  }finally{if(browser)await browser.close();server.kill();}

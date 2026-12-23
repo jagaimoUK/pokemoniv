@@ -67,6 +67,39 @@ function mountTournamentMatchReview(host, options) {
  };
  const announce = el('p');
  announce.setAttribute('role', 'status');
+ // Keep the adopted tournament surface local to this dialog.
+ const theme=el('style',`
+ dialog.tour-match-review{
+  background:linear-gradient(#394538 0px,#434f3f 80px,#4e5a48 160px,#5b6654 240px,#697260 320px,#777e6c 400px) local;
+  color:#596057;accent-color:#3e5140
+ }
+ dialog.tour-match-review .trv-header{background:transparent;color:#ebe7d6}
+ dialog.tour-match-review .trv-header h3{font:600 24px "Yu Mincho","Hiragino Mincho ProN",serif;letter-spacing:.12em}
+ dialog.tour-match-review .trv-meta{color:#ebe7d6}
+ dialog.tour-match-review .trv-score{font-size:26px;font-variant-numeric:tabular-nums}
+ dialog.tour-match-review .trv-card,dialog.tour-match-review>[role=status]:not(:empty){
+  background:#dbd9c8;color:#303c30;border:1px solid #b3b7a0;border-radius:6px;padding:12px
+ }
+ dialog.tour-match-review .trv-card h4{color:#475245}
+ dialog.tour-match-review button{background:#c9cebb;color:#3e5140;border:1px solid #9da38c;border-radius:5px}
+ dialog.tour-match-review .trv-match,dialog.tour-match-review .trv-own>span,
+ dialog.tour-match-review .trv-hypothesis,dialog.tour-match-review :is(select,textarea,input){
+  background:#ebe8da;color:#303c30;border-color:#b3b7a0
+ }
+ dialog.tour-match-review .trv-match[aria-pressed=true]{background:#ebe8da;border:2px solid #3e5140}
+ dialog.tour-match-review .trv-three span:first-child{border-color:#9da38c}
+ dialog.tour-match-review .trv-result{background:#ebe8da;color:#475245}
+ dialog.tour-match-review .trv-result.win{color:#315e3e}
+ dialog.tour-match-review .trv-result.loss{color:#95463c}
+ dialog.tour-match-review .trv-footer{background:#777e6c}
+ dialog.tour-match-review #tourReviewCopy{width:100%;padding-inline:4px}
+ dialog.tour-match-review .trv-recorded-own{display:block;margin-top:8px;border-top:1px solid #b3b7a0;padding-top:6px}
+ dialog.tour-match-review .trv-footer>button,dialog.tour-match-review #tourReviewCopy,
+ dialog.tour-match-review #tourReviewCompareRoles,dialog.tour-match-review .tour-roles .role-run{
+  background:#3e5140;color:#ebe7d6
+ }
+ dialog.tour-match-review img{filter:saturate(.8) contrast(.91) sepia(.12)}
+ `);
  let packet, selected, page = 'review', sameSeries = false, generation = 0;
  let report, paid, cp, context, checked = false, busy = false, saved = false, turns = [];
  let calculationOpen = false, dynamicPanel, dynamicCounts;
@@ -127,8 +160,7 @@ function mountTournamentMatchReview(host, options) {
   });
   return grid;
  };
- const ownLine = () => {
-  const {own,observation}=selected;
+ const ownLine = ({own,observation}=selected) => {
   const captured=observation?.own_pgtm;
   const names=rows=>rows.map(x=>display(x.species)).join('・');
   if(own)return '自分の選出　先発 '+display(own[0].species)+' ／ 控え（順不同） '+names(own.slice(1));
@@ -399,7 +431,7 @@ function mountTournamentMatchReview(host, options) {
   header.append(nav,title,el('p',setContext(),'trv-meta'));
   const editButton=label=>button(label,()=>show('edit'),'tourReviewEdit');
   const canEdit=selected.observation&&packet.series;
-  host.replaceChildren(header,announce);
+  host.replaceChildren(theme,header,announce);
   if(page==='edit'){host.append(edit());return;}
   if(reviewing){
    const results=packet.matches.map(x=>x.observation?.outcome);
@@ -407,10 +439,17 @@ function mountTournamentMatchReview(host, options) {
    const final=[w,l].includes(2)&&w+l<=3&&packet.matches.every((x,i)=>x.game===i+1)&&results.every(x=>['win','loss'].includes(x));
    if(packet.series) header.append(el('strong',w+' – '+l+(final?(w>l?'　WIN':'　LOSS'):'　確認済みの勝敗'),'trv-score'));
    const own=options.own().filter(Boolean);
-   host.append(card(el('h4','自分のパーティ'),el('p',own.length?'分析に使用中 '+own.length+'/6':'未設定'),
-    (()=>{const roster=el('div',null,'trv-own');for(const m of own){
+   const roster=el('div',null,'trv-own');
+   for(const m of own){
      const badge=el('span',display(m.species));thinkingCardTone(badge,m.species);roster.append(badge);
-    }return roster;})()));
+   }
+   const registered=selected.observation?.own_pgtm?.slots;
+   const currentParty=el('p',own.length?'分析に使用中 '+own.length+'/6':'分析用の編成は未設定です。');
+   if(registered){
+    const active=el('details');
+    active.append(el('summary','現在の分析用パーティ'),currentParty,roster);
+    host.append(card(el('h4','自分の登録6体'),el('p',registered.map(m=>display(m.species)).join('・')),active));
+   }else host.append(card(el('h4','自分のパーティ'),currentParty,roster));
    const details=el('details');
    details.append(el('summary','相手の登録6体を見る'),el('p',packet.slots.map(x=>display(x.species)).join('・')));
    const rows=card(el('h4','相手の選出'),details);
@@ -423,6 +462,8 @@ function mountTournamentMatchReview(host, options) {
     entry.className='trv-match';
     entry.setAttribute('aria-pressed',String(row===selected));
     entry.append(el('strong',matchName(row)+(row===selected?' ✓':'')),badge(row),observations(row));
+    if(row.own||row.observation?.own_pgtm?.picks.length)
+     entry.append(el('span',ownLine(row),'trv-recorded-own'));
     entry.onkeydown=e=>{
      if(!['ArrowUp','ArrowDown'].includes(e.key))return;
      const entries=[...rows.querySelectorAll('.trv-match')];
@@ -596,7 +637,7 @@ function mountTournamentMatchReview(host, options) {
   host.append(log,card(button(packet.matches.length+'試合の共通点は？',()=>compare('series'),'tourReviewSeries'),
    button('仮説を確かめるには？',()=>compare('check')),el('p','質問文は端末内で扱います。')),footer);
  };
- host.append(announce);
+ host.append(theme,announce);
  announce.textContent='対戦記録を読み込んでいます。';
  read(options.ref).then(value=>{
   if(!current())return;
