@@ -95,14 +95,19 @@ def _condition_boundary_names(has_candidate_c3, condition):
 
 
 def _profiles(service, rows, conditions):
-    request = {'gamemaster_path': str(service.client.gamemaster),
+    return profile_boundaries(service.client.gamemaster, service.client.source, rows, conditions)
+
+
+def profile_boundaries(gamemaster, source, rows, conditions):
+    """Profile exact normalized cards without creating a saved IV search."""
+    request = {'gamemaster_path': str(gamemaster),
                'candidates': list(rows.values()), 'conditions': conditions}
     has_candidate_c3 = any('charged3' in row for row in rows.values())
     expected_names = [_condition_boundary_names(has_candidate_c3, cond) for cond in conditions]
     try:
         proc = subprocess.run(['node', str(PROFILER)], input=_canonical_json(request),
                               capture_output=True, check=True, timeout=20,
-                              env=child_environment({'PVP_PVPOKE_SOURCE': str(service.client.source)}))
+                              env=child_environment({'PVP_PVPOKE_SOURCE': str(source)}))
         profiles = json.loads(proc.stdout)
         if (type(profiles) is not list or len(profiles) != len(rows) or
                 any(type(cells) is not list or len(cells) != len(conditions) or

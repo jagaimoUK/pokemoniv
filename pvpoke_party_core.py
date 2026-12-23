@@ -14,7 +14,7 @@ import math
 STANDARD = (2, 2)
 ALL_SHIELDS = tuple(product(range(3), repeat=2))
 ALLOCATIONS = tuple(x for x in product(range(3), repeat=3) if sum(x) <= 2)
-EVALUATION_VERSION = "party-static-v2"
+EVALUATION_VERSION = "party-static-v3"
 
 
 def digest(value):
@@ -58,6 +58,12 @@ def strength(rating, margin=50):
     return max(0.0, min(1.0, (rating - 500) / margin)) if rating is not None else None
 
 
+def margin_value(rating):
+    """Separate, signed, diminishing margin. Never a probability or coverage."""
+    delta = rating - 500
+    return delta / (100 + abs(delta))
+
+
 def lookup(matrix, own, enemy, shields=STANDARD):
     return matrix.get((own, enemy, tuple(shields)))
 
@@ -69,7 +75,7 @@ def team_summary(team, opponents, matrix, weights, shields=STANDARD):
 
 def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
     """Keep the full hole list for comparisons, not in the public payload."""
-    d0 = d1 = severity = unknown = coverage = backup = 0.0
+    d0 = d1 = severity = unknown = coverage = backup = margin = 0.0
     missing = []
     critical = []
     for enemy in opponents:
@@ -82,6 +88,7 @@ def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
         vals.sort()
         best = vals[-1]
         coverage += w * strength(best)
+        margin += w * margin_value(best)
         if best <= 500:
             d0 += w
             severity += w * max(0, (500 - best) / 500)
@@ -95,7 +102,7 @@ def _team_profile(team, opponents, matrix, weights, shields=STANDARD):
     critical.sort(key=lambda x: (-x["weight"], x["best_rating"]))
     return {"d0": round(d0, 6), "d1": round(d1, 6),
             "severity0": round(severity, 6), "coverage": round(coverage, 6),
-            "backup_coverage": round(backup, 6),
+            "backup_coverage": round(backup, 6), "margin": round(margin, 8),
             "unknown_weight": round(unknown, 6), "missing": missing,
             # A zero-weight row still needs evidence to report a hole resolved.
             "critical": critical[:15], "complete": not missing}, critical
@@ -485,7 +492,8 @@ def party_matchup_brief(roster, opponents, matrix, weights, *, limit=3):
 
 
 def rank_partial(roster, opponents, matrix, weights):
-    return _summary_rank(team_summary(roster, opponents, matrix, weights))
+    summary = team_summary(roster, opponents, matrix, weights)
+    return (*_summary_rank(summary), -summary["margin"])
 
 
 def _summary_rank(result):
@@ -506,10 +514,13 @@ def _prefer_backup(finalists, profiles, opponents, matrix):
     baseline = profiles[original]
     if not baseline["complete"]:
         return
+    def reserve(profile):
+        return profile["backup_coverage"], profile["margin"]
+
     tied = [r for r in finalists[1:] if profiles[r]["complete"]
             and _summary_rank(profiles[r]) == _summary_rank(baseline)
-            and profiles[r]["backup_coverage"] > baseline["backup_coverage"]]
-    for other in sorted(tied, key=lambda r: -profiles[r]["backup_coverage"]):
+            and reserve(profiles[r]) > reserve(baseline)]
+    for other in sorted(tied, key=lambda r: reserve(profiles[r]), reverse=True):
         if _preserves_answers(original, other, opponents, matrix):
             finalists.remove(other)
             finalists.insert(0, other)
@@ -543,7 +554,16 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
     if not 1 <= width <= 32 or not 1 <= expansion <= 60:
         raise ValueError("探索幅が上限を超えています")
     rank = rank_fn or (lambda roster: rank_partial(roster, opponents, matrix, weights))
-    beam = [tuple(sorted(locks))]
+    # A charge-slot edit changes the replay ID but must not choose a
+    # different species when every summary ties. Within a species retain
+    # the deterministic card ID as a final discriminator.
+    def tie(x):
+        return (clause[x], x) if clause else ("", x)
+
+    def team_key(team):
+        return (tuple(clause[x] for x in team), team) if clause else team
+
+    beam = [tuple(sorted(locks, key=tie))]
     for _depth in range(len(locks), 6):
         pool = {}
         for partial in beam:
@@ -554,12 +574,12 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
                 and (used_clauses is None or clause[x] not in used_clauses)
                 and (is_legal is None or is_legal(partial, x))
             ]
-            nexts = sorted(remaining, key=lambda x: rank((*partial, x)))[:expansion]
+            nexts = sorted(remaining, key=lambda x: (rank((*partial, x)), tie(x)))[:expansion]
             for x in nexts:
-                next_roster = tuple(sorted((*partial, x)))
+                next_roster = tuple(sorted((*partial, x), key=tie))
                 if next_roster not in pool:
                     pool[next_roster] = rank(next_roster)
-        beam = sorted(pool, key=lambda x: (pool[x], x))[:width]
+        beam = sorted(pool, key=lambda x: (pool[x], team_key(x)))[:width]
         if not beam:
             raise ValueError("種族重複・メガ枠制限を満たして6体を組めません" if (clause or is_legal) else "合法な構築がありません")
     best = beam[0]
@@ -577,9 +597,9 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
                     continue
                 if is_legal is not None and not is_legal(keep, new):
                     continue
-                trial = tuple(sorted((*keep, new)))
+                trial = tuple(sorted((*keep, new), key=tie))
                 ranked.append((rank(trial), trial))
-        improved = min(ranked)
+        improved = min(ranked, key=lambda r:(r[0],team_key(r[1])))
         if improved[1] == best:
             break
         best = improved[1]
@@ -589,12 +609,12 @@ def beam_search(candidates, opponents, matrix, weights, *, locks=(),
         # Reuse the summaries for both ranking passes. The output cap must
         # not hide a tied winner or prevent returning a roster for cap zero.
         profiles = {r: team_summary(r, opponents, matrix, weights) for r in finalists}
-        finalists.sort(key=lambda r: (_summary_rank(profiles[r]), r))
+        finalists.sort(key=lambda r: (_summary_rank(profiles[r]), team_key(r)))
         _prefer_backup(finalists, profiles, opponents, matrix)
         best = finalists[0]
         summary = profiles[best]
     else:
-        finalists.sort(key=lambda r: (rank(r), r))
+        finalists.sort(key=lambda r: (rank(r), team_key(r)))
         summary = team_summary(best, opponents, matrix, weights)
     return {"roster": list(best),
             "finalists": [{"roster": list(r)} for r in finalists[:max_finalists]],

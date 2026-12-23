@@ -54,7 +54,8 @@ def _prepare(record, catalog, species, cpms, engine):
     return (raw, cp, inferred), None
 
 
-def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normalize, inventory=None, pages=1):
+def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normalize, inventory=None, pages=1,
+                    only_species=None):
     """Use one bounded existing SQLite snapshot. Never return instance IDs."""
     evidence = dict(source=OWNED, status="ok", ledger_revision=None, observed_records=0,
                     eligible_records=0, compared_configurations=0, unique_additional_species=0,
@@ -98,6 +99,9 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
             skips["level_or_cp_conflict"] += 1
             continue
         clause = item["roster_clause_id"]
+        if only_species is not None and item["species"] not in only_species:
+            skips["other_species"] += 1
+            continue
         if clause in fixed_species:
             skips["fixed_species_excluded"] += 1
             continue
@@ -110,6 +114,25 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
             continue
         seen.add(item["id"])
         groups[clause].append(item)
+    if pages > 1:
+        # Keep species breadth, but avoid taking the first ledger row for
+        # every species. Diversify moves and effective stats at the observed
+        # level. A candidate below its potential CP stays at its actual level.
+        for clause,rows in groups.items():
+            if len(rows)<2:
+                continue
+            def stats(p):
+                s=species[p["species"]]["baseStats"]
+                m=cpms[int(2*p["level"])-2]
+                return ((s["atk"]+p["atk"])*m, (s["def"]+p["def"])*m, int((s["hp"]+p["hp"])*m))
+            extremes = [max(rows,key=lambda p:(p["cp"],p["id"]))]
+            for index in range(3):
+                extremes.append(max(rows,key=lambda p:(stats(p)[index],p["cp"],p["id"])))
+            moves = {}
+            for row in sorted(rows,key=lambda p:(-p["cp"],p["id"])):
+                moves.setdefault((row["fast"],*sorted((row["charged1"],row["charged2"]))),row)
+            ordered = [*extremes,*moves.values(),*rows]
+            groups[clause]=list({p["id"]:p for p in ordered}.values())
     admitted=[]
     while len(admitted)<capacity and any(groups.values()):
         # A large number of same-species alternatives must not crowd out

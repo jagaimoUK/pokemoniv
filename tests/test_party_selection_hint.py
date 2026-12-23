@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -90,7 +91,7 @@ class PartySelectionHintTests(unittest.TestCase):
         rev = self.save_selection(['same-build-one', 'same-build-two'])
         a = self.save_party([self.other, self.row])
         b = self.save_party([self.row, self.other])
-        with sqlite3.connect(self.party.path) as db:
+        with closing(sqlite3.connect(self.party.path)) as db, db:
             db.execute("ALTER TABLE parties ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
             db.execute("INSERT INTO parties SELECT 'other-party',revision,name,content,updated,'external-owner'"
                        " FROM parties WHERE id=?", (a['id'],))

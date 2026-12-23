@@ -76,6 +76,15 @@ const path=require("node:path");
    assert.equal(Object.keys(last.quality.plans[0].by_shield).length,9);
    assert.equal(last.quality.plans[0].selection.orders,120);
    assert.equal(last.quality.plans[0].selection.groups,20);
+   assert.equal(last.quality.policy_version,'party-public-v1');
+   assert.equal(new Set(last.quality.cases.map(group=>group[0])).size,6);
+   assert.equal(last.quality.boundary_status,'profiled');
+   assert.ok(plans.some(p=>p.boundaries.some(v=>v.changes.length)));
+   assert.ok(plans.some(p=>p.best?.validation.requested===6));
+   assert.ok(last.quality.cells.some(c=>c.facts.checkpoints?.some(x=>
+    x.bench.length && x.estimated_energy!=null && x.observed_fast_hits>0)));
+   assert.match(await pane.textContent(),/共通の完走/);
+   assert.match(await pane.textContent(),/別の相手順/);
    assert.match(await pane.textContent(),/時間切れ/);
    assert.equal(await page.evaluate(()=>getMon().filter(x=>x.species).length),0);
    assert.equal(await pane.evaluate(p=>p.scrollWidth<=p.clientWidth+2),true);
@@ -232,7 +241,20 @@ const path=require("node:path");
    await pane.getByText('選出・方針別の経過と練習',{exact:true}).first().click();
    const practice=pane.getByRole('button',{name:/この順番で最初から練習/,includeHidden:true}).first();
    await practice.evaluate(b=>b.closest('details').open=true);
-   await practice.click();
+   let clickedWin=false;
+   if(width===390){
+    for(const i of last.quality.ranking){
+     await pane.locator('[data-plan-choice="'+i+'"]').click();
+     const win=pane.getByRole('button',{name:/勝てた選出で練習/});
+     if(await win.count()){
+      assert.match(await pane.textContent(),/立ち回り · 勝敗が変わる条件/);
+      await win.click();
+      clickedWin=true;
+      break;
+     }
+    }
+    assert.ok(clickedWin,'expected a verified change in outcome');
+   }else await practice.click();
    await page.waitForURL(/\/app\/team-battle(?:#|$)/);
    await page.waitForFunction(()=>document.body.textContent.includes('練習'));
    console.log('verified',width);
