@@ -917,6 +917,75 @@ class TeamBattleHTTPTests(unittest.TestCase):
         ):
             self.assertEqual(self.request("start", bad)[0], 400)
 
+    def test_single_charged_fixed_cpu_uses_exact_only_move(self):
+        fixture = json.loads((FIXTURES / "strategy_pyukumuku.json").read_bytes())
+        pokemon = fixture["pokemon"]
+        sid = pokemon["speciesId"]
+        self.gm["pokemon"].append(pokemon)
+        self.gm["moves"].append(fixture["extra_move"])
+        self.species[sid] = pokemon
+        self.catalog[sid] = dict(fastMoves=pokemon["fastMoves"],
+                                 chargedMoves=pokemon["chargedMoves"])
+        self.master.write_text(json.dumps(self.gm))
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+        fixed = dict(species=sid, fast="COUNTER", charged1="MIRROR_COAT", charged2="")
+        self.catalog[sid]["default_moves"] = {**fixed, "fast": "SOAK"}
+        def choose_singleton_lead(scores, _rng):
+            lead = next(i for i,row in enumerate(scores["cpu_six"]) if row["species"] == sid)
+            return [lead, *[i for i in range(6) if i != lead][:2]]
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19)),
+              patch.object(battle, "choose_cpu_three", side_effect=choose_singleton_lead)):
+            for current in (fixed, {"species": sid}, {k:v for k,v in fixed.items() if k!="charged2"},
+                            dict(species=sid,fast="",charged1="",charged2="")):
+                with self.subTest(current=current):
+                    payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [current]}
+                    status, state = self.request("start", payload)
+                    self.assertEqual(status, 200, state)
+                    public = state["observation"]["opponent_public_six"]
+                    matched = next(row for row in public if row["species"] == sid)
+                    expected_fast = current.get("fast") or "SOAK"
+                    self.assertEqual(matched["known_moves"], [expected_fast, "MIRROR_COAT"])
+                    self.assertEqual(len(public), 6)
+                    state = self.step(state, "0,1,2|0")
+                    self.assertEqual(state["status"], "battle")
+                    self.assertEqual(state["observation"]["opponent"]["active_species"], sid)
+                    if current is fixed:
+                        # Inspect only the trusted synthetic server replay; never
+                        # expose opponent energy or legal actions in HTTP output.
+                        session = self.sessions._sessions[state["battle_id"]]
+                        for _ in range(40):
+                            legal = state["observation"]["legal_actions"]
+                            state = self.step(state, "shield_no" if "shield_no" in legal else
+                                              "wait" if "wait" in legal else legal[0])
+                            replay = session.environment.private_replay()["battle"]
+                            if any(e["kind"] == "charged" and e["actor"] == 1
+                                   for e in replay["events"]):
+                                break
+                        else:
+                            self.fail("CPU singleton did not use its only charged move")
+                        cpu_actions = [d["actions"][1] for d in replay["decisions"]]
+                        self.assertIn("charge_0", cpu_actions)
+                        self.assertNotIn("charge_1", cpu_actions)
+                        self.assertEqual(replay["handoff"]["opponent_team"][0]["charged2"], "")
+                        cpu_events = [e for e in replay["events"] if e["actor"] == 1]
+                        self.assertEqual([e["move_id"] for e in cpu_events if e["kind"] == "charged"],
+                                         ["MIRROR_COAT"])
+                        fast_count = sum(e["kind"] == "fast" and e["move_id"] == "COUNTER" for e in cpu_events)
+                        self.assertGreater(fast_count, 0)
+                        gains = next(m["energyGain"] for m in self.gm["moves"] if m["moveId"] == "COUNTER")
+                        cost = next(m["energy"] for m in self.gm["moves"] if m["moveId"] == "MIRROR_COAT")
+                        cpu = replay["state"]["sides"][1]
+                        self.assertEqual(cpu["team"][cpu["active_slot"]]["energy_points"], fast_count*gains-cost)
+                    self.assertEqual(self.request("close", self.reference(state))[0], 200)
+            for bad in (dict(fixed, charged2="MIRROR_COAT"), dict(fixed, charged2="AQUA_TAIL"),
+                        dict(fixed, charged2=None), dict(fixed, charged2=7),
+                        dict(fixed, fast=False), dict(fixed, fast=[]), dict(fixed, charged1=None)):
+                self.assertEqual(self.request("start", {"party_id": self.party["id"],
+                    "cpu_mode":"random","cpu_fixed":[bad]})[0], 422)
+
     def test_cpu_fixed_slots_preserve_exact_forms_and_moves_and_fill_remainder(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
         for row in ROWS:
