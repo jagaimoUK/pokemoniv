@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 process.env.PVP_PVPOKE_SOURCE = path.resolve(__dirname, "../vendor/pvpoke");
-const {createTeamSession, chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
+const {chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
 const {createPartyCpu} = require("../pvpoke_party_cpu.js");
 const rows = require("./fixtures/strategy_rows.json");
 const master = path.resolve(__dirname, "fixtures/strategy_gamemaster.json");
@@ -16,6 +16,8 @@ const wrap = team => team.map(i => {
 });
 const swap = r => ({...r, charged1: r.charged2, charged2: r.charged1});
 function game(options = {}, own = [0,1,4], opponent = [2,3,5]) {
+  const {createTeamSession} = options.partyComparison === false ?
+    require("../pvpoke_rl_team_native.js") : require("../pvpoke_party_native.js");
   return createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:"cp1500-lv50-v1",
     own_team: wrap(own), opponent_team: wrap(opponent)},
     {gamemasterPath: master, seed:31, partyComparison:true, ...options});

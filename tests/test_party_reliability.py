@@ -1,5 +1,6 @@
 """Regression tests for construction comparison using only synthetic results."""
 
+from collections import Counter
 from itertools import combinations, product
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -35,11 +36,12 @@ def native_results(refs, classify):
     return {key: classify(key) for key in refs}, len(refs), 0, "synthetic", "synthetic"
 
 
-def evaluated(plans, classify, options=None, *, extra_cases=()):
-    matrix = ratings(POOL, FOES, lambda *_: 550)
+def evaluated(plans, classify, options=None, *, extra_cases=(), opponents=FOES):
+    matrix = ratings(POOL, opponents, lambda *_: 550)
+    extra_cards = tuple(key for case in extra_cases for key in case)
     with patch.object(dynamic, "_native", side_effect=lambda refs, *_a, **_k:
                       native_results(refs, classify)) as native:
-        report = dynamic.evaluate(plans, cards((*POOL, *FOES)), FOES, matrix, {}, options or {},
+        report = dynamic.evaluate(plans, cards((*POOL, *opponents, *extra_cards)), opponents, matrix, {}, options or {},
                                   extra_cases=extra_cases)
         return report, tuple(key for call in native.call_args_list for key in call.args[0])
 
@@ -109,6 +111,100 @@ class ReliabilityTests(TestCase):
             self.assertEqual({key[1] for key in native.call_args.args[0]},
                              set(dynamic._opposing(foes,[0,1,2])[:2]))
 
+    def test_rotation_balances_all_roles_and_opposing_leads_in_24_battles(self):
+        plans = [dict(roster=BASE), dict(roster=SWAP)]
+        permutation = (4, 1, 5, 0, 3, 2)
+        reordered = [dict(roster=tuple(p["roster"][i] for i in permutation)) for p in plans]
+        win = complete(dynamic.WIN)
+        observed = {"evidence": "observed"}
+        standard, _ = evaluated(plans, lambda _: win, observed)
+        more, _ = evaluated(plans, lambda _: win, {**observed, "more": True})
+        permuted, _ = evaluated(reordered, lambda _: win, observed)
+        self.assertGreater(more["requested"], standard["requested"])
+        for reference, optional, permuted_plan in zip(
+                standard["plans"], more["plans"], permuted["plans"], strict=True):
+            rotation = scenarios(standard, reference, "rotation")
+            self.assertEqual(len(set(rotation)), 24)
+            self.assertEqual(reference["rotation"]["total"], 24)
+            for i in range(3):
+                self.assertEqual(Counter(own[i] for own, _, _, _ in rotation),
+                                 dict.fromkeys(reference["roster"], 4))
+            self.assertEqual(Counter(foe[0] for _, foe, _, _ in rotation), dict.fromkeys(FOES, 4))
+            self.assertTrue(all(left == right == "standard" for _, _, left, right in rotation))
+            self.assertEqual(rotation, scenarios(more, optional, "rotation"))
+            self.assertEqual(rotation, scenarios(permuted, permuted_plan, "rotation"))
+            self.assertEqual(reference["rotation"], optional["rotation"])
+            self.assertEqual(reference["rotation"], permuted_plan["rotation"])
+            fixed = [r for r in reference["runs"] if r["kind"] == "fixed"]
+            self.assertGreater(len(fixed), 0)
+            self.assertTrue(all(r["protected"] == (r["case"] == 0) for r in fixed))
+        self.assertEqual(standard["ranking"], more["ranking"])
+
+    def test_rotation_is_omitted_for_three_to_five_opponents(self):
+        for size in (3, 4, 5):
+            with self.subTest(size=size):
+                report, _ = evaluated([dict(roster=BASE), dict(roster=SWAP)],
+                                      lambda _: complete(dynamic.WIN), opponents=FOES[:size])
+                self.assertEqual(report["status"], "evaluated")
+                for plan in report["plans"]:
+                    self.assertEqual(scenarios(report, plan, "rotation"), [])
+                    self.assertEqual(plan["rotation"]["total"], 0)
+                    self.assertFalse(plan["pending_rotation"])
+
+    def test_rotation_and_validation_gate_tradeoffs_without_hiding_protected_losses(self):
+        win, loss = complete(dynamic.WIN), complete(dynamic.LOSS)
+        timeout = missing("worker_timeout")
+        baseline = (win, loss, loss, loss)
+        tradeoff = (loss, win, win, loss)
+        validation = dynamic._paired([win, loss], [loss, win])
+
+        def compare(*, fixed_result=tradeoff, rotation=tradeoff, rotation_reference=baseline,
+                    verified=validation, fixed_run=None, rotation_run=None, **conditions):
+            cells = []
+            plans = []
+            for i, (fixed, roles) in enumerate(((baseline, rotation_reference), (fixed_result, rotation))):
+                runs = []
+                for kind, rows in (("fixed", fixed), ("rotation", roles)):
+                    for j, cell in enumerate(rows):
+                        run = dict(cell=len(cells), kind=kind, case=j)
+                        if kind == "fixed" and j == 0 and fixed_run:
+                            run.update(fixed_run)
+                        if kind == "rotation" and j == 0 and rotation_run:
+                            run.update(rotation_run)
+                        runs.append(run)
+                        cells.append(cell)
+                plans.append(dict(runs=runs, **(dict(validated=verified, **conditions) if i else {})))
+            ranking = dynamic.rank(plans, cells)
+            return ranking[0], plans[1]
+
+        winner, promotion = compare()
+        self.assertEqual(winner, 1)
+        self.assertEqual(promotion["decision"], "balanced_tradeoff")
+        self.assertEqual((promotion["paired"]["lower"], promotion["rotation"]["lower"],
+                          promotion["validated"]["lower"]), (1, 1, 0))
+        self.assertEqual((promotion["paired"]["lost"], promotion["rotation"]["lost"]), (1, 1))
+        for label, changes, reason, fixed_lower in (
+            ("worker interruption", dict(rotation=(loss, win, timeout, win), pending_rotation=True),
+             "incomplete", 1),
+            ("both sides share a pending rotation cell",
+             dict(rotation=(loss, win, win, timeout), rotation_reference=(win, loss, loss, timeout),
+                  pending_rotation=True), "incomplete", 1),
+            ("rotation net loss", dict(rotation=(loss, loss, loss, loss)), "no_dominance", 1),
+            ("rotation no gain", dict(rotation=baseline), "no_dominance", 1),
+            ("fixed no gain", dict(fixed_result=(loss, win, loss, loss)), "no_dominance", 0),
+            ("selection net loss", dict(verified=dynamic._paired([win, win], [loss, win])),
+             "selection_risk", 1),
+            ("observed opening", dict(fixed_run={"protected": True}), "no_dominance", 1),
+            ("protected rotation loss", dict(rotation_run={"protected": True}), "no_dominance", 1),
+            ("forced stay", dict(fixed_run={"self": "stay"}), "no_dominance", 1),
+            ("sole counter lost", dict(lost_answers=[FOES[0]]), "static_risk", 1),
+        ):
+            with self.subTest(label=label):
+                winner, rejected = compare(**changes)
+                self.assertEqual(winner, 0)
+                self.assertEqual(rejected["decision"], reason)
+                self.assertEqual(rejected["paired"]["lower"], fixed_lower)
+
     def test_optional_search_cannot_drop_fixed_stay_loss_or_change_ranking(self):
         # This reverse preview order triggered the old fixed-condition omission.
         rosters = [BASE, SWAP, ("primeape", *BASE[1:]), (*BASE[:3], "primeape", *BASE[4:]),
@@ -136,6 +232,64 @@ class ReliabilityTests(TestCase):
             self.assertEqual(scenarios(off, base, "fixed"), scenarios(on, expanded, "fixed"))
             self.assertEqual(base["paired"], expanded["paired"])
         self.assertTrue(any(plan["runs"][-1]["kind"] == "optional" for plan in on["plans"]))
+
+    def test_mandatory_interruption_holds_all_recommendations_but_optional_interruption_does_not(self):
+        competitor = (*BASE[:4], "primeape", BASE[5])
+        plans = [dict(roster=team) for team in (BASE, SWAP, competitor)]
+        move_hypothesis = (FOES[0], "lanturn_other_moves", FOES[2])
+
+        def result(key, interruption=None):
+            own, foe, own_policy, foe_policy = key
+            if interruption == "hypothesis" and foe == move_hypothesis:
+                return missing("time_budget")
+            if interruption == "competitor" and "primeape" in own:
+                return missing("worker_timeout")
+            if (interruption == "optional" and foe_policy == "standard"
+                    and own_policy in ("catch", "stay", "sacrifice", "save_shield")):
+                return missing("time_budget")
+            return complete(dynamic.WIN if "sableye" in own else dynamic.LOSS)
+
+        options = {"more": True}
+        extra_cases = (move_hypothesis,)
+        control, _ = evaluated(plans, result, options, extra_cases=extra_cases)
+        self.assertEqual(control["recommended"], 1)
+        self.assertFalse(control["mandatory_incomplete"])
+        self.assertEqual(control["plans"][1]["decision"], "more_matched_wins")
+
+        for interruption in ("hypothesis", "competitor", "optional"):
+            with self.subTest(interruption=interruption):
+                report, _ = evaluated(plans, lambda key: result(key, interruption), options,
+                                      extra_cases=extra_cases)
+                proposal = report["plans"][1]
+                affected = [
+                    (i, run) for i, plan in enumerate(report["plans"]) for run in plan["runs"]
+                    if report["cells"][run["cell"]]["status"] == "uncomputed"
+                ]
+                self.assertTrue(affected)
+                if interruption == "hypothesis":
+                    self.assertEqual({i for i, _ in affected}, {0, 1, 2})
+                    self.assertEqual({run["kind"] for _, run in affected}, {"fixed"})
+                    self.assertEqual({tuple(report["cases"][run["case"]]) for _, run in affected},
+                                     {move_hypothesis})
+                    self.assertGreater(report["reasons"]["time_budget"], 0)
+                elif interruption == "competitor":
+                    self.assertEqual({i for i, _ in affected}, {2})
+                    self.assertGreater(report["reasons"]["worker_timeout"], 0)
+                    self.assertEqual(proposal["paired"], control["plans"][1]["paired"])
+                else:
+                    self.assertEqual({run["kind"] for _, run in affected}, {"optional"})
+                    self.assertGreater(report["reasons"]["time_budget"], 0)
+                    self.assertFalse(report["mandatory_incomplete"])
+                    self.assertEqual(report["recommended"], 1)
+                    self.assertEqual(proposal["decision"], control["plans"][1]["decision"])
+                    self.assertEqual(proposal["paired"], control["plans"][1]["paired"])
+                    continue
+                self.assertTrue(report["mandatory_incomplete"])
+                self.assertEqual(report["recommended"], 0)
+                self.assertEqual(proposal["decision"], "incomplete")
+                self.assertGreater(proposal["paired"]["lower"], 0)
+                self.assertTrue(all(p["decision"] not in ("more_matched_wins", "balanced_tradeoff")
+                                    for p in report["plans"]))
 
     def test_common_completed_bounds_and_clock_and_worker_are_separate(self):
         w, l = complete(dynamic.WIN), complete(dynamic.LOSS)

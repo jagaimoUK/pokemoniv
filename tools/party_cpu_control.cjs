@@ -11,7 +11,8 @@ const {performance} = require("node:perf_hooks");
 
 const root = path.resolve(__dirname, "..");
 process.env.PVP_PVPOKE_SOURCE = path.join(root, "vendor", "pvpoke");
-const {createTeamSession, chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
+const {chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
+const {createTeamSession} = require("../pvpoke_party_native.js");
 const {createPartyCpu, PARTY_CPU_VERSION} = require("../pvpoke_party_cpu.js");
 const {intentAction} = require("../pvpoke_party_continuity.js");
 
@@ -197,7 +198,7 @@ function compare(before, after) {
 
 const hash = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 function main() {
-  const sources = ["pvpoke_rl_team_native.js", "pvpoke_party_cpu.js", "pvpoke_party_continuity.js",
+  const sources = ["pvpoke_rl_team_native.js", "pvpoke_party_native.js", "pvpoke_party_cpu.js", "pvpoke_party_continuity.js",
     "tools/party_quality_experiment.py", "tools/party_reliability_check.py", "tests/fixtures/strategy_rows.json"];
   const sourceHashes = () => Object.fromEntries(sources.map(name => [name, hash(path.join(root, name))]));
   const fingerprint = sourceHashes();

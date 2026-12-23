@@ -16,7 +16,8 @@ from pvpoke_tactical_history import engine_revision
 MAX_TRIALS = 192
 # The role/practice API retains its 192-cell contract. Construction separately
 # caps *unique* cells, reuses screening cells and shares one elapsed deadline.
-CONSTRUCTION_LIMIT = 600
+CONSTRUCTION_LIMIT = 744
+CONSTRUCTION_SECONDS = 18
 SCREEN_LIMIT = 144
 STAGE_TRIALS = 48
 WALL_SECONDS = 12
@@ -64,7 +65,7 @@ def _supported(card, species, moves):
 def _run_stage(path, digest, prepared, trials, seconds, *, seed=paired.SEED):
     message = json.dumps(dict(gamemasterPath=str(path), expectedSha256=digest,
         seed=seed, rulesetId=battle.RULESET, cards=prepared, trials=trials,
-        budgetMs=max(1, int((seconds - 0.6) * 1000))),
+        budgetMs=min(12000, max(1, int((seconds - 0.6) * 1000)))),
         ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("ascii")
     if len(message) > 131072 or len(prepared) > 64:
         raise ValueError("3対3の入力上限を超えました")
@@ -108,6 +109,7 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
     revision = engine_revision()
     worker_digest = sha256(paired.WORKER.read_bytes() +
         paired.WORKER.with_name("pvpoke_party_cpu.js").read_bytes() +
+        paired.WORKER.with_name("pvpoke_party_native.js").read_bytes() +
         paired.WORKER.with_name("pvpoke_switch_catch_observer.js").read_bytes()).hexdigest()
     scope = (digest, revision, worker_digest, battle.RULESET, paired.SEED)
     species = {p["speciesId"]: p for p in master["pokemon"]}
@@ -282,27 +284,54 @@ def _paired(before, after):
                 rescued=flips[LOSS, WIN], lost=flips[WIN, LOSS])
 
 
+def _interrupted(plans, cells):
+    # A cached plan may have finished before a competing plan was started.
+    # A retry must finish the entire mandatory comparison before promotion.
+    return any(r["kind"] != "optional" and
+               cells[r["cell"]].get("reason") in (*RETRYABLE,"pending")
+               for p in plans for r in p["runs"])
+
+
 def rank(plans, trials, *, cards=None):
     """Compare like for like. An uncomputed challenger cannot hide a prior loss."""
     def fixed(p):
         return [trials[t["cell"]] for t in p["runs"] if t["kind"] == "fixed"]
 
+    def rotation(p):
+        return [trials[t["cell"]] for t in p["runs"] if t["kind"]=="rotation"]
+
+    def protected(p):
+        return [trials[t["cell"]] for t in p["runs"]
+                if t["kind"] in ("fixed","rotation") and (t.get("self")=="stay" or t.get("protected"))]
+
     def key(i):
-        delta = plans[i]["paired"]
-        return (-delta["lower"], -delta["win_gain"], delta["loss_gain"],
+        delta, roles = plans[i]["paired"], plans[i]["rotation"]
+        # Prefer support across both distributions; don't add overlapping
+        # observations as if they were independent games.
+        return (-min(delta["lower"], roles["lower"]), -roles["lower"],
+                -(plans[i].get("validated") or {}).get("lower",0),
+                delta["regressed"] + roles["regressed"],
+                -delta["lower"], -delta["win_gain"], delta["loss_gain"],
                 -plans[i].get("robust_wins", 0),
                 plans[i]["followup"].get("worse",0), -plans[i]["followup"].get("better",0),
                 tuple(sorted(search.stable_card((cards or {}).get(x,{}),x)
                              for x in plans[i].get("roster", ()))), i)
 
     baseline = fixed(plans[0])
+    interrupted = _interrupted(plans, trials)
     verified = []
     for i, plan in enumerate(plans):
         common = plan["paired"] = _paired(baseline, fixed(plan))
+        roles = plan["rotation"] = _paired(rotation(plans[0]),rotation(plan))
         plan["followup"] = dict(Counter(_followup(a,b) for a,b in zip(baseline,fixed(plan))))
         if i == 0:
             continue
         verified_line = plan.get("validated")
+        strict = not (common["regressed"] or roles["regressed"]
+                      or (verified_line or {}).get("regressed"))
+        # Never smooth a specific observed loss, a variant regression or
+        # a lost tactical line in the forced-stay comparison into an average.
+        adverse = _paired(protected(plans[0]),protected(plan))["regressed"]
         if plan.get("current_reference_only"):
             plan["decision"] = "current_reference"
         elif plan.get("history_hypothesis_only"):
@@ -311,18 +340,22 @@ def rank(plans, trials, *, cards=None):
             plan["decision"] = "incomplete"
         elif plan.get("lost_answers") or plan.get("missing"):
             plan["decision"] = "static_risk"
+        elif roles["total"] and (roles["dropped"] or roles["common"]*2 < roles["total"] or
+                plan.get("pending_rotation") or plans[0].get("pending_rotation")):
+            plan["decision"] = "incomplete"
         elif common["win_gain"] > 0 and common["lower"] <= 0:
             plan["decision"] = "uncertain"
         elif (common["lower"] > 0 and common["loss_gain"] <= 0
-              and not common["regressed"] and not common["uncomputed_to_loss"]):
-            if "validated" in plan and (not verified_line or not verified_line["common"]
-                    or plan.get("pending_selection") or plans[0].get("pending_selection")):
+              and not common["uncomputed_to_loss"] and not roles["uncomputed_to_loss"]
+              and roles["lower"] >= 0 and not adverse
+              and (strict or (roles["lower"] > 0 and verified_line))):
+            if interrupted or ("validated" in plan and (not verified_line or not verified_line["common"])):
                 plan["decision"] = "incomplete"
-            elif verified_line and (verified_line["lower"] < 0 or verified_line["regressed"]
+            elif verified_line and (verified_line["lower"] < 0
                     or verified_line["dropped"] or verified_line["uncomputed_to_loss"]):
                 plan["decision"] = "selection_risk"
             else:
-                plan["decision"] = "more_matched_wins"
+                plan["decision"] = "more_matched_wins" if strict else "balanced_tradeoff"
                 verified.append(i)
         else:
             plan["decision"] = "no_dominance"
@@ -402,12 +435,14 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
         holes = sum(not any((core.lookup(matrix,x,q,sh) or 0)>500 for x in candidate["roster"])
                     for q,sh in protected)
         diff = _paired(baseline, [results[k] for k in block])
-        return (holes, diff["regressed"] + diff["dropped"], -diff["lower"], diff["loss_gain"],
+        return (holes, diff["dropped"], -diff["lower"], diff["regressed"], diff["loss_gain"],
                 -diff["common"], tuple(sorted(search.stable_card(cards.get(x,{}),x) for x in candidate["roster"])))
     # Reserve seats for confirmed alternatives and damage boundaries. All
     # other candidates compete on the same paired block, including the
     # highest static candidates. Always show one complementary exchange.
     chosen = [plans[0],*(p for p in plans[1:3] if p["reason"] in ("owned_combo","boundary"))]
+    if len(chosen)==1 and len(plans)>2:
+        chosen.append(plans[1])
     ranked = sorted(indexed[1:], key=merit)
     def take(size=None):
         for candidate, block in ranked:
@@ -590,7 +625,8 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
         for plan,case,slots,key in batch:
             ref = refs.setdefault(key, len(refs))
             plan["runs"].append(dict(kind=kind, case=case, slots=list(slots),
-                                     self=own_policy, foe=foe_policy, cell=ref))
+                                     self=own_policy, foe=foe_policy, cell=ref,
+                                     protected=case in variants or (case==0 and evidence=="observed")))
 
     fixed = [axes[:2]] * len(rows)
     primary = (0,1)
@@ -604,6 +640,15 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
         if foe_policy != "standard":
             block("fixed", fixed, primary, "standard", foe_policy)
     fixed_unique = len(refs)
+    if separate:
+        # Every incumbent is lead, first bench and second bench four
+        # times each. Both patterns include all six opposing leads equally.
+        canonical = axes[0]+axes[1]
+        for offset, pattern in enumerate(((0,1,3),(0,2,4))):
+            for lead in range(6):
+                slots = tuple(canonical[(lead+j)%6] for j in pattern)
+                cases = ((lead+offset)%6, (lead+offset+3)%6)
+                block("rotation", [[slots]]*len(rows), cases, "standard", "standard")
     # Recover the cross-stage evidence for the two fixed trios. They are
     # independent choices competing against the static top lineups. These
     # aliases consume no extra simulations or votes in the exchange ranking.
@@ -613,7 +658,7 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
         block("explore", lineups, range(original_count), policy, "standard")
     started = time.monotonic()
     if deadline is None:
-        deadline = started + WALL_SECONDS
+        deadline = started + CONSTRUCTION_SECONDS
     requested = sum(len(p["runs"]) for p in rows)
 
     def report(results, executed, cached, digest, engine, *, running=False):
@@ -636,6 +681,8 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
         reference = validation(plans[0])
         for plan in plans:
             check = validation(plan)
+            plan["pending_rotation"] = any(cells[r["cell"]].get("reason") in (*RETRYABLE,"pending")
+                for r in plan["runs"] if r["kind"]=="rotation")
             plan["pending_selection"] = any(cells[r["cell"]].get("reason") in (*RETRYABLE,"pending")
                 for r in plan["runs"] if r["kind"] in ("explore","validation"))
             plan["validated"] = _paired(reference,check) if reference and check else None
@@ -643,6 +690,7 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
         reasons = Counter(c.get("reason", "unknown") for c in cells if c["status"] != "completed")
         return dict(status="evaluated", running=running, ranking=ranking,
             recommended=0 if running else ranking[0], plans=plans,
+            mandatory_incomplete=_interrupted(plans,cells),
             cases=[list(x) for x in groups], cells=cells, counts=tally(cells),
             discovery_cases=original_count, fixed_cases=original_count+min(len(alternatives),2),
             reasons=dict(reasons), retryable=sum(reasons[r] for r in RETRYABLE),
@@ -650,7 +698,7 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
             ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,
             reused=requested-len(refs)+cached, cached=cached, executed=executed, limit=CONSTRUCTION_LIMIT,
-            fixed_unique=fixed_unique, policy_version="party-public-v1", variant_controls=variants,
+            fixed_unique=fixed_unique, policy_version="party-public-v1", budget_seconds=CONSTRUCTION_SECONDS, variant_controls=variants,
             seconds=round(time.monotonic()-started, 3))
 
     def progress(*args):

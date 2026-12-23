@@ -320,10 +320,11 @@ class Replay:
 
 STEEL_BRANCHES = """
 const assert = require("node:assert/strict");
-const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
+const {chooseTeamCpu} = require("./pvpoke_rl_team_native.js");
 const fs = require("node:fs");
 const {path, seed, ruleset, rosters} = JSON.parse(fs.readFileSync(0, "utf8"));
 const partyComparison = fs.existsSync("./pvpoke_party_cpu.js");
+const {createTeamSession} = require(partyComparison ? "./pvpoke_party_native.js" : "./pvpoke_rl_team_native.js");
 const createCpu = partyComparison
   ? require("./pvpoke_party_cpu.js").createPartyCpu : () => chooseTeamCpu;
 

@@ -35,7 +35,7 @@ SPLITS = [
 ]
 # Fresh independent confirmation after the first negative selection result.
 # Fixed seed and count. No filtering on battle outcomes or move compatibility.
-for seed in range(2026122300,2026122324):
+for seed in range(2026122300,2026122348):
     sample = Random(seed).sample(range(56),14)
     SPLITS.append((tuple(sample[:8]),tuple(sample[8:])))
 
@@ -65,7 +65,7 @@ def plan(r, split, *, exhaustive_check=True):
     with TemporaryDirectory() as tmp:
         cache = r.fixture.PartyBuilder(Path(tmp))
         screen = {}
-        deadline = time.monotonic()+12
+        deadline = time.monotonic()+(r.dynamic.CONSTRUCTION_SECONDS if improved else 12)
         if improved:
             plans, screen = r.dynamic.screen(plans,frontier,mapping,foes,r.master,{},cache=cache,
                                              deadline=deadline,cancelled=lambda:False,matrix=matrix)
@@ -82,7 +82,7 @@ def plan(r, split, *, exhaustive_check=True):
             rerun = r.dynamic.evaluate(plans,mapping,foes,matrix,r.master,{"more":True},cache=cache)
             assert not rerun["retryable"], rerun["reasons"]
             assert report["recommended"] == rerun["recommended"]
-            for key in ("paired","best","validated"):
+            for key in ("paired","best","validated","rotation"):
                 assert [p[key] for p in report["plans"]] == [p[key] for p in rerun["plans"]]
         warm_start = perf_counter()
         warm = r.dynamic.evaluate(plans,mapping,foes,matrix,r.master,{},cache=cache)
@@ -118,7 +118,10 @@ def plan(r, split, *, exhaustive_check=True):
         if b is None:
             return None
         return [[ids.index(p["roster"][i]) for i in b["slots"]],b["policy"]]
-    return dict(exhaustive=exhaustive,roster=roster,warm_seconds=warm_seconds,
+    return dict(diagnostics=[dict(decision=p["decision"], panels=[
+                    [d["lower"],d["regressed"],d["dropped"],d["uncomputed_to_loss"]] if d else []
+                    for d in [p["paired"],p.get("rotation"),p.get("validated")]]) for p in report["plans"]] if improved else [],
+                exhaustive=exhaustive,roster=roster,warm_seconds=warm_seconds,
                 warm_executed=warm["executed"], selection=picks(winner), original=picks(report["plans"][0]),
                 finalists=[[ids.index(x) for x in p["roster"]] for p in plans],
                 screened=screen, selected=report["recommended"], seconds=elapsed,

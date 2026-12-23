@@ -249,9 +249,9 @@ function observeHandoff(log, before, now, events, view) {
 
 function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy,
                  ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard", construction = false) {
-  const team = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
-    own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true,
-      partyComparison:construction});
+  const start = construction ? require("./pvpoke_party_native.js").createTeamSession : createTeamSession;
+  const team = start({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
+    own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true});
   const cpuPolicy = construction ? require("./pvpoke_party_cpu.js").createPartyCpu : () => chooseTeamCpu;
   const ownPolicy = cpuPolicy(), foePolicy = cpuPolicy();
   const handoff = {seen:new Map(), checkpoints:[]};

@@ -208,7 +208,7 @@ function renderPartyQuality(result,still,resume){
  const ids=[0,...q.ranking.filter(i=>i!==0)];
  const planName=i=>i===0?'現在の構築':'案 '+String.fromCharCode(64+i);
  const verdict={baseline:'比較の基準',current_reference:'育成後の参考',incomplete:'共通の完走不足',
-  uncertain:'未決着次第で優劣が変化',selection_risk:'別の相手順で悪化または不確実',history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',more_matched_wins:'同条件で勝ちが増加'};
+  uncertain:'未決着次第で優劣が変化',selection_risk:'別の相手順で悪化または不確実',history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',balanced_tradeoff:'全体で改善、一部の対戦は悪化',more_matched_wins:'同条件で勝ちが増加'};
  const reasons={timeout:'試合の時間切れ（240秒）',decision_budget:'行動判定の上限（300回）',
   time_budget:'一度の計算予算に到達',worker_timeout:'計算プロセスの打ち切り',
   native_unavailable:'計算プロセスのエラー',unsupported:'この選出は未対応',
@@ -275,16 +275,19 @@ function renderPartyQuality(result,still,resume){
    node('small','現在 '+p.paired.before.wins+'勝 → '+p.paired.after.wins+'勝')):'基準'),
   planRow('同条件の勝ち差',(p,i)=>i?(p.paired.common?stack(deltaBadge(p.paired.win_gain,'勝'),
    node('small','共通 '+p.paired.common+'戦')):'共通完走なし'):'―'),
+  planRow('全員を先発にした比較',(p,i)=>!p.rotation?.total?'対象外':i?
+   stack(deltaBadge(p.rotation.win_gain,'勝'),node('small','共通 '+p.rotation.common+'戦 · 悪化 '+p.rotation.regressed+'件')):'基準'),
   planRow('別の相手順',p=>p.best?.validation?stack(node('strong',score(p.best.validation)),
    node('small','未決着 '+p.best.validation.uncomputed+'戦')):'選出保留'),
   planRow('改善対面（盾2対2）',(p,i)=>matchupCount(p.static_delta?.improved,i,'up')),
   planRow('悪化対面（盾2対2）',(p,i)=>matchupCount(p.static_delta?.worsened,i,'down')),
   planRow('比較の根拠',(p,i)=>q.running&&i?'計算中':i===q.recommended&&!q.running?
-   stack(node('strong',i?'推薦':'現在を維持','quality-up'),node('small',verdict[p.decision])):verdict[p.decision])
+   stack(node('strong',q.mandatory_incomplete||q.screen_incomplete?'推薦保留':i?'推薦':'現在を維持','quality-up'),node('small',verdict[p.decision])):verdict[p.decision])
  ]);
  pane.append(node('h4','動的3対3の比較'));
  addLine(pane,'下の帯は各案の全固定条件です。勝ち差は両案が完走した同条件だけで比べます。');
  if(q.screen_incomplete)addLine(pane,'事前対戦が途中なので、構築の変更は保留しています。');
+ if(q.mandatory_incomplete&&!q.running)addLine(pane,'必須の対戦が途中なので、全案の推薦を保留しています。未計算の対戦から再開できます。');
  if(q.counts.timeouts)addLine(pane,'試合時計の終了 '+q.counts.timeouts+'件は勝敗なし。');
  if(q.counts.other_uncomputed)addLine(pane,'計算打ち切り・未対応など '+q.counts.other_uncomputed+'件。');
  const battleBars=node('div',null,'quality-battle-bars');pane.append(battleBars);
@@ -338,7 +341,7 @@ function renderPartyQuality(result,still,resume){
  if(conditions){
   if(q.search?.screen?.teams){
    const s=q.search.screen;
-   addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と12秒を共有します。');
+   addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
   }
   if(q.search?.guarded_targets)addLine(conditions,'唯一の担当を失うか確認した相手 '+q.search.guarded_targets+'条件。');
   addLine(conditions,'相手の指定順 '+line(q.cases[0])+' ／ '+policy[q.tendency]+'（'+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'）。乱数 '+q.seed+'。');
@@ -380,6 +383,24 @@ function renderPartyQuality(result,still,resume){
    addLine(detail,d.common?'共通の完走 '+d.common+'戦 · '+score(d.before)+' → '+score(d.after):'共通の完走なし');
    if(d.regressed||d.dropped||d.uncomputed_to_loss)addLine(detail,
     '悪化 '+d.regressed+'件、完走→未計算 '+d.dropped+'件、未計算→敗北 '+d.uncomputed_to_loss+'件。');
+  }
+  if(selected&&p.rotation?.total){
+   const r=p.rotation;
+   addLine(detail,'全員が先発・控えを同じ回数担当。共通完走 '+r.common+' / '+r.total+'戦 · '+r.before.wins+'勝 → '+r.after.wins+'勝。未決着を含む勝ち差 '+signed(r.lower)+' ～ '+signed(r.upper)+'勝。');
+   if(p.decision==='balanced_tradeoff'){
+    const losses=section(detail,'悪化した条件 · 固定 '+d.regressed+'件、全員先発 '+r.regressed+'件、選出検証 '+p.validated.regressed+'件');
+    for(const kind of ['fixed','rotation','validation']){
+     const runs=plan=>plan.runs.filter(x=>x.kind===kind);
+     const prior=runs(base);
+     runs(p).forEach((row,j)=>{
+      const old=prior[j],a=q.cells[old?.cell],b=q.cells[row.cell];
+      const value={self_ko_win:2,simultaneous_ko:1,opponent_ko_win:0};
+      if(!(value[a?.outcome]>value[b?.outcome]))return;
+      const own=(plan,run)=>line(run.slots.map(i=>plan.roster[i]))+'（'+policy[run.self]+'）';
+      addLine(losses,'相手 '+line(q.cases[row.case])+'（'+policy[row.foe]+'）。現在 '+own(base,old)+' '+outcome(a)+' ／ 変更後 '+own(p,row)+' '+outcome(b));
+     });
+    }
+   }
   }
   if(selected&&d.lower!=null&&d.lower!==d.upper)
    addLine(detail,'未決着を両案に最も不利・有利に置いた場合の勝ち差 '+signed(d.lower)+' ～ '+signed(d.upper)+'勝。');

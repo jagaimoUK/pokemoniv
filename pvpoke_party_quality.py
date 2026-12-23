@@ -372,7 +372,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         boundary_ids={key for key,v in boundaries.items() if v["changes"]})
     if calculation_version(engine.DATA) != versions:
         return {"status": "stale"}
-    deadline = time.monotonic() + dynamic.WALL_SECONDS
+    deadline = time.monotonic() + dynamic.CONSTRUCTION_SECONDS
     plans, stats["screen"] = dynamic.screen(plans,frontier,cards,opponents,master,options,
         cache=builder,deadline=deadline,cancelled=lambda:builder._cancel,matrix=matrix)
     # Protect original answers outside the sampled six too. A highlighted

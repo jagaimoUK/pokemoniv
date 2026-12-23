@@ -75,8 +75,7 @@ function validateHandoff(handoff, seed, horizon) {
 }
 
 function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
-  initial = [[], []], shields = [2, 2], entryStudy = null, practiceCramorant = false,
-  practiceSwipe = false, partyComparison = false} = {}) {
+  initial = [[], []], shields = [2, 2], entryStudy = null, practiceCramorant = false, practiceSwipe = false} = {}) {
   validateHandoff(handoff, seed, horizon);
   handoff = structuredClone(handoff);
   initial = structuredClone(initial);
@@ -93,7 +92,6 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     throw Error("Invalid starting team shields");
   }
   const dataHash = loadMaster(gamemasterPath);
-  const comparisonMaster = partyComparison ? globalThis.GameMaster.getInstance() : null;
   const {Battle, TimelineAction} = vm.runInThisContext("({Battle, TimelineAction})");
   const battle = new Battle();
   battle.setCP(1500);
@@ -143,20 +141,11 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   }));
   const pokemon = battle.getPokemon();
   const hasMimikyu = sides.some(side => side.team.some(poke => poke.originalFormId === "mimikyu"));
-  // https://pokemongo.com/ja/news/pvp-updates2026
-  // Battle.step needs a separate queue pass after a charge. The end-of-animation
-  // switch window costs zero turns. Keep Battle's internal turn index for its
-  // queue, and the existing training/replay clock unless explicitly opted in.
-  let elapsed = 0, chargesThisTurn = 0, lastCharged = false, freeWindows = 0;
-  const freeWindow = () => partyComparison && lastCharged;
-  const currentTurn = () => battle.getTurns() - freeWindows;
   const players = sides.map(side => ({
     getTeam: () => side.team,
     getSwitchTimer: () => side.switchTimer,
     startSwitchTimer: () => { side.switchTimer = SWITCH_MS; },
-    decrementSwitchTimer: ms => {
-      if (!freeWindow()) side.switchTimer = Math.max(0, side.switchTimer - ms);
-    },
+    decrementSwitchTimer: ms => { side.switchTimer = Math.max(0, side.switchTimer - ms); },
     useShield: () => { side.shields--; },
     reset: () => {}, // Each team is already initialized once for this session.
   }));
@@ -164,17 +153,17 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   sides.forEach((side, index) => battle.setNewPokemon(side.team[0], index, false, false));
 
   const random = makeSeededRandom(seed);
-  const chargeHp = new Map();
   const events = [], decisions = [], randomness = [], disguiseEvents = [];
   const uiHitEffects = [];
+  let elapsed = 0, chargesThisTurn = 0, lastCharged = false;
   let shieldPrompt = null, selected = null, result = null, userCharge = 1;
   function draw(kind) {
     const roll = random();
-    randomness.push({turn: currentTurn(), kind, roll});
+    randomness.push({turn: battle.getTurns(), kind, roll});
     return roll;
   }
   function emit(kind, actor, fields = {}) {
-    events.push({seq: events.length + 1, turn: currentTurn(), kind, actor, ...fields});
+    events.push({seq: events.length + 1, turn: battle.getTurns(), kind, actor, ...fields});
   }
   function requireSupported(poke) {
     if (unsupportedForms.has(poke)) throw new UnsupportedMechanic();
@@ -185,21 +174,10 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         move.buffApplyChance >= 0 && move.buffApplyChance <= 1));
   }
 
-  // Keep PvPoke's fast queue and damage calculation. A pending fast move is
-  // owned by the Pokemon that started it, even when both trainers swap.
-  const pendingFast = new WeakMap();
+  // PvPoke preserves its actual fast queue, damage, shields and buffs. The
+  // coordinator only resolves equal-attack CMP and inserts the shield frontier.
   battle.teamStepRules = {
     orderActions(actions) {
-      if (freeWindow()) {
-        // Battle.js normally puts these swaps *after* pending fast damage.
-        // Apply the public swap-before-damage rule only in construction.
-        for (const action of actions) {
-          if (action.type !== "fast") continue;
-          const owner = pokemon[action.actor];
-          pendingFast.set(action, {owner, stages: owner.statBuffs.slice()});
-        }
-        actions.sort((a,b) => Number(b.type === "switch") - Number(a.type === "switch"));
-      }
       const first = actions.findIndex(action => action.type === "charged");
       const second = actions.findIndex((action, i) => i > first && action.type === "charged");
       if (first >= 0 && second >= 0 && pokemon[0].stats.atk === pokemon[1].stats.atk &&
@@ -214,7 +192,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         // window. Require a separate forced-replacement decision after the KO.
         action.valid = false;
       }
-      if (action.type === "fast" && !supportsMove((pendingFast.get(action)?.owner ?? actor).fastMove)) {
+      if (action.type === "fast" && !supportsMove(actor.fastMove)) {
         throw new UnsupportedMechanic();
       }
       if (action.type !== "charged") return true;
@@ -228,16 +206,6 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       }
       if (elapsed + CHARGE_MS > BATTLE_MS) throw new BattleClockExpired();
       const move = actor.chargedMoves[action.value];
-      // Pokemon.resetMoves marks Focus Blast as a self-debuff solely for
-      // ranking it against Zap Cannon. It is not a battle effect or RNG draw.
-      if (comparisonMaster && move?.moveId === "FOCUS_BLAST" &&
-          move.selfDebuffing && move.buffTarget === "self" && move.buffApplyChance === undefined &&
-          move.buffs?.length === 2 && move.buffs.every(stage => stage === 0) &&
-          comparisonMaster.getMoveDataById(move.moveId).buffs === undefined) {
-        delete move.buffs;
-        delete move.buffTarget;
-        delete move.selfDebuffing;
-      }
       if (!move || !supportsMove(move)) throw new UnsupportedMechanic();
       if (shieldPrompt?.action === action) return shieldPrompt.useShield !== undefined;
       emit("charge_announced", actor.index, {species: actor.speciesId});
@@ -263,15 +231,12 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       return;
     }
     if (move.category === "charged") {
-      // Public only to this actor. A later CMP hit can change their HP
-      // before the next observation, even at the same turn number.
-      if (partyComparison) chargeHp.set(events.length + 1, actor.hp);
       const extra = chargesThisTurn++ === 0 ? CHARGE_MS - TURN_MS : CHARGE_MS;
       elapsed += CHARGE_MS;
       players.forEach(player => player.decrementSwitchTimer(extra));
     }
     const side = sides[actor.index];
-    side.seenMoves[side.team.indexOf(actor)].add(move.moveId);
+    side.seenMoves[side.activeSlot].add(move.moveId);
     emit(move.category, actor.index, {species: actor.speciesId,
       move_id: move.moveId, shielded: Boolean(shielded)});
     // Web presentation only. Use the same target's multiplier at resolution,
@@ -289,22 +254,6 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
 
   const nativeProcess = battle.processAction.bind(battle);
   battle.processAction = (action, actor, defender) => {
-    const pending = pendingFast.get(action);
-    if (pending && pending.owner !== actor) {
-      // The resolver selected the new active Pokemon by side index. Finish
-      // the original fast attack using its post-charge stages, give its
-      // owner the energy on re-entry, and keep the switch's stage reset.
-      const {owner, stages} = pending;
-      const reset = owner.statBuffs;
-      owner.statBuffs = stages;
-      try {
-        nativeProcess(action, owner, defender);
-        owner.setStartEnergy(owner.energy);
-      } finally {
-        owner.statBuffs = reset;
-      }
-      return;
-    }
     const switched = action.type === "switch" && action.valid && !action.processed;
     const forced = switched && actor.hp === 0;
     if (switched) requireSupported(sides[actor.index].team[action.value]);
@@ -315,7 +264,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     if (action.type === "charged" && defDisguiseBefore === "intact" &&
         defender?.getDisguiseState?.() === "busted") {
       disguiseEvents.push({
-        turn: currentTurn(),
+        turn: battle.getTurns(),
         actor: actor.index,
         target: defender.index,
         move_id: chargedMoveId,
@@ -351,7 +300,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     // move in this step and before adding energy to the incoming Pokémon.
     if (entryStudy && index === 0 && action.value === entryStudy.slot && !studiedEntry) {
       const energyAdded = Math.min(entryStudy.energyBonus, 100 - incoming.energy);
-      studiedEntry = {action_turn: currentTurn(), elapsed_ms: elapsed, forced,
+      studiedEntry = {action_turn: battle.getTurns(), elapsed_ms: elapsed, forced,
         state: snapshot(), event_count: events.length, decision_count: decisions.length,
         randomness_count: randomness.length, energy_added: energyAdded};
       incoming.energy += energyAdded;
@@ -379,7 +328,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       shields: side.shields, switch_timer_ms: side.switchTimer};
   }
   function snapshot() {
-    return {turn: currentTurn(), sides: [sideState(0), sideState(1)]};
+    return {turn: battle.getTurns(), sides: [sideState(0), sideState(1)]};
   }
   function phase() {
     if (result) return "done";
@@ -399,7 +348,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     if (currentPhase === "replace") return own.hp === 0 ? switches : ["wait"];
     if (own.cooldown > TURN_MS) return ["wait"];
     const available = ["wait"];
-    if (side.switchTimer <= (freeWindow() ? 0 : TURN_MS)) available.push(...switches);
+    if (side.switchTimer <= TURN_MS) available.push(...switches);
     if (!lastCharged) {
       available.push("fast");
       own.chargedMoves.forEach((move, slot) => {
@@ -417,10 +366,6 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       const row = sides[index].rows[slot];
       entry.combatant_id = row.combatant_id;
       entry.fast_move = poke.fastMove.moveId;
-      if (partyComparison) {
-        entry.effective_attack = poke.getEffectiveStat(0);
-        entry.effective_defense = poke.getEffectiveStat(1);
-      }
       if (practiceCramorant && gulpForm(poke)) entry.gulp_form = gulpForm(poke);
       entry.charged_moves = poke.chargedMoves.map(
         move => ({
@@ -439,17 +384,15 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     });
     const activeEnemyDisguise = pokemon[1 - index].getDisguiseState?.();
     return {schema: VERSION, phase: phase(), ruleset_id: handoff.ruleset_id,
-      turn: currentTurn(), elapsed_ms: elapsed, own,
+      turn: battle.getTurns(), elapsed_ms: elapsed, own,
       opponent: {active_species: pokemon[1 - index].speciesId,
-        ...(partyComparison ? {active_buffs: pokemon[1 - index].statBuffs.slice()} : {}),
         ...(activeEnemyDisguise !== undefined ? {active_disguise: activeEnemyDisguise} : {}),
         ...(practiceCramorant && gulpForm(pokemon[1 - index]) ?
           {active_gulp_form: gulpForm(pokemon[1 - index])} : {}),
         shields: enemy.shields, revealed: observed},
       legal_actions: legalActions(index),
       recent_events: events.slice(-RECENT_EVENTS).map(event =>
-        ({...event, actor: event.actor === index ? "self" : "opponent",
-          ...(event.actor === index && chargeHp.has(event.seq) ? {own_hp_at_charge:chargeHp.get(event.seq)} : {})}))};
+        ({...event, actor: event.actor === index ? "self" : "opponent"}))};
   }
   // Web UI telemetry stays outside the exact versioned policy/replay observation.
   function fastTiming() {
@@ -459,7 +402,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         if (!Number.isInteger(total) || total < 1 || total > 5) return [];
         return [{actor: action.actor === 0 ? "self" : "opponent",
           turns: total, left: Math.min(total, Math.max(1, total - (battle.getTurns() - action.turn))),
-          started_turn: action.turn - freeWindows}];
+          started_turn: action.turn}];
       }) : [];
   }
   function hitEffects() {
@@ -470,8 +413,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     return {observation: observe(), reward: result?.reward ?? null,
       terminated: Boolean(result?.terminated), truncated: Boolean(result?.truncated),
       info: {schema: VERSION, outcome: result?.outcome ?? null,
-        turns: currentTurn() - 1, elapsed_ms: elapsed,
-        training_eligible: !partyComparison && Boolean(result?.terminated), live_reproducibility: "not_verified",
+        turns: battle.getTurns() - 1, elapsed_ms: elapsed,
+        training_eligible: Boolean(result?.terminated), live_reproducibility: "not_verified",
         ...(hasMimikyu ? {disguise_model: "provisional-v1"} : {})}};
   }
   function finish(outcome, reward = null) {
@@ -479,8 +422,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
     return response();
   }
   function concludeTurn() {
-    if (freeWindow()) freeWindows++;
-    else if (chargesThisTurn === 0) elapsed += TURN_MS;
+    if (chargesThisTurn === 0) elapsed += TURN_MS;
     lastCharged = chargesThisTurn > 0;
     const remaining = sides.map(side => side.team.some(poke => poke.hp > 0));
     pokemon.forEach(poke => {
@@ -492,7 +434,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       if (!remaining[0] && !remaining[1]) return finish("simultaneous_ko", 0);
       return remaining[0] ? finish("self_ko_win", 1) : finish("opponent_ko_win", -1);
     }
-    if (elapsed === BATTLE_MS || currentTurn() - 1 >= horizon) return finish("timeout");
+    if (elapsed === BATTLE_MS || battle.getTurns() - 1 >= horizon) return finish("timeout");
     if (pokemon.some(poke => poke.hp === 0)) {
       battle.getQueuedActions().length = 0;
       pokemon.forEach(poke => { poke.cooldown = 0; });
@@ -510,7 +452,7 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
         !swipeProfile(pokemon[0].chargedMoves[Number(actions[0].at(-1))]))) {
       throw Error("Invalid swipe result");
     }
-    decisions.push({turn: currentTurn(), phase: currentPhase, actions: actions.slice(),
+    decisions.push({turn: battle.getTurns(), phase: currentPhase, actions: actions.slice(),
       ...(swipe !== null ? {swipe_hits: swipe} : {})});
     try {
       if (currentPhase === "replace") {
@@ -550,7 +492,6 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       game_data_sha256: dataHash, seed, horizon,
       handoff, initial_conditions: initial, starting_shields: shields, initial: initialState,
       decisions, randomness, events, state: snapshot(), result,
-      ...(partyComparison ? {partyComparison: true} : {}),
       ...(hasMimikyu ? {disguise_model: "provisional-v1", disguise_events: disguiseEvents} : {}),
       ...(entryStudy === null ? {} : {studied_entry: studiedEntry})});
   }

@@ -27,7 +27,7 @@ def paired(rows):
 def recall(row):
     all_teams = row["plan"]["exhaustive"]
     assert len({tuple(p["team"]) for p in all_teams}) == 28
-    improved = [p for p in all_teams if p["decision"]=="more_matched_wins"]
+    improved = [p for p in all_teams if p["decision"] in ("more_matched_wins","balanced_tradeoff")]
     positive = [p for p in all_teams if p["gain"]>0]
     eligible = max([0]+[p["lower"] for p in improved])
     counts = dict(verified=len(improved), positive=len(positive), teams=len(all_teams))
@@ -81,13 +81,14 @@ def report(rows):
         return dict(split=row["split"],**{k:delta(row["held_out"][k]) for k in
                     ("exchange","selection","same_roster")})
     return dict(splits=[by_set(r) for r in rows], recall=dict(checks),
+                move_unavailable=sum(not r["held_out"]["changed_move"] for r in rows),
                 timings={k: times(k) for k in ("before","plan")},
                 metric_diagnostics={k:metric(enumerated,k) for k in
                     ("capped","linear","bounded","terminal_hp","planner")},
                 **{k:paired([r["held_out"][k] for r in rows]) for k in
                    ("exchange","selection","same_roster")},
-                changes={name:{k:paired([r["held_out"]["per_change"][i][k] for r in rows
-                                         if i<len(r["held_out"]["per_change"])])
+                changes={name:{k:paired([r["held_out"]["per_change"][i][k]
+                                         if i<len(r["held_out"]["per_change"]) else None for r in rows])
                                for k in ("exchange","selection")}
                          for i,name in enumerate(("standard","seed","iv","move"))})
 
@@ -96,8 +97,13 @@ if __name__=="__main__":
     rows = [json.loads(s) for file in sys.argv[1:]
             for s in Path(file).read_text(encoding="utf-8-sig").splitlines() if s.strip()]
     assert len(rows)==len(set(r["split"] for r in rows))
-    groups = {"development":range(5),"initial_review":range(5,16),"confirmation":range(16,40)}
+    groups = {"development":range(5),"initial_review":range(5,16),"confirmation":range(16,40),
+              "balanced":range(40,64)}
     assert all(any(r["split"] in group for group in groups.values()) for r in rows)
-    print(json.dumps({name:report([r for r in rows if r["split"] in group])
-                      for name,group in groups.items()
-                      if any(r["split"] in group for r in rows)},indent=2))
+    output = {}
+    for name,group in groups.items():
+        sample = [r for r in rows if r["split"] in group]
+        if sample:
+            missing = sorted(set(group)-{r["split"] for r in sample})
+            output[name] = dict(missing_splits=missing, **report(sample))
+    print(json.dumps(output,indent=2))
