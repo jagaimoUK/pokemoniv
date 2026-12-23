@@ -45,7 +45,7 @@ COPY pvpoke_iv_boundaries.js /app/pvpoke_iv_boundaries.js
 COPY pvpoke_sandbox_runner.js pvpoke_observed_native_runner.js /app/
 COPY pvpoke_b06_switch_worker.js pvpoke_b06_switch_comparison.js /app/
 COPY pvpoke_b05_step_worker.js pvpoke_rl_step_worker.js pvpoke_rl_stateful_native.js pvpoke_rl_team_native.js pvpoke_team_practice_review.js pvpoke_team_battle_scenario_plan.js /app/
-COPY pvpoke_party_continuity.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs /app/
+COPY pvpoke_party_continuity.js pvpoke_party_cpu.js pvpoke_party_native.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
@@ -56,7 +56,7 @@ COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Validate the deployed image here so missing modules cannot reach production.
 RUN node -e "const s=require('./pvpoke_minior_strategy.js'); if (s.POLICIES.join(',') !== 'instant,hold,adaptive') process.exit(1)"
 COPY vendor/pvpoke /app/vendor/pvpoke
-RUN PVP_PVPOKE_SOURCE=/app/vendor/pvpoke node -e "if(typeof require('./pvpoke_party_continuity.js').evaluatePartyContinuity !== 'function') process.exit(1)"
+RUN PVP_PVPOKE_SOURCE=/app/vendor/pvpoke node -e "if(typeof require('./pvpoke_party_native.js').createTeamSession !== 'function' || typeof require('./pvpoke_party_continuity.js').evaluatePartyContinuity !== 'function') process.exit(1)"
 COPY pvpoke_meta_opponents.csv /app/pvpoke_meta_opponents.csv
 # Low-score CP1500 snapshot is a build-time immutable asset, not the Railway /data volume.
 COPY data/cp1500_role_scores_20261015.json /app/data/cp1500_role_scores_20261015.json

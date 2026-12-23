@@ -121,7 +121,7 @@ function previewStaticParty(result){
  partyReadableTable(pane,'担当の有無',['相手','担当数'],Object.values(result.matchup_brief?.rows||{}).flat().slice(0,6).map(x=>[partyDisplay(result.labels[x.opponent]?.species||x.opponent),x.answers]));
 }
 function qualityCard(c){
- return {species:c.species,fast:c.moves[0],charged1:c.moves[1],charged2:c.moves[2],atk:c.ivs[0],def:c.ivs[1],hp:c.ivs[2],level_override:c.level};
+ return {species:c.species,fast:c.moves[0],charged1:c.moves[1],charged2:c.moves[2]||'',atk:c.ivs[0],def:c.ivs[1],hp:c.ivs[2],level_override:c.level};
 }
 function qualityApply(pane,result,plan,still){
  const filled=result.search?.filled_slots||[],q=result.quality;
@@ -133,7 +133,7 @@ function qualityApply(pane,result,plan,still){
   if(!valid()){msg.textContent='入力変更または計算中です。再分析してください。';return;}
   button.disabled=true;
   try{
-   if(q.source==='confirmed_inventory'&&q.inventory?.ledger_revision!=null){
+   if(q.inventory?.ledger_revision!=null){
     const fresh=await api('party/owned-candidates',{});
     if(fresh.ledger_revision!==q.inventory.ledger_revision)throw Error('保有台帳が更新されました。再分析してください。');
    }
@@ -208,7 +208,7 @@ function renderPartyQuality(result,still,resume){
  const ids=[0,...q.ranking.filter(i=>i!==0)];
  const planName=i=>i===0?'現在の構築':'案 '+String.fromCharCode(64+i);
  const verdict={baseline:'比較の基準',current_reference:'育成後の参考',incomplete:'共通の完走不足',
-  history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',more_matched_wins:'同条件で勝ちが増加'};
+  uncertain:'未決着次第で優劣が変化',selection_risk:'別の相手順で悪化または不確実',history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',balanced_tradeoff:'全体で改善、一部の対戦は悪化',more_matched_wins:'同条件で勝ちが増加'};
  const reasons={timeout:'試合の時間切れ（240秒）',decision_budget:'行動判定の上限（300回）',
   time_budget:'一度の計算予算に到達',worker_timeout:'計算プロセスの打ち切り',
   native_unavailable:'計算プロセスのエラー',unsupported:'この選出は未対応',
@@ -271,16 +271,25 @@ function renderPartyQuality(result,still,resume){
   return stack(node('strong',rows.length+'件','quality-'+direction),node('small',notable(rows)));
  };
  comparisonTable(pane,'現在の構築との相対比較','評価項目',[
-  planRow('3対3の勝ち',p=>stack(node('strong',p.counts.completed?p.counts.wins+' / '+p.counts.completed+'戦':'判定なし'),
-   node('small',p.counts.completed+'/'+p.counts.requested+' 完走'))),
+  planRow('共通の完走',(p,i)=>i?stack(node('strong',p.paired.common+' / '+p.paired.total+'戦'),
+   node('small','現在 '+p.paired.before.wins+'勝 → '+p.paired.after.wins+'勝')):'基準'),
   planRow('同条件の勝ち差',(p,i)=>i?(p.paired.common?stack(deltaBadge(p.paired.win_gain,'勝'),
    node('small','共通 '+p.paired.common+'戦')):'共通完走なし'):'―'),
+  planRow('全員を先発にした比較',(p,i)=>!p.rotation?.total?'対象外':i?
+   stack(deltaBadge(p.rotation.win_gain,'勝'),node('small','共通 '+p.rotation.common+'戦 · 悪化 '+p.rotation.regressed+'件')):'基準'),
+  planRow('別の相手順',p=>p.best?.validation?stack(node('strong',score(p.best.validation)),
+   node('small','未決着 '+p.best.validation.uncomputed+'戦')):'選出保留'),
   planRow('改善対面（盾2対2）',(p,i)=>matchupCount(p.static_delta?.improved,i,'up')),
   planRow('悪化対面（盾2対2）',(p,i)=>matchupCount(p.static_delta?.worsened,i,'down')),
   planRow('比較の根拠',(p,i)=>q.running&&i?'計算中':i===q.recommended&&!q.running?
-   stack(node('strong',i?'推薦':'現在を維持','quality-up'),node('small',verdict[p.decision])):verdict[p.decision])
+   stack(node('strong',q.mandatory_incomplete||q.screen_incomplete?'推薦保留':i?'推薦':'現在を維持','quality-up'),node('small',verdict[p.decision])):verdict[p.decision])
  ]);
  pane.append(node('h4','動的3対3の比較'));
+ addLine(pane,'下の帯は各案の全固定条件です。勝ち差は両案が完走した同条件だけで比べます。');
+ if(q.screen_incomplete)addLine(pane,'事前対戦が途中なので、構築の変更は保留しています。');
+ if(q.mandatory_incomplete&&!q.running)addLine(pane,'必須の対戦が途中なので、全案の推薦を保留しています。未計算の対戦から再開できます。');
+ if(q.counts.timeouts)addLine(pane,'試合時計の終了 '+q.counts.timeouts+'件は勝敗なし。');
+ if(q.counts.other_uncomputed)addLine(pane,'計算打ち切り・未対応など '+q.counts.other_uncomputed+'件。');
  const battleBars=node('div',null,'quality-battle-bars');pane.append(battleBars);
  for(const i of ids){
   const c=q.plans[i].counts,row=node('div',null,'quality-battle-row');
@@ -330,8 +339,17 @@ function renderPartyQuality(result,still,resume){
  }
  const conditions=q.running?null:section(pane,'計算条件・再利用件数');
  if(conditions){
+  if(q.search?.screen?.teams){
+   const s=q.search.screen;
+   addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規実行を確認 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
+  }
+  if(q.search?.guarded_targets)addLine(conditions,'唯一の担当を失うか確認した相手 '+q.search.guarded_targets+'条件。');
   addLine(conditions,'相手の指定順 '+line(q.cases[0])+' ／ '+policy[q.tendency]+'（'+(q.evidence==='observed'&&q.target_source==='specified'?'本人の観測':'仮説')+'）。乱数 '+q.seed+'。');
-  addLine(conditions,'要求 '+q.requested+'、再利用 '+q.reused+'（保存済み結果 '+(q.cached||0)+'）、今回実行 '+q.executed+'。計算上限 '+q.limit+'試行。');
+  addLine(conditions,'本比較の要求 '+q.requested+'、再利用 '+q.reused+'（保存済み結果 '+(q.cached||0)+'）、今回実行を確認 '+q.executed+'。本比較の上限 '+q.limit+'戦。');
+  for(const [label,counts] of [['事前対戦',q.search?.screen],['本比較',q]]){
+   if(counts?.execution_unknown||counts?.not_submitted)
+    addLine(conditions,label+'の未計算のうち、未送信 '+(counts.not_submitted||0)+'件、送信を試みたものの着手を確認できなかった対戦 '+(counts.execution_unknown||0)+'件。');
+  }
   addLine(conditions,'実測 '+(q.total_seconds??q.seconds)+'秒。技・IVの別仮説 '+q.hypotheses_used+'件、対象外 '+q.hypotheses_omitted+'件。');
   if(q.variants_omitted||q.pool_omitted||q.inventory?.has_more||q.inventory?.compared_subset)addLine(conditions,'取得・探索上限のため候補の一部を比較しました。');
   if(q.selection_history)addLine(conditions,q.selection_history.status==='ok'?'厳選履歴の仮案 '+q.selection_history.loaded+'件。所持と鮮度は未照合。':'厳選履歴は取得できませんでした。');
@@ -370,7 +388,96 @@ function renderPartyQuality(result,still,resume){
    if(d.regressed||d.dropped||d.uncomputed_to_loss)addLine(detail,
     '悪化 '+d.regressed+'件、完走→未計算 '+d.dropped+'件、未計算→敗北 '+d.uncomputed_to_loss+'件。');
   }
-  if(p.best)addLine(detail,'探索した選出・方針の最良例 '+score(p.best.counts)+' · '+line(p.best.slots.map(i=>p.roster[i]))+' · '+policy[p.best.policy]);
+  if(selected&&p.rotation?.total){
+   const r=p.rotation;
+   addLine(detail,'全員が先発・控えを同じ回数担当。共通完走 '+r.common+' / '+r.total+'戦 · '+r.before.wins+'勝 → '+r.after.wins+'勝。未決着を含む勝ち差 '+signed(r.lower)+' ～ '+signed(r.upper)+'勝。');
+   if(p.decision==='balanced_tradeoff'){
+    const losses=section(detail,'悪化した条件 · 固定 '+d.regressed+'件、全員先発 '+r.regressed+'件、選出検証 '+p.validated.regressed+'件');
+    for(const kind of ['fixed','rotation','validation']){
+     const runs=plan=>plan.runs.filter(x=>x.kind===kind);
+     const prior=runs(base);
+     runs(p).forEach((row,j)=>{
+      const old=prior[j],a=q.cells[old?.cell],b=q.cells[row.cell];
+      const value={self_ko_win:2,simultaneous_ko:1,opponent_ko_win:0};
+      if(!(value[a?.outcome]>value[b?.outcome]))return;
+      const own=(plan,run)=>line(run.slots.map(i=>plan.roster[i]))+'（'+policy[run.self]+'）';
+      addLine(losses,'相手 '+line(q.cases[row.case])+'（'+policy[row.foe]+'）。現在 '+own(base,old)+' '+outcome(a)+' ／ 変更後 '+own(p,row)+' '+outcome(b));
+     });
+    }
+   }
+  }
+  if(selected&&d.lower!=null&&d.lower!==d.upper)
+   addLine(detail,'未決着を両案に最も不利・有利に置いた場合の勝ち差 '+signed(d.lower)+' ～ '+signed(d.upper)+'勝。');
+  if(p.answer_risks?.length){
+   const risk=section(detail,'担当を失う・確認できない条件 '+p.answer_risks.length+'件');
+   for(const a of p.answer_risks)addLine(risk,label(a.foe)+' · 盾 '+a.shield.join('対')+' · '+(a.unknown?'未計算':'有利な担当がゼロ'));
+  }
+  if(p.conflicts?.length){
+   const risks=section(detail,'構築 · 盾を分けたときの対策集中 '+p.conflicts.length+'組');
+   addLine(risks,'自分の盾は合計2枚まで。別々の有利な担当を置けるか、1対1の結果で確認します。連戦の勝敗は別です。');
+   for(const c of p.conflicts){
+    addLine(risks,c.foes.map(label).join('＋')+(c.shared.length?' · 盾なしでは両方を '+label(c.shared[0])+' だけが担当':'')+
+     (c.blocked.length?' · 相手の盾が '+c.blocked.map(x=>x.join('＋')).join('、')+' のとき分担できません。':''));
+   }
+  }
+  for(const v of p.boundaries||[]){
+   const details=section(detail,'個体 · '+label(v.candidate)+' の対面の変化');
+   addLine(details,'開始時のHP '+v.hp.join(' → ')+'。能力変化前に同じ技を受け続けた場合の目安。');
+   const names={cmp:'同時発動の先後',dealt:v.fast_changed?'変更した通常技のダメージ':'通常技の与ダメージ',received:'通常技の被ダメージ',
+    fast_survived:'通常技を耐える回数',first_survived:'相手の技1を耐える回数',second_survived:'相手の技2を耐える回数'};
+   for(const c of v.changes){
+    const cmp=x=>x>0?'先':x<0?'後':'同値';
+    addLine(details,label(c.opponent)+' · '+Object.entries(names).filter(([k])=>c[k]).map(([k,name])=>
+     name+' '+(k==='cmp'?c[k].map(cmp):c[k]).join(' → ')).join(' ／ '));
+   }
+   if(!v.changes.length)addLine(details,'調べた相手では通常技のダメージ・耐える回数・同時発動の先後に差なし。');
+  }
+  if(p.best){
+   const b=p.best;
+   detail.append(node('h4','選出 · '+line(b.slots.map(i=>p.roster[i]))));
+   addLine(detail,policy[b.policy]+'で選出を決めた '+score(b.counts)+'、未決着 '+b.counts.uncomputed+'件。選出を固定し、別の相手順と応手を試します。');
+   if(b.validation)addLine(detail,'別順で '+score(b.validation)+' · 未決着 '+b.validation.uncomputed+'件。');
+   if(b.wins?.length)addLine(detail,'勝てた相手の例　'+line(q.cases[b.wins[0]]));
+   if(b.losses?.length)addLine(detail,'崩れた相手の例　'+line(q.cases[b.losses[0]]));
+  }
+  if(selected&&p.followup){
+   addLine(detail,'同じ勝敗で最初の後続対面も同じ場合、控えを含む残HP割合・ゲージ・盾・交代待ちと相手のHP帯・盾・推定ゲージがどれも悪化せず改善 '+(p.followup.better||0)+'件、逆に悪化 '+(p.followup.worse||0)+'件。');
+  }
+  const stress=(p.pressure||[]).filter(x=>['opponent','opponent_variant'].includes(x.axis));
+  if(stress.length){
+   const count=k=>stress.filter(x=>x.outcome===k).length;
+   addLine(detail,'相手の応手や個体・技を変えても勝利 '+count('retained')+'件 · 勝ちを失った条件 '+count('lost')+'件 · 未決着 '+count('unknown')+'件。');
+  }
+  const tactic=p.lines?.find(x=>x.result==='rescued')||p.lines?.find(x=>x.result==='lost');
+  const flip=tactic?{normal:tactic.before,changed:tactic.after}:
+   (p.pressure||[]).find(x=>x.outcome==='lost')||(p.pressure||[]).find(x=>x.outcome==='rescued');
+  if(flip){
+   const branch=p.runs.find(r=>r.cell===flip.changed),normal=p.runs.find(r=>r.cell===flip.normal);
+   detail.append(node('h4','立ち回り · 勝敗が変わる条件'));
+   addLine(detail,line(branch.slots.map(i=>p.roster[i]))+' 対 '+line(q.cases[branch.case]));
+   for(const r of [normal,branch]){
+    const c=q.cells[r.cell];
+    addLine(detail,'自分 '+policy[r.self]+' ／ 相手 '+policy[r.foe]+(r===branch&&flip.axis==='opponent_variant'?'（個体・技の別仮説）':'')+' → '+outcome(c));
+    const a=c.facts?.decision;
+    if(a){
+     const action=v=>v.startsWith('switch_')?'交代':v.startsWith('charge_')?'ゲージ技':
+      ({fast:'通常技',shield_yes:'盾を使う',shield_no:'盾を残す',wait:'待つ'})[v]||'別の行動';
+     addLine(detail,a.turn+'ターン目の '+partyDisplay(a.species)+' で '+action(a.available)+' → '+action(a.chosen));
+    }
+    const entry=c.facts?.entry;
+    if(entry)addLine(detail,partyDisplay(entry.species)+' が残HP '+entry.hp+'、ゲージ '+entry.energy+' で登場。'+
+     (entry.closed==='charge'&&entry.hp_spent!=null?'最初のゲージ技までに失ったHP '+entry.hp_spent+'。':''));
+   }
+   const win=[normal,branch].find(r=>q.cells[r.cell].outcome==='self_ko_win');
+   const mine=win.slots.map(i=>p.roster[i]),enemy=q.cases[win.case];
+   addLine(detail,'練習では初手が不利な場合の交代先と、誰に盾を残すかを先に決めます。通常CPUとの再戦で結果は変わり得ます。');
+   if(!q.running&&[...mine,...enemy].every(id=>result.labels[id].moves.slice(0,2).every(Boolean))){
+    const row=k=>qualityCard(result.labels[k]);
+    const start=selectionPracticeLaunchPayload(detail,'勝てた選出で練習（通常CPU）',{inputsStillMatch:still},
+     {quick_three:true,own_members:mine.map(row),opponent_members:enemy.map(row)},still);
+    if(start)detail.append(start);
+   }
+  }
   if(p.unowned_slots?.length&&selected&&q.source==='confirmed_inventory')
    addLine(detail,'保有未確認の枠 '+p.unowned_slots.map(i=>i+1).join('・'));
   detail.append(node('h4','相手別の相性変化'));
@@ -433,15 +540,43 @@ function renderPartyQuality(result,still,resume){
   if(!q.running){
    const traits=section(detail,'選出の範囲');
    const s=p.selection;
-   if(s?.groups)addLine(traits,'自分 '+s.groups+'組・'+s.orders+'順、相手 '+q.opponent_groups+'組・'+q.opponent_orders+'順。3体別々の担当を置ける選出 '+s.matchable+'組。');
+   if(s?.groups)addLine(traits,'静的に調べた選出は自分 '+s.groups+'組・'+s.orders+'順、相手 '+q.opponent_groups+'組・'+q.opponent_orders+'順。3体別々の担当を置ける選出 '+s.matchable+'組。');
+   const chosen=p.runs.filter(r=>r.kind==='explore');
+   const trios=new Set(chosen.map(r=>r.slots.join('/'))).size;
+   addLine(traits,'実際の3対3で比較した自分の選出 '+trios+'順。'+(p.best?'相手 '+p.best.counts.requested+'順で選出を決め、別の '+p.best.validation.requested+'順で検証。':'選出保留。'));
+   if(p.lines?.length){
+    const lines=section(detail,'戦術を変えた試合の比較');
+    for(const x of p.lines){
+     const r=p.runs.find(r=>r.cell===x.after);
+     addLine(lines,line(r.slots.map(i=>p.roster[i]))+' 対 '+line(q.cases[r.case])+'（相手 '+policy[r.foe]+'）');
+     addLine(lines,'標準 → '+policy[x.policy]+' · '+outcome(q.cells[x.before])+' → '+outcome(q.cells[x.after]));
+     for(const cell of [x.before,x.after]){
+      const f=q.cells[cell].facts, e=f.entry, a=f.checkpoints?.[0];
+      if(a)addLine(lines,partyDisplay(a.species)+' 残HP '+a.hp+'・ゲージ '+a.energy+'、盾 '+a.shields+'、交代待ち '+a.clock/1000+'秒。'+partyDisplay(a.opponent)+' の通常技累計 '+a.observed_fast_hits+'回。');
+      if(f.farm_down_finish)addLine(lines,'通常技で倒した後のゲージ '+f.farm_down_finish.retained_energy);
+      if(f.switch_catch)addLine(lines,'交代受け '+partyDisplay(f.switch_catch.into));
+      if(e?.closed==='charge')addLine(lines,partyDisplay(e.species)+' 登場から '+e.turns+'ターンで '+partyMoveLabel(e.charge)+'。失ったHP '+e.hp_spent+'。');
+     }
+    }
+   }
    const trials=section(detail,'選出・方針別の経過と練習');
    trials.addEventListener('toggle',()=>{
     if(!trials.open||trials.dataset.loaded)return;trials.dataset.loaded='true';
     for(const r of p.runs){
      const c=q.cells[r.cell],mine=r.slots.map(i=>p.roster[i]),enemy=q.cases[r.case];
-     const trial=section(trials,(r.kind==='fixed'?'固定':'探索')+' '+policy[r.self]+' ／ '+outcome(c)+' ｜ '+line(mine));
+     const trial=section(trials,(r.kind==='fixed'?'固定':r.kind==='rotation'?'全員先発':r.kind==='optional'?'追加':r.kind==='validation'?'検証':'探索')+' '+policy[r.self]+' ／ '+outcome(c)+' ｜ '+line(mine));
      addLine(trial,'相手 '+line(enemy)+' ／ '+policy[r.foe]);
      const f=c.facts;
+     for(const a of f.checkpoints||[]){
+      addLine(trial,a.turn+'ターン · '+partyDisplay(a.species)+' 残HP '+a.hp+'、ゲージ '+a.energy+
+       (a.fast_to_charge==null?'':'、次の技まで通常技 '+a.fast_to_charge+'回')+'。盾 '+a.shields+'、交代まで '+a.clock/1000+'秒。');
+      if(a.bench.length)addLine(trial,'控え '+a.bench.map(m=>partyDisplay(m.species)+' HP '+m.hp+'・ゲージ '+m.energy).join(' ／ '));
+      addLine(trial,'相手 '+partyDisplay(a.opponent)+' · 盾 '+a.opponent_shields+'、観測した通常技は累計 '+a.observed_fast_hits+'回。'+
+       (a.gross_energy==null?'':'獲得ゲージ計 '+a.gross_energy+'（消費・上限超過を引く前）。')+
+       (a.estimated_energy==null?'':'通常技と発動済みの技から推定した残り '+a.estimated_energy+'。'));
+     }
+     if(f.let_faint_then_replace)addLine(trial,'交代や盾を選ばずに倒れ、後続が登場。効果は同じ相手の標準戦と比較してください。');
+     if(f.clock_end)addLine(trial,'時計終了時の自分の盾 '+f.clock_end.shields+'、残った個体 '+f.clock_end.survivors.map(m=>partyDisplay(m.species)+' HP '+m.hp+'・ゲージ '+m.energy).join(' ／ '));
      for(const [field,title] of [['first_ko','最初のKO後'],['first_replacement','後続登場時'],['first_voluntary_switch','最初の交代後']]){
       const a=f[field];if(!a)continue;
       addLine(trial,title+' '+a.turn+'ターン目 '+partyDisplay(a.own.species)+' 残HP '+a.own.hp+' ／ ゲージ '+a.own.energy+' ／ 盾 '+a.shields+' ／ 交代待ち '+a.clock/1000+'秒');
@@ -450,7 +585,7 @@ function renderPartyQuality(result,still,resume){
       const a=f[field];if(!a)continue;
       addLine(trial,title+' '+(a.side==='self'?'自分':a.side==='opponent'?'相手':'')+' '+(a.species?partyDisplay(a.species):'')+' '+(a.move?partyMoveLabel(a.move):''));
      }
-     if(c.status==='completed'&&[...mine,...enemy].every(id=>result.labels[id].moves.every(Boolean))){
+     if(c.status==='completed'&&[...mine,...enemy].every(id=>result.labels[id].moves.slice(0,2).every(Boolean))){
       const row=k=>qualityCard(result.labels[k]);
       const start=selectionPracticeLaunchPayload(trial,'この順番で最初から練習（通常CPU）',{inputsStillMatch:still},
         {quick_three:true,own_members:mine.map(row),opponent_members:enemy.map(row)},still);

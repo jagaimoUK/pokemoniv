@@ -1,11 +1,49 @@
 """Legal development targets, kept separate from today's confirmed cards."""
 from pvpoke_iv_modes import select_ranked_opponent_ivs, species_iv_floor
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import zip_longest
 from pvpoke_mega import can_evolve_to, discover_reachable_forms, is_mega_form
 
 
+def restricted_moves(gm):
+    return set(gm.get("eliteMoves") or ()) | set(gm.get("legacyMoves") or ()) | {"RETURN", "FRUSTRATION"}
+
+
+def ordinary_alternatives(card, entry, gm, moves):
+    """Generate legal same-form alternatives independently of preset templates.
+    Preserve single-charge restrictions, avoid introducing elite moves, and
+    sample coverage types and pacing separately before simulating a proposal.
+    """
+    restricted = restricted_moves(gm)
+    if not card.get("charged2") or "FRUSTRATION" in (card["charged1"], card["charged2"]):
+        return []
+    current = (card["charged1"], card["charged2"])
+    options = []
+    for i in (0,1):
+        other = current[1-i]
+        for new in sorted(set(entry.get("chargedMoves",()))-restricted-set(current)):
+            info = moves.get(new,{})
+            if not info.get("energy") or info.get("formChange"):
+                continue
+            pair = list(current)
+            pair[i] = new
+            # Retaining a learned restricted move does not require acquiring it.
+            key = (info.get("type")==moves.get(other,{}).get("type"),
+                   min(info["energy"],moves.get(other,{}).get("energy",100)),
+                   -info.get("power",0)/info["energy"], new, other)
+            options.append((key,dict(fast=card["fast"],charged1=pair[0],charged2=pair[1])))
+    alternatives = [row for _,row in sorted(options,key=lambda item:item[0])[:1]]
+    fast = [k for k in sorted(set(entry.get("fastMoves",()))-restricted-{card["fast"]})
+            if moves.get(k,{}).get("energyGain") and not moves[k].get("formChange")]
+    if fast:
+        replacement = max(fast,key=lambda k:moves[k]["energyGain"]/max(1,moves[k].get("cooldown",500)))
+        alternatives.append(dict(fast=replacement,charged1=current[0],charged2=current[1]))
+    return alternatives
+
+
 def expand(pool, base, meta, species, cpms, normalize, *, theory, development, owned_ids,
-           variant_limit=None, allow_evolution=True, move_variants=True, preserve_ids=(), catalog=None):
+           variant_limit=None, allow_evolution=True, move_variants=True, preserve_ids=(), catalog=None, move_data=None,
+           frozen_species=(), move_locked_species=()):
     """Never create an actual individual from an equal IV tuple.
 
     Only use normalized current cards obtained from the ledger as starting
@@ -28,6 +66,9 @@ def expand(pool, base, meta, species, cpms, normalize, *, theory, development, o
 
     def add(origin, sid, moves, ivs, reason):
         nonlocal skipped
+        if not any(p["id"] == origin["id"] for p in result):
+            skipped += 1
+            return
         raw = dict(species=sid, fast=moves[0], charged1=moves[1], charged2=moves[2],
                    atk=ivs[0], hp=ivs[2], **{"def": ivs[1]})
         try:
@@ -65,17 +106,28 @@ def expand(pool, base, meta, species, cpms, normalize, *, theory, development, o
     def moves(p):
         return p["fast"], p["charged1"], p["charged2"]
 
+    deferred_ivs = []
+    move_options = defaultdict(list)
+    # Take at least one IV per original species before the second extreme.
     if theory:
-        for card in base:
+        alternatives = {}
+        for card in sorted(base,key=lambda p:p["species"]):
             sid = card["species"]
+            if sid in frozen_species:
+                continue
             gm = species[sid]
             options = select_ranked_opponent_ivs(gm, cpms, ("rank1", "attack", "defense"),
                 floor=species_iv_floor(gm, moves(card)))
-            for mode, values in options.items():
-                add(card, sid, moves(card), values[:3], mode)
+            alternatives[sid] = (card,options)
+        for mode in ("rank1","attack","defense"):
+            for sid,(card,options) in alternatives.items():
+                if mode in options:
+                    deferred_ivs.append((card, sid, moves(card), options[mode][:3], mode))
     # Current actual cards and planned targets carry separate identities. Manual IVs
     # alone are not a confirmed physical origin for evolution or level changes.
-    for card in pool:
+    for card in sorted(pool, key=lambda c:(c["id"] not in base_ids, c["species"], c["id"])):
+        if card["species"] in frozen_species:
+            continue
         if card["id"] not in {p["id"] for p in result}:
             continue
         if not theory and (not development or card["id"] not in owned_ids):
@@ -96,7 +148,7 @@ def expand(pool, base, meta, species, cpms, normalize, *, theory, development, o
                 if target not in catalog or target.startswith("minior"):
                     continue
                 entry = catalog[target]
-                restricted = set(species[target].get("eliteMoves") or ()) | {"RETURN", "FRUSTRATION"}
+                restricted = restricted_moves(species[target])
                 fasts = [m for m in entry["fastMoves"] if m not in restricted]
                 charged = [m for m in entry["chargedMoves"] if m not in restricted]
                 default = entry.get("default_moves") or {}
@@ -111,24 +163,36 @@ def expand(pool, base, meta, species, cpms, normalize, *, theory, development, o
                 ordinary = dict(fast=fast,charged1=one,charged2=two)
                 previous = (x for x in target_templates.get(target, ()) if moves(x) != moves(ordinary))
                 target_templates[target] = [ordinary, *previous]
+        if move_variants and catalog and move_data and sid in catalog:
+            extras = ordinary_alternatives(card,catalog[sid],species[sid],move_data)
+            target_templates = {**target_templates, sid:[*extras,*templates.get(sid,())]}
         for target, variants in target_templates.items():
             if target != sid:
                 if theory or not allow_evolution:
                     continue
                 if not (target in reachable if reachable is not None else can_evolve_to(sid, target, species)):
                     continue
-            if target == sid and not move_variants:
+            if target in frozen_species or (target == sid and (not move_variants or sid in move_locked_species)):
                 continue
             for template in variants[:2]:
                 chosen = moves(template)
-                if target == sid and chosen == moves(card):
+                if (target == sid and chosen[0] == card["fast"]
+                        and set(chosen[1:]) == set(moves(card)[1:])):
                     continue
-                if not theory:
-                    # Exclude special and legacy moves from unverified TM paths.
-                    restricted = set(species[target].get("eliteMoves") or ()) | {
-                        "RETURN", "FRUSTRATION"}
-                    if (set(chosen) & restricted or "FRUSTRATION" in moves(card)
-                            or sid.endswith("_shadow") != target.endswith("_shadow")):
-                        continue
-                add(card, target, chosen, ivs, "evolve" if target != sid else "moves")
+                learned = set(moves(card)) if target==sid else set()
+                if ((set(chosen)-learned) & restricted_moves(species[target]) or
+                        "FRUSTRATION" in moves(card) or sid.endswith("_shadow") != target.endswith("_shadow")):
+                    continue
+                if target == sid:
+                    move_options[sid].append((card, target, chosen, ivs, "moves"))
+                else:
+                    add(card, target, chosen, ivs, "evolve")
+    # Try different species before a second move proposal for any one origin.
+    # Unused move slots remain available to the IV search.
+    for round_ in zip_longest(*move_options.values()):
+        for option in round_:
+            if option is not None:
+                add(*option)
+    for option in deferred_ivs:
+        add(*option)
     return result, evidence, skipped

@@ -136,13 +136,19 @@ function intentAction(view, intent, used, standard = chooseTeamCpu(view)) {
   const target = view.opponent.revealed.find(p => p.species === view.opponent.active_species);
   const fast = legal.includes("fast");
   const charged = standard.startsWith("charge_");
-  const swap = legal.find(a => a.startsWith("switch_"));
+  const swap = legal.filter(a => a.startsWith("switch_")).sort((a,b) =>
+    view.own.team[Number(a.slice(7))].species.localeCompare(view.own.team[Number(b.slice(7))].species))[0];
   if (intent === "hold" && charged && fast) return "fast";
   if (intent === "save_shield" && standard === "shield_yes" && legal.includes("shield_no"))
     return "shield_no";
   if (intent === "stay" && standard.startsWith("switch_") && fast) return "fast";
-  if (intent === "sacrifice" && standard.startsWith("switch_") && legal.includes("wait") &&
-      member.hp / member.max_hp < 0.15) return "wait";
+  if (intent === "sacrifice" && member.hp * 3 <= member.max_hp &&
+      view.own.team.some((m,i)=>i!==view.own.active_slot && m.hp>0)) {
+    // Save the last defender's shield, or take one more fast action instead
+    // of switching. A sacrifice is recorded only on a confirmed faint.
+    if (standard === "shield_yes" && legal.includes("shield_no")) return "shield_no";
+    if (standard.startsWith("switch_") && fast) return "fast";
+  }
   if (intent === "farm" && charged && fast && target?.hp_bucket_5pct <= 4 &&
       member.energy_points < 90) return "fast";
   // A public count is only a timing hypothesis. The separate catch observer
@@ -183,10 +189,72 @@ function roleAction(view, [mode, pivot, closer], standard = chooseTeamCpu(view))
   return saved && legal.includes("fast") ? "fast" : standard;
 }
 
+// Only confirmed public hits are counted. Gross potential energy is not the
+// opponent's stored energy (caps, spending and unknown starting state differ).
+function observeHandoff(log, before, now, events, view) {
+  for (const hit of events) {
+    if (hit.actor !== "opponent" || !["charged","fast"].includes(hit.kind)) continue;
+    const m = GameMaster.getInstance().getMoveById(hit.move_id);
+    const counter = log.seen.get(hit.species) ?? {hits:0, gross:0, estimate:0};
+    if (hit.kind === "fast") {
+      counter.hits++;
+      if (counter.gross !== null)
+        counter.gross = int(m?.energyGain,0,100) ? counter.gross + m.energyGain : null;
+      if (counter.estimate !== null)
+        counter.estimate = counter.gross === null ? null : Math.min(100,counter.estimate + m.energyGain);
+    } else if (counter.estimate !== null) {
+      counter.estimate = int(m?.energy,1,counter.estimate) ? counter.estimate - m.energy : null;
+    }
+    log.seen.set(hit.species, counter);
+  }
+  const switched = before.own.active_slot !== now.own.active_slot;
+  const change = events.find(x=>x.kind==="switch" && x.actor==="self" && x.species===active(now).species);
+  if (log.entry && !log.entry.closed) {
+    const e = log.entry;
+    const hit = events.find(x=>x.actor==="self" && x.kind==="charged" && x.species===e.species);
+    if (switched || now.opponent.species!==e.against || now.opponent.fainted || active(now).hp===0 || hit) {
+      e.closed = hit ? "charge" : switched ? "switch" : active(now).hp===0 ? "fainted" : now.opponent.fainted ? "opponent_fainted" : "opponent_changed";
+      e.turns = (hit?.turn ?? change?.turn ?? now.turn) - e.turn;
+      if (hit && int(hit.own_hp_at_charge,0,e.hp)) e.hp_spent = e.hp - hit.own_hp_at_charge;
+      else if (!hit && !switched) e.hp_spent = e.hp - active(now).hp;
+      if (hit) e.charge = hit.move_id;
+    }
+  }
+  if (switched && change && !log.entry) {
+    // Use the incoming reserve *before* the switch. An immediate hit can
+    // already have landed by the time the next observation is delivered.
+    const incoming=before.own.slots[now.own.active_slot];
+    log.entry = {turn:change.turn, species:incoming.species, hp:incoming.hp,
+      energy:incoming.energy, against:now.opponent.species, forced:change.forced};
+    if (!active(now).hp || now.opponent.fainted) {
+      log.entry.closed = active(now).hp ? "opponent_fainted" : "fainted";
+      log.entry.hp_spent = incoming.hp-active(now).hp;
+      log.entry.turns = 0;
+    }
+  }
+  if (log.checkpoints.length >= 5 || !(switched || events.some(x=>x.kind==="faint" || x.kind==="switch"))) return;
+  const mon=active(now), own=view.own.team[now.own.active_slot];
+  const gain=GameMaster.getInstance().getMoveById(own.fast_move)?.energyGain;
+  const cost=Math.min(...own.charged_moves.map(x=>x.energy_cost));
+  const seen=log.seen.get(now.opponent.species);
+  log.checkpoints.push({turn:now.turn, species:mon.species, hp:mon.hp, max_hp:mon.max_hp,
+    energy:mon.energy, shields:now.own.shields, clock:now.own.switch_clock_ms,
+    bench:now.own.slots.filter((p,i)=>i!==now.own.active_slot && p.hp>0)
+      .map(({species,hp,energy})=>({species,hp,energy})),
+    fast_to_charge:mon.hp && gain>0 && Number.isFinite(cost) ? Math.ceil(Math.max(0,cost-mon.energy)/gain) : null,
+    opponent:now.opponent.species, opponent_hp_bucket:now.opponent.hp_bucket_5pct,
+    opponent_shields:now.opponent.shields, observed_fast_hits:seen?.hits??0,
+    estimated_energy:seen ? seen.estimate : 0, gross_energy:seen ? seen.gross : 0});
+}
+
 function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy,
-                 ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard") {
-  const team = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
+                 ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard", construction = false) {
+  const start = construction ? require("./pvpoke_party_native.js").createTeamSession : createTeamSession;
+  const team = start({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
     own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true});
+  const cpuPolicy = construction ? require("./pvpoke_party_cpu.js").createPartyCpu : () => chooseTeamCpu;
+  const ownPolicy = cpuPolicy(), foePolicy = cpuPolicy();
+  const handoff = {seen:new Map(), checkpoints:[]};
   const opening = team.observe(0);
   if (!opening) return {status:"uncomputed", reason:team.response().info.outcome === "unsupported" ?
     "unsupported" : "opening_unverified", decisions:0};
@@ -211,7 +279,7 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
   const switchCatch = createSwitchCatchObserver();
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
-    const standard = chooseTeamCpu(view);
+    const standard = ownPolicy(view);
     const action = roles ? roleAction(view, ownIntent, standard) :
       ownIntent === "standard" ? standard : intentAction(view, ownIntent, alternative, standard);
     const opposing = team.observe(1);
@@ -221,7 +289,7 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     }
     // The opponent policy uses only its *own* ordinary observation; the
     // selector and returned exercise summary never receive that observation.
-    const cpuStandard = chooseTeamCpu(opposing);
+    const cpuStandard = foePolicy(opposing);
     const cpu = foeIntent === "standard" ? cpuStandard : intentAction(opposing, foeIntent, foeChanged, cpuStandard);
     if (cpu !== cpuStandard) foeChanged = true;
     if (!view.legal_actions.includes(action) || !opposing.legal_actions.includes(cpu)) fail("illegal_native_action");
@@ -250,6 +318,12 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
       fail("inconsistent_timeline");
     const events = freshEvents(move.observation.recent_events, last);
     traceEvidence(evidence, prior, now, events, action, view.legal_actions);
+    if (construction) {
+      observeHandoff(handoff, prior, now, events, move.observation);
+      if (ownIntent==="sacrifice" && action!==standard &&
+          events.some(e=>e.kind==="faint" && e.actor==="self" && e.species===active(prior).species))
+        evidence.pending_let_faint = active(prior).species;
+    }
     const caught = switchCatch.observe(view, move.observation, action);
     if (caught)
       evidence.switch_catch ??= {seq:caught.seq,turn:caught.turn,side:"opponent",
@@ -287,6 +361,10 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
           faint.side === actors.get(event.actor)));
       if (change) {
         firstReplacement = {event:publicEvent(change),before:prior,after:now};
+        if (construction) {
+          const seen = handoff.seen.get(now.opponent.species);
+          firstReplacement.estimated_energy = seen ? seen.estimate : 0;
+        }
         if (!now.opponent.fainted && active(now).hp > 0)
           contributionTarget = {own:active(now).species,opponent:now.opponent.species,
             kind:change.actor === "opponent" ? "next_opponent" : "existing_opponent"};
@@ -296,6 +374,18 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     view = move.observation;prior=now;
   }
   delete evidence.pending_let_faint;
+  if (construction) {
+    evidence.checkpoints = handoff.checkpoints;
+    // No action, hidden move, energy, or private prompt is exported.
+    evidence.foe_policy_changed = foeChanged;
+    if (handoff.entry) evidence.entry = handoff.entry;
+    if (result.reason==="timeout") {
+      const own = side(team.privateReplay().state.sides[0]);
+      evidence.clock_end = {elapsed_ms:result.elapsed_ms, shields:own.shields,
+        clock:own.switch_clock_ms, survivors:own.slots.filter(p=>p.hp>0)
+          .map(({species,hp,energy})=>({species,hp,energy}))};
+    }
+  }
   if (roles) {
     const first = [firstKo,firstOwnSwitch].filter(Boolean).sort((a,b)=>a.after.turn-b.after.turn)[0];
     result.role_trace = {count:changes.length, divergence, changes:changes.slice(0,6),
@@ -358,7 +448,7 @@ function summary(settings,rows) {
 // unchanged. Roster references are resolved from validated cards in one stage.
 function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, cards, trials,
                                budgetMs = MAX_MS}, onRow = () => {}) {
-  if (rulesetId !== RULESET || seed !== 31 || !int(budgetMs, 1, MAX_MS) ||
+  if (rulesetId !== RULESET || !int(seed,1,2147483647) || !int(budgetMs, 1, MAX_MS) ||
       !Array.isArray(trials) || !int(trials.length, 1, 192) ||
       !Array.isArray(cards) || !int(cards.length, 1, 64) ||
       fs.statSync(gamemasterPath).size > BYTE_LIMIT ||
@@ -379,7 +469,7 @@ function evaluateConstruction({gamemasterPath, expectedSha256, rulesetId, seed, 
     if (performance.now() >= deadline) return {index,status:"uncomputed",reason:"time_budget"};
     try {
       const row = runCell(gamemasterPath, expectedSha256, seed, resolve(ours), resolve(theirs),
-        deadline, MAX_DECISIONS, STANDARD_POLICY, self, foe);
+        deadline, MAX_DECISIONS, STANDARD_POLICY, self, foe, !roles);
       const {opening, ...report} = row;
       return {index,...report};
     } catch (error) {

@@ -1,8 +1,9 @@
 import json
 import subprocess
+from itertools import islice, permutations, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pvpoke_party_variants import expand
 import unittest
 
@@ -70,6 +71,85 @@ class QualityTest(unittest.TestCase):
             changed = [(own, tuple(reversed(foe)), "standard", "standard")]
             self.assertEqual(_native(changed, cards, master, cache=cache)[1:3], (1, 0))
             self.assertEqual([len(call.args[3]) for call in worker.call_args_list], [3, 1, 1])
+
+    def test_construction_resume_counts_only_the_rows_emitted_by_the_worker(self):
+        own = tuple(f"own{i}" for i in range(6))
+        foe = ("foe0", "foe1", "foe2")
+        keys = [(order, foe, "standard", "standard") for order in islice(permutations(own, 3), 96)]
+        cards = {key: {"species": key} for key in (*own, *foe)}
+        master = {"pokemon": [], "moves": []}
+        prefix = [dict(index=i, status="completed", outcome=WIN if i % 2 else LOSS)
+                  for i in range(10)]
+        remainder = [dict(index=i, status="completed", outcome=WIN) for i in range(86)]
+        for reason in ("worker_timeout", "native_unavailable"):
+            first_stage = prefix + [dict(status="uncomputed", reason=reason) for _ in range(86)]
+            with (self.subTest(reason=reason), TemporaryDirectory() as work,
+                  patch("pvpoke_party_dynamic.engine_revision", return_value="fixture-engine"),
+                  patch("pvpoke_party_dynamic.battle.quick_gamemaster_bytes", return_value=b"{}"),
+                  patch("pvpoke_party_dynamic._supported", return_value=True),
+                  patch("pvpoke_party_dynamic.battle.prepared_card", side_effect=lambda card: card),
+                  patch("pvpoke_party_dynamic._run_stage", side_effect=[first_stage, remainder]) as worker):
+                first, executed, cached, _, _ = _native(
+                    keys, cards, master, cache=PartyBuilder(Path(work)), construction=True)
+                self.assertEqual((executed, cached), (10, 0))
+                self.assertEqual([first[key]["outcome"] for key in keys[:10]],
+                                 [row["outcome"] for row in prefix])
+                self.assertTrue(all(first[key]["reason"] == reason for key in keys[10:]))
+                resumed, executed, cached, _, _ = _native(
+                    keys, cards, master, cache=PartyBuilder(Path(work)), construction=True)
+                self.assertEqual((executed, cached), (86, 10))
+                self.assertEqual([resumed[key] for key in keys[:10]], [first[key] for key in keys[:10]])
+                self.assertTrue(all(resumed[key]["outcome"] == WIN for key in keys[10:]))
+                self.assertEqual([len(call.args[3]) for call in worker.call_args_list], [96, 86])
+                prepared, inputs = worker.call_args.args[2:4]
+                replayed = [(tuple(prepared[i]["species"] for i in left),
+                             tuple(prepared[i]["species"] for i in right), own_policy, foe_policy)
+                            for left, right, own_policy, foe_policy in inputs]
+                self.assertEqual(replayed, keys[10:])
+
+    def test_construction_marks_only_the_unsent_trial_when_the_worker_is_unavailable(self):
+        own = tuple(f"own{i}" for i in range(6))
+        foe = ("foe0", "foe1", "foe2")
+        keys = [(order, foe, "standard", "standard") for order in islice(permutations(own, 3), 97)]
+        cards = {key: {"species": key} for key in (*own, *foe)}
+        unavailable = dict(status="uncomputed", reason="native_unavailable")
+        with (patch("pvpoke_party_dynamic.engine_revision", return_value="fixture-engine"),
+              patch("pvpoke_party_dynamic.battle.quick_gamemaster_bytes", return_value=b"{}"),
+              patch("pvpoke_party_dynamic._supported", return_value=True),
+              patch("pvpoke_party_dynamic.battle.prepared_card", side_effect=lambda card: card),
+              patch("pvpoke_party_dynamic._run_stage", return_value=[unavailable] * 96) as worker):
+            results, executed, reused, _, _ = _native(
+                keys, cards, {"pokemon": [], "moves": []}, construction=True)
+        worker.assert_called_once()
+        self.assertEqual(len(worker.call_args.args[3]), 96)
+        self.assertEqual((executed, reused), (0, 0))
+        self.assertEqual(len(results), 97)
+        for key in keys[:96]:
+            self.assertEqual(results[key]["reason"], "native_unavailable")
+            self.assertNotIn("not_submitted", results[key])
+        self.assertEqual(results[keys[-1]], dict(unavailable, not_submitted=True))
+
+    def test_construction_reads_cache_in_chunks_of_no_more_than_512_sql_variables(self):
+        own, foe = [tuple(f"{side}{i}" for i in range(6)) for side in ("own", "foe")]
+        keys = [(left, right, "standard", "standard")
+                for left, right in islice(product(permutations(own, 3), permutations(foe, 3)), 1025)]
+        cards = {key: {"species": key} for key in (*own, *foe)}
+        cached_row = dict(status="completed", outcome=WIN)
+        cache = Mock()
+        cache.quality_results.side_effect = lambda chunk: dict.fromkeys(chunk, cached_row)
+        with (patch("pvpoke_party_dynamic.engine_revision", return_value="fixture-engine"),
+              patch("pvpoke_party_dynamic.battle.quick_gamemaster_bytes", return_value=b"{}"),
+              patch("pvpoke_party_dynamic._supported", return_value=True),
+              patch("pvpoke_party_dynamic.battle.prepared_card", side_effect=lambda card: card),
+              patch("pvpoke_party_dynamic._run_stage") as worker):
+            results, executed, reused, _, _ = _native(
+                keys, cards, {"pokemon": [], "moves": []}, cache=cache, construction=True)
+        lookups = [call.args[0] for call in cache.quality_results.call_args_list]
+        self.assertEqual([len(chunk) for chunk in lookups], [512, 512, 1])
+        self.assertEqual(len({fingerprint for chunk in lookups for fingerprint in chunk}), len(keys))
+        self.assertEqual((executed, reused), (0, len(keys)))
+        self.assertEqual(results, dict.fromkeys(keys, cached_row))
+        worker.assert_not_called()
 
     def test_no_promotion_for_missing_or_new_losses(self):
         cells = [dict(status="completed", outcome=x) for x in (WIN, LOSS, DRAW)]
