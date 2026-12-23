@@ -174,6 +174,28 @@ function fieldResult(result,still){
     }
     const causes=Object.entries(cause).filter(([k,v])=>v&&p.remedies.includes(k)).map(([k,v])=>v+' '+p.remedies.filter(t=>t===k).length+'件');
     if(causes.length)addLine(el,causes.join(' ／ '));
+    if(i===0&&!result.source&&selectionPracticeTarget()){
+     const trouble=m.panel.map((order,k)=>({order,k,remaining:p.remedies[k]==='remaining'}))
+      .filter(x=>p.results[0].outcomes[x.k]==='L').sort((a,b)=>Number(b.remaining)-Number(a.remaining));
+     if(trouble.length){
+      const training=details(el,'苦手な相手の3体を指定して練習');
+      addLine(training,'先発と後続を指定した練習です。技・個体値は試算時の条件で、対戦開始からやり直します。相手を伏せる練習は「この相手6体で選出練習」を使います。');
+      const pick=node('select'),foe=node('select');
+      pick.setAttribute('aria-label','練習する自分の選出');foe.setAttribute('aria-label','練習する相手の選出');
+      const options=[p.results[0],p.results[1],p.extra].filter(Boolean);
+      for(const [n,r] of options.entries())pick.append(new Option((role[r.role]||'別の先発')+'　'+line(r.order),n));
+      for(const t of trouble)foe.append(new Option((t.remaining?'5条件で負け':'基本で負け')+'　'+line(t.order),t.k));
+      training.append(pick,foe);
+      const launch=selectionPracticeLaunchPayload(training,'この組み合わせで対戦を練習',
+       {inputsStillMatch:()=>!activeJob&&still()},()=>{
+        const cards=order=>continuityCards(order.map(k=>qualityCard(result.labels[k])));
+        const own=cards(options[pick.value].order),other=cards(m.panel[foe.value]);
+        if(!own||!other){status('技の条件が練習に対応していません。');return null}
+        return {quick_three:true,own_members:own,opponent_members:other};
+       });
+      if(launch)training.append(launch);
+     }
+    }
     const log=details(el,'相手の全選出と個別の悪化を確認');
     addLine(log,'基本・別選出・盾温存・両方・別の先発の順。時計は時間切れ、？は未計算。相手の型は仮説です。');
     m.panel.forEach((order,k)=>{
