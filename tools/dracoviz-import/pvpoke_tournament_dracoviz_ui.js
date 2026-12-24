@@ -85,6 +85,6 @@ function mountDracovizImport(root, actions={}) {
      if(!can('useRoster'))c.append(small('既存分析への連携は準備中です。'));panel.querySelector('.dv-preview-result')?.remove();c.classList.add('dv-preview-result');panel.prepend(c);c.scrollIntoView({block:'start'});
    },()=>say('確認できませんでした。取得版を開き直してください。'));
  }
- home();return {close(){++epoch;view=null;root.replaceChildren();delete root.dataset.dracovizMounted;}};
+ home();return {close(){++epoch;if(can('abortAll'))actions.abortAll();view=null;root.replaceChildren();delete root.dataset.dracovizMounted;}};
 }
 if(typeof module!=='undefined')module.exports={mountDracovizImport};

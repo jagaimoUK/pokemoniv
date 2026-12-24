@@ -113,3 +113,17 @@ provider acquisition, route enablement, user authentication, live save and
 analysis have not been enabled or verified. The tests use a synthetic
 trusted worker, the existing signed synthetic OAuth handler and a disposable
 SQLite store; no live provider or user data is used.
+
+The isolated `dracoviz_actions.js` bridge maps the approved component's
+operations to the exact private gateway JSON commands through a caller-supplied
+verified owner transport. It does not find or create credentials and has no
+network default. Responses are bounded, typed, generation-checked and
+abortable; failed requests are not silently replayed. A synthetic browser
+fixture connects the actual bridge to a mock transport to verify list,
+stage, explicit save and roster review; downstream analysis stays disabled.
+
+`public_worker.py` is a fail-closed live-binding candidate: it cannot invoke
+the public worker. Its separate synthetic tests exercise fixed configuration,
+bounded stdout, monotonic deadline, environment isolation and ordinary
+process-group cleanup. True detached-descendant containment and actual
+provider/runtime setup remain unverified; see PUBLIC_WORKER_CANDIDATE.md.
