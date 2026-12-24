@@ -18,7 +18,7 @@ jobs:
   observation-contract:
     # Playwright 1.57 supports Ubuntu 24.04; ubuntu-latest can move ahead of it.
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -29,7 +29,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Validate observation and storage without provider access
+      - name: Install locked runtime dependencies for signed synthetic OAuth tests
+        run: python -m pip install --require-hashes -r requirements.lock
+      - name: Validate observation, storage and loopback HTTP without provider access
+        env:
+          PVP_API_KEY: test-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+          PVP_MCP_URL: https://synthetic.invalid/mcp
+          PVP_LOCAL_URL: http://127.0.0.1:1
+          AUTH0_ISSUER: ''
         run: |
           node --test tools/dracoviz-import/test-unit.cjs
           python -m unittest discover -s tools/dracoviz-import -p 'test_*.py'

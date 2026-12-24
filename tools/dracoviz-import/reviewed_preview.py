@@ -14,17 +14,20 @@ OP = "preview-dracoviz-reviewed-roster"
 FIELDS = {"operation","snapshot_id","participant_index","participant_token","reviewed_roster_token"}
 
 
+def validate_preview_args(args):
+    if (set(args) != FIELDS or args["operation"] != OP
+            or type(args["snapshot_id"]) is not int or not 1 <= args["snapshot_id"] <= 2**53-1
+            or type(args["participant_index"]) is not int or not 0 <= args["participant_index"] < MAX_PLAYERS
+            or any(type(args[k]) is not str or not TOKEN.fullmatch(args[k]) for k in ("participant_token","reviewed_roster_token"))):
+        raise Denied("invalid_input",400)
+
 def preview_request(registry, actor, raw, *, catalog):
     """Receive a server-authenticated Actor and server-controlled catalog only."""
     owner = _owner(actor)
     if owner == _owner(server_actor(private_root_key=True)):
         raise Denied("admin_required",403)
     args = decode(raw)
-    if (set(args) != FIELDS or args["operation"] != OP
-            or type(args["snapshot_id"]) is not int or not 1 <= args["snapshot_id"] <= 2**53-1
-            or type(args["participant_index"]) is not int or not 0 <= args["participant_index"] < MAX_PLAYERS
-            or any(type(args[k]) is not str or not TOKEN.fullmatch(args[k]) for k in ("participant_token","reviewed_roster_token"))):
-        raise Denied("invalid_input",400)
+    validate_preview_args(args)
     path = registry.history.path
     if not isinstance(path,Path) or not path.is_absolute() or path.is_symlink():
         raise Denied("snapshot_unavailable",503)

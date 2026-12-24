@@ -13,8 +13,8 @@ async function fixture(width,fn){
   await page.evaluate(()=>{
    const participants=Array.from({length:113},(_,i)=>({snapshotParticipantIndex:i,name:'Player '+i,participantToken:i.toString(16).padStart(64,'0'),reviewedRosterToken:(1000+i).toString(16).padStart(64,'0'),slots:i>=110?[]:Array.from({length:6},(_,j)=>({species:'Species '+j,cp:i===109?1:1499,marks:j===0?['purified']:[],moves:[{raw:'Counter',label:'Counter',type:'fighting'},{raw:'Iron Head',label:'Iron Head',type:'steel'},{raw:'None',label:null,type:null}]}))}));
    const v={snapshot_id:7,imported_at:'2026-12-24T00:00:00Z',raw:{provider:'dracoviz',nativeTournamentId:'123456789abc',title:'大会A',declaredPlayers:113,bracketCoverage:'explicit_no_bracket'},participants};
-   window.calls={public:[],save:[],preview:[]};window.failSave=false;window.badPreview=false;
-   const actions={listSaved:async()=>[{snapshot_id:7,title:'大会A',declaredPlayers:113,completeRosters:110}],
+   window.calls={public:[],save:[],preview:[]};window.failSave=false;window.badPreview=false;window.pageList=false;
+   const actions={close:()=>{},listSaved:async a=>{calls.list??=[];calls.list.push(a);return {entries:a.before_snapshot_id?[{snapshot_id:6,title:'大会B',declaredPlayers:113,completeRosters:110}]:[{snapshot_id:7,title:'大会A',declaredPlayers:113,completeRosters:110,imported_at:'2026-12-24T00:00:00Z'}],next_before:window.pageList&&!a.before_snapshot_id?7:null};},
     readSaved:async()=>v,
     previewPublic:async u=>{calls.public.push(u);return {...v,snapshot_id:null,candidate_ref:'synthetic'};},
     saveEvent:async a=>{calls.save.push(a);if(window.failSave)throw Error('save');return {...v,own_participant_index:a.own_participant_index};},
@@ -29,13 +29,15 @@ async function fits(page){assert.equal(await page.evaluate(()=>document.document
 async function saved(page){await page.getByRole('button',{name:/大会A/}).click();await page.getByRole('heading',{name:'大会の内容を確認'}).waitFor();}
 async function publicReview(page){const input=page.getByRole('textbox',{name:'Dracovizの大会URL'});await input.fill('https://www.dracoviz.gg/en/tournament/123456789abc');await page.getByRole('button',{name:'大会の内容を確認'}).click();await page.getByRole('heading',{name:'大会の内容を確認'}).waitFor();}
 for(const width of [320,390])test('saved review → frequencies → exact selected preview '+width,()=>fixture(width,async page=>{
- await fits(page);await screenshot(page,width,'1-home');await saved(page);
+ await page.getByRole('button',{name:/大会A/}).waitFor();await fits(page);await screenshot(page,width,'1-home');await publicReview(page);
+ const saveBtn=page.getByRole('button',{name:'大会データを保存'});const saveBox=await saveBtn.boundingBox();assert(saveBox&&saveBox.y+saveBox.height<=820,'primary save is not exposed in the initial phone viewport');
+ await screenshot(page,width,'2-review');await page.getByRole('button',{name:/大会一覧へ/}).click();await saved(page);
  assert.equal(await page.getByText('未表示3編成').count(),1);
- assert.equal(await page.getByText(/CP10未満の6枠/).count(),1);await fits(page);await screenshot(page,width,'2-review');
+ assert.equal(await page.getByText(/CP10未満の6枠/).count(),1);await fits(page);
  await page.getByRole('combobox',{name:'登録済みの名前から選ぶ'}).selectOption('0');
  await page.getByRole('button',{name:'この大会を開く'}).click();
- await page.getByRole('button',{name:'環境統計を見る'}).click();
- assert.equal(await page.getByText(/Species 0\s+110\/110/).count(),1);await screenshot(page,width,'3-browse');
+ await screenshot(page,width,'3-browse');await page.getByRole('button',{name:'環境統計を見る'}).click();
+ assert.equal(await page.getByRole('progressbar',{name:'Species 0 110/110編成'}).count(),1);await screenshot(page,width,'4-frequencies');
  await page.getByRole('searchbox').fill('Player 1');
  const opponent=page.getByRole('heading',{name:'Player 1 ｜ 6体',exact:true}).locator('..');
  await opponent.getByText('CP・技を確認').click();
@@ -66,4 +68,10 @@ test('mismatched source does not enable analysis',()=>fixture(390,async page=>{
  await saved(page);await page.getByRole('button',{name:'この大会を開く'}).click();await page.getByRole('searchbox').fill('Player 1');
  await page.evaluate(()=>window.badPreview=true);await page.getByRole('heading',{name:'Player 1 ｜ 6体',exact:true}).locator('..').getByRole('button',{name:'分析する ›'}).click();
  await page.getByText('確認結果が保存版と一致しません。').waitFor();assert.equal(await page.getByRole('button',{name:'この版を分析に使う'}).count(),0);
+}));
+
+test('saved-event list uses the server cursor without silently reloading old rows',()=>fixture(320,async page=>{
+ await page.evaluate(()=>{window.pageList=true;calls.list=[];start(true);});
+ await page.getByRole('button',{name:'保存済み大会をさらに表示'}).click();await page.getByRole('button',{name:/大会B/}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>calls.list),[{page_size:8},{page_size:8,before_snapshot_id:7}]);assert.equal(await page.getByRole('button',{name:/大会A/}).count(),1);assert.equal(await page.getByRole('button',{name:'保存済み大会をさらに表示'}).count(),0);
 }));
