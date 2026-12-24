@@ -1,0 +1,84 @@
+"use strict";
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {aiSpectatorRosterSnapshot,aiSpectatorRosterStamp,aiSpectatorRegisteredRows,aiSpectatorRequest,validateAiSpectatorResult,aiSpectatorPractice,aiSpectatorEvent,createAiSpectatorPlayback}=require('../pvpoke_party_spectator_ui.js');
+const p=species=>({species,fast:'TACKLE',charged1:'SWIFT',charged2:'',atk:1,def:2,hp:3,level_override:20,cp:1000,raw_name:'exclude',private_id:'exclude'});
+const own=['a','b','c','d','e','f'].map(p),opp=['g','h','i','j','k','l'].map(p);
+const req=aiSpectatorRequest(own,opp,{ruleset:'cp1500-lv50'});
+assert.deepEqual(Object.keys(req),['mode','spectator','members','opponents','ruleset']);
+assert.deepEqual(req.members[0],{species:'a',fast:'TACKLE',charged1:'SWIFT',charged2:'',atk:1,def:2,hp:3,level_override:20,cp:1000});
+assert.throws(()=>aiSpectatorRequest(own.slice(0,5),opp,{ruleset:'cp1500-lv50'}));
+assert.throws(()=>aiSpectatorRequest(own,opp,{ruleset:'great_mega'}));
+const registryMoves=opp.map(({species,fast,charged1,charged2})=>({species,fast,charged1,charged2}));
+let rosterCurrent=true;
+const source={opponent:registryMoves,spectatorOpponent:aiSpectatorRosterSnapshot(opp),spectatorStillCurrent:()=>rosterCurrent};
+assert.deepEqual(aiSpectatorRegisteredRows(source,registryMoves),aiSpectatorRequest(own,opp,{ruleset:'cp1500-lv50'}).opponents);
+assert.notEqual(aiSpectatorRosterStamp(opp),aiSpectatorRosterStamp(opp.map((x,i)=>({...x,cp:i===0?999:x.cp}))));
+assert.throws(()=>aiSpectatorRegisteredRows({...source,spectatorOpponent:opp.slice().reverse()},registryMoves));
+rosterCurrent=false;assert.throws(()=>aiSpectatorRegisteredRows(source,registryMoves));
+
+const frame=(step,elapsed,leftHp=10,rightHp=10,events=[])=>({step,turn:step+1,elapsed_ms:elapsed,phase:'turn',state:{sides:[{team:own.slice(0,3).map(x=>({species:x.species,hp:leftHp,max_hp:10,energy_points:2,buffs:[0,0],cooldown_ms:0})),active_slot:0,shields:2,switch_timer_ms:0},{team:opp.slice(0,3).map(x=>({species:x.species,hp:rightHp,max_hp:10,energy_points:4,buffs:[0,0],cooldown_ms:0})),active_slot:0,shields:1,switch_timer_ms:0}]},events});
+const ev={seq:1,turn:1,kind:'fast',actor:0,species:'a',move_id:'TACKLE',shielded:false};
+const r={kind:'ai_spectator',outcome:'opponent_ko_win',frames:[frame(0,0),frame(1,500,10,9,[ev]),frame(2,10500,0,3,[{...ev,seq:2,turn:2,kind:'faint'}])],practice:{quick_three:true,own_members:own.slice(0,3),opponent_members:opp.slice(0,3)}};
+const t=validateAiSpectatorResult(r);
+assert.deepEqual(t,[['a','b','c'],['g','h','i']]);
+const practice=aiSpectatorPractice(r,t);assert.equal(practice.own_members[0].level_override,20);assert.equal(practice.own_members[0].private_id,undefined);
+const clone=x=>JSON.parse(JSON.stringify(x));
+let bad=clone(r);bad.frames[2].events[0].seq=4;assert.throws(()=>validateAiSpectatorResult(bad));
+bad=clone(r);bad.frames[1].state.sides[0].team[0].energy_points=101;assert.throws(()=>validateAiSpectatorResult(bad));
+bad=clone(r);bad.frames[1].elapsed_ms=-1;assert.throws(()=>validateAiSpectatorResult(bad));
+bad=clone(r);bad.outcome='self_ko_win';assert.throws(()=>validateAiSpectatorResult(bad));
+bad=clone(r);bad.practice.opponent_members.reverse();assert.equal(aiSpectatorPractice(bad,t),null);
+bad=clone(r);bad.outcome='timeout';bad.frames=bad.frames.slice(0,2);assert.deepEqual(validateAiSpectatorResult(bad),t);
+assert.equal(aiSpectatorEvent({...ev,kind:'charged',shielded:true},x=>x,x=>x),'T1 自分 a TACKLE（シールド）');
+let id=0,queue=new Map(),paints=[],alive=true;
+const clock={setTimeout(fn,ms){const n=++id;queue.set(n,{fn,ms});return n},clearTimeout(n){queue.delete(n)}};
+const tick=()=>{const [n,c]=queue.entries().next().value;queue.delete(n);c.fn();return c.ms};
+const player=createAiSpectatorPlayback(r.frames,(...a)=>paints.push(a),()=>alive,clock);
+player.paint();assert.deepEqual(paints.at(-1),[0,false,1]);player.play();assert.equal(queue.size,1);
+assert.equal(tick(),500);assert.deepEqual(paints.at(-1),[1,true,1]);
+player.speed(2);assert.equal(queue.values().next().value.ms,5000);player.pause();assert.equal(queue.size,0);
+player.seek(2);assert.deepEqual(paints.at(-1),[2,false,2]);player.play();assert.deepEqual(paints.at(-1),[0,true,2]);
+assert.equal(tick(),250);assert.equal(tick(),5000);assert.deepEqual(paints.at(-1),[2,false,2]);assert.equal(queue.size,0);
+player.seek(-1);player.play();alive=false;tick();assert.equal(queue.size,0);assert.deepEqual(paints.at(-1),[0,false,2]);
+console.log('PASS: exact request, unsupported rules, trace bounds/all events, terminal outcome, practice projection, 1/2× playback and end, pause/seek/stale');
+const main=fs.readFileSync(path.join(__dirname,'../pvpoke_party_ui.py'),'utf8');
+assert.ok(main.includes("if(mode==='spectator')"));assert.ok(main.includes("showAiSpectator(s.result,"));
+assert.ok(main.includes("return aiSpectatorRequest(members,opponents,partyRulePayload())"));assert.ok(main.includes('この6体でAI対AIを観戦'));
+assert.ok(main.includes("if(mode!=='spectator'&&!resuming"));assert.ok(main.includes('AI_SPECTATOR'));
+console.log('PASS: existing app entry, same job, result handler, registered roster path, existing display preservation markers');
+// Execute the actual renderer with a minimal DOM, not a browser. Verify exact user-visible
+// semantics, paired active states, controls and practice transfer data.
+const vm=require('node:vm');
+class E{
+ constructor(tag,txt='',cls=''){this.tagName=tag;this.textContent=txt??'';this.className=cls||'';this.children=[];this.attrs={};this.hidden=false;this.disabled=false;}
+ append(...xs){this.children.push(...xs)}
+ replaceChildren(...xs){this.children=xs}
+ setAttribute(k,v){this.attrs[k]=v}
+ contains(x){return this===x||this.children.some(c=>c instanceof E&&c.contains(x))}
+ scrollIntoView(){this.scrolled=true}
+}
+function descendants(e,match){return [e,...e.children.flatMap(c=>c instanceof E?descendants(c,match):[])].filter(match)}
+const root=new E('div'),selectionRoot=new E('div');
+let inputCurrent=true,practiceCall=null,stop=false;
+const context={console,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout,
+ $:id=>id==='aiSpectator'?root:selectionRoot,
+ node:(tag,txt,cls)=>new E(tag,txt,cls),Option:class extends E{constructor(txt,val){super('option',txt);this.value=val;}},
+ partyDisplay:x=>'名前-'+x,partyMoveLabel:x=>'技-'+x,
+ selectionPracticeLaunchPayload(pane,label,h,p,still){practiceCall={pane,label,h,p,still};return new E('button',label);}};
+vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../pvpoke_party_spectator_ui.js'),'utf8'),context);
+context.payload=clone(r);context.handoff={inputsStillMatch:()=>inputCurrent,detached:true};
+vm.runInContext('showAiSpectator(payload,handoff)',context);
+assert.equal(root.hidden,false);assert.equal(root.scrolled,true);
+assert.ok(descendants(root,e=>e.textContent==='先発：名前-a').length);
+assert.ok(descendants(root,e=>e.textContent==='控え：名前-b・名前-c').length);
+assert.equal(descendants(root,e=>Object.hasOwn(e.attrs,'data-active')).length,2);
+assert.ok(descendants(root,e=>e.tagName==='progress').length===12);
+root.oninput({stopPropagation(){stop=true}});assert.equal(stop,true);
+assert.equal(practiceCall.p.own_members[0].species,'a');assert.equal(practiceCall.h.detached,true);assert.equal(practiceCall.still(),true);
+const clickText=text=>descendants(root,e=>e.tagName==='button'&&e.textContent===text)[0].onclick();
+alive=true;clickText('再生');assert.equal(tick(),500);assert.ok(descendants(root,e=>e.textContent.includes('技-TACKLE')).length);
+clickText('一時停止');clickText('次へ');
+assert.ok(descendants(root,e=>e.textContent===AI_SPECTATOR_OUTCOME_TEXT()).length);
+function AI_SPECTATOR_OUTCOME_TEXT(){return '相手側AIの勝ち（KO）'}
+inputCurrent=false;assert.equal(practiceCall.still(),false);
+console.log('PASS: renderer visible names, 2 active/12 bars, controls, actual event label, result, practice handoff and stale block (mock DOM)');

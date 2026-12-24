@@ -276,6 +276,17 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 #fieldSection .field-line p{margin:2px 0}
 #fieldSection .field-line .field-negative{color:#ffd0ac}
 /*PARTY_WORKSPACE_CSS*/
+#aiSpectator{scroll-margin-top:12px;margin:8px 0}#aiSpectator .ai-spectator-board{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#aiSpectator .ai-spectator-side{min-width:0;margin:0;padding:8px;border-radius:9px;background:#293f40;border:1px solid #597771}
+#aiSpectator .ai-spectator-side h4,#aiSpectator .ai-spectator-side p{margin:3px 0;font-size:13px;overflow-wrap:anywhere}
+#aiSpectator .ai-spectator-pokemon{padding:5px 3px;border:1px solid transparent;border-radius:6px;margin:2px 0;min-width:0}
+#aiSpectator .ai-spectator-pokemon[data-active]{border-color:#a1e6c7}
+#aiSpectator .ai-spectator-pokemon strong{display:block;font-size:12px;overflow-wrap:anywhere}
+#aiSpectator progress{display:block;width:100%;height:8px;accent-color:#91baaa}
+#aiSpectator .ai-spectator-controls select{width:auto;min-width:76px;min-height:44px}
+#aiSpectator .ai-spectator-seek{width:100%;padding:0;accent-color:#91baaa}
+#aiSpectator .ai-spectator-events{padding-left:17px;margin:4px 0;font-size:12px;overflow-wrap:anywhere}
+#aiSpectator .ai-spectator-events li{padding:2px 0}
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>パーティ構築</h1></div>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
@@ -425,7 +436,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
   <div id="tourCsvError" class="tour-error" role="alert"></div><p id="tourCsvStatus" role="status"></p>
  </details>
 </section>
-<section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div>
+<section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <button id="aiSpectatorOpen" type="button">AI対AIを観戦</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div><div id="aiSpectator" hidden></div>
 <p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div>
 <!--SAVED_PRACTICE_NAV_START--><aside id="savedPracticeFromParty" class="note">
 <p><a id="savedPracticePartyLink" href="/app/team-battle#saved-practice-positions">保存した対戦局面から練習</a><br>この選出比較とは別です。以前の練習で保存した自分の局面を開けます。</p>
@@ -1515,12 +1526,17 @@ function partyCalculationRequest(mode,findSwaps=false,autoComplete=false,selecti
 }
 let startPending=false,cancelRequestedJob=null;
 async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,practiceOpponents=null,registeredSource=null,qualityIntent=null,resuming=false,practiceThinking=null){
- if(mode!=='future')await flushMetaWeights();
+ if(mode!=='future'&&mode!=='spectator')await flushMetaWeights();
  function getRequest(){
   if(mode==='field'||mode==='future'){
    const r=fieldRequest(mode,practiceThinking?.stock);
    if(practiceThinking?.change)r.comparison_members=practiceThinking.plan.roster.map(k=>qualityCard(practiceThinking.change.result.labels[k]));
    return r;
+  }
+  if(mode==='spectator'){
+   const members=practiceThinking?.spectatorMembers??getMon();validatePartyAnalysisMembers(members);
+   const opponents=registeredSource?aiSpectatorRegisteredRows(registeredSource,registeredSelectionOpponents(registeredSource)):practiceOpponents??partyRosterRows('enemy');
+   return aiSpectatorRequest(members,opponents,partyRulePayload());
   }
   if(mode==='practice_draw'){
    const members=getMon();validatePartyAnalysisMembers(members);
@@ -1539,14 +1555,14 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   return request;
  }
  const request=getRequest(),submitted=JSON.stringify(request);
- $('partyFieldResult').replaceChildren();
+ if(mode!=='spectator')$('partyFieldResult').replaceChildren();
  let qualityProgressKey;
  const submittedRevision=inputRevision;
  function inputsStillMatch(){try{return submittedRevision===inputRevision&&submitted===JSON.stringify(getRequest())&&(!practiceThinking||practiceThinking.selectionUnchanged())}catch(_){return false}}
  const actualMode=request.mode;
- if(!resuming&&!practiceThinking?.change&&!practiceThinking?.stock)clearQualityResult();
+ if(mode!=='spectator'&&!resuming&&!practiceThinking?.change&&!practiceThinking?.stock)clearQualityResult();
  if(request.quality&&!practiceThinking?.change&&!practiceThinking?.stock)partyBegin(request);
- const modeTitle=request.strategic_preview?'補完・先発・後続を検証中':actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
+ const modeTitle=request.spectator?'AI同士の選出・対戦を計算中':request.strategic_preview?'補完・先発・後続を検証中':actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
  const {job_id:job}=await api('party/start',request);activeJob=job;$('cancel').disabled=false;$('analyze').disabled=true;status('計算中...');
  dockStart(modeTitle,'準備しています…',true);
  for(;;){await new Promise(resolve=>setTimeout(resolve,2000));const s=await partyReadStatus(job);
@@ -1559,7 +1575,12 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
    qualityProgressKey=key;
   }
  }
- if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{
+ if(s.status==='done'){if(cancelRequestedJob===job){if(mode!=='spectator')clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){if(mode!=='spectator')clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{
+ if(request.spectator){
+  if(s.result.kind!=='ai_spectator')throw Error('観戦の結果形式が不正です。');
+  showAiSpectator(s.result,{request,inputsStillMatch,detached:true,verifyReview:registeredSource?.reviewedMatch?.verify});
+  const msg='AI対AIの試算。実戦勝率ではありません。';status(msg);dockFinish(true,'観戦準備完了',msg);$('calcDock').hidden=true;break;
+ }
  if(request.quality){
   rememberPartyStockResult(s.result,request,inputsStillMatch);
   partyReceive(s.result,request,inputsStillMatch,practiceThinking);
@@ -1594,7 +1615,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  }else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch,verifyReview:registeredSource?.reviewedMatch?.verify},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch,mode);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness',true);renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));partyShowResult(s.result,request,inputsStillMatch);}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);
  if(s.result.workspace||s.result.quality?.plans?.length)$('calcDock').classList.add('inline-result');
  }break}
- if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
+ if(s.status==='error'||s.status==='cancelled'){if(mode!=='spectator')clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
  dockUpdate({progress:s.progress,etaSeconds:s.eta_seconds,message:s.message||'対面を計算しています'});}
@@ -1615,6 +1636,7 @@ $('compareReplacements').onclick=()=>wrap('analyze',false,false,null,null,null,'
 $('recommend').onclick=()=>wrap('analyze',true);
 $('autoComplete').onclick=()=>wrap('analyze',false,true);
 $('build').onclick=()=>wrap('build');$('select').onclick=()=>wrap('select');
+$('aiSpectatorOpen').onclick=()=>wrap('spectator');
 $('practiceOpponentMode').onchange=()=>{inputRevision++;$('practicePick').hidden=true;$('practiceReview').replaceChildren();};
 $('practiceOpen').onclick=()=>{
  if(activeJob||startPending)return;
@@ -1828,7 +1850,15 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
    showHint.textContent=hint?'ヒントを閉じる':'ヒントを見る';showHint.setAttribute('aria-expanded',String(hint));
    submit.hidden=!pick;submit.disabled=running||picked.length!==3;
   };
-  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline);
+  const watch=mkButton('この6体でAI対AIを観戦',()=>{
+   if(activeJob||startPending||running)return;
+   try{
+    if(initialRevision!==inputRevision||initial!==JSON.stringify(selectionInputs()))throw Error('編成が変更されました。選出練習を開き直してください。');
+    // This is a separate hypothetical match, never opening historical picks.
+    void wrap('spectator',false,false,null,drawn?opponents:null,registeredSource,null,false,{selectionUnchanged:()=>pane.contains(watch)});
+   }catch(error){inline.textContent=error.message;}
+  });
+  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline,watch);
   if(requestedMode==='hard'){
    void api('tournament-analysis',{operation:'list-selection-reflections',
     ...selectionReflectionContext(members,$('partyRuleset').value)}).then(({counts})=>{
@@ -3643,6 +3673,7 @@ $('runMegaImportance')?.addEventListener('click',()=>executeMegaImportance());
 /*PARTY_FIELD*/
 bindField();
 /*PARTY_WORKSPACE*/
+/*AI_SPECTATOR*/
 setup().then(()=>refreshManualSwapControls()).catch(()=>{status('ログインが必要です。接続キーを入力してください。')});
 /*TOURNAMENT_EXPORT*/
 let tournamentReview=null,tournamentContrast=null,tournamentPacket=null;
@@ -3966,6 +3997,7 @@ HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_st
 HTML = HTML.replace('/*PARTY_FIELD*/', '\n'.join(
     Path(__file__).with_name(file).read_text(encoding='utf-8')
     for file in ('pvpoke_party_field.js', 'pvpoke_party_scenarios.js')))
+HTML = HTML.replace('/*AI_SPECTATOR*/', Path(__file__).with_name('pvpoke_party_spectator_ui.js').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*PARTY_WORKSPACE_CSS*/', Path(__file__).with_name('pvpoke_party_workspace.css').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*PARTY_WORKSPACE*/', '\n'.join(
     Path(__file__).with_name(file).read_text(encoding='utf-8')

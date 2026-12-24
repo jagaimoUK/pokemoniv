@@ -101,6 +101,42 @@ const readline=require('node:readline');
   await loc('#partyPages').getByText('このパーティの選出・対戦結果').first().click();
   await click('#partyPages>div:not([hidden]) .party-back');await click('.party-back');
   await click('[data-tab=selection]');await shot('s05');
+  // Explicit AI spectator mode reuses the same job, but is isolated from
+  // ordinary report results. This is a synthetic response contract check.
+  // Native selection/trace parity is covered separately by test_party_spectator.py.
+  const observedMatch=analysis.workspace.fields[0].matches[0];
+  const simTeam=analysis.workspace.teams[0].slice(0,3),simEnemy=observedMatch.foe.slice(0,3);
+  const makeCards=ids=>ids.map(id=>analysis.workspace.labels[id].species);
+  const sides=[makeCards(simTeam),makeCards(simEnemy)];
+  const frame=(i,elapsed,dead=false,events=[])=>({step:i,turn:i+1,elapsed_ms:elapsed,phase:'turn',events,
+    state:{sides:sides.map((row,side)=>({team:row.map(species=>({species,hp:dead&&side===0?0:10,max_hp:10,energy_points:0,buffs:[0,0],cooldown_ms:0})),
+      shields:2,active_slot:0,switch_timer_ms:0}))}});
+  const fixture={kind:'ai_spectator',seed:1225,policy:'synthetic-test',outcome:'opponent_ko_win',
+   selection:{own:[],opponent:[]},practice:null,frames:[
+    frame(0,0),frame(1,500,true,[{seq:1,turn:1,kind:'fast',actor:1,species:sides[1][0],move_id:'TACKLE'}])]};
+  let watchRequest;
+  await p.route('**/app-api/party/start',async route=>{
+   watchRequest=route.request().postDataJSON();return route.fulfill({json:{job_id:'spectator-fixture'}});
+  },{times:1});
+  await p.route('**/app-api/party/status',route=>route.fulfill({json:{status:'done',result:fixture}}),{times:1});
+  await loc('#partyLineup').getByText('この相手6体でAI対AIを観戦',{exact:true}).click();
+  await loc('#aiSpectator').waitFor();await p.waitForFunction(()=>!startPending);
+  assert.equal(watchRequest.spectator,true);
+  assert.deepEqual(Object.keys(watchRequest).sort(),['members','mode','opponents','ruleset','spectator']);
+  assert.deepEqual(watchRequest.opponents.map(row=>row.species),makeCards(observedMatch.foe));
+  assert.equal(await loc('#aiSpectator progress').count(),12);
+  await loc('#aiSpectator').getByRole('button',{name:'次へ',exact:true}).click();
+  await loc('#aiSpectator').getByText('相手側AIの勝ち（KO）',{exact:true}).waitFor();
+  await loc('#aiSpectator').getByRole('button',{name:'前へ',exact:true}).click();
+  await loc('#aiSpectator').getByRole('combobox',{name:'再生速度'}).selectOption('2');
+  await loc('#aiSpectator').getByRole('button',{name:'再生',exact:true}).click();
+  await loc('#aiSpectator').getByText('相手側AIの勝ち（KO）',{exact:true}).waitFor();
+  for(const w of [320,390]){
+    await p.setViewportSize({width:w,height:844});await shot('ai-spectator-'+w);
+  }
+  assert.equal(await snapshot(),before);
+  assert.ok(await loc('#partyLineup .party-work-panel').count()>0);
+  // Resume the original S05 workflow without changing its selected cards.
   const choices=loc('#partyLineup .party-work-panel').nth(2).locator('button');
   await choices.nth(2).click();assert.equal(await choices.nth(2).getAttribute('aria-pressed'),'true');
   const row=loc('#partyLineup .party-work-panel').nth(3).locator('button').first();

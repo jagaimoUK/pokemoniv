@@ -349,6 +349,11 @@ class PartyBuilder:
               release_owner=None, run_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
+        if "spectator" in args:
+            from pvpoke_party_spectator import validate
+            validate(args, engine)
+            if run_owner is None:
+                raise ValueError("観戦の所有者を確認してください")
         if run_owner is not None and (type(run_owner) is not str or
                 not re.fullmatch(r"instance|oauth:[a-f0-9]{64}", run_owner)):
             raise ValueError("計算の所有者を確認してください")
@@ -479,6 +484,9 @@ class PartyBuilder:
         return policy
 
     def _compute(self, jid, args, catalog, species, cpms, engine, work):
+        if "spectator" in args:
+            from pvpoke_party_spectator import compute
+            return compute(self, jid, args, catalog, species, cpms, engine, work)
         mega_policy = self._mega_policy_from_args(args, engine_cp_cap=getattr(engine, "CP_CAP", 1500))
         effective_six_mega_cap = self._effective_six_mega_cap(mega_policy)
         strategic = args.get("strategic_preview",False)
@@ -1126,7 +1134,8 @@ class PartyBuilder:
 
     def _matrix(self, jid, pool, opponents, version, engine, work, *, enemy_ids,
                 recommendation_only_ids=frozenset(), full_conditions=False, known=None,
-                shields_list=None):
+                shields_list=None, pinned_gamemaster=None, matrix_deadline=None,
+                matrix_progress=None):
         # Cache namespaced by exact prepared inputs, engine/data version and direction.
         # Standard Matrix results are never confused with detailed policy outcomes.
         matrix, stats = dict(known or {}), {"hits": 0, "computed": 0}
@@ -1141,6 +1150,12 @@ class PartyBuilder:
                     for start in range(0, len(pool), 6):
                         own_chunk = pool[start:start + 6]
                         for col in range(0, len(opponents), 10):
+                            if matrix_deadline is not None:
+                                with self._lock:
+                                    if jid and self._cancel:
+                                        raise ValueError("cancelled")
+                                if time.monotonic() >= matrix_deadline:
+                                    raise ValueError("観戦の相性計算が時間上限に達しました")
                             opp_chunk = opponents[col:col + 10]
                             keys = {(p["id"], q["id"]): core.digest(
                                 ["party-cell-v1", version, p["id"], q["id"], shield])
@@ -1163,9 +1178,15 @@ class PartyBuilder:
                                         stats["hits"] += 1
                             if missing:
                                 missing_set = set(missing)
+                                if matrix_deadline is not None and time.monotonic() >= matrix_deadline:
+                                    raise ValueError("観戦の相性計算が時間上限に達しました")
                                 if client is None:
+                                    options = {} if pinned_gamemaster is None else {
+                                        "gamemaster_sha256": pinned_gamemaster[1],
+                                        "timeout_seconds": 10}
                                     client = DirectMatrixClient(
-                                        gamemaster=engine.DATA / "gamemaster.json", log_dir=work)
+                                        gamemaster=(engine.DATA / "gamemaster.json" if pinned_gamemaster is None
+                                                    else pinned_gamemaster[0]), log_dir=work, **options)
                                 values = client.simulate(own_chunk, opp_chunk, shield)
                                 for a, p in enumerate(own_chunk):
                                     for b, q in enumerate(opp_chunk):
@@ -1195,8 +1216,12 @@ class PartyBuilder:
                                 if total > 0 and 0 < done < total and phase_elapsed >= 0.5
                                 else (0 if total > 0 and done >= total else None)
                             )
+                            progress = min(95, 2 + int(91 * done / total)) if total else 95
+                            if matrix_progress is not None:
+                                lower, upper = matrix_progress
+                                progress = lower + int((upper - lower) * done / total) if total else upper
                             self._record(jid, "running", {
-                                "progress": min(95, 2 + int(91 * done / total)) if total else 95,
+                                "progress": progress,
                                 "elapsed_seconds": job_elapsed,
                                 "eta_seconds": eta_seconds,
                                 "done_cells": done,
