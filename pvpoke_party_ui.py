@@ -362,7 +362,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 <div id="analysisQualityAnchor"></div><div id="weakResult">分析後に表示します。</div><h3>相性表・入れ替え提案</h3><div id="swapAdvice"></div></section>
 <details id="analysisAdvanced"><summary>専門的な分析・手動交換</summary><p><button type="button" data-tab="strategy">詳細戦略を比較</button></p>
 <section id="megaImportanceSection"><h2>メガシンカの重要性指数（通常 / シャドウ / メガ比較）</h2><p>パーティ内のメガ候補について、通常・シャドウとの単体差（固有の勝ち筋）と、パーティ全体の補完率・深刻度への貢献を0〜100の指数で表します。</p><div class="tools"><button id="runMegaImportance" type="button">メガ重要性を比較する</button></div><div id="megaImportanceResult">「メガ重要性を比較する」を押すと比較結果を表示します。</div></section>
-<section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠を選び、同種族の別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
+<section id="manualSwapSection"><h2>1体交換して相性比較（全シールド対応）</h2><p>入れ替えたい1枠、または「交換先から全枠を比較」を選び、同じポケモンの別形態（例：ヤミラミ ↔ メガヤミラミ）や任意のポケモンと交換したときの補完率・相性表をシールド別に比較します。</p><div class="fields"><label for="manualSwapSlot">入れ替える枠<select id="manualSwapSlot"></select></label><label for="manualSwapSearch">交換先のポケモン（IDまたは名前）<input id="manualSwapSearch" list="speciesList" placeholder="例：sableye_mega / ヤミラミ"></label></div><div id="manualSwapQuickForms" class="tools" style="margin:8px 0"></div><div id="manualSwapMovesWrap" hidden></div><div class="tools"><button id="runManualSwap" type="button">この1体交換を相性比較で調べる</button></div><div id="manualSwapResult"></div></section>
 </details></div>
 <div id="selection" hidden><div id="partyLineup"></div><section id="tour3v3Settings"><h4>動的3対3の相手条件</h4><details><summary>3対3の比較条件（任意）</summary>
 <p>相手と選出に6体を入力すると指定順で比較します。空なら苦手対面と重要度からメタの別種族6体を選びます。通常スーパーリーグ専用です。</p>
@@ -3131,7 +3131,8 @@ function refreshManualSwapControls(){
   const label=(i+1)+'枠目: '+(m&&m.species?partyDisplay(m.species):'未選択');
   sel.append(new Option(label,String(i)));
  });
- if(prev!==''&&Number(prev)>=0&&Number(prev)<members.length)sel.value=prev;
+ sel.append(new Option('交換先から全枠を比較','-1'));
+ if(prev!==''&&Number(prev)>=-1&&Number(prev)<members.length)sel.value=prev;
  const idx=Number(sel.value||0);
  const curSid=members[idx]?.species||'';
  quick.replaceChildren();
@@ -3206,6 +3207,13 @@ function buildReplacementRow(sid,template){
  }
  return row;
 }
+function partySwapSummaryComplete(summary){
+ return summary?.before?.complete===true&&summary?.after?.complete===true;
+}
+function partySwapScopeText(scope){
+ if(!scope)return '';
+ return '順位・全体数値：重要度付きメタ '+scope.ranking_meta_rows+' 技構成（指定相手'+scope.specified_opponent_rows+'体は相性表のみ）。相性表は同じポケモンをまとめ、最大'+scope.display_cap+'件：'+scope.display_rows+' / '+scope.distinct_target_rows+'件（省略'+scope.display_omitted_rows+'件）。計算全体とは区別します。';
+}
 function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
  const cmp=res.comparison,labels=res.labels||{};
  const disp=id=>partyDisplay(labels[id]?.species||id);
@@ -3234,6 +3242,9 @@ function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
  const mode=mkSelect('比較表示',[['summary','全体の対応力（差分ハイライト）'],['slots','ポケモン別の相性']],'summary');
  content.append(controls);
 
+ const scopeText=partySwapScopeText(res.comparison_scope);if(scopeText)addLine(content,scopeText);
+ if(!partySwapSummaryComplete(cmp.by_shield?.['2-2']))
+  addLine(content,'2対2は未計算・順位未確定です。比較できる盾条件でのみ手動交換できます。');
  const metricsBox=node('div',null,'completion-card');content.append(metricsBox);
  const applyBtn=node('button','この交換をパーティに反映（'+(cmp.slot+1)+'枠目を変更）');
  applyBtn.type='button';
@@ -3244,6 +3255,9 @@ function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
    return;
   }
   if(locks().includes(cmp.slot)||hasQualityLock(cmp.slot)){status('この枠には固定条件があります。');return;}
+  if(!partySwapSummaryComplete(cmp.by_shield?.[own.value+'-'+enemy.value])){
+   status('選択した盾条件では比較が未計算です。交換は反映していません。');return;
+  }
   const cur=getMon();
   cur[cmp.slot]={...res.replacement};
   renderSwapPreservingLocks(cur);refreshManualSwapControls();inputRevision++;
@@ -3273,14 +3287,20 @@ function openSwapComparisonDialog(res,isCurrent,dynamicOut=null){
  function draw(){
   const key=own.value+'-'+enemy.value;
   const s=cmp.by_shield?.[key];
-  if(!s){outer.replaceChildren(node('p','選択したシールド条件のデータがありません。'));return;}
+  const complete=partySwapSummaryComplete(s);
+  applyBtn.disabled=!complete;
+  applyBtn.textContent=complete?'この交換をパーティに反映（'+(cmp.slot+1)+'枠目を変更）':'比較未計算のため反映不可';
   metricsBox.replaceChildren();
   addLine(metricsBox,'シールド条件: 自分 '+own.value+'枚 / 相手 '+enemy.value+'枚');
-  addLine(metricsBox,'補完率: '+fmt(s.before.coverage)+' → '+fmt(s.after.coverage)+'（'+signedPct(s.coverage_delta)+'）');
-  addLine(metricsBox,'深刻度: '+s.before.severity0.toFixed(3)+' → '+s.after.severity0.toFixed(3)+'（'+signedNum(s.severity_delta)+'）');
-  if(s.before.complete&&s.after.complete&&Number.isFinite(s.before.backup_coverage)&&Number.isFinite(s.after.backup_coverage))
-   addLine(metricsBox,'2体目の余裕（Rating 500〜550を0〜100%に換算）: '+fmt(s.before.backup_coverage)+' → '+fmt(s.after.backup_coverage));
-  addLine(metricsBox,'改善した相手: '+s.benefit_count+'件 / 悪化した相手: '+s.cost_count+'件');
+  if(!complete)addLine(metricsBox,'未計算の対面があるため全体の補完率・深刻度・改善／悪化件数は比較できません。相性表には確認できた対面のみ表示します。');
+  if(!s){outer.replaceChildren(node('p','選択したシールド条件のデータがありません。'));return;}
+  if(complete){
+   addLine(metricsBox,'補完率: '+fmt(s.before.coverage)+' → '+fmt(s.after.coverage)+'（'+signedPct(s.coverage_delta)+'）');
+   addLine(metricsBox,'深刻度: '+s.before.severity0.toFixed(3)+' → '+s.after.severity0.toFixed(3)+'（'+signedNum(s.severity_delta)+'）');
+   if(Number.isFinite(s.before.backup_coverage)&&Number.isFinite(s.after.backup_coverage))
+    addLine(metricsBox,'2体目の余裕（Rating 500〜550を0〜100%に換算）: '+fmt(s.before.backup_coverage)+' → '+fmt(s.after.backup_coverage));
+   addLine(metricsBox,'改善した相手: '+s.benefit_count+'件 / 悪化した相手: '+s.cost_count+'件');
+  }
   if(res.mega_policy&&res.mega_policy.max_megas_in_three===0&&isPartyMegaSpecies(res.replacement?.species,catalog[res.replacement?.species])){
    addLine(metricsBox,'※ 現在の大会ルール（3体選出メガ0体）では対戦選出にメガ枠を使えません。');
   }
@@ -3579,7 +3599,7 @@ $('workspace').addEventListener('input',()=>partyAutoSelectedSwap.refresh());
 $('workspace').addEventListener('change',()=>partyAutoSelectedSwap.refresh());
 
 function manualSwapInputs(){
- return {members:getMon(),opponents:partyRosterRows('enemy'),meta_preset_id:$('meta').value,
+ return {members:getMon(),opponents:partyRosterRows('enemy'),locked_slots:locks(),quality_locks:qualityLocks(),meta_preset_id:$('meta').value,
   meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),...partyRulePayload()};
 }
 async function runManualSwapComparison(explicitSlot=null,explicitSid=null){
@@ -3594,6 +3614,9 @@ async function runManualSwapComparison(explicitSlot=null,explicitSid=null){
   const baseReplacement=useEdited?{...manualSwapEditedRow.row}:buildReplacementRow(sid,members[slot]);
   if(partySwapStatsInvalid(slot,sid,members[slot]))throw Error('交換先のIVは0〜15の整数、PLは1〜50の0.5刻みで指定してください。');
   const explicitStats=partySwapStatsFor(slot,sid,members[slot]);
+  if(slot===-1&&!explicitStats&&partySwapStatDraft?.key===partySwapStatKey(slot,sid,members[slot])&&
+     PARTY_SWAP_STAT_FIELDS.some(([field])=>String(partySwapStatDraft.values[field]??'').trim()!==''))
+   throw Error('交換先のIVとPLは4値すべてを指定するか、空欄にしてください。');
   const replacement=explicitStats?{...baseReplacement,...explicitStats}:baseReplacement;
   $('runManualSwap').disabled=true;
   status('1体交換（全シールド）を比較しています...');
@@ -3607,13 +3630,48 @@ async function runManualSwapComparison(explicitSlot=null,explicitSid=null){
     &&revision===submittedSavedRevision&&draft()===submittedDraft&&JSON.stringify(manualSwapInputs())===submittedInput;}
    catch(_){return false;}
   };
-  const res=await api('party/compare-swap',{...inputs,slot,replacement});
+  const res=await api('party/compare-swap',{...inputs,slot:slot===-1?'all':slot,replacement});
   if(!isCurrent()){
    const msg='比較中に入力が変わりました。以前の結果は表示しません。再比較してください。';
    status(msg);dockFinish(false,'入力変更のため破棄',msg);return;
   }
-  const std=res.comparison?.summary;
   const out=$('manualSwapResult');out.replaceChildren();
+  if(slot===-1){
+   if(res.kind!=='swap_rank'||!Array.isArray(res.rows)||res.rows.length!==6)throw Error('全枠の比較結果を確認できません。');
+   const reason={locked:'固定条件あり',duplicate:'同じポケモンの重複',mega_limit:'メガ上限を超過',identical:'変更なし'};
+   const direction={improved:'改善',equal:'同等',worse:'悪化',unknown:'未計算',excluded:'対象外'};
+   const pct=v=>(v>=0?'+':'')+(100*v).toFixed(1)+'%';
+   out.append(node('h3',partyDisplay(res.replacement.species)+'を入れるなら'));
+   addLine(out,'同じ交換先・重要度付きメタ・2対2の盾で、全枠を静的比較。実戦勝率や動的な順位ではありません。手持ち・育成は別途確認してください。');
+   addLine(out,partySwapScopeText(res.comparison_scope));
+   addLine(out,(explicitStats?'指定した交換先: ':'交換先（計算上の仮条件）: ')+[res.replacement.fast,res.replacement.charged1,res.replacement.charged2].filter(Boolean).map(partyMoveLabel).join(' / ')+'　IV '+[res.replacement.atk,res.replacement.def,res.replacement.hp].join('/')+'　PL '+res.replacement.level_override);
+   for(const row of res.rows){
+    const box=node('div',null,'result'),old=partyDisplay(res.labels[row.old]?.species||row.old);
+    box.append(node('strong',(row.rank!=null?row.rank+'位　':'')+(row.slot+1)+'枠目 '+old+'：'+(direction[row.status]||'未確認')));
+    if(row.reason)addLine(box,reason[row.reason]||'対象外');
+    if(row.comparison){
+     const comp=row.comparison,summary=comp.summary;
+     if(row.status!=='unknown')addLine(box,'補完率 '+pct(summary.coverage_delta)+' / 対策なし '+pct(summary.d0_delta)+' / 対策1体 '+pct(summary.d1_delta));
+     else addLine(box,'計算できない対面があります。順位は表示しません。');
+     const btn=node('button','全9シールドの詳細');
+     btn.type='button';
+     btn.onclick=()=>{
+      if(!isCurrent()){status('条件が変わりました。再比較してください。');return;}
+      const dynamicOut=node('section',null,'result');
+      const detail={...res,kind:'swap_comparison',comparison:comp,mega_policy:{...res.mega_policy,after_megas_in_six:row.after_megas_in_six}};
+      const dlg=openSwapComparisonDialog(detail,isCurrent,dynamicOut);
+      partyAutoSelectedSwap.mount({root:dynamicOut,readback:detail,inputs,slot:row.slot,
+       replacement:explicitStats?replacement:null,isCurrent,visible:()=>dlg.open&&dlg.contains(dynamicOut)});
+     };
+     box.append(btn);
+    }
+    out.append(box);
+   }
+   status('交換先から全枠を比較しました。');
+   dockFinish(true,'全枠の比較完了','固定条件を維持し、対応する全枠の相性を表示しました。');
+   return;
+  }
+  const std=res.comparison?.summary;
   if(std){
    const disp=id=>partyDisplay(res.labels?.[id]?.species||id);
    addLine(out,'直近の比較: '+disp(res.comparison.old)+' → '+disp(res.comparison.new)+' / 補完率 '+((std.coverage_delta>=0?'+':'')+(100*std.coverage_delta).toFixed(1)+'%')+'（詳細は比較ダイアログで確認）');
