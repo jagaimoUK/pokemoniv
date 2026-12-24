@@ -63,7 +63,7 @@ def _count_confirmed_links(db, inventory, snapshot, sid, catalog, species, cpms,
         if instance_id in links or len(links) >= MAX_LINKS:
             return None
         links[instance_id] = row
-    count = 0
+    confirmed = {}
     for instance_id, row in links.items():
         observed = inventory._instance(db, instance_id)
         if (not observed or observed.get('state') != 'confirmed_owned'
@@ -83,11 +83,11 @@ def _count_confirmed_links(db, inventory, snapshot, sid, catalog, species, cpms,
                 or moves[0] != card['fast']
                 or sorted(moves[1:]) != sorted([card['charged1'], card['charged2']])):
             continue
-        count += 1
-    return count
+        confirmed[instance_id] = observed
+    return confirmed
 
 
-def _party_slots(party_path, sid, meta_sha, current_presets):
+def _party_slots(party_path, sid, meta_sha, current_presets, confirmed=None):
     hits = []
     with _read_without_recovery(party_path) as db:
         # Match the existing owner-only legacy Party storage model. No client
@@ -119,7 +119,24 @@ def _party_slots(party_path, sid, meta_sha, current_presets):
             slots = [i for i, member in enumerate(members)
                      if type(member) is dict and member.get('species') == sid]
             if slots:
-                hits.append({'party_id': party_id, 'party_revision': revision, 'slots': slots})
+                hit={'party_id': party_id, 'party_revision': revision, 'slots': slots}
+                if confirmed and db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='party_instance_bindings_v1'").fetchone():
+                    binding=db.execute("SELECT links FROM party_instance_bindings_v1 WHERE party_id=? AND party_revision=?",(party_id,revision)).fetchone()
+                    if binding:
+                        from pvpoke_party_instance_binding import member_matches
+                        evidence=json.loads(binding[0])
+                        links=evidence if isinstance(evidence,list) else evidence['slots']
+                        exact=[]
+                        for idx in slots:
+                            link=links[idx] if idx<len(links) else None
+                            if not link:
+                                continue
+                            observed=confirmed.get(link['instance_id'])
+                            if member_matches(members[idx],observed,link['current_cp']) and observed['revision']==link['revision']:
+                                exact.append(idx)
+                        if exact:
+                            hit['same_verified_slots']=exact
+                hits.append(hit)
     return hits
 
 
@@ -152,19 +169,19 @@ def latest_selection_hints(*, store, party_path, species_id, selection_revision,
             inventory = Ownership(store, species_ids=catalog)
             if not inventory._exists(db):
                 return result('no_confirmed_links')
-            count = _count_confirmed_links(db, inventory, snapshot, species_id, catalog, species, cpms, engine)
-            if count is None:
+            confirmed = _count_confirmed_links(db, inventory, snapshot, species_id, catalog, species, cpms, engine)
+            if confirmed is None:
                 return result('link_scope_unverified')
-            if count == 0:
+            if not confirmed:
                 return result('no_confirmed_links')
             ledger_revision = inventory._revision(db)
             meta_sha = snapshot['meta_sha256']
-        hits = _party_slots(party_path, species_id, meta_sha, current_presets)
+        hits = _party_slots(party_path, species_id, meta_sha, current_presets, confirmed)
         if hits is None:
             return result('party_scope_unverified')
         if not hits:
             return result('no_matching_current_parties')
-        return result('overlap_only', affected_parties=hits, confirmed_candidates=count,
+        return result('overlap_only', affected_parties=hits, confirmed_candidates=len(confirmed),
                       selection_revision=selection_revision, ledger_revision=ledger_revision)
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, OwnershipUnavailable):
         return result('evidence_unavailable')

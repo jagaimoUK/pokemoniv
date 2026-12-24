@@ -1010,6 +1010,14 @@ class Handler(BaseHTTPRequestHandler):
                             if type(message) is str and 1 <= len(message) <= 240:
                                 return self.respond(int(upstream[1]), {'error': message})
                         return self.respond(503, {'error': 'シナリオを操作できませんでした'})
+                    if self.path in ('/app-api/party/save','/app-api/party/get','/app-api/party/list','/app-api/party/owned-candidates'):
+                        upstream = re.fullmatch(r'ローカルアプリ HTTP (400|409|503): (.*)', str(exc))
+                        if upstream:
+                            code = int(upstream[1])
+                            return self.respond(code, {'error': {
+                                400:'保有個体またはパーティの入力を確認してください',
+                                409:'保存または保有個体が更新されました。読み込み直してください',
+                                503:'保有個体またはパーティの保存先を確認できませんでした'}[code]})
                     if 'HTTP 409:' in str(exc):
                         return self.respond(409, {'error': '保存競合、または他の計算中です'})
                     raise

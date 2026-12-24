@@ -90,6 +90,11 @@ if OWNED_BUILD:
     os.environ['PVP_ARCHIVE_DIR'] = str(work)
 battle_store = BattleStore.from_volume() if OWNED_BUILD else BattleStore(work / 'battle_analysis.sqlite3')
 ownership = Ownership(battle_store, species_ids=species)
+if os.environ.get('PARTY_TEST_INSTANCE_BINDING') == '1':
+    for ident in ('copy-a','copy-b','defer','prior'):
+        ownership.confirm('event-'+ident,ident,expected_revision=0,state='confirmed_owned',register_if_missing=True,
+            observation={'species_id':'azumarill','ivs':{'attack':0,'defense':15,'hp':15},'current_cp':1499,
+            'current_moves':{'fast':'BUBBLE','charged':['ICE_BEAM','PLAY_ROUGH']}})
 if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
     ownership.confirm(
         'ev-fix-1', 'inst-fix-azu', expected_revision=0, state='confirmed_owned',
@@ -221,10 +226,18 @@ def request(path, payload=None, **kwargs):
         for m in gm['moves']}}
     action = path.rsplit('/',1)[-1]
     if action == 'meta-weights':return party.meta_weights(args.get('changes'))
-    if action == 'owned-candidates':return owned_candidates_for_party(ownership, catalog)
+    if action == 'owned-candidates':
+        if 'identity_lookup' in args:
+            from pvpoke_party_instance_binding import identity_page
+            return identity_page(ownership,args['identity_lookup'])
+        return owned_candidates_for_party(ownership, catalog)
     if action == 'list':return party.list_parties()
-    if action == 'get':return party.get_party(args['id'])
-    if action == 'save':return party.save_party(args)
+    if action == 'get':
+        result=party.get_party(args['id'])
+        if args.get('include_owned_bindings') is True:
+            result['owned_binding_status']=party.party_instance_status(args['id'],inventory=ownership)
+        return result
+    if action == 'save':return party.save_party(args,inventory=ownership)
     if action == 'start':return party.start(args,catalog=catalog,species=species,cpms=cpms,
         engine=engine,work=work,global_lock=lock,global_status=state)
     if action == 'status':return party.run_status(args['job_id'])

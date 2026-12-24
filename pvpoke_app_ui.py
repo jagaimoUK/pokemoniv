@@ -1556,6 +1556,7 @@ function renderSaveSelection(result,parent){
       !Number.isSafeInteger(value.confirmed_candidates)||value.confirmed_candidates<1)return;
    partyHint.replaceChildren();
    node('span','同じ形態を採用している保存パーティ '+value.affected_count+'件に、比較できる確認済みの個体が'+value.confirmed_candidates+'体あります。改善・採用は未確定です。 ',partyHint);
+   if(value.binding_evidence_scope==='snapshot'&&Number.isSafeInteger(value.same_verified_slot_count)&&value.same_verified_slot_count>0)node('span','確認時点の保存版で実個体と一致する枠 '+value.same_verified_slot_count+'件（現在も同じとは限りません）。 ',partyHint);
    const link=node('a','パーティで比較する',partyHint);link.href='/app/party';
    partyHint.hidden=false;
   }).catch(()=>{});
@@ -3516,7 +3517,7 @@ async function executeServerBatch(resume=false){
   const endMessage=done?text+'。計算結果を保存しました。':text+'。計算を中止しました。';
   message(endMessage);appDockFinish(done,done?'計算完了':'計算を中止しました',endMessage,done);
   if(done&&readerAutomation?.digest===final.reader_automation_digest&&
-   final.server_request_id===await readerAutomationRequestId())returnReaderAutomation(latestBatchCompletedResults(final),status.discard_safe);
+   final.server_request_id===await readerAutomationRequestId())await returnReaderAutomation(latestBatchCompletedResults(final),status.discard_safe);
   batchState=null;
   el('resume').hidden=true;
   if(!status.can_undo||!done){serverStatus=null;renderQueueActions();}
@@ -3586,7 +3587,7 @@ async function executeBatch(){
  message(doneMsg);
  appDockFinish(true,'計算完了',doneMsg,true);
  el('results').scrollIntoView?.({block:'start'});el('results').focus?.({preventScroll:true});
- if(readerAutomation)returnReaderAutomation(latestBatchCompletedResults(batchState));
+ if(readerAutomation)await returnReaderAutomation(latestBatchCompletedResults(batchState));
  sessionStorage.removeItem('pvpoke-app-batch');batchState=null;runRef=null;el('resume').hidden=true;
 }
 async function connect(auto=false){credential=auto?'':el('credential').value.trim();if(!auto&&!credential){message('接続キーを入力してください。',true);return;}el('connect').disabled=true;try{if(!auto&&el('remember').checked){try{await api('session');credential='';}catch(e){if(e.status!==401)throw e;el('remember').checked=false;}}const cat=await api('catalog');if(!cat.ready)throw Error(cat.error||'ゲームデータを読込中です。少し待って接続してください。');catalog=cat.species;refreshPurifyPreview();serverBatches=cat.server_selection_batches===true;cpms=Array.isArray(cat.cpms)?cat.cpms:[];activeSelectionContext=cat.selection_context||null;el('savedSelectionOpen').hidden=!savedSelectionsEnabled();el('includeSavedLabel').hidden=!savedSelectionsEnabled();el('savedSelectionOpen').onclick=openSavedSelections;moveCatalog=cat.moves||{};prepareLabels();presets=cat.app_presets||cat.presets;el('credential').value='';el('login').hidden=true;el('workspace').hidden=false;el('selectionSettingsOpen').hidden=false;updateLowScorePanelVisibility();const opts=el('preset');opts.replaceChildren();const custom=document.createElement('option');custom.value='';custom.textContent='直接指定・貼り付け';opts.append(custom);for(const p of presets){const o=document.createElement('option');o.value=presetKey(p);o.textContent=p.name+' / '+p.fast+' / '+p.charged1+' / '+p.charged2;opts.append(o);}el('presetHint').textContent='登録済みの技構成 '+presets.length+'件。プリセット外も、全ポケモンの選択・CSV貼り付けから計算できます。';const speciesOptions=Object.keys(catalog).sort((a,b)=>(catalog[a].name_ja||catalog[a].name||a).localeCompare(catalog[b].name_ja||catalog[b].name||b,'ja'));el('allSpecies').replaceChildren();el('speciesList').replaceChildren();for(const sid of speciesOptions){const label=(catalog[sid].name_ja||catalog[sid].name||sid)+' ('+sid+')';const o=document.createElement('option');o.value=sid;o.textContent=label;el('allSpecies').append(o);const hint=document.createElement('option');hint.value=sid;hint.label=label;el('speciesList').append(hint);}if(purifyPageMode){message('リトレーン後の試算専用です。通常の厳選は開始していません。');return;}const preferred=presets.find(p=>p.species==='quagsire'&&p.charged2==='STONE_EDGE')||presets[0];if(preferred)setCandidate(preferred);runRef=sessionStorage.getItem('pvpoke-app-run');try{batchState=JSON.parse(sessionStorage.getItem('pvpoke-app-batch')||'null');}catch{batchState=null;}if(batchState?.jobs){const jobs=batchState.jobs.every(j=>j.moveset_group!==undefined)?batchState.jobs.filter((j,i,a)=>a.findIndex(x=>x.moveset_group===j.moveset_group)===i):batchState.jobs;setImportedJobs(jobs);if(batchState.auto_moves!==undefined)el('autoMoves').checked=batchState.auto_moves;if(batchState.move_threshold!==undefined)el('moveThreshold').value=batchState.move_threshold_setting??batchState.move_threshold;if(batchState.move_strategy)el('moveStrategy').value=batchState.move_strategy;}if(batchState?.results?.length)renderBatchResults();el('resume').hidden=!(runRef||batchState);message('接続できました。');if(new URLSearchParams(location.search||'').get('tool')==='low-score'){el('lowScorePanel').scrollIntoView?.();await loadLowScores();}await refreshMetaStatus(true);if(serverBatches&&!runRef&&(!batchState||batchState.server_request_id))await restoreServerBatch();if(readerAutomation&&batchState&&(batchState.reader_automation_digest!==readerAutomation.digest||(batchState.server_request_id&&batchState.server_request_id!==await readerAutomationRequestId())))throw Error('別の計算が残っています。既存の計算を完了または中止してください');await autoImportReader();if(!active&&batchState&&(readerAutomation||batchState.server_id||batchState.server_request_id)&&serverStatus?.state!=='paused')Promise.resolve().then(()=>el('resume').onclick());}catch(e){credential='';if(!auto||e.status!==401)message(e.message,true);}finally{el('connect').disabled=false;}}
@@ -3947,14 +3948,14 @@ if(el('purifyPreviewRun'))el('purifyPreviewRun').onclick=async()=>{
  }catch{if(gen===purifyGeneration){el('purifyPreviewResult').replaceChildren();purifyMessage('試算を確認できませんでした。通常の厳選や元の記録は変更していません。必要なら読み取りアプリから送り直してください。');}}
 };
 
-let readerAutomation=null;
+let readerAutomation=null;let readerAutomationGeneration=0;
 try{readerAutomation=JSON.parse(sessionStorage.getItem('pokemoniv-reader-automation')||'null');}catch{}
 function configureReaderAutomation(params){
  const nonce=params.get('automation'),digest=params.get('digest');
- if(!nonce&&!digest){readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');return;}
+ if(!nonce&&!digest){readerAutomationGeneration++;readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');return;}
  if(!/^[a-f0-9]{64}$/.test(nonce||'')||!/^[a-f0-9]{64}$/.test(digest||''))throw Error('Invalid automation request');
  if(batchState&&(!readerAutomation||readerAutomation.digest!==digest||readerAutomation.nonce!==nonce))throw Error('別の計算が残っています。既存の計算を完了または中止してください');
- readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
+ readerAutomationGeneration++;readerAutomation={nonce,digest};sessionStorage.setItem('pokemoniv-reader-automation',JSON.stringify(readerAutomation));
 }
 function discardSearchKey(query){return query.split('&').filter(t=>!['favorite','!favorite'].includes(t.trim().toLowerCase())).join('&');}
 function isProvisionalOrUnexploredResult(r){
@@ -3983,7 +3984,21 @@ function isProvisionalOrUnexploredResult(r){
  if(Array.isArray(s.excluded)?s.excluded.length>0:(typeof s.excluded==='number'&&s.excluded>0))return true;
  return false;
 }
-function readerDiscardQueries(results,keep=[]){
+function readerDiscardQueries(results,keep=[],protection=null){
+ // Exact physical identity cannot be recovered from a GO search query:
+ // conservatively preserve all results of a protected Pokédex number.
+ let protectedDex=new Set();
+ if(protection!==null){
+  if(!Array.isArray(protection.protected_groups)||protection.cleanup_authorized!==false)return [];
+  if(protection.protected_groups.length){
+   for(const g of protection.protected_groups){
+    const dex=catalog[g.species]?.dex;
+    if(!Number.isSafeInteger(dex)||dex<=0)return [];
+    protectedDex.add(dex);
+   }
+  }
+ }
+
  // A search sent as a keep candidate must never also be sent for cleanup.
  const protectedSearches=new Set(keep.map(item=>discardSearchKey(item.search)));
  if(typeof cpReviewRequired==='function'&&results.some(cpReviewRequired))return [];
@@ -3995,11 +4010,17 @@ function readerDiscardQueries(results,keep=[]){
  for(const r of results)for(const source of r.source_records||[]){
   const q=discardSearchKey(xxlProtectedSearch(statusSearch(source.search_string,source.pokemon_status||r.pokemon_status)));
   if(protectedSearches.has(q))continue;
+  if(protectedDex.size){
+   const dex=catalog[source.species]?.dex;
+   // Unknown source, including legacy imports, cannot establish safe cleanup.
+   if(!Number.isSafeInteger(dex)||dex<=0)return [];
+   if(protectedDex.has(dex)){protectedSearches.add(q);continue;}
+  }
   if(q.split('&').some(t=>t.trim().toLowerCase()==='!xxl'))continue; // Ambiguous size-dependent forms require review; never widen their identity.
   if(!q||/[;,|\n\r]/.test(q)||!/(?:^|&)cp[0-9]+(?:&|$)/i.test(q))continue;
   if(!sources.has(q))sources.set(q,[]);sources.get(q).push({r,iv:source.ivs});
  }
- return [...sources].filter(([q,entries])=>entries.length&&entries.every(({r,iv})=>{
+ return [...sources].filter(([q,entries])=>!protectedSearches.has(q)&&entries.length&&entries.every(({r,iv})=>{
   if(isProvisionalOrUnexploredResult(r))return false;
   const s=r.selection;
   if(!s.dominated_by?.[iv]?.length)return false;
@@ -4007,19 +4028,40 @@ function readerDiscardQueries(results,keep=[]){
   return ![...keep,...(s.review_candidates||[]),...(s.additional_candidates||[])].some(x=>x.ivs===iv);
  })).map(([q])=>q);
 }
-function returnReaderAutomation(results,discardSafe=true){
+async function returnReaderAutomation(results,discardSafe=true){
  if(!readerAutomation)return;
+ const automation=readerAutomation,generation=readerAutomationGeneration;
  const keep=displayedResults.some(r=>r.selection?.recommendations?.length)?JSON.parse(overlayExport(displayedResults)):{format:'pokemoniv-overlay-v2',items:[]};
- const result={format:'pokemoniv-automation-v1',...readerAutomation,keep,discard:discardSafe?readerDiscardQueries(results,keep.items):[]};
- const bytes=new TextEncoder().encode(JSON.stringify(result));
- if(bytes.length>18000){message('計算完了。結果が大きいため自動で返せません。Androidへ送るボタンから分割して適用してください。',true);return;}
- let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
- const encoded=btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
- const url='intent://automation?payload='+encoded+'#Intent;scheme=pokemonivreader;package=com.example.pokemonivreader;end';
+ let failure=false;
+ async function payload(){
+  let discard=[];
+  if(discardSafe){
+   try{
+    const protection=await api('party/list',{include_cleanup_protection:true});
+    if(!Number.isSafeInteger(protection.ledger_revision)||!Array.isArray(protection.party_revisions)||
+      !Array.isArray(protection.protected_groups)||protection.cleanup_authorized!==false)throw Error();
+    discard=readerDiscardQueries(results,keep.items,protection);
+   }catch{failure=true;}
+  }
+  const result={format:'pokemoniv-automation-v1',...automation,keep,discard};
+  const bytes=new TextEncoder().encode(JSON.stringify(result));
+  if(bytes.length>18000){message('計算完了。結果が大きいため自動で返せません。Androidへ送るボタンから分割して適用してください。',true);return null;}
+  let binary='';for(const b of bytes)binary+=String.fromCharCode(b);
+  const encoded=btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+  return 'intent://automation?payload='+encoded+'#Intent;scheme=pokemonivreader;package=com.example.pokemonivreader;end';
+ }
+ const url=await payload();
+ if(!url||readerAutomation!==automation||generation!==readerAutomationGeneration)return;
  const button=node('button','整理結果を読み取りアプリへ返す',el('results'),'primary');
- button.onclick=()=>window.location.assign(url);
  readerAutomation=null;sessionStorage.removeItem?.('pokemoniv-reader-automation');
- message('計算完了。自動で戻らない場合は「整理結果を読み取りアプリへ返す」を押してください。');
+ button.onclick=async()=>{
+  if(readerAutomation||generation!==readerAutomationGeneration||button.disabled)return;
+  button.disabled=true;
+  try{const fresh=await payload();
+   if(fresh&&!readerAutomation&&generation===readerAutomationGeneration)window.location.assign(fresh);
+  }finally{button.disabled=false;}
+ };
+ message(failure?'計算完了。保護対象を確認できなかったため、整理候補は送信しません。':'計算完了。自動で戻らない場合は「整理結果を読み取りアプリへ返す」を押してください。');
  try{window.location.assign(url);}catch{}
 }
 

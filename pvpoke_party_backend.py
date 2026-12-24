@@ -112,6 +112,9 @@ class PartyBuilder:
                        created INTEGER NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS meta_weights(species TEXT PRIMARY KEY, weight REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS quality_cells(key TEXT PRIMARY KEY, result TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS party_instance_bindings_v1(
+                       party_id TEXT PRIMARY KEY, party_revision INTEGER NOT NULL,
+                       protection_enabled INTEGER NOT NULL, links TEXT NOT NULL)""")
             yield db
 
     def quality_results(self, keys):
@@ -174,9 +177,10 @@ class PartyBuilder:
             row = db.execute(f"SELECT revision,name,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
-        return {"id": pid, "revision": row[0], "name": row[1], **json.loads(row[2])}
+        from pvpoke_party_instance_binding import without_private_fields
+        return {"id": pid, "revision": row[0], "name": row[1], **without_private_fields(json.loads(row[2]))}
 
-    def save_party(self, payload):
+    def save_party(self, payload, *, inventory=None):
         name, members = payload.get("name"), payload.get("members")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
             raise ValueError("パーティ名は1〜60文字で入力してください")
@@ -186,10 +190,25 @@ class PartyBuilder:
         rev = payload.get("revision", 0)
         if not isinstance(pid, str) or len(pid) > 64 or type(rev) is not int or rev < 0:
             raise ValueError("保存のrevisionが不正です")
+        # Physical identities are private sidecar evidence, not combatant fields.
+        from pvpoke_party_instance_binding import without_private_fields
+        members = without_private_fields(members)
+        binding_request = payload.get("owned_bindings")
+        has_bindings = "owned_bindings" in payload
+        has_protection = "protection_enabled" in payload
+        if has_protection and type(payload["protection_enabled"]) is not bool:
+            raise ValueError("保護設定はON/OFFで指定してください")
+        if has_bindings:
+            if inventory is None:
+                raise ValueError("保有個体を確認できません")
+            from pvpoke_party_instance_binding import verify_bindings
+            links = verify_bindings(inventory, members, binding_request)
         content = {k: payload.get(k) for k in (
             "members", "locked_slots", "manual_pair_tags", "meta_preset_id", "meta_sha256",
             "group_weights", "ruleset", "mega_rules", "opponents", "candidate_pool", "strategy", "strategy_refinement",
             "opponent_uncertainty", "opponent_hypotheses")}
+        content = without_private_fields(content)
+        content["members"] = members
         if "quality_locks" in payload:
             from pvpoke_party_quality import locks_for
             content["quality_locks"] = locks_for({"locks": payload["quality_locks"]})
@@ -232,7 +251,111 @@ class PartyBuilder:
                 if result.rowcount != 1:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
                 rev += 1
+            previous = db.execute("SELECT party_revision,protection_enabled,links FROM party_instance_bindings_v1 WHERE party_id=?", (pid,)).fetchone()
+            # Existing parties without verified sidecar have unknown identity.
+            protection = payload["protection_enabled"] if has_protection else bool(previous[1]) if previous else True
+            # Without an explicit identity selection, a save is ambiguous:
+            # same IV can be a different physical copy. Preserve previous evidence
+            # conservatively as unresolved, but never report it as a slot binding.
+            from pvpoke_party_instance_binding import DEFER
+            unresolved = []
+            prior = {"slots":[], "unresolved":[]}
+            if previous:
+                prior = json.loads(previous[2])
+                if isinstance(prior, list):
+                    prior = {"slots":prior,"unresolved":[]}
+            if not has_bindings:
+                links = [DEFER] * len(members)
+            else:
+                # Revalidate under the party write transaction. SQLite files
+                # are separate, so later observation changes remain stale.
+                links = verify_bindings(inventory, members, binding_request)
+            if not has_bindings or DEFER in links:
+                unresolved = list(prior["unresolved"])
+                for idx,link in enumerate(prior["slots"]):
+                    if link is not None and (idx>=len(links) or links[idx]==DEFER):
+                        unresolved.append(link)
+            links=[None if link==DEFER else link for link in links]
+            evidence = {"slots": links, "unresolved": unresolved}
+            db.execute("""INSERT INTO party_instance_bindings_v1 VALUES(?,?,?,?)
+                       ON CONFLICT(party_id) DO UPDATE SET party_revision=excluded.party_revision,
+                       protection_enabled=excluded.protection_enabled, links=excluded.links""",
+                       (pid, rev, int(protection), _json(evidence)))
         return {"id": pid, "revision": rev, "saved": True}
+
+    def party_instance_status(self, pid, *, inventory):
+        with self._db() as db:
+            scope = self._legacy_scope(db, "parties")
+            row = db.execute(f"""SELECT parties.revision, parties.content, b.protection_enabled,b.links
+                FROM parties LEFT JOIN party_instance_bindings_v1 b ON b.party_id=parties.id
+                AND b.party_revision=parties.revision WHERE parties.id=? AND {scope}""", (pid,)).fetchone()
+        if row is None:
+            raise ValueError("保存したパーティが見つかりません")
+        members = json.loads(row[1])["members"]
+        from pvpoke_party_instance_binding import resolve_bindings
+        evidence = json.loads(row[3]) if row[3] is not None else {"slots":[None]*len(members),"unresolved":[]}
+        if isinstance(evidence, list):
+            evidence = {"slots":evidence,"unresolved":[]}
+        ledger_revision, slots = resolve_bindings(inventory, members, evidence["slots"])
+        # Never give a projection with a concurrent party revision or a
+        # changed ledger snapshot. Not a cross-file transaction/cleanup permit.
+        if self.get_party(pid)["revision"] != row[0] or inventory.revision() != ledger_revision:
+            raise RuntimeError("保有個体またはパーティが更新されました")
+        return {"party_revision": row[0], "ledger_revision":ledger_revision,
+                "protection_enabled": bool(row[2]) if row[2] is not None else None,
+                "unresolved_count":len(evidence["unresolved"]), "slots": slots}
+
+    def protection_projection(self, *, inventory):
+        """Owner-only conservative review facts, never deletion/cleanup permission."""
+        from pvpoke_party_instance_binding import assert_owner
+        assert_owner(inventory)
+        # Read one party snapshot. A legacy unlinked party or a stale observation
+        # conservatively protects its group (form + exact IV), not a guessed copy.
+        with self._db() as db:
+            scope = self._legacy_scope(db, "parties")
+            rows = db.execute(f"""SELECT parties.id,parties.revision,parties.content,
+                b.protection_enabled,b.links FROM parties LEFT JOIN party_instance_bindings_v1 b
+                ON b.party_id=parties.id AND b.party_revision=parties.revision WHERE {scope}""").fetchall()
+        ledger = inventory.revision()
+        versions, groups, identities = [], [], set()
+        for pid, rev, content, protection, raw in rows:
+            versions.append((pid,rev))
+            if protection == 0:
+                continue
+            party = json.loads(content)
+            evidence = json.loads(raw) if raw else {"slots":[],"unresolved":[]}
+            if isinstance(evidence,list):
+                evidence={"slots":evidence,"unresolved":[]}
+            # Group-level conservative exclusion cannot claim individual identity.
+            for member in [*party.get("members",[]), *(link.get("observed",{}) for link in evidence["unresolved"])]:
+                if isinstance(member,dict) and member.get("species"):
+                    group = {"species":member["species"], **{k:member.get(k) for k in ("atk","def","hp")}}
+                    if group not in groups:
+                        groups.append(group)
+            # Keep IDs even when current record is stale; only exclude, never delete.
+            identities.update(link["instance_id"] for link in [*evidence["slots"],*evidence["unresolved"]] if link)
+        # A linked copy may have evolved/purified since it was saved. Include
+        # both historical and current observed groups, not just original form.
+        if identities:
+            with inventory.store._reader() as db:
+                if not inventory._exists(db) or inventory._revision(db)!=ledger:
+                    raise RuntimeError("保有個体の保護を確認できません")
+                for ident in identities:
+                    observed=inventory._instance(db,ident)
+                    if not observed or not observed.get("species_id"):
+                        raise RuntimeError("保有個体の保護を確認できません")
+                    ivs=observed.get("ivs",{})
+                    group={"species":observed["species_id"],"atk":ivs.get("attack"),
+                           "def":ivs.get("defense"),"hp":ivs.get("hp")}
+                    if group not in groups:
+                        groups.append(group)
+        with self._db() as db:
+            scope = self._legacy_scope(db, "parties")
+            after = db.execute(f"SELECT id,revision FROM parties WHERE {scope}").fetchall()
+        if sorted(after) != sorted(versions) or inventory.revision()!=ledger:
+            raise RuntimeError("保護対象が更新されました")
+        return {"ledger_revision":ledger,"party_revisions":versions,"protected_groups":groups,
+                "protected_instance_ids":sorted(identities),"cleanup_authorized":False}
 
     def run_status(self, job_id, *, run_owner=None):
         if not isinstance(job_id, str) or len(job_id) > 64:
@@ -1347,8 +1470,22 @@ class PartyBuilder:
         if not isinstance(own_raw, list) or len(own_raw) != 6:
             raise ValueError("比較するパーティは6体必要です")
         slot = args.get("slot")
-        if type(slot) is not int or not 0 <= slot < 6:
-            raise ValueError("交換枠は0〜5の整数で指定してください")
+        all_slots = slot == "all"
+        if not all_slots and (type(slot) is not int or not 0 <= slot < 6):
+            raise ValueError("交換枠は0〜5の整数または全枠を指定してください")
+        blocked_slots = {}
+        if all_slots:
+            locked = args.get("locked_slots", [])
+            fine = args.get("quality_locks", [{} for _ in range(6)])
+            if (not isinstance(locked, list) or any(type(i) is not int or not 0 <= i < 6 for i in locked)
+                    or not isinstance(fine, list) or len(fine) != 6
+                    or any(not isinstance(x, dict) or set(x) - {"species", "individual", "moves"}
+                           or any(type(v) is not bool for v in x.values()) for x in fine)):
+                raise ValueError("固定条件の指定が不正です")
+            for i, rules in enumerate(fine):
+                # Match existing manual apply's conservative fixed-slot boundary.
+                if i in locked or any(rules.values()):
+                    blocked_slots[i] = "locked"
         rep_raw = args.get("replacement")
         if not isinstance(rep_raw, dict):
             raise ValueError("交換先のポケモンを指定してください")
@@ -1361,15 +1498,22 @@ class PartyBuilder:
 
         replacement_list = self._normalize([rep_raw], catalog, species, cpms, engine, "交換先")
         replacement = replacement_list[0]
-        after_members = list(members)
-        after_members[slot] = replacement
-        if len({p["roster_clause_id"] for p in after_members}) != 6:
-            raise ValueError("交換後の6体に同種重複があります")
-
         from pvpoke_mega import is_mega_form
-        after_megas_in_six = sum(1 for p in after_members if is_mega_form(p["species"]))
-        if after_megas_in_six > mega_policy["max_megas_in_six"]:
-            raise ValueError(f"交換後の6体登録がメガ上限（最大{mega_policy['max_megas_in_six']}体）を超えています")
+        mega_counts = {}
+        for i in (range(6) if all_slots else [slot]):
+            after_members = list(members)
+            after_members[i] = replacement
+            if len({p["roster_clause_id"] for p in after_members}) != 6:
+                if not all_slots:
+                    raise ValueError("交換後の6体に同種重複があります")
+                blocked_slots.setdefault(i, "duplicate")
+            mega_counts[i] = sum(1 for p in after_members if is_mega_form(p["species"]))
+            if mega_counts[i] > mega_policy["max_megas_in_six"]:
+                if not all_slots:
+                    raise ValueError(f"交換後の6体登録がメガ上限（最大{mega_policy['max_megas_in_six']}体）を超えています")
+                blocked_slots.setdefault(i, "mega_limit")
+            if all_slots and members[i]["id"] == replacement["id"]:
+                blocked_slots.setdefault(i, "identical")
 
         enemy_raw = args.get("opponents") or []
         if enemy_raw and len(enemy_raw) != 6:
@@ -1395,7 +1539,8 @@ class PartyBuilder:
                 group_ids.add(key)
 
         def risk_key(target):
-            ratings = [max((matrix.get((p, target["id"], shield), 500) for p in before_ids), default=500)
+            ratings = [max((v for p in before_ids
+                            if (v := matrix.get((p, target["id"], shield))) is not None), default=500)
                        for shield in core.ALL_SHIELDS]
             best = min((x for x in ratings if x is not None), default=500)
             return (-int(best <= 500), -weights.get(target["id"], 0), best, target["species"])
@@ -1410,13 +1555,8 @@ class PartyBuilder:
         display_targets = [p["id"] for p in selected[:20]]
 
         opponents = [p["id"] for p in meta]
-        comparison = core.compare_single_swap(
-            before_ids, slot, replacement["id"], opponents, matrix, weights,
-            display_targets=display_targets)
-
-        return {
+        common = {
             "kind": "swap_comparison",
-            "comparison": comparison,
             "replacement": {
                 "species": replacement["species"],
                 "fast": replacement["fast"],
@@ -1432,11 +1572,50 @@ class PartyBuilder:
             "labels": self._labels_for(self._unique(pool + meta + enemy)),
             "mega_policy": {
                 **mega_policy,
-                "after_megas_in_six": after_megas_in_six,
             },
             "meta": {"id": preset["id"], "name": preset["name"], "sha256": preset["sha256"]},
             "cache": stats,
+            "comparison_scope": {
+                "ranking_meta_rows": len(meta),
+                "specified_opponent_rows": len(enemy),
+                "distinct_target_rows": len(self._unique(meta + enemy)),
+                "display_rows": len(display_targets),
+                "display_cap": 20,
+                "display_omitted_rows": len(self._unique(meta + enemy)) - len(display_targets),
+            },
         }
+        def comparison_at(i):
+            return core.compare_single_swap(
+                before_ids, i, replacement["id"], opponents, matrix, weights,
+                display_targets=display_targets)
+        if not all_slots:
+            return {**common, "comparison": comparison_at(slot),
+                    "mega_policy": {**mega_policy, "after_megas_in_six": mega_counts[slot]}}
+
+        rows = []
+        for i in range(6):
+            row = {"slot": i, "old": before_ids[i]}
+            if i in blocked_slots:
+                rows.append({**row, "status": "excluded", "reason": blocked_slots[i]})
+                continue
+            comp = comparison_at(i)
+            summary = comp["summary"]
+            complete = summary["before"]["complete"] and summary["after"]["complete"]
+            before, after = (core._summary_rank(summary[k]) for k in ("before", "after"))
+            direction = ("unknown" if not complete else
+                         "improved" if after < before else "worse" if after > before else "equal")
+            rows.append({**row, "status": direction, "comparison": comp,
+                         "after_megas_in_six": mega_counts[i]})
+        known = [r for r in rows if r["status"] in ("improved", "equal", "worse")]
+        known.sort(key=lambda r: (core._summary_rank(r["comparison"]["summary"]["after"]), r["slot"]))
+        prev = None
+        for position, row in enumerate(known, 1):
+            current = core._summary_rank(row["comparison"]["summary"]["after"])
+            rank = position if current != prev else rank
+            row["rank"] = rank
+            prev = current
+        return {**common, "kind": "swap_rank", "rows": known + [r for r in rows if r["status"] in ("excluded", "unknown")],
+                "ranking_shield": "2-2", "ranking_basis": "same_meta_static_not_probability"}
 
     def mega_importance(self, args, *, catalog, species, cpms, engine, work):
         mega_policy = self._mega_policy_from_args(args, engine_cp_cap=getattr(engine, "CP_CAP", 1500))
@@ -1651,6 +1830,7 @@ def owned_candidates_for_party(ownership_store, catalog: dict, *, limit: int = 1
             "hp": hp,
             "instance_id": record.get("instance_id"),
             "current_cp": record.get("current_cp"),
+            "instance_revision": record.get("revision"),
         }
         cur_lv = record.get("current_level")
         if isinstance(cur_lv, (int, float)) and 1 <= cur_lv <= 50:

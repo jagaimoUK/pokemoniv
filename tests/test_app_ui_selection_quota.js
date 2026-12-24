@@ -170,12 +170,17 @@ assert.equal(controls.allCopyActions.hidden,true);
  ui.nominalOnly={candidate:{species:'quagsire'},saved_selection:{added_ivs:['0/11/12'],needs_reevaluation:true},
   selection:{complete:true,ranking_quota:{source:'ranking',limit:1},
    recommendations:[{ivs:'0/11/12',search_string:'Quagsire&cp1500'}]}};
- assert.throws(()=>vm.runInContext(`
+ await assert.rejects(()=>vm.runInContext(`
   readerAutomation={nonce:'a'.repeat(64),digest:'b'.repeat(64)};
   displayedResults=[nominalOnly,existingDominated];returnReaderAutomation(displayedResults);
  `,ui),/共有する推薦個体がありません/);
  assert.deepEqual(assigned,[],'a nominal shortlist filtered to empty cannot enable an unrelated discard intent');
- vm.runInContext('displayedResults=[existingDominated];returnReaderAutomation(displayedResults);',ui);
+ ui.api=async(path,args)=>{
+  assert.equal(path,'party/list');
+  assert.deepEqual(JSON.parse(JSON.stringify(args)),{include_cleanup_protection:true});
+  return {ledger_revision:0,party_revisions:[],protected_groups:[],cleanup_authorized:false};
+ };
+ await vm.runInContext('displayedResults=[existingDominated];returnReaderAutomation(displayedResults);',ui);
  assert.equal(assigned.length,1);
  const envelope=JSON.parse(Buffer.from(assigned[0].split('payload=')[1].split('#')[0],'base64url'));
  assert.deepEqual(envelope,{format:'pokemoniv-automation-v1',nonce:'a'.repeat(64),digest:'b'.repeat(64),

@@ -355,7 +355,7 @@ function renderPartyStock(root) {
     if (loading !== ledgerLoad) return;
     if (!Array.isArray(data.items) || !Number.isSafeInteger(data.ledger_revision)) throw Error();
     ledger = {...data, items:data.items.map(item => ({state:'confirmed_owned', species_id:item.species,
-     ivs:{attack:item.atk, defense:item.def, hp:item.hp}, current_cp:item.current_cp, current_level:item.level_override}))};
+     ivs:{attack:item.atk, defense:item.def, hp:item.hp}, instance_id:item.instance_id, revision:item.instance_revision, current_cp:item.current_cp, current_level:item.level_override}))};
     ledgerNote.textContent = '確認済みの手持ちを ' + ledger.items.length + '件取得。技・未所持の記録は未取得です。';
    } catch {
     if (loading !== ledgerLoad) return;

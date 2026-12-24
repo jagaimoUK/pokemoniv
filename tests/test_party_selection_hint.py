@@ -108,6 +108,26 @@ class PartySelectionHintTests(unittest.TestCase):
             'catalog': self.catalog, 'species': self.species, 'cpms': self.cpms, 'engine': engine,
             **overrides})
 
+    def test_bound_physical_overlap_only_for_verified_copy(self):
+        self.capture("matched-copy")
+        self.capture("other-copy")
+        saved_revision=self.save_selection(["matched-copy"])
+        record=self.inventory.get("matched-copy")
+        def save(ident):
+            return self.party.save_party({
+                "name":"Synthetic","members":[self.row],"ruleset":"cp1500-lv50",
+                "meta_preset_id":"fixture-preset","meta_sha256":self.context["meta_sha256"],
+                "owned_bindings":{"ledger_revision":self.inventory.revision(),"slots":[
+                    {"instance_id":ident,"revision":1,"current_cp":record["current_cp"]}]}
+            },inventory=self.inventory)
+        matched=save("matched-copy")
+        other=save("other-copy")
+        hints=self.run_hint(saved_revision)
+        hits={x["party_id"]:x for x in hints["affected_parties"]}
+        self.assertEqual(hits[matched["id"]]["same_verified_slots"],[0])
+        self.assertNotIn("same_verified_slots",hits[other["id"]])
+        self.assertNotIn("matched-copy",json.dumps(hints))
+
     def test_latest_two_distinct_same_iv_records_are_bounded_overlap_only_no_writes(self):
         for identity in ('same-build-one', 'same-build-two'):
             self.capture(identity)
@@ -303,6 +323,18 @@ class PartySelectionHintTests(unittest.TestCase):
                                 'Q11_TEST_ORIGIN':f'http://127.0.0.1:{server.server_port}'}
             subprocess.run(['node','tests/browser_selection_party_hint.cjs'],env=env,check=True,timeout=40)
             self.assertEqual(self.party.path.read_bytes(), before[1])
+        # Explicit same-copy evidence is counted only as a snapshot, no IDs.
+        observed=self.inventory.get('party-hint-known')
+        self.party.save_party({'name':'Bound synthetic','members':[self.row],
+            'ruleset':'cp1500-lv50','meta_preset_id':'fixture-preset','meta_sha256':self.context['meta_sha256'],
+            'owned_bindings':{'ledger_revision':self.inventory.revision(),'slots':[{'instance_id':'party-hint-known',
+              'revision':observed['revision'],'current_cp':observed['current_cp']}]}},inventory=self.inventory)
+        status,body=post(request,web.TOKEN)
+        self.assertEqual(status,200)
+        self.assertEqual(body['same_verified_slot_count'],1)
+        self.assertEqual(body['binding_evidence_scope'],'snapshot')
+        self.assertEqual(body['binding_ledger_revision'],self.inventory.revision())
+        self.assertNotIn('party-hint-known',json.dumps(body))
         self.save_selection([])
         self.assertEqual(post(request, web.TOKEN), (200, {'status':'not_latest'}))
 
