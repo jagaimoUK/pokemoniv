@@ -167,5 +167,64 @@ const server=http.createServer((req,res)=>{
   console.log('Bounded study 30/6/8/2, scores/persistence, retry cooldown and explicit all-deck override: PASS',width);
   await page.close();
  }
+ // Local-only timing; keep wall-clock review scheduling untouched.
+ for(const width of [320,390]){
+  const page=await browser.newPage({viewport:{width,height:780},hasTouch:true,isMobile:true});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(12000);
+  await page.addInitScript(()=>{window.testMonotonic=1000;Object.defineProperty(performance,'now',{value:()=>window.testMonotonic});});
+  await page.goto(`http://127.0.0.1:${server.address().port}/flashcards`);
+  await page.waitForFunction(()=>document.querySelector('#deck option'));
+  await page.evaluate(()=>new Promise((resolve,reject)=>{
+   const req=indexedDB.open('pokemon-move-flashcards',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{
+    const db=req.result,tx=db.transaction('kv','readwrite'),store=tx.objectStore('kv'),get=store.get('decks');
+    const deck={id:'custom:timer-one',name:'タイマー試験',source:'custom',rows:[{species:'annihilape',fast:['COUNTER'],charged:['ICE_PUNCH']}],extra:[],excluded:[]};
+    get.onsuccess=()=>{store.put([...get.result,deck],'decks');store.put(Date.now(),'catalogChecked');};
+    tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);
+   };
+  }));
+  const key='reveal-time:annihilape|COUNTER|ICE_PUNCH';
+  const timing=()=>page.evaluate(key=>new Promise((resolve,reject)=>{
+   const req=indexedDB.open('pokemon-move-flashcards',1);req.onerror=()=>reject(req.error);req.onsuccess=()=>{
+    const db=req.result,r=db.transaction('kv').objectStore('kv').get(key);r.onsuccess=()=>{db.close();resolve(r.result?.samples||[]);};r.onerror=()=>reject(r.error);
+   };
+  }),key);
+  const go=async()=>{const details=page.locator('#completed details');if(!await details.getAttribute('open')&&await page.locator('#replay').isHidden())await details.locator('summary').tap();
+   await page.locator('#replay').tap();await page.locator('#reveal').waitFor();};
+  const reveal=async(ms)=>{await page.locator('#reveal').waitFor();await page.evaluate(n=>window.testMonotonic+=n,ms);await page.locator('#reveal').tap();};
+  const grade=async(correct=true)=>{await page.locator(correct?'#correct':'#again').tap();await page.locator('#completed').waitFor();};
+  const hide=async()=>page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  await page.reload();await page.bringToFront();await page.selectOption('#deck','custom:timer-one');
+  await page.locator('#syncPanel summary').tap();assert(!await page.locator('#recallEnabled').isChecked());
+  await page.locator('#start').tap();await reveal(1000);await grade();assert.deepEqual(await timing(),[]); // Default: opt-out.
+  await page.locator('#finishHome').tap();
+  await page.locator('#recallEnabled').check();await page.waitForFunction(()=>!document.getElementById('recallEnabled').disabled);
+  await page.reload();await page.locator('#syncPanel summary').tap();assert(await page.locator('#recallEnabled').isChecked());
+  await page.locator('#resume').tap();await go();
+  await reveal(1000);assert(await page.locator('#recallSummary').isHidden());await grade();
+  assert.deepEqual(await timing(),[1000]);
+  await go();await hide();await reveal(3000);await grade();assert.deepEqual(await timing(),[1000]);
+  await go();await reveal(3000);await hide();await grade();assert.deepEqual(await timing(),[1000]);
+  await go();await reveal(3000);await grade(false);assert.deepEqual(await timing(),[1000]);
+  await go();await page.reload();await page.locator('#resume').tap();await reveal(8000);await grade();assert.deepEqual(await timing(),[1000]);
+  await go();await reveal(120100);await grade();assert.deepEqual(await timing(),[1000]); // Long idle is not sampled.
+  for(const ms of [600,800,900,1100]){await go();await reveal(ms);assert(await page.locator('#recallSummary').isHidden());await grade();}
+  let expected=[1000,600,800,900,1100];assert.deepEqual(await timing(),expected);
+  await go();await reveal(1300);
+  await page.waitForFunction(()=>document.getElementById('recallSummary').textContent.includes('0.9秒'));
+  await grade();assert.deepEqual(await timing(),[...expected,1300]);
+  await page.reload();await page.locator('#resume').tap();
+  await page.locator('#undo').tap();await page.locator('#answer').waitFor();assert.deepEqual(await timing(),expected);
+  await grade();assert.deepEqual(await timing(),expected); // Undo exposes an answer, not a fresh study attempt.
+  await page.locator('#finishHome').tap();await page.locator('#syncPanel summary').tap();
+  const downloadWait=page.waitForEvent('download');await page.locator('#export').tap();const download=await downloadWait;
+  const backup=JSON.parse(fs.readFileSync(await download.path(),'utf8'));assert(!JSON.stringify(backup).includes('reveal-time'));assert(backup.reviews.every(r=>!Object.hasOwn(r,'samples')));
+  await page.locator('#recallEnabled').uncheck();await page.waitForFunction(()=>!document.getElementById('recallEnabled').disabled);
+  await page.reload();await page.locator('#syncPanel summary').tap();assert(!await page.locator('#recallEnabled').isChecked());
+  await page.locator('#resume').tap();await go();await reveal(1000);
+  assert(await page.locator('#recallSummary').isHidden());await grade();assert.deepEqual(await timing(),expected); // Old samples preserved, none added.
+  assert.deepEqual(errors,[]);
+  console.log('Foreground reveal timing: sampling, hidden/idle/reload, undo, local-only backups and median threshold: PASS',width);
+  await page.close();
+ }
  console.log({privateCalls,publicCalls});
 }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}})().catch(e=>{console.error(e);process.exitCode=1});

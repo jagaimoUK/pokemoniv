@@ -193,3 +193,36 @@ console.log('Explicit four-move orders, '+scenarios+' cap/residual cases, indepe
  assert.deepEqual(C.planStudy([shadow,one],oldShadow,cat.moves,now).cards,[one]);
 }
 console.log('Flashcards: scoped missed/retry, 10/30 cap, zero/one, exact clock boundary, no padding and legacy/undo compatibility: PASS');
+
+{
+ const show=(state,token,now,visible=true)=>C.recallClock(state,{type:'show',token,now,visible});
+ const reveal=(state,token,now,visible=true)=>C.recallClock(state,{type:'reveal',token,now,visible});
+ const discard=(state,token)=>C.recallClock(state,{type:'discard',token});
+ let c=show(null,'a-1',1000);
+ assert.strictEqual(show(c,'a-1',1800),c);
+ c=reveal(c,'a-1',3225);
+ assert.equal(C.recallSample(c,'a-1',true),2200);
+ assert.strictEqual(reveal(c,'a-1',4700),c); // The first reveal wins; double taps cannot restart it.
+ for(const [token,correct] of [['a-1',false],['wrong-token',true]])assert.equal(C.recallSample(c,token,correct),null);
+ assert.equal(C.recallSample(discard(c,'a-1'),'a-1',true),null); // Navigating away before grading discards.
+ c=discard(show(c,'a-2',4000),'a-2'); // Page hidden, even if it later becomes visible.
+ c=show(c,'a-2',5000);
+ assert.equal(C.recallSample(reveal(c,'a-2',6000),'a-2',true),null);
+ const attempt=show(c,'a-3',8500);
+ assert.equal(C.recallSample(reveal(attempt,'a-3',8499),'a-3',true),null);
+ assert.equal(C.recallSample(reveal(attempt,'a-3',8501),'a-3',true),null);
+ assert.equal(C.recallSample(reveal(attempt,'a-3',8700,false),'a-3',true),null);
+ assert.equal(C.recallSample(reveal(attempt,'a-3',128501),'a-3',true),null);
+ assert.equal(C.recallSample(reveal(show(null,'restored',2,false),'restored',2000),'restored',true),null);
+ assert.equal(C.recallSample(reveal(null,'a-3',9500),'a-3',true),null); // Reload has no active clock.
+ assert.deepEqual(C.summarizeRecall([600,5000,700]),{samples:3,medianMs:null});
+ assert.deepEqual(C.summarizeRecall([120000,700,600,900,800]),{samples:5,medianMs:800});
+ assert.deepEqual(C.summarizeRecall([600,700,800,900,1000,1100]),{samples:6,medianMs:850});
+ let history=[];
+ for(let i=1;i<=20;i++)history=C.appendRecallSample(history,(i+1)*100);
+ assert.equal(history.length,9);
+ assert.equal(history[0],1300);
+ assert.deepEqual(C.summarizeRecall(JSON.parse(JSON.stringify(history))),{samples:9,medianMs:1700});
+ assert.deepEqual(C.appendRecallSample([null,'1000',999,200,120000,NaN],Infinity),[200,120000]);
+}
+console.log('Flashcards: opt-in foreground reveal clock and bounded robust recall summary: PASS');
