@@ -256,11 +256,16 @@ def _require_battle_members(rows, species, engine, label):
                                      diagnostic=f"move:{sid}:{move}")
 
 
+def _validate_move_types(row, label):
+    if any(key in row and type(row[key]) is not str for key in MOVE_FIELDS):
+        raise BattleRequestError(422, f"{label}: 技の形式が不正です")
+
+
 def _validate_single_charge(row, sid, catalog, species):
     """Allow an empty second slot only if both catalogs agree."""
     from pvpoke_batch_v2 import charged_move_pool
     pool = (catalog.get(sid) or {}).get("chargedMoves") or ()
-    if (len(set(pool)) == 1 and not row.get("charged2") and
+    if (len(set(pool)) == 1 and not row.get("charged2", "").strip() and
             set(pool) != set(charged_move_pool(species.get(sid, {})))):
         raise BattleRequestError(422, f"ゲージ技の一覧が一致しません ({sid})",
                                  diagnostic=f"single_charged:{sid}")
@@ -278,6 +283,7 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
         sid = str(row.get("species") or "").strip().lower()
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
+        _validate_move_types(row, "保存パーティ")
         _validate_single_charge(row, sid, catalog, species)
         if row.get("mega_level") not in (None, "") or row.get("charged3") not in (None, ""):
             raise BattleRequestError(422, "保存パーティのメガ段階・追加ゲージ技はこの対戦で使えません")
@@ -300,6 +306,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
         sid = str(row.get("species") or "").strip().lower()
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
+        _validate_move_types(row, label)
         _validate_single_charge(row, sid, catalog, species)
         raw = species.get(sid)
         if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
@@ -341,9 +348,8 @@ def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
             raise BattleRequestError(422, f"CPU固定枠: このルールで使用できないポケモンです ({sid or '未選択'})")
         charged_pool = catalog[sid].get("chargedMoves") or []
         single = len(set(charged_pool)) == 1
+        _validate_move_types(row, "CPU固定枠")
         _validate_single_charge(row, sid, catalog, species)
-        if any(key in row and type(row[key]) is not str for key in MOVE_FIELDS):
-            raise BattleRequestError(422, "CPU固定枠: 技の形式が不正です")
         if all(row.get(k) for k in MOVE_FIELDS):
             entry = {"species": sid, **{k: str(row[k]).strip().upper() for k in MOVE_FIELDS}}
         else:

@@ -944,7 +944,8 @@ class TeamBattleHTTPTests(unittest.TestCase):
         with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
               patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19)),
               patch.object(battle, "choose_cpu_three", side_effect=choose_singleton_lead)):
-            for current in (fixed, {"species": sid}, {k:v for k,v in fixed.items() if k!="charged2"},
+            for current in (fixed, dict(fixed, charged2=" \t "), {"species": sid},
+                            {k:v for k,v in fixed.items() if k!="charged2"},
                             dict(species=sid,fast="",charged1="",charged2="")):
                 with self.subTest(current=current):
                     payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [current]}
@@ -1039,8 +1040,15 @@ class TeamBattleHTTPTests(unittest.TestCase):
 
             # The game data exposes a second legal move before the display catalog refreshes.
             pokemon.update(tags=["shadoweligible"], level25CP=300)
-            payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": fixed}
-            self.assertEqual(self.request("start", payload)[0], 422)
+            data = {"catalog": self.catalog, "species": self.species, "cpms": self.cpms, "engine": web.engine}
+            for row in (fixed[0], {**fixed[0], "charged2": " \t "}):
+                with self.subTest(row=row):
+                    payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [row, fixed[1]]}
+                    self.assertEqual(self.request("start", payload)[0], 422)
+                with self.subTest(row=row), self.assertRaises(battle.BattleRequestError) as caught:
+                    battle.prepare_fixed_cpu([row], **data)
+                self.assertEqual(caught.exception.status, 422)
+                self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
 
     def test_cpu_fixed_slots_preserve_exact_forms_and_moves_and_fill_remainder(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
@@ -1653,13 +1661,45 @@ class TeamBattleHTTPTests(unittest.TestCase):
         sid, first = cards[0]["species"], cards[0]["charged1"]
         data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
                 "species": self.species, "cpms": self.cpms, "engine": web.engine}
-        cards[0]["charged2"] = ""
+        singleton = {**self.species[sid], "chargedMoves": [first],
+                     "tags": [tag for tag in self.species[sid].get("tags", ()) if tag != "shadoweligible"]}
+        matching = {**data, "species": {**self.species, sid: singleton}}
         for prepare in (battle.prepare_roster, battle.prepare_free_roster):
-            with self.subTest(prepare=prepare.__name__), self.assertRaises(battle.BattleRequestError) as caught:
-                prepare(cards, **data)
-            self.assertEqual(caught.exception.status, 422)
-            self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
-        self.assertEqual(cards[0]["charged2"], "")
+            for value in ("", " \t "):
+                with self.subTest(prepare=prepare.__name__, value=value):
+                    cards[0]["charged2"] = value
+                    self.assertEqual(prepare(cards, **matching)[0]["charged2"], "")
+                    with self.assertRaises(battle.BattleRequestError) as caught:
+                        prepare(cards, **data)
+                    self.assertEqual(caught.exception.status, 422)
+                    self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
+                    self.assertEqual(cards[0]["charged2"], value)
+            for value in (False, 0, [], {}, None):
+                with self.subTest(prepare=prepare.__name__, value=value):
+                    cards[0]["charged2"] = value
+                    with self.assertRaisesRegex(battle.BattleRequestError, "技の形式が不正です") as caught:
+                        prepare(cards, **matching)
+                    self.assertEqual(caught.exception.status, 422)
+
+    def test_roster_move_types_take_precedence_over_stale_single_charge_diagnostic(self):
+        cards = deepcopy(self.rows)
+        sid, first = cards[0]["species"], cards[0]["charged1"]
+        data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
+                "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        cards[0]["charged2"] = ""
+        for prepare in (battle.prepare_roster, battle.prepare_free_roster, battle.prepare_fixed_cpu):
+            for field in battle.MOVE_FIELDS:
+                for value in (False, 0, [], {}, None):
+                    with self.subTest(prepare=prepare.__name__, field=field, value=value):
+                        row = dict(cards[0], **{field: value})
+                        if prepare is battle.prepare_fixed_cpu:
+                            rows = [{key: row[key] for key in ("species", *battle.MOVE_FIELDS)}]
+                        else:
+                            rows = [row, *cards[1:]]
+                        with self.assertRaisesRegex(battle.BattleRequestError, "技の形式が不正です") as caught:
+                            prepare(rows, **data)
+                        self.assertEqual(caught.exception.status, 422)
+                        self.assertIsNone(caught.exception.diagnostic)
 
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)
