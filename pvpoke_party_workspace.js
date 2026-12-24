@@ -208,7 +208,9 @@ function partyShowResult(result,request,still){
   if(!box.hidden)(!$('partyQualityResult').hidden?$('partyQualityResult'):box).scrollIntoView({block:'start'});
   return;
  }
- if(request.workspace_analysis){
+ if(request.auto_complete||request.auto_replacements){
+  $('swapAdvice').scrollIntoView({block:'start'});
+ }else if(request.workspace_analysis){
   partyPaintReport();window.scrollTo(0,0);
  }else if(['individuals','replacements'].includes(request.quality?.intent)&&result.quality?.plans?.length){
   partyPaintReport();
