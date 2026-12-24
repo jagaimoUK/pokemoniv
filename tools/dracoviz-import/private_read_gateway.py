@@ -89,7 +89,7 @@ def read_saved(registry,actor,args):
         result['own_participant_index']=current_own_index(db,owner,view)
         return result
 
-def request(registry_factory,actor,raw,*,catalog_factory):
+def request(registry_factory,actor,raw,*,catalog_factory,mutation_service=None):
     _owner_only(actor)
     args=decode(raw);op=args.get('operation')
     try:
@@ -102,6 +102,8 @@ def request(registry_factory,actor,raw,*,catalog_factory):
         elif op==PREVIEW_OP:
             validate_preview_args(args)
             result=preview_request(registry_factory(),actor,raw,catalog=catalog_factory())
+        elif mutation_service is not None and type(op) is str and op in mutation_service.operations:
+            result=mutation_service.request(registry_factory,actor,raw)
         else:raise Denied('invalid_input',400)
         if len(json.dumps(result,ensure_ascii=False).encode('utf-8'))>MAX_RESPONSE:
             raise Denied('snapshot_response_too_large',413)
@@ -113,7 +115,7 @@ def request(registry_factory,actor,raw,*,catalog_factory):
         if isinstance(exc,Denied):raise
         raise Denied('snapshot_unavailable',503) from None
 
-def handle(handler,*,enabled=False,origin,oauth_enabled,allowed_subject,verify_oauth,is_root_bearer,slots,registry_factory,catalog_factory):
+def handle(handler,*,enabled=False,origin,oauth_enabled,allowed_subject,verify_oauth,is_root_bearer,slots,registry_factory,catalog_factory,mutations_enabled=False,mutation_service=None):
     """Exact handler boundary, disabled unless a caller explicitly enables it."""
     if enabled is not True or handler.path!=PATH or handler.command!='POST':
         return handler.respond(404,{'error':'Not found'})
@@ -145,7 +147,8 @@ def handle(handler,*,enabled=False,origin,oauth_enabled,allowed_subject,verify_o
     try:
         raw=handler.read_body(size)
         if len(raw)!=size:return handler.respond(400,{'error':'invalid_input'})
-        response=request(registry_factory,actor,raw,catalog_factory=catalog_factory)
+        response=request(registry_factory,actor,raw,catalog_factory=catalog_factory,
+            mutation_service=mutation_service if mutations_enabled is True else None)
         return handler.respond(200,response)
     except Denied as exc:return handler.respond(exc.status,{'error':exc.reason})
     except (ValueError,TimeoutError):return handler.respond(400,{'error':'invalid_input'})
