@@ -11,7 +11,10 @@ import subprocess
 import sys
 import time
 
-from party_review_replay import Replay, paired, outcome
+if __package__:
+    from .party_review_replay import Replay, paired, outcome
+else:
+    from party_review_replay import Replay, paired, outcome
 
 # Splits 0..4 are development, 5..15 were the first evaluation and are
 # regression cases now. Keep their original results, including declines.
@@ -38,6 +41,15 @@ SPLITS = [
 for seed in range(2026122300,2026122396):
     sample = Random(seed).sample(range(56),14)
     SPLITS.append((tuple(sample[:8]),tuple(sample[8:])))
+# Splits 112..159 are a separate confirmation set fixed before evaluation.
+for split in range(112, 160):
+    sample = Random(2026122500 + split - 112).sample(range(56), 14)
+    SPLITS.append((tuple(sample[:8]), tuple(sample[8:])))
+
+# Second holdout for screening experiments, after 112..159 became diagnostics.
+for seed in range(2026122600, 2026122616):
+    sample = Random(seed).sample(range(56), 14)
+    SPLITS.append((tuple(sample[:8]), tuple(sample[8:])))
 
 UNSEEN = [(0,4,1),(1,4,5),(2,0,4),(3,5,1),(4,2,3),(5,1,2),
           (0,3,4),(1,2,5),(2,4,5),(3,0,2),(4,1,5),(5,2,3)]
@@ -202,9 +214,15 @@ def main():
     args = p.parse_args()
     r = Replay(args.root.resolve())
     if args.baseline:
-        proc = subprocess.run([sys.executable,__file__,"--root",str(args.baseline),
-            "--splits",*map(str,args.splits)],capture_output=True,check=True)
+        command = [sys.executable, __file__, "--root", str(args.baseline),
+                   "--splits", *map(str, args.splits)]
+        if args.orders_only:
+            command.append("--orders-only")
+        proc = subprocess.run(command, capture_output=True, check=True)
         old = [json.loads(line) for line in proc.stdout.splitlines()]
+        returned_splits = [row.get("split") for row in old]
+        if returned_splits != args.splits:
+            p.error(f"baseline returned splits {returned_splits}, expected {args.splits}")
     for j,split in enumerate(args.splits):
         new = plan(r,split,exhaustive_check=not args.orders_only)
         row = dict(split=split, plan=new)

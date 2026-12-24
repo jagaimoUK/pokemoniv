@@ -18,6 +18,7 @@ MAX_TRIALS = 192
 # caps *unique* cells, reuses screening cells and shares one elapsed deadline.
 CONSTRUCTION_LIMIT = 1320
 CONSTRUCTION_SECONDS = 30
+BATTLE_CLOCK_MS = 270_000  # Construction clock in pvpoke_party_native.js
 SCREEN_LIMIT = 144
 STAGE_TRIALS = 48
 WALL_SECONDS = 12
@@ -523,6 +524,28 @@ def _best(runs, cells, *, separate=False):
     return best[1] if best else None
 
 
+def _reuse_baseline_selection(rows, cells, *, separate):
+    """Keep the incumbent line in contention when all three exact cards remain."""
+    base = rows[0]
+    best = _best(base["runs"], cells, separate=separate)
+    if not best:
+        return
+    trio = [base["roster"][i] for i in best["slots"]]
+    source = [r for r in base["runs"] if r["kind"] == "explore"
+              and r["slots"] == best["slots"] and r["self"] == best["policy"]]
+    for row in rows[1:]:
+        roster = row["roster"]
+        if not all(key in roster for key in trio):
+            continue
+        slots = [roster.index(key) for key in trio]
+        if any(r["kind"] == "explore" and r["slots"] == slots and r["self"] == best["policy"]
+               for r in row["runs"]):
+            continue
+        # Every line has the same exploration cases and opposing policies.
+        # Alias those cells only, preserving native order and existing tie breaks.
+        row["runs"].extend(dict(r, slots=slots) for r in source)
+
+
 def _followup(a, b):
     """Compare resource vectors only at a comparable first handoff.
     HP of a sacrificed lead cannot outweigh a successful continuation."""
@@ -738,7 +761,8 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
             ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,
             reused=requested-len(refs)+cached, cached=cached, executed=executed, limit=CONSTRUCTION_LIMIT,
-            fixed_unique=fixed_unique, policy_version="party-public-v1", budget_seconds=CONSTRUCTION_SECONDS, variant_controls=variants,
+            fixed_unique=fixed_unique, policy_version="party-public-v2", battle_clock_ms=BATTLE_CLOCK_MS,
+            budget_seconds=CONSTRUCTION_SECONDS, variant_controls=variants,
             seconds=round(time.monotonic()-started, 3))
 
     def progress(*args):
@@ -783,11 +807,12 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
     # second pass only runs those lines (and explicitly requested practice
     # branches), so validation cannot leak back into training or screening.
     results, executed, cached, digest, engine = outcome
+    training = [results[k] for k in refs]
+    _reuse_baseline_selection(rows, training, separate=separate)
     if separate:
         a,b = groups[:2]
         fresh = [(a[0],b[0],b[2]), (a[1],a[0],b[1]), (a[2],b[0],b[1]),
                  (b[0],a[1],a[2]), (b[1],b[2],a[2]), (b[2],a[0],a[1])]
-        training = [results[k] for k in refs]
         for row in rows:
             chosen = _best(row["runs"],training,separate=True)
             if not chosen:

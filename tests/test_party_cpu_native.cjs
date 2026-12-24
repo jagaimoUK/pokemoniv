@@ -236,31 +236,62 @@ test("CMP uses attack before stages, tie is seeded, two charges cost one free wi
   assert.deepEqual(new Set([0,1,2,3].map(first)),new Set([0,1]));
 });
 
-test("a resolved KO at the deadline stands, but the clock alone awards no result", () => {
+test("construction CPU can attack beyond 240 seconds and a KO at 270 seconds stands", () => {
   const s = game({...noShields,initial:[[loaded],[{hp_points:1},{hp_points:1},{hp_points:1}]]});
   for (const slot of [1,2]) {
     s.step(["fast","wait"]);
     s.step(wait);
     s.step(["wait","switch_"+slot]);
   }
-  while (s.observe().elapsed_ms < 230000) s.step(wait);
-  assert.equal(act(s.observe()),"AQUA_TAIL");
+  for (const target of [240500, 260000]) {
+    while (s.observe().elapsed_ms < target) assert.equal(s.step(wait).info.outcome, null);
+    assert.equal(act(s.observe()),"AQUA_TAIL");
+  }
   const result = s.step(["charge_0","wait"]);
-  assert.equal(result.info.elapsed_ms,240000);
+  assert.equal(result.info.elapsed_ms,270000);
   assert.equal(result.info.outcome,"self_ko_win");
   assert.equal(result.reward,1);
   assert.equal(result.truncated,false);
   assert.equal(result.info.training_eligible,false);
   assert.equal(s.privateReplay().state.sides[1].team[2].hp,0);
+});
+
+test("a construction charge crossing the clock is discarded without a result", () => {
   const late = game({...noShields,initial:[[loaded],[]]});
-  while (late.observe().elapsed_ms < 230500) late.step(wait);
+  for (let turn = 0; turn < 521; turn++) assert.equal(late.step(wait).info.outcome, null);
+  assert.equal(late.observe().elapsed_ms,260500);
   assert.equal(act(late.observe()),"fast");
   const timeout = late.step(["charge_0","wait"]);
   assert.equal(timeout.info.outcome,"timeout");
-  assert.equal(timeout.info.elapsed_ms,240000);
+  assert.equal(timeout.info.elapsed_ms,270000);
   assert.equal(timeout.reward,null);
   assert.equal(timeout.truncated,true);
   assert.equal(late.privateReplay().events.length,0);
+});
+
+test("construction and practice end at their own exact idle clock", () => {
+  for (const [partyComparison, turns, milliseconds] of [[true, 540, 270000], [false, 480, 240000]]) {
+    const s = game({partyComparison});
+    for (let turn = 1; turn < turns; turn++) assert.equal(s.step(wait).info.outcome, null);
+    assert.equal(s.observe().elapsed_ms, milliseconds - 500);
+    const result = s.step(wait);
+    assert.equal(result.info.outcome, "timeout");
+    assert.equal(result.info.turns, turns);
+    assert.equal(result.info.elapsed_ms, milliseconds);
+    assert.equal(result.reward, null);
+    assert.equal(result.truncated, true);
+  }
+});
+
+test("a construction turn horizon ends separately from the battle clock", () => {
+  const s = game({horizon: 7});
+  for (let turn = 1; turn < 7; turn++) assert.equal(s.step(wait).info.outcome, null);
+  const result = s.step(wait);
+  assert.equal(result.info.outcome, "turn_limit");
+  assert.equal(result.info.turns, 7);
+  assert.equal(result.info.elapsed_ms, 3500);
+  assert.equal(result.reward, null);
+  assert.equal(result.truncated, true);
 });
 
 test("Focus Blast's ranking hint is not a real stat effect or a random draw", t => {
