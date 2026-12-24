@@ -418,12 +418,12 @@ const makeEl = (id='') => ({{
   options: [], children: [], dataset: {{}}, className: '', style: {{}},
   append(...xs) {{ this.children.push(...xs); for (const x of xs) if (x && 'value' in x) this.options.push(x); }},
   replaceChildren(...xs) {{ this.children = []; this.options = []; this.append(...xs); }},
-  addEventListener() {{}},
+  addEventListener() {{}}, toggleAttribute() {{}}, insertBefore() {{}},
   setAttribute() {{}},
   removeAttribute() {{}},
   querySelector(selector) {{
     if (selector === '.fields') return this.children.find(child => child.className === 'fields') ?? null;
-    return {{ checked: false, value: '' }};
+    return makeEl(selector);
   }},
   querySelectorAll() {{ return []; }},
   prepend(x) {{ this.children.unshift(x); }},
@@ -439,7 +439,8 @@ let fetchHandler = async () => ({{ ok: false, status: 401, json: async () => ({{
 const ctx = {{
   // This Mega-only minimal DOM does not mount the tournament registry.
   // The independent browser fixture exercises its real DOM and auth/restore.
-  document: {{ getElementById: id => id === 'tournamentRegistry' ? null : $(id), createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [] }},
+  window: {{ addEventListener() {{}} }},
+  document: {{ querySelector: selector => $(selector), getElementById: id => id === 'tournamentRegistry' ? null : $(id), createElement: tag => makeEl(tag), createTextNode: text => ({{ textContent: text }}), querySelectorAll: () => [] }},
   // The real browser regression covers roster mutation notifications.
   MutationObserver: class {{ observe() {{}} }},
   Option,
@@ -501,11 +502,19 @@ vm.runInContext(script, ctx);
     if (url.endsWith('/app-api/party/status')) throw TypeError('Failed to fetch');
     return {{ ok: true, json: async () => ({{}}) }};
   }};
-  await ctx.wrap('analyze');
+  const offline = ctx.wrap('analyze');
+  await new Promise(resolve => setImmediate(resolve));
+  const prompt = $('calcDockMsg').children;
+  assert.ok(prompt[0].textContent.includes('通信が途切れました'));
+  assert.equal(vm.runInContext('activeJob', ctx), 'j1');
+  assert.equal(prompt[1].textContent, '結果を再取得');
+  assert.equal(prompt[2].textContent, '入力に戻る');
+  prompt[2].onclick();
+  await offline;
   assert.equal(vm.runInContext('activeJob', ctx), null);
   assert.equal($('cancel').disabled, true);
   assert.equal($('analyze').disabled, false);
-  assert.ok($('status').textContent.includes('Failed to fetch'));
+  assert.ok($('status').textContent.includes('結果の取得を中断しました'));
 
   // 4. Mid-run input mutation rejects stale result rather than showing outdated recommendations.
   let mutated = false;

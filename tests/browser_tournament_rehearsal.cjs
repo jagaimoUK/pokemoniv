@@ -66,7 +66,7 @@ if(!process.env.TOURNAMENT_REHEARSAL_TEST_WIDTH){
                         if(r.url().endsWith("/app-api/party/start"))calls.push(r.postDataJSON());});
    await page.goto(conf.url+"/app/party");await page.locator("#key").fill(conf.key);await page.locator("#login").tap();
    await page.waitForSelector("#workspace:not([hidden])");
-   await page.getByRole("button",{name:"パーティ",exact:true}).tap();
+   await page.getByRole("button",{name:"切り替え・保存",exact:true}).tap();
    await page.selectOption("#saved",await page.locator("#saved option").nth(1).getAttribute("value"));
    await page.locator("#load").tap();
    await page.waitForFunction(()=>document.getElementById("partyLibraryMessage").textContent.includes("読み込みました"));

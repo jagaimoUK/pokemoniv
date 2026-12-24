@@ -268,6 +268,21 @@ class QualityTest(unittest.TestCase):
         self.assertTrue(compatible(a, dict(a, atk=1), {"moves": True}))
         self.assertFalse(compatible(a, dict(a, fast="g"), {"moves": True}))
 
+    def test_ideal_pool_keeps_manual_rows_before_truncation(self):
+        from pvpoke_party_quality import _ordered_candidate_pool, MAX_QUALITY_POOL
+        base = [{"id": f"base{i}"} for i in range(6)]
+        manual = [{"id": "manual", "source": "entered"}]
+        extra = [{"id": f"extra{i}"} for i in range(42)]
+        ledger = [{"id": "manual", "source": "ledger"}, {"id": "extra0"}]
+        pool = _ordered_candidate_pool(base, manual, extra, ledger, [base[0]])
+        self.assertEqual(len(pool), 49)
+        self.assertEqual(pool[:7], base + manual)
+        self.assertIn(extra[0], pool[:MAX_QUALITY_POOL])
+        self.assertEqual(len({c["id"] for c in pool}), len(pool))
+        full = manual + extra[:41]
+        same = _ordered_candidate_pool(base, full, [], [{"id": "other"}], [manual[0]])
+        self.assertEqual(same[:MAX_QUALITY_POOL], base + full)
+
     def test_owned_options_validation_and_six_species_combo_seeds(self):
         keep, hist, cleaned = owned_options_for({
             "keep_species": True, "use_selection_history": True,

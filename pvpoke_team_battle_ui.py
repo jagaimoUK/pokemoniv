@@ -2807,6 +2807,13 @@ async function acceptSelectionPracticeTransfer(packet){
     if(saved.id!==ref.id||livePartyRevision(saved)!==ref.revision)reject();
   }
   if(!selectionPracticeFresh(packet.at))reject();
+  // Explicit blind start. Never populate the opposing editor, even on failure.
+  if(packet.intent==='blind-party'){
+    if(payload.role_ref)reject();
+    current=await api(route+'start',payload);
+    beginOpening();
+    return;
+  }
   if(packet.intent!==undefined&&packet.intent!=='switch-opening')reject();
   const exact=rows=>rows.every(row=>copiedStats.every(k=>Object.hasOwn(row,k)));
   const switchRequested=packet.intent==='switch-opening';

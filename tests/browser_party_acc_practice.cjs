@@ -136,7 +136,7 @@ async function verifyWidth(browser, conf, width) {
     await page.locator("#key").fill(conf.key);
     await page.locator("#login").click();
     await page.waitForSelector("#workspace:not([hidden])");
-    await page.getByRole("button", { name: "パーティ", exact: true }).click();
+    await page.getByRole("button", { name: "切り替え・保存", exact: true }).click();
     await page.selectOption("#saved", await page.locator("#saved option").nth(1).getAttribute("value"));
     await page.locator("#load").click();
     await page.getByText("読み込みました", { exact: false }).first().waitFor();

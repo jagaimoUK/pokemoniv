@@ -186,6 +186,16 @@ def _static_delta(before, after, opponents, matrix):
     return {"improved": improved[:6], "worsened": worsened[:6]}
 
 
+def _ordered_candidate_pool(base, manual, extra, ledger, history):
+    # The search truncates its input. A duplicate in a later source must
+    # not move an explicitly entered card behind the cutoff.
+    cards = {}
+    for group in (base, manual, extra, ledger, history):
+        for card in group:
+            cards.setdefault(card["id"], card)
+    return list(cards.values())
+
+
 def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypotheses,
             catalog, species, cpms, engine, work, on_progress=None):
     options = args["quality"]
@@ -278,17 +288,20 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         elif keep_species:
             base_clauses = {p["roster_clause_id"] for p in base}
             filtered_ledger = [p for p in ledger_cards if p["roster_clause_id"] in base_clauses]
-            pool = builder._unique(base + manual_cards + filtered_ledger + history_cards)
+            pool = _ordered_candidate_pool(base, manual_cards, [], filtered_ledger, history_cards)
         else:
-            pool = builder._unique(base + manual_cards + ledger_cards + history_cards)
-    elif not build and len(pool) == 6 and source == IDEAL and intent != "current":
+            pool = _ordered_candidate_pool(base, manual_cards, [], ledger_cards, history_cards)
+    # Manual IVs supplement the ideal comparison. They must not switch
+    # off the selected theoretical species pool.
+    if (not build and source == IDEAL and not keep_species and intent != "current"
+            and (len(pool) == 6 or manual_cards)):
         extra = options.get("pool", [])
         if type(extra) is not list or len(extra) > 42:
             raise ValueError("候補は現在の6体と合わせて最大48体です")
         extra_cards = normalize(extra) if extra else meta[:24]
         for p in extra_cards:
             provenance.setdefault(p["id"], "theory_ideal")
-        pool = builder._unique(base + manual_cards + history_cards + extra_cards)
+        pool = _ordered_candidate_pool(base, manual_cards, extra_cards, ledger_cards, history_cards)
     pool = [p for p in pool if not (is_mega_form(p["species"]) or p["species"].startswith("minior")
                                      or p.get("charged3") or p.get("mega_level"))]
     omitted_before_variants = max(0, len(pool) - MAX_QUALITY_POOL)
@@ -303,7 +316,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     master = json.loads((engine.DATA / "gamemaster.json").read_bytes())
     development = options.get("development") is True if intent is None else True
     pool, variants, omitted = expand(pool, base, meta, species, cpms, normalize,
-        theory=source == IDEAL and not keep_species and intent != "current",
+        # Keep species constrains the form, not the IVs of that form.
+        theory=source == IDEAL and intent != "current",
         development=development, owned_ids=owned_ids,
         variant_limit=8 if intent is not None else None,
         allow_evolution=not keep_species if intent is not None else True,

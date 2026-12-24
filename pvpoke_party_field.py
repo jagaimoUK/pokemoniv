@@ -1,12 +1,13 @@
 """Explicit GL preview for party building, registered opponents and saved scenarios."""
 import json
 import time
-from itertools import combinations, zip_longest
+from itertools import chain, combinations, zip_longest
 from collections import Counter
 
 import pvpoke_party_core as core
 import pvpoke_party_counters as counters
 import pvpoke_party_dynamic as dynamic
+import pvpoke_party_strategy_report as report
 from pvpoke_calculation_version import calculation_version
 from pvpoke_mega import is_mega_form
 
@@ -215,14 +216,17 @@ def _summarize(match, cells):
             for label,ours in p["choices"]:
                 outcomes = [cells[ours,o,policy,"standard"] for o in panel]
                 results.append(dict(order=ours,role=label,policy=policy,**dynamic.tally(outcomes),
-                                    outcomes="".join(map(code,outcomes))))
+                                    outcomes="".join(map(code,outcomes)),
+                                    traces=[report.trace(cell) for cell in outcomes]))
         p["results"] = results
-        p["remedies"] = explain([row["outcomes"] for row in results])
         if p["reserve"]:
             extra = [cells[p["reserve"],o,"standard","standard"] for o in panel]
             text = "".join(map(code,extra))
             p["extra"] = dict(order=p["reserve"],outcomes=text,**dynamic.tally(extra))
-            p["remedies"] = explain([row["outcomes"] for row in results]+[text])
+        # A missing fifth line cannot establish an unresolved weakness.
+        reserve = p["extra"]["outcomes"] if p["reserve"] else "?" * len(panel)
+        p["remedies"] = explain([row["outcomes"] for row in results]+[reserve])
+        p["steps"] = report.steps(results, p.get("extra"))
         p["difference"] = [delta(a["outcomes"],b["outcomes"])
                            for a,b in zip(plans[0]["results"],results)]
         if "extra" in p and "extra" in plans[0]:
@@ -238,7 +242,8 @@ def _summarize(match, cells):
         p["practice_references"] = practice_references(panel, lines)
 
 
-def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadline, focus=None):
+def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadline, focus=None,
+                    *, progress=None):
     """Round-robin opposing rosters on one clock. Count overlapping trials only once."""
     matches, queues = [], []
     for foe, source in panels:
@@ -256,18 +261,26 @@ def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadl
                                 for group in cycle for key in group))
     cells = {}
     executed = cached = 0
+    def report_batch(batch, *_):
+        # Native snapshots contain the current chunk, including cache hits.
+        # Count each scheduled battle only once across overlapping panels.
+        progress(dynamic.tally(list(chain(cells.values(), batch.values()))), len(trials))
+
     for start in range(0, len(trials), dynamic.CONSTRUCTION_LIMIT):
         if builder._cancel:
             raise ValueError("cancelled")
         chunk = trials[start:start + dynamic.CONSTRUCTION_LIMIT]
         batch, ran, reused, _, _ = dynamic._native(chunk, cards, master, deadline=deadline,
-            cache=builder, cancelled=lambda:builder._cancel, construction=True)
+            cache=builder, cancelled=lambda:builder._cancel, construction=True,
+            on_progress=report_batch if progress else None)
         cells.update(batch)
         executed += ran
         cached += reused
     for match, queue in zip(matches, queues, strict=True):
         match["pending"] = sum(cells[k].get("reason") in dynamic.RETRYABLE for k in queue)
         _summarize(match, cells)
+        for team, plan in zip(teams, match["plans"], strict=True):
+            plan["coverage"], plan["conflicts"] = report.coverage(team, match["foe"], public, matrix)
     # A worker can spend several turns on a row and still need to retry it.
     # Activity and cache hits are diagnostics, not disjoint result buckets.
     tally = dynamic.tally(cells.values())
@@ -422,7 +435,8 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
             raise ValueError("相手6体から異なる後続候補2体を指定してください")
         watched = reveal([target[i] for i in pair_slots])
     started = time.monotonic()
-    for env in records or [None]:
+    environments = records or [None]
+    for index, env in enumerate(environments):
         if env:
             meta = builder._unique(norm(env["rows"]))
             weights = core.weight_rows(meta,{p["species"]:p["weight"] for p in env["rows"]})
@@ -520,9 +534,22 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
             lost, sole = answer_changes(*teams, extra_targets, matrix)
         # Apply a wall limit to each environment; unstarted trials stay unknown.
         deadline = time.monotonic()+dynamic.CONSTRUCTION_SECONDS
-        builder._record(jid,"running",dict(progress=96,message="先発・後続と盾温存を検証中"))
+        last_update = None
+        def progress(counts, total):
+            nonlocal last_update
+            now = time.monotonic()
+            if last_update is not None and now - last_update < 1:
+                return
+            last_update = now
+            done, clocks = counts["completed"], counts["timeouts"]
+            # Report this environment's actual trials, not a time estimate.
+            message = (f"環境 {index + 1}/{len(environments)}　3対3を検証中　"
+                       f"全{total}戦のうち決着・引分 {done}戦、時計終了 {clocks}戦")
+            builder._record(jid, "running", dict(progress=min(99, 100*(done+clocks)//total),
+                                                  message=message))
+
         matches, counts = evaluate_panels(builder, teams, panels, public, matrix, cards, master,
-                                          deadline, watched)
+                                          deadline, watched, progress=progress if jid else None)
         fields.append(dict(id=env["id"] if env else "selected",revision=env["revision"] if env else None,
             matches=matches, trials=counts,lost_answers=lost,sole_answers=sole,
             meta_total=len(meta),meta_used=len(targets),eligible=len(active),
