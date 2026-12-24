@@ -60,7 +60,10 @@ class E{
 function descendants(e,match){return [e,...e.children.flatMap(c=>c instanceof E?descendants(c,match):[])].filter(match)}
 const root=new E('div'),selectionRoot=new E('div');
 let inputCurrent=true,practiceCall=null,stop=false;
-const context={console,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout,
+// WebIDL timer functions reject an arbitrary receiver (unlike the Node mock).
+// Exercise the default browser path, not the injected test clock.
+const mustBeGlobal=(fn)=>function(){'use strict';if(this!==undefined)throw TypeError('Illegal invocation');return fn(...arguments);};
+const context={console,setTimeout:mustBeGlobal(clock.setTimeout),clearTimeout:mustBeGlobal(clock.clearTimeout),
  $:id=>id==='aiSpectator'?root:selectionRoot,
  node:(tag,txt,cls)=>new E(tag,txt,cls),Option:class extends E{constructor(txt,val){super('option',txt);this.value=val;}},
  partyDisplay:x=>'名前-'+x,partyMoveLabel:x=>'技-'+x,
@@ -76,7 +79,7 @@ assert.ok(descendants(root,e=>e.tagName==='progress').length===12);
 root.oninput({stopPropagation(){stop=true}});assert.equal(stop,true);
 assert.equal(practiceCall.p.own_members[0].species,'a');assert.equal(practiceCall.h.detached,true);assert.equal(practiceCall.still(),true);
 const clickText=text=>descendants(root,e=>e.tagName==='button'&&e.textContent===text)[0].onclick();
-alive=true;clickText('再生');assert.equal(tick(),500);assert.ok(descendants(root,e=>e.textContent.includes('技-TACKLE')).length);
+alive=true;clickText('再生');clickText('一時停止');assert.equal(queue.size,0);clickText('再生');assert.equal(tick(),500);assert.ok(descendants(root,e=>e.textContent.includes('技-TACKLE')).length);
 clickText('一時停止');clickText('次へ');
 assert.ok(descendants(root,e=>e.textContent===AI_SPECTATOR_OUTCOME_TEXT()).length);
 function AI_SPECTATOR_OUTCOME_TEXT(){return '相手側AIの勝ち（KO）'}

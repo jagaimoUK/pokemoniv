@@ -71,7 +71,7 @@ function aiSpectatorEvent(e,name,move){
  const text={fast:()=>move(e.move_id),charged:()=>move(e.move_id)+(e.shielded?'（シールド）':''),charge_announced:()=>'ゲージ技準備',switch:()=>e.forced?'交代（ひんし後）':'交代',faint:()=>'ひんし',passive:()=>move(e.move_id)+'（固有效果）',disguise_busted:()=>'ばけのかわ解除'}[e.kind];
  return 'T'+e.turn+' '+side+' '+pokemon+' '+(text?text():String(e.kind).slice(0,40));
 }
-function createAiSpectatorPlayback(frames,paint,valid=()=>true,clock={setTimeout,clearTimeout}){
+function createAiSpectatorPlayback(frames,paint,valid=()=>true,clock={setTimeout:(fn,ms)=>setTimeout(fn,ms),clearTimeout:id=>clearTimeout(id)}){
  let index=0,speed=1,playing=false,timer=null;
  function stop(){if(timer!==null)clock.clearTimeout(timer);timer=null;playing=false;}
  function update(){paint(index,playing,speed);}
