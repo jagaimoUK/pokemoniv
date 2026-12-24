@@ -60,6 +60,26 @@ class OwnedPartyBuildTests(unittest.TestCase):
     def compute(self,args):
         return self.party._compute(None,args,self.catalog,self.species,self.cpms,engine,self.work)
 
+    def test_shadow_competes_before_more_ivs_of_same_form(self):
+        row=self.rows[0]
+        sid=row["species"]
+        shadow=sid+"_shadow"
+        self.species[shadow]=dict(self.species[sid],speciesId=shadow)
+        self.catalog[shadow]=self.catalog[sid]
+        self.inventory=Ownership(self.store,species_ids=self.catalog)
+        self.capture("normal",row)
+        self.capture("another",row,level=row["level"]-.5)
+        self.capture("shadow",dict(row,species=shadow),level=row["level"]-2)
+        def norm(rows):
+            return self.party._normalize(rows,self.catalog,self.species,self.cpms,engine,"test")
+        cards,evidence=load_candidates(catalog=self.catalog,species=self.species,cpms=self.cpms,
+            engine=engine,fixed=[],capacity=2,normalize=norm,inventory=self.inventory,
+            pages=4,diversify_forms=True)
+        self.assertEqual({c["species"] for c in cards},{sid,shadow})
+        self.assertEqual(evidence["compared_shadows"],1)
+        self.assertEqual(evidence["unique_additional_species"],1)
+        self.assertTrue(evidence["compared_subset"])
+
     def test_zero_partial_six_observed_cp_and_no_database_mutation(self):
         observed={self.rows[i]['species']:self.capture('p'+str(i),self.rows[i],omit_level=i==1)
                   for i in range(6)}

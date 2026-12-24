@@ -45,6 +45,7 @@ import pvpoke_meta_variants as meta_variants
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
+import pvpoke_party_scenarios as party_scenarios
 import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_b05 as b05
@@ -165,6 +166,7 @@ def load_catalog():
                 'name': p.get('speciesName'),
                 'dex': p.get('dex'),
                 'baseStats': p.get('baseStats'),
+                **{key: p[key] for key in ('levelFloor', 'levelCap') if key in p},
                 'types': p.get('types', []),
                 'fastMoves': p.get('fastMoves', []),
                 'chargedMoves': engine.charged_move_pool(p),
@@ -1159,6 +1161,83 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, ValueError, TypeError, KeyError):
             return 503, {"error": "local_evidence_unavailable"}
 
+    def party_owner(self):
+        owners = self.headers.get_all(tactical_history.OWNER_HEADER, [])
+        if len(owners) != 1 or not tactical_history.OWNER.fullmatch(owners[0]):
+            return None
+        return owners[0]
+
+    def party_scenario_request(self, payload, owner):
+        if owner is None:
+            return self.respond(403, {'error': '保存先の所有者を確認してください'})
+        op = payload.get('op')
+        stage = payload.get('id')
+        data = {k: v for k, v in payload.items() if k != 'op'}
+        try:
+            store = party_scenarios.store_for(WORK, owner)
+            if op == 'list':
+                party_scenarios._obj(data, ())
+                with LOCK:
+                    ready = CATALOG['ready']
+                return self.respond(200, {'items': store.list(),
+                    'gm_sha256': party_scenarios.game_data_sha(engine) if ready else None})
+            with LOCK:
+                ready, catalog = CATALOG['ready'], CATALOG['species']
+            if not ready:
+                return self.respond(503, {'error': 'ゲームデータを読み込み中です'})
+            if op == 'statistics':
+                return self.respond(200, party_scenarios.statistics(data, catalog))
+            gm_sha = party_scenarios.game_data_sha(engine)
+            def preset(preset_id):
+                return meta_presets.resolve(WORK, preset_id)
+            if op == 'seed':
+                party_scenarios._obj(data, ('id', 'preset_id', 'preset_sha256'))
+                source = preset(data['preset_id']) if stage == 'current' else None
+                if source and source['sha256'] != data['preset_sha256']:
+                    raise party_scenarios.ScenarioConflict('元のメタが更新されました。選択し直してください')
+                weights = PARTY.meta_weights()['weights'] if source else None
+                draft = store.seed(stage, gm_sha, preset=source, weights=weights)
+                return self.respond(200, {'draft': draft})
+            if op == 'save':
+                return self.respond(200, {'item': store.save(data, catalog, gm_sha, preset)})
+            if op == 'revalidate':
+                party_scenarios._obj(data, ('draft',))
+                if type(data['draft']) is not dict:
+                    raise ValueError('シナリオの入力形式を確認してください')
+                updated = store.revalidate(data['draft'], catalog, gm_sha)
+                return self.respond(200, {'draft': updated})
+            if op == 'generate':
+                party_scenarios._obj(data, ('id', 'rows'))
+                parent = store.generation_basis(stage, gm_sha)
+                reserved = try_reserve_compute('party')
+                if reserved is None:
+                    return self.respond(409, {'error': '他の対戦計算が実行中です'})
+                try:
+                    def compare(candidates, opponents):
+                        _, cpms, species = engine.game_data()
+                        own = PARTY._normalize(candidates, catalog, species, cpms, engine, '対策候補')
+                        foe = PARTY._normalize(opponents, catalog, species, cpms, engine, '前段階の主力')
+                        with tempfile.TemporaryDirectory(prefix='party-scenarios-') as directory:
+                            client = DirectMatrixClient(
+                                gamemaster=engine.DATA / 'gamemaster.json', log_dir=Path(directory),
+                                timeout_seconds=24, gamemaster_sha256=gm_sha)
+                            try:
+                                matrix = client.simulate(own, foe, (1, 1), cp_cap=1500)
+                            finally:
+                                client.close()
+                        return [row[1:1+len(foe)] for row in matrix[1:]]
+                    result = party_scenarios.generate(parent, data['rows'], catalog, compare)
+                finally:
+                    release_compute(reserved)
+                return self.respond(200, result)
+            return self.respond(400, {'error': 'シナリオの操作を確認してください'})
+        except party_scenarios.ScenarioConflict as exc:
+            return self.respond(409, {'error': str(exc)})
+        except (party_scenarios.ScenarioUnavailable, BattleStoreError, OSError, RuntimeError, sqlite3.Error):
+            return self.respond(503, {'error': 'シナリオの保存版または対面計算を確認できません'})
+        except ValueError as exc:
+            return self.respond(400, {'error': str(exc)})
+
     def do_POST(self):
         global CANCEL_REQUESTED, BATTLE_RUNNING
         if not self._trusted_local_host():
@@ -1166,11 +1245,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         is_team_battle = path in team_battle.API_ROUTES
         if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
-                        '/api/party/list','/api/party/get','/api/party/save',
+                        '/api/party/list','/api/party/get','/api/party/save','/api/party/owned-candidates',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
                          '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH,
-                         tournament_cp.API_PATH):
+                         tournament_cp.API_PATH, party_scenarios.API_PATH):
             return self.respond(404, {'error': '見つかりません'})
         # Only same-origin JS with the random session token can start a job.
         origin = self.headers.get('Origin','')
@@ -1189,6 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get('Content-Length','0'))
             limit = {MISSING_API_PATH: MAX_MISSING_REQUEST_BYTES,
                      purification.API_PATH: purification.MAX_REQUEST_BYTES,
+                     party_scenarios.API_PATH: party_scenarios.MAX_REQUEST_BYTES,
                      tournament_cp.API_PATH: tournament_cp.MAX_REQUEST_BYTES}.get(
                 path, MAX_BATTLE_REQUEST_BYTES if common_battle else MAX_APP_REQUEST_BYTES)
             if is_team_battle:
@@ -1202,6 +1282,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('入力はJSONオブジェクトで指定してください')
             if is_team_battle:
                 return self.team_battle_request(path.removeprefix(team_battle.API_PATH), payload)
+            if path == party_scenarios.API_PATH:
+                return self.party_scenario_request(payload, self.party_owner())
             if path == tournament_cp.API_PATH:
                 tournament_cp.validate(payload)
                 return self.tournament_cp_matchups(payload)
@@ -1363,9 +1445,9 @@ class Handler(BaseHTTPRequestHandler):
                     except RuntimeError as exc:
                         return self.respond(409, {'error': str(exc)})
                 if action == 'status':
-                    return self.respond(200, PARTY.run_status(payload.get('job_id')))
+                    return self.respond(200, PARTY.run_status(payload.get('job_id'), run_owner=self.party_owner()))
                 if action == 'cancel':
-                    return self.respond(200, PARTY.cancel(payload.get('job_id')))
+                    return self.respond(200, PARTY.cancel(payload.get('job_id'), run_owner=self.party_owner()))
                 if action in ('compare-swap', 'mega-importance'):
                     if not CATALOG.get('ready'):
                         raise ValueError('ゲームデータを読み込み中です')
@@ -1388,6 +1470,24 @@ class Handler(BaseHTTPRequestHandler):
                 if action == 'start':
                     if not CATALOG.get('ready'):
                         raise ValueError('ゲームデータを読み込み中です')
+                    if '_resolved_scenarios' in payload:
+                        raise ValueError('保存版はシナリオ参照で指定してください')
+                    owner = self.party_owner()
+                    if 'scenario_refs' in payload:
+                        if owner is None:
+                            return self.respond(403, {'error': '保存先の所有者を確認してください'})
+                        if payload.get('strategic_preview') is not True:
+                            raise ValueError('シナリオ比較には戦術分析を選択してください')
+                        try:
+                            scenarios = party_scenarios.store_for(WORK, owner).resolve_many(payload['scenario_refs'])
+                            gm_sha = party_scenarios.game_data_sha(engine)
+                            if any(row['gm_sha256'] != gm_sha for row in scenarios):
+                                raise party_scenarios.ScenarioConflict('ゲームデータに合う3環境を保存してください')
+                            payload['_resolved_scenarios'] = scenarios
+                        except party_scenarios.ScenarioConflict as exc:
+                            return self.respond(409, {'error': str(exc)})
+                        except (party_scenarios.ScenarioUnavailable, BattleStoreError, OSError, sqlite3.Error):
+                            return self.respond(503, {'error': '保存した3環境を確認できません'})
                     token = try_reserve_compute('party')
                     if token is None:
                         return self.respond(409, {'error': 'Another battle calculation is running'})
@@ -1395,7 +1495,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         response = PARTY.start(payload, catalog=CATALOG['species'],
                             species=full_species, cpms=cpms, engine=engine, work=WORK,
-                            global_lock=LOCK, global_status=STATUS,
+                            global_lock=LOCK, global_status=STATUS, run_owner=owner,
                             release_owner=lambda: release_compute(token))
                     except Exception as exc:
                         release_compute(token)
