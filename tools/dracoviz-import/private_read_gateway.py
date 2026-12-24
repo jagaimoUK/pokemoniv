@@ -83,8 +83,10 @@ def read_saved(registry,actor,args):
     sid=_read_args(args)
     with _read_db(registry) as db:
         if db is None:raise Denied('snapshot_not_found',404)
-        result=summarize_view(SnapshotStore._read_snapshot_in_transaction(db,owner,sid))
-        result['own_participant_index']=None  # explicit unknown, not account identity
+        from candidate_mutation import current_own_index
+        view=SnapshotStore._read_snapshot_in_transaction(db,owner,sid)
+        result=summarize_view(view)
+        result['own_participant_index']=current_own_index(db,owner,view)
         return result
 
 def request(registry_factory,actor,raw,*,catalog_factory):

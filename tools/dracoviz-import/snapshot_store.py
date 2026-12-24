@@ -172,16 +172,26 @@ class SnapshotStore:
     def import_snapshot(self,owner,value):
         owner=_text(owner,128)
         snapshot, encoded=canonical_snapshot(value)
-        digest=hashlib.sha256(encoded).hexdigest()
-        event=snapshot["nativeTournamentId"]
         with closing(self._db()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row=db.execute("SELECT id FROM dracoviz_snapshots_v1 WHERE owner=? AND event=? AND digest=?",(owner,event,digest)).fetchone()
-            if row:
-                return dict(snapshot_id=row[0],duplicate=True)
-            inserted=db.execute("INSERT INTO dracoviz_snapshots_v1(owner,event,digest,imported_at,payload) VALUES(?,?,?,?,?)",
-                       (owner,event,digest,datetime.now(timezone.utc).isoformat(),encoded.decode("utf-8")))
-            return dict(snapshot_id=inserted.lastrowid,duplicate=False)
+            return self._insert_canonical_in_transaction(db,owner,snapshot,encoded)
+
+    @staticmethod
+    def _insert_canonical_in_transaction(db,owner,snapshot,encoded):
+        if not db.in_transaction:
+            raise Invalid('snapshot insert requires a transaction')
+        owner=_text(owner,128)
+        digest=hashlib.sha256(encoded).hexdigest()
+        event=snapshot['nativeTournamentId']
+        prior=db.execute('SELECT id FROM dracoviz_snapshots_v1 WHERE owner=? AND event=? AND digest=?',(owner,event,digest)).fetchone()
+        if prior:
+            prior_raw,_=SnapshotStore._load(db,owner,prior[0])
+            if _json(prior_raw).encode('utf-8')!=encoded:
+                raise Invalid('snapshot digest mismatch')
+            return dict(snapshot_id=prior[0],duplicate=True)
+        inserted=db.execute('INSERT INTO dracoviz_snapshots_v1(owner,event,digest,imported_at,payload) VALUES(?,?,?,?,?)',
+            (owner,event,digest,datetime.now(timezone.utc).isoformat(),encoded.decode('utf-8')))
+        return dict(snapshot_id=inserted.lastrowid,duplicate=False)
 
     @staticmethod
     def _load(db,owner,snapshot_id):
