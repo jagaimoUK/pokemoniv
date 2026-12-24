@@ -624,10 +624,11 @@ class Handler(BaseHTTPRequestHandler):
     def html_policy(self, data):
         scripts = re.findall(rb'<script[^>]*>(.*?)</script\s*>', data, re.S | re.I)
         hashes = ' '.join("'sha256-" + base64.b64encode(hashlib.sha256(x).digest()).decode() + "'" for x in scripts)
+        worker = "worker-src 'self'; " if self.path in ('/', '/app') or self.path.startswith('/app?') else ""
         self.send_header('Content-Security-Policy',
                          "default-src 'none'; script-src " + (hashes or "'none'") +
-                         "; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
-                         "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'")
+                         "; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; " +
+                         worker + "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'")
 
     def send_rate_limited(self):
         self.send_response(429)
@@ -1169,6 +1170,17 @@ class Handler(BaseHTTPRequestHandler):
             limit = 300 if is_app_shell else 120
             if not self.rate_allowed(bucket, limit, 60):
                 return
+        if self.path == '/app/selection-notification/worker.js':
+            # Isolated registration for showNotification only; no interception or push.
+            data = b"// Selection completion notification registration only.\n"
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path in FAST_COUNT_ASSETS:
             filename, media_type = FAST_COUNT_ASSETS[self.path]
             data = fast_count_asset(filename)
