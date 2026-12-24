@@ -50,6 +50,10 @@ def trial(use_history, *, ledger=BASE, manual=OWNED, locked=(), source=quality.O
         harness.enter_context(patch.object(quality, "_load_selection_history_candidates",
                                           return_value=(HISTORY, {"status": "ok", "loaded": len(HISTORY)})))
         harness.enter_context(patch.object(quality, "load_candidates", return_value=(ledger, {})))
+        # This matrix defines exactly three synthetic IVs per form and no
+        # game stats. Exercise duplicate ideal IVs without changing their origin.
+        harness.enter_context(patch("pvpoke_party_variants.select_ranked_opponent_ivs",
+            return_value={"rank1": (0, 14, 14), "attack": (2, 14, 14), "defense": (1, 14, 14)}))
         harness.enter_context(patch.object(quality.battle, "enabled", return_value=True))
         harness.enter_context(patch.object(quality, "calculation_version", return_value="synthetic"))
         harness.enter_context(patch.object(quality.evidence, "boundaries", return_value=(boundaries or {}, {})))

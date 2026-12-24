@@ -123,9 +123,54 @@ const readline=require('node:readline');
   await click('[data-tab=compose]');await summary.click();
   await loc('#members [data-field=atk]').first().fill('7');await click('[data-tab=weakness]');
   assert.equal(await loc('.party-report').count(),0);
-  // A fresh run must be required after changing the lineup. The blind
-  // entry uses only the previously captured synthetic response here.
   await click('[data-tab=compose]');await atk.fill(originalAtk);assert.equal(await snapshot(),before);
+  const fixed=cards.first().locator('[data-field=locked]');
+  await fixed.check();
+  const fixedRoster=await snapshot();
+  for(const [owned,source] of [[true,'confirmed_inventory'],[false,'theory']]){
+   await loc('#ownedOnly').setChecked(owned);
+   await click('[data-tab=weakness]');
+   const started=p.waitForRequest(r=>r.url().endsWith('/party/start'));
+   const finished=p.waitForResponse(async r=>r.url().endsWith('/party/status')&&
+    (await r.json()).status==='done',{timeout:140000});
+   await loc('#partyOverview').getByText('同じポケモンで個体値・技を比較',{exact:true}).click();
+   const request=(await started).postDataJSON();
+   assert.equal(request.quality.source,source);
+   assert.deepEqual(request.locked_slots,[0]);
+   const {result}=await (await finished).json(),q=result.quality;
+   await p.waitForFunction(()=>!startPending);
+   assert.equal(q.source,source);
+   assert.equal(q.intent,'individuals');
+   assert.equal(q.keep_species,true);
+   assert.ok(q.plans.length>1);
+   for(const {roster} of q.plans){
+    assert.equal(roster[0],result.roster[0]);
+    assert.deepEqual(roster.map(id=>result.labels[id].species),result.roster.map(id=>result.labels[id].species));
+   }
+   const ideals=Object.keys(q.provenance).filter(id=>q.provenance[id]==='theory_ideal');
+   if(owned){
+    assert.deepEqual(ideals,[]);
+   }else{
+    assert.ok(ideals.some(id=>{
+     const original=result.labels[q.variants[id]?.current];
+     return original&&original.species===result.labels[id].species&&
+      original.ivs.some((value,i)=>value!==result.labels[id].ivs[i]);
+    }),'expected a theoretical IV alternative for the same species');
+    const choices=q.ranking.filter(i=>i!==0&&q.plans[i].roster.some((id,j)=>id!==result.roster[j]));
+    const choice=choices.findIndex(i=>q.plans[i].roster.some(id=>ideals.includes(id)));
+    assert.ok(choice>=0,'expected a theory plan in the comparison');
+    const plan=q.plans[choices[choice]];
+    assert.ok(plan.roster.every((id,i)=>!ideals.includes(id)||plan.unowned_slots.includes(i)));
+    await loc('#partyOverview .party-work-panel').first().locator('button[aria-pressed]').nth(choice).click();
+    await loc('#partyOverview').getByText('未確認・未所持または要育成の候補は、この画面から反映できません。',{exact:true}).waitFor();
+    assert.equal(await loc('#partyOverview [data-quality-apply]').count(),0);
+   }
+   assert.equal(await snapshot(),fixedRoster);
+   await click('[data-tab=compose]');
+  }
+  await loc('#ownedOnly').check();
+  await fixed.uncheck();
+  // The blind entry uses only the previously captured synthetic response.
   await p.route('**/app-api/party/status',r=>r.fulfill({json:{status:'done',result:analysis}}));
   await p.route('**/app-api/party/start',r=>r.fulfill({json:{job_id:'blind-fixture'}}));
   await click('#analyze');await loc('#partyOverview .party-report').waitFor();
