@@ -3,13 +3,14 @@ const {chromium}=require('playwright');
 const capture=require('./observed').captureDracovizVisible.toString();
 const url='https://www.dracoviz.gg/en/tournament/123456789abc';
 let browser;
-test.before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',headless:true,args:['--no-sandbox']})});
+test.before(async()=>{browser=await chromium.launch({...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),headless:true,args:['--no-sandbox']})});
 test.after(async()=>{await browser?.close()});
 async function fixture(options={}, fn){
   const page=await browser.newPage();try{
+    await page.route('**/*',route=>route.abort());
     await page.setContent('<h1>Example tournament</h1><p id="count"></p><div id="players"></div><div id="rounds"></div>');
     await page.evaluate(o=>{
-      const make=(tag,text,par)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;par?.append(e);return e};
+      const make=(tag,text,par)=>{const e=document.createElement(tag);if(tag==='img'){e.width=15;e.height=15}if(text!=null)e.textContent=text;par?.append(e);return e};
       const n=o.n??2;
       document.querySelector('#count').textContent=(o.declared??n)+' Players';
       for(let i=0;i<n;i++){

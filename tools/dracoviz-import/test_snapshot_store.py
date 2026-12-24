@@ -34,7 +34,7 @@ class SnapshotTests(unittest.TestCase):
         v=self.store.read_snapshot(owner,sid)["participants"]
         return self.store.assign_roster(owner,sid,source,target,source_token=v[source]["participantToken"],target_token=v[target]["participantToken"])
     def preview(self,v,index,c):
-        return selected_roster_preview(v,index,c,participant_token=v["participants"][index]["participantToken"])
+        return selected_roster_preview(v,index,c,participant_token=v["participants"][index]["participantToken"],roster_token=v["participants"][index]["reviewedRosterToken"])
     def test_large_snapshot_idempotent_and_reopen(self):
         p=fixture(113,110)
         sid=self.load(p)
@@ -164,6 +164,33 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(r["observed_at"])
         self.assertIsNotNone(r["imported_at"])
         self.assertEqual(self.store.read_snapshot("one",first)["raw"]["players"][0]["slots"][0]["cp"],1500)
+    def test_mud_slap_provider_label_maps_without_changing_raw(self):
+        p=fixture();p["players"][0]["slots"][0]["moves"][0]=move("Mud-Slap","ground")
+        v=self.store.read_snapshot("one",self.load(p));c=FakeCatalog()
+        result=self.preview(v,0,c)
+        self.assertEqual(result["slots"][0]["fast"],"MUD_SLAP")
+        self.assertEqual(v["raw"]["players"][0]["slots"][0]["moves"][0]["raw"],"Mud-Slap")
+    def test_mud_slap_conflicting_type_not_inferred(self):
+        p=fixture();p["players"][0]["slots"][0]["moves"][0]=move("Mud-Slap","fire")
+        v=self.store.read_snapshot("one",self.load(p));c=FakeCatalog()
+        self.assertEqual(self.preview(v,0,c)["status"],"invalid_observed_move_type")
+        self.assertEqual(c.calls,[])
+    def test_known_catalog_type_conflict_rejected(self):
+        p=fixture();v=self.store.read_snapshot("one",self.load(p));c=FakeCatalog()
+        c.moves={"Low Kick":{"type":"fire"}}
+        self.assertEqual(self.preview(v,0,c)["status"],"invalid_observed_move_type")
+    def test_stale_roster_token_after_attribution_requires_review(self):
+        p=fixture();sid=self.load(p);old=self.store.read_snapshot("one",sid)
+        oldsource=old["participants"][0];oldtarget=old["participants"][2]
+        self.assign(sid,0,2)
+        new=self.store.read_snapshot("one",sid);c=FakeCatalog()
+        self.assertEqual(new["participants"][2]["participantToken"],oldtarget["participantToken"])
+        self.assertNotEqual(new["participants"][2]["reviewedRosterToken"],oldtarget["reviewedRosterToken"])
+        self.assertNotEqual(new["participants"][0]["reviewedRosterToken"],oldsource["reviewedRosterToken"])
+        self.assertEqual(selected_roster_preview(new,2,c,participant_token=oldtarget["participantToken"],roster_token=oldtarget["reviewedRosterToken"])["status"],"stale_reviewed_roster")
+        self.assertEqual(selected_roster_preview(new,0,c,participant_token=oldsource["participantToken"],roster_token=oldsource["reviewedRosterToken"])["status"],"stale_reviewed_roster")
+        self.assertEqual(c.calls,[])
+        self.assertEqual(self.preview(new,2,c)["status"],"catalog_validated_not_calculated")
     def test_invalid_import_no_partial_snapshot(self):
         p=fixture();p["players"][1]["slots"].pop()
         with self.assertRaises(Invalid): self.load(p)

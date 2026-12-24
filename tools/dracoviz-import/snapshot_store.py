@@ -245,38 +245,67 @@ class SnapshotStore:
                 derived[target]["slots"]=derived[source]["slots"]
                 derived[target]["rosterSourceIndex"]=source
                 derived[source]["slots"]=[]
+            for player in derived:
+                source=player.get("rosterSourceIndex",player["snapshotParticipantIndex"]) if player["slots"] else None
+                player["reviewedRosterToken"]=hashlib.sha256(_json(dict(
+                    row=player["participantToken"],source=source,slots=player["slots"])).encode("utf-8")).hexdigest()
             return dict(snapshot_id=snapshot_id,raw=raw,imported_at=imported_at,observed_at=None,participants=derived,
                         attribution=[dict(source=s,target=t) for s,t in overrides])
 
 
-def selected_roster_preview(view,index,catalog,*,participant_token):
+def catalog_slot_input(slot):
+    """Keep Dracoviz's raw label; map only explicit, verified label variants."""
+    cp=slot["cp"]
+    if cp is not None and cp<10:
+        return "invalid_observed_cp",None
+    if (("shadow" in slot["marks"] and "(Shadow)" not in slot["species"])
+            or ("purified" in slot["marks"] and "(Shadow)" in slot["species"])):
+        return "ambiguous_form",None
+    for m in slot["moves"]:
+        if m["label"]=="Weather Ball" and m["type"] is not None and m["type"] not in WB:
+            return "invalid_observed_move_type",None
+        if m["label"]=="Mud-Slap" and m["type"] not in (None,"ground"):
+            return "invalid_observed_move_type",None
+    def label(move):
+        if move["label"]=="Weather Ball" and move["type"] in WB:
+            return WB[move["type"]]
+        # Provider displays Mud-Slap; the pinned GameMaster calls this Mud Slap.
+        # The existing catalog still verifies this canonical ID in the species' legal pool.
+        if move["label"]=="Mud-Slap":
+            return "MUD_SLAP"
+        return move["label"]
+    fast,charged1,charged2=(label(x) for x in slot["moves"])
+    return None,dict(species=slot["species"],cp=cp,fast=fast,charged1=charged1,charged2=charged2)
+
+
+def selected_roster_preview(view,index,catalog,*,participant_token,roster_token):
     """Use the existing registry catalog for a selected observed roster only.
 
     Pure preview: never creates an opponent, saves a roster, or runs analysis.
-    Unavailable CP and missing moves remain unconfirmed rather than invented.
+    The caller must use a freshly read saved view; a future write must revalidate
+    the raw row AND reviewed derived roster in its owner-scoped transaction.
     """
     players=view["participants"]
     player=players[_integer(index,0,len(players)-1)]
     if not isinstance(participant_token,str) or participant_token!=player.get("participantToken"):
         raise Invalid("participant reference does not match saved snapshot")
+    if not isinstance(roster_token,str) or roster_token!=player.get("reviewedRosterToken"):
+        return dict(status="stale_reviewed_roster",slots=None)
     if not player["slots"]:
         return dict(status="roster_unavailable",slots=None)
     output=[]
     for slot in player["slots"]:
-        cp=slot["cp"]
-        if cp is not None and cp<10:
-            return dict(status="invalid_observed_cp",slots=None)
-        if (("shadow" in slot["marks"] and "(Shadow)" not in slot["species"])
-                or ("purified" in slot["marks"] and "(Shadow)" in slot["species"])):
-            return dict(status="ambiguous_form",slots=None)
-        if any(m["label"]=="Weather Ball" and m["type"] is not None and m["type"] not in WB for m in slot["moves"]):
-            return dict(status="invalid_observed_move_type",slots=None)
-        def label(move):
-            if move["label"]=="Weather Ball" and move["type"] in WB:
-                return WB[move["type"]]
-            return move["label"]
-        fast,charged1,charged2=(label(x) for x in slot["moves"])
-        output.append(dict(species=slot["species"],cp=cp,fast=fast,charged1=charged1,charged2=charged2))
+        reason,row=catalog_slot_input(slot)
+        if reason:
+            return dict(status=reason,slots=None)
+        output.append(row)
     # RosterCatalog.roster retains its own legality/duplicates/missing rules.
-    # An error must stop the preview, not trigger an automatic retry.
-    return dict(status="catalog_validated_not_calculated", name=player["name"], slots=catalog.roster(output))
+    validated=catalog.roster(output)
+    # A typed observation cannot silently resolve to a different known type.
+    move_catalog=getattr(catalog,"moves",{})
+    for raw,mapped in zip(player["slots"],validated):
+        for field,observed in zip(("fast","charged1","charged2"),raw["moves"]):
+            known=move_catalog.get(mapped.get(field),{}).get("type")
+            if known and observed["type"] and known.casefold()!=observed["type"].casefold():
+                return dict(status="invalid_observed_move_type",slots=None)
+    return dict(status="catalog_validated_not_calculated", name=player["name"], slots=validated)

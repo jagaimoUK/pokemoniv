@@ -74,3 +74,17 @@ enforce request byte limits before JSON parsing; authenticate ownership and
 verify the acquisition/source separately. Do not expose raw identifiers,
 trainer names, or local data to external AI. The private real-data checks
 are not committed to this repository.
+
+For the selected roster, pass both the canonical participant token and the
+reviewed derived roster token obtained from the same saved view. The latter
+changes after an attribution correction. A fresh read rejects a stale review
+rather than appearing to have approved the replacement. The future write
+route must revalidate the snapshot/source/slots in its own owner-scoped
+transaction; this prototype has no write-to-registry path. Dracoviz's
+Mud-Slap display resolves to the canonical MUD_SLAP ID (registry still
+checks legality); typed observation conflicts are not silently resolved.
+
+The local browser installation was unavailable (download returned HTTP 403);
+the dedicated isolated CI is the next place to execute synthetic Chromium
+fixtures. The branch is intentionally isolated from the shared preview
+deployment.
