@@ -32,8 +32,8 @@ jobs:
         run: |
           set -eu
           git rev-parse HEAD
-          python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_match_record_ui.py pvpoke_mcp_remote.py
-          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:10 test_gateway_auth_order:7 test_match_record_report:4; do
+          python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_match_record_set.py tools/match_record_import_preflight.py pvpoke_match_record_ui.py pvpoke_mcp_remote.py
+          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:14 test_gateway_auth_order:7 test_match_record_report:4; do
             PYTHONPATH=.:tests python - "$spec" <<'PY'
           import sys
           import unittest

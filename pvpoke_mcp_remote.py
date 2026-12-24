@@ -58,10 +58,11 @@ import pvpoke_tactical_history as tactical_history
 
 MATCH_RECORD_PATH = '/app-api/match-record'
 MATCH_RECORD_IMPORT_PATH = MATCH_RECORD_PATH + '/import'
+MATCH_RECORD_IMPORT_PREVIEW_PATH = MATCH_RECORD_PATH + '/import-preview'
 MATCH_RECORD_EXPORT_PATH = MATCH_RECORD_PATH + '/export'
 MATCH_RECORD_REPORT_CSV_PATH = MATCH_RECORD_PATH + '/report-csv'
 MATCH_RECORD_REPORT_PRINT_PATH = MATCH_RECORD_PATH + '/report-print'
-MATCH_RECORD_ROUTES = frozenset({MATCH_RECORD_PATH, MATCH_RECORD_IMPORT_PATH, MATCH_RECORD_EXPORT_PATH, MATCH_RECORD_REPORT_CSV_PATH, MATCH_RECORD_REPORT_PRINT_PATH})
+MATCH_RECORD_ROUTES = frozenset({MATCH_RECORD_PATH, MATCH_RECORD_IMPORT_PATH, MATCH_RECORD_IMPORT_PREVIEW_PATH, MATCH_RECORD_EXPORT_PATH, MATCH_RECORD_REPORT_CSV_PATH, MATCH_RECORD_REPORT_PRINT_PATH})
 
 APP_ACCESS = AppAccess()
 
@@ -833,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.rate_allowed('match-record-owner', 12, 60):
             return
         owner = tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
-        is_import = self.path == MATCH_RECORD_IMPORT_PATH
+        is_import = self.path in (MATCH_RECORD_IMPORT_PATH,MATCH_RECORD_IMPORT_PREVIEW_PATH)
         content_types = self.headers.get_all('Content-Type', [])
         expected = 'text/csv' if is_import else 'application/json'
         if len(content_types) != 1 or content_types[0].split(';')[0].strip().lower() != expected:
@@ -853,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.read_body(int(size_text))
             if len(raw) != int(size_text):
                 raise MatchRecordError('Incomplete request body')
+            if self.path == MATCH_RECORD_IMPORT_PREVIEW_PATH:
+                return self.respond(200,store.preview_owned_csv(owner,raw))
             if is_import:
                 result = store.import_owned_csv(owner, raw)
                 return self.respond(200, result)
@@ -896,6 +899,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 return
+            if args.keys() == {'set_records'}:
+                return self.respond(200, store.import_owned_five_game(owner,args['set_records']))
             if args.keys() == {'record'}:
                 inserted = store.save(owner, args['record'])
                 return self.respond(201 if inserted else 200, {'created': inserted})

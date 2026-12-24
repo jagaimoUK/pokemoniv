@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from pvpoke_match_record_csv import ID, MAX_ROWS, MatchRecordError, _json, export_csv, import_csv, normalize_record
+from pvpoke_match_record_csv import ID, MAX_BYTES, MAX_ROWS, MatchRecordError, _json, export_csv, import_csv, normalize_record
 
 
 class MatchRecordConflict(MatchRecordError):
@@ -42,7 +42,37 @@ class MatchRecordStore:
             PRIMARY KEY (owner, battle_id)
         )""")
 
-    def import_owned_csv(self, owner, data):
+    def preview_owned_csv(self,owner,data):
+        _validate_owner(owner)
+        from tools.match_record_import_preflight import preflight
+        incoming=import_csv(data)
+        ids=[r['battle_id'] for r in incoming]
+        existing=[];total_bytes=0
+        if ids and self.path.is_file():
+            uri=self.path.resolve().as_uri()+'?mode=ro'
+            with closing(sqlite3.connect(uri,uri=True,timeout=2)) as db,db:
+                db.execute('BEGIN')
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='match_records_v1'").fetchone():
+                    for offset in range(0,len(ids),256):
+                        batch=ids[offset:offset+256]
+                        slots=','.join('?' for _ in batch)
+                        sql=f"""SELECT battle_id,CASE WHEN typeof(record_json)='text'
+                          AND length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END
+                          FROM match_records_v1 WHERE owner=? AND battle_id IN ({slots})"""
+                        for battle_id,payload in db.execute(sql,(MAX_BYTES,owner,*batch)):
+                            if type(payload) is not str:raise MatchRecordError('invalid stored observation')
+                            total_bytes+=len(payload.encode('utf-8'))
+                            if total_bytes>MAX_BYTES:raise MatchRecordError('preview snapshot too large')
+                            existing.append(_decode_stored(payload,battle_id))
+        return preflight(data,export_csv(existing))
+
+    def import_owned_five_game(self, owner, value):
+        _validate_owner(owner)
+        from pvpoke_match_record_set import encode_five_game_records
+        sid,raw=encode_five_game_records(value)
+        return self.import_owned_csv(owner,raw,_five_game_set=sid)
+
+    def import_owned_csv(self, owner, data, *, _five_game_set=None):
         """Atomically import bounded manual observations for a server-derived owner.
 
         Like the offline preflight, compare normalized records. Preserve any
@@ -58,6 +88,33 @@ class MatchRecordStore:
         with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._ensure_schema(db)
+            if _five_game_set is not None:
+                # Only the dedicated five-game action applies this identity check.
+                # Check invalid stored JSON and duplicate set_id keys fail-closed;
+                # keep the result bounded before Python reads any stored body.
+                rows=db.execute("""SELECT battle_id,CASE WHEN typeof(record_json)='text' AND length(CAST(record_json AS BLOB))<=? THEN record_json ELSE NULL END FROM match_records_v1
+                    WHERE owner=? AND CASE
+                    WHEN typeof(record_json)!='text' OR length(CAST(record_json AS BLOB))>? THEN 1
+                    WHEN json_valid(record_json)=0 THEN 1
+                    WHEN json_type(record_json)!='object' THEN 1
+                    ELSE EXISTS(SELECT 1 FROM json_each(record_json) WHERE key='set_id' AND value=?)
+                    END LIMIT 6""",(MAX_BYTES,owner,MAX_BYTES,_five_game_set)).fetchall()
+                if len(rows)>5:raise MatchRecordConflict('existing set identity conflict')
+                existing=[]
+                for old_id,old_payload in rows:
+                    if type(old_payload) is not str or len(old_payload.encode('utf-8'))>MAX_BYTES:
+                        raise MatchRecordError('invalid stored observation')
+                    old_record=_decode_stored(old_payload,old_id)
+                    if old_record['set_id']!=_five_game_set:
+                        raise MatchRecordError('invalid stored observation')
+                    pos=old_record['set_position']
+                    if type(pos) is not int or not 1<=pos<=5 or old_id!=f'{_five_game_set}:{pos}':
+                        raise MatchRecordConflict('existing set identity conflict')
+                    existing.append(old_record)
+                # Completed/incomplete is an immutable observation. A repeat
+                # must match the full previously stored set, not append rows.
+                if existing and sorted(existing,key=lambda r:r['set_position'])!=sorted(records,key=lambda r:r['set_position']):
+                    raise MatchRecordConflict('existing set observation differs')
             for record in records:
                 battle_id = record["battle_id"]
                 old = self._get(db, owner, battle_id)

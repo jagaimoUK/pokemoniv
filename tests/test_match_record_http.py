@@ -154,4 +154,58 @@ class MatchRecordHTTPTests(unittest.TestCase):
         self.assertIn('勝率 50.0%'.encode(),body);self.assertNotIn(b'root-secret',body);self.assertNotIn(b'other-secret',body)
         self.assertTrue(h['Content-Disposition'].startswith('attachment;'));self.assertIn('default-src',h['Content-Security-Policy'])
         self.assertEqual(self.db.read_bytes(),before)
+    def test_csv_preview_no_write_and_conflict_atomic(self):
+        tok=self.token();path=BASE+'/import-preview';data=export_csv([record('new')])
+        self.assertEqual(self.req(path,data,ct='text/csv')[0],401)
+        self.assertEqual(self.req(path,data,tok)[0],415)
+        code,h,body=self.req(path,data,tok,'text/csv')
+        self.assertEqual(code,200);self.assertEqual(json.loads(body)['would_insert'],1);self.assertFalse(self.db.exists())
+        self.assertEqual(h['Cache-Control'],'no-store')
+        s=MatchRecordStore(self.db);s.save(owner('B'),record('new','loss'));before=self.db.read_bytes()
+        self.assertEqual(json.loads(self.req(path,data,tok,'text/csv')[2])['would_insert'],1)
+        self.assertEqual(self.db.read_bytes(),before)
+        s.save(owner(SUB),record('new','loss'));before=self.db.read_bytes()
+        more=export_csv([record('other'),record('new')])
+        result=json.loads(self.req(path,more,tok,'text/csv')[2])
+        self.assertEqual((result['status'],result['conflicts'],result['would_insert'],result['writes']),('blocked',1,0,0))
+        self.assertEqual(self.db.read_bytes(),before)
+        self.assertEqual(self.req(BASE+'/import',more,tok,'text/csv')[0],409)
+        self.assertIsNone(s.get(owner(SUB),'other'))
+    def set_rows(self,sid=None,status='complete',positions=range(1,6)):
+        sid=sid or 'gbl-set-'+'a'*32
+        return [dict(record(f'{sid}:{i}','unknown' if i==2 else 'win'),
+                     set_id=sid,set_position=i,set_status=status) for i in positions]
+    def test_five_game_exact_repeat_and_isolation(self):
+        tok=self.token();rows=self.set_rows();sid=rows[0]['set_id']
+        body=json.dumps({'set_records':rows}).encode()
+        self.assertEqual(self.req(BASE,body)[0],401);self.assertFalse(self.db.exists())
+        self.assertEqual(json.loads(self.req(BASE,body,tok)[2]),{'inserted':5,'unchanged':0})
+        before=self.db.read_bytes();self.assertEqual(json.loads(self.req(BASE,body,tok)[2]),{'inserted':0,'unchanged':5})
+        self.assertEqual(self.db.read_bytes(),before)
+        rows2=import_csv(self.req(BASE+'/export',token=tok)[2])
+        self.assertEqual(len(rows2),5);self.assertEqual([r['set_position'] for r in rows2],list(range(1,6)))
+        self.assertEqual(rows2[1]['outcome'],'unknown')
+        other=MatchRecordStore(self.db);self.assertIsNone(other.get(owner('B'),sid+':1'))
+    def test_five_game_invalid_and_incomplete_conflict(self):
+        tok=self.token();rows=self.set_rows()
+        invalid=[rows[:4],rows+[rows[0]],rows[:4]+[dict(rows[4],battle_id='external')],
+                 rows[:4]+[dict(rows[4],set_status='incomplete')], rows[:4]+[dict(rows[4],outcome=None)],
+                 self.set_rows(status=None), self.set_rows(positions=[1,1])]
+        for bad in invalid:
+            self.assertEqual(self.req(BASE,json.dumps({'set_records':bad}).encode(),tok)[0],400)
+        self.assertFalse(self.db.exists())
+        partial=self.set_rows(status='incomplete',positions=(1,3))
+        self.assertEqual(json.loads(self.req(BASE,json.dumps({'set_records':partial}).encode(),tok)[2]),{'inserted':2,'unchanged':0})
+        before=self.db.read_bytes()
+        for changed in (rows,self.set_rows(status='incomplete',positions=(1,3,5))):
+            self.assertEqual(self.req(BASE,json.dumps({'set_records':changed}).encode(),tok)[0],409)
+        self.assertEqual(self.db.read_bytes(),before)
+    def test_five_game_legacy_alias_guard(self):
+        tok=self.token();s=MatchRecordStore(self.db);rows=self.set_rows()
+        s.save(owner('B'),dict(rows[0],battle_id='other-alias'))
+        self.assertEqual(self.req(BASE,json.dumps({'set_records':rows}).encode(),tok)[0],200)
+        second=self.set_rows(sid='gbl-set-'+'b'*32)
+        s.save(owner(SUB),dict(second[0],battle_id='same-owner-alias'));before=self.db.read_bytes()
+        self.assertEqual(self.req(BASE,json.dumps({'set_records':second}).encode(),tok)[0],409)
+        self.assertEqual(self.db.read_bytes(),before);self.assertIsNone(s.get(owner(SUB),second[2]['battle_id']))
 if __name__=="__main__":unittest.main()
