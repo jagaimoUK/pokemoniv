@@ -15,6 +15,9 @@ import urllib.request
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pvpoke_batch_v2 import charged_move_pool, valid_charged_pair
+
 SNAPSHOT = ROOT / "pvpoke_data_snapshot.py"
 RECOMMENDATIONS = ROOT / "data/pvpoke_recommended_moves.json"
 try:
@@ -157,9 +160,11 @@ def load_recommended_with_audit(data: bytes, gm: dict) -> tuple[dict[str, list[s
         sid, moves = entry.get("speciesId"), entry.get("moveset")
         if not isinstance(sid, str) or not SPECIES_ID.fullmatch(sid):
             continue
-        if not isinstance(moves, list) or len(moves) != 3 or not all(
-            isinstance(m, str) and MOVE_ID.fullmatch(m) for m in moves
-        ):
+        if isinstance(moves, list) and len(moves) == 2:
+            moves = [*moves, ""]
+        if (not isinstance(moves, list) or len(moves) != 3
+                or not all(isinstance(m, str) and MOVE_ID.fullmatch(m) for m in moves[:2])
+                or (moves[2] != "" and not (isinstance(moves[2], str) and MOVE_ID.fullmatch(moves[2])))):
             excluded_illegal.append(sid)
             continue
         species = pokemon.get(sid)
@@ -175,12 +180,7 @@ def load_recommended_with_audit(data: bytes, gm: dict) -> tuple[dict[str, list[s
         if moves[0] not in species["fastMoves"]:
             excluded_illegal.append(sid)
             continue
-        allowed = set(species["chargedMoves"])
-        if "shadow" in species.get("tags", []):
-            allowed.add("FRUSTRATION")
-        if "shadoweligible" in species.get("tags", []):
-            allowed.add("RETURN")
-        if moves[1] == moves[2] or any(m not in allowed for m in moves[1:]):
+        if not valid_charged_pair(moves[1], moves[2], charged_move_pool(species)):
             excluded_illegal.append(sid)
             continue
         result[sid] = moves

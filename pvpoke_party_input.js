@@ -31,6 +31,9 @@ function resolvePartyName(value,cat=catalog){
 const PARTY_MOVESET_STORAGE='pvpoke-app-movesets-v1';
 function readSharedMovesets(){try{if(typeof localStorage==='undefined')return {};const data=JSON.parse(localStorage.getItem(PARTY_MOVESET_STORAGE)||'{}');return data&&typeof data==='object'&&!Array.isArray(data)?data:{};}catch(_){return {};}}
 function sharedMovesetKey(c){return JSON.stringify([c.species||'',c.fast||'',...[c.charged1||'',c.charged2||''].sort(),c.charged3??null]);}
+function partyChargedPair(pool,first,second){
+ return !!first&&pool.includes(first)&&(second===''?new Set(pool).size===1:!!second&&second!==first&&pool.includes(second));
+}
 function sharedDefaultMoveset(sid,p=catalog[sid]){
  if(!sid||!p)return null;
  const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[],chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
@@ -39,7 +42,7 @@ function sharedDefaultMoveset(sid,p=catalog[sid]){
  for(const row of rows){
   if(!row||row.enabled===false)continue;
   if(row.species&&row.species!==sid)continue;
-  if(!fasts.includes(row.fast)||!chargeds.includes(row.charged1)||!chargeds.includes(row.charged2)||row.charged1===row.charged2)continue;
+  if(!fasts.includes(row.fast)||!partyChargedPair(chargeds,row.charged1,row.charged2))continue;
   const out={fast:row.fast,charged1:row.charged1,charged2:row.charged2};
   if(isPartyMegaSpecies(sid,p)){
    if(Number.isInteger(Number(row.mega_level))&&Number(row.mega_level)>=1&&Number(row.mega_level)<=4)out.mega_level=Number(row.mega_level);
@@ -53,8 +56,8 @@ function saveSharedMoveset(candidate,cat=catalog){
  if(!candidate||!candidate.species||!cat[candidate.species])throw Error('種族を確認してください');
  const sid=candidate.species,p=cat[sid];
  const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[],chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
- if(!fasts.includes(candidate.fast)||!chargeds.includes(candidate.charged1)||!chargeds.includes(candidate.charged2)||candidate.charged1===candidate.charged2){
-  throw Error('通常技と異なるゲージ技2つを選択してください');
+ if(!fasts.includes(candidate.fast)||!partyChargedPair(chargeds,candidate.charged1,candidate.charged2)){
+  throw Error('通常技とゲージ技を確認してください。ゲージ技が1種類だけの種族は2枠目を空欄にします。');
  }
  const entry={species:sid,fast:candidate.fast,charged1:candidate.charged1,charged2:candidate.charged2,enabled:true};
  if(isPartyMegaSpecies(sid,p)){
@@ -81,12 +84,12 @@ function catalogDefaultMoves(p){
  const fasts=Array.isArray(p.fastMoves)?p.fastMoves:[],chargeds=Array.isArray(p.chargedMoves)?p.chargedMoves:[];
  const d=p.default_moves;
  if(d&&typeof d==='object'&&!Array.isArray(d)){
-  if(fasts.includes(d.fast)&&chargeds.includes(d.charged1)&&chargeds.includes(d.charged2)&&d.charged1!==d.charged2){
+  if(fasts.includes(d.fast)&&partyChargedPair(chargeds,d.charged1,d.charged2)){
    return {fast:d.fast,charged1:d.charged1,charged2:d.charged2};
   }
  }
  const arr=Array.isArray(p.defaultMoves)?p.defaultMoves:null;
- if(arr&&arr.length>=3&&fasts.includes(arr[0])&&chargeds.includes(arr[1])&&chargeds.includes(arr[2])&&arr[1]!==arr[2]){
+ if(arr&&arr.length>=3&&fasts.includes(arr[0])&&partyChargedPair(chargeds,arr[1],arr[2])){
   return {fast:arr[0],charged1:arr[1],charged2:arr[2]};
  }
  return null;
@@ -132,7 +135,7 @@ function createMon(data={}){
  const megaWrap=node('label','メガレベル'),megaSelect=node('select');megaWrap.dataset.megaWrap='mega_level';megaWrap.hidden=true;megaSelect.dataset.field='mega_level';megaSelect.setAttribute('aria-label','メガレベル');for(const [v,t] of [['1','1（基礎）'],['2','2（高レベル）'],['3','3（MAX）'],['4','4（スーパーMAX）']])megaSelect.append(new Option(t,v));megaSelect.value='3';megaSelect.onchange=()=>{inputRevision++;};megaWrap.append(megaSelect);body.append(megaWrap);
  const c3Wrap=node('label','追加ゲージ技（3つ目）'),c3Select=node('select');c3Wrap.dataset.megaWrap='charged3';c3Wrap.hidden=true;c3Select.dataset.field='charged3';c3Select.setAttribute('aria-label','追加ゲージ技（3つ目）');c3Select.append(new Option('なし',''));c3Select.onchange=()=>{syncMoves();inputRevision++;};c3Wrap.append(c3Select);body.append(c3Wrap);
  function syncMoves(){const one=body.querySelector('[data-field=charged1]'),two=body.querySelector('[data-field=charged2]');for(const s of [one,two])for(const o of s.options)o.disabled=o.value===(s===one?two.value:one.value);if(!c3Wrap.hidden){for(const o of c3Select.options)o.disabled=!!o.value&&(o.value===one.value||o.value===two.value);if(c3Select.value&&(c3Select.value===one.value||c3Select.value===two.value))c3Select.value='';}}
- function choose(id,preserve=false){const p=catalog[id];if(!p)return;const ownedIvs=box.querySelector('[data-quality-owned-ivs]');if(ownedIvs&&ownedIvs.dataset.ownedForm!==id){ownedIvs.value='';ownedIvs.dataset.ownedForm=id;setPartyFieldError(ownedIvs,'');}input.value=partyDisplay(id);input.dataset.species=id;input.setCustomValidity('');setPartyFieldError(input,'');summary.textContent=partyDisplay(id);const rec=partyDefaultMoves(p,id);for(const k of ['fast','charged1','charged2']){const select=body.querySelector('[data-field='+k+']');select.replaceChildren();for(const m of k==='fast'?p.fastMoves:p.chargedMoves)select.append(new Option(partyMoveLabel(m),m));select.value=preserve&&data[k]&&(k==='fast'?p.fastMoves:p.chargedMoves).includes(data[k])?data[k]:rec.moves[k];}if(isPartyMegaSpecies(id,p)){megaWrap.hidden=false;const defMl=rec.mega_level!=null?String(rec.mega_level):(Array.isArray(p.tags)&&p.tags.includes('supermega')?'4':'3');megaSelect.value=preserve&&data.mega_level!=null&&['1','2','3','4'].includes(String(data.mega_level))?String(data.mega_level):defMl;const extras=partyExtraChargedMoves(p);c3Select.replaceChildren(new Option('なし',''));if(extras.length){for(const m of extras)c3Select.append(new Option(partyMoveLabel(m),m));c3Wrap.hidden=false;const defC3=rec.charged3&&extras.includes(rec.charged3)?rec.charged3:'';c3Select.value=preserve&&data.charged3&&extras.includes(data.charged3)?data.charged3:defC3;}else{c3Wrap.hidden=true;c3Select.value='';}}else{megaWrap.hidden=true;c3Wrap.hidden=true;c3Select.replaceChildren(new Option('なし',''));c3Select.value='';}syncMoves();hint.textContent=rec.source==='shared'?'初期技：厳選アプリの技設定（共有設定）を反映しました。':(rec.recommended?'初期技：スーパーリーグ推奨。大会・パーティによって最適な技は変わります。':'推奨構成が未登録のため、覚えられる技を仮入力しています。技を確認してください。');suggestions.hidden=true;input.setAttribute('aria-expanded','false');}
+ function choose(id,preserve=false){const p=catalog[id];if(!p)return;const ownedIvs=box.querySelector('[data-quality-owned-ivs]');if(ownedIvs&&ownedIvs.dataset.ownedForm!==id){ownedIvs.value='';ownedIvs.dataset.ownedForm=id;setPartyFieldError(ownedIvs,'');}input.value=partyDisplay(id);input.dataset.species=id;input.setCustomValidity('');setPartyFieldError(input,'');summary.textContent=partyDisplay(id);const rec=partyDefaultMoves(p,id);for(const k of ['fast','charged1','charged2']){const select=body.querySelector('[data-field='+k+']');select.replaceChildren();select.disabled=k==='charged2'&&new Set(p.chargedMoves).size===1;if(select.disabled)select.append(new Option('なし',''));else for(const m of k==='fast'?p.fastMoves:p.chargedMoves)select.append(new Option(partyMoveLabel(m),m));select.value=preserve&&data[k]&&(k==='fast'?p.fastMoves:p.chargedMoves).includes(data[k])?data[k]:rec.moves[k];}if(isPartyMegaSpecies(id,p)){megaWrap.hidden=false;const defMl=rec.mega_level!=null?String(rec.mega_level):(Array.isArray(p.tags)&&p.tags.includes('supermega')?'4':'3');megaSelect.value=preserve&&data.mega_level!=null&&['1','2','3','4'].includes(String(data.mega_level))?String(data.mega_level):defMl;const extras=partyExtraChargedMoves(p);c3Select.replaceChildren(new Option('なし',''));if(extras.length){for(const m of extras)c3Select.append(new Option(partyMoveLabel(m),m));c3Wrap.hidden=false;const defC3=rec.charged3&&extras.includes(rec.charged3)?rec.charged3:'';c3Select.value=preserve&&data.charged3&&extras.includes(data.charged3)?data.charged3:defC3;}else{c3Wrap.hidden=true;c3Select.value='';}}else{megaWrap.hidden=true;c3Wrap.hidden=true;c3Select.replaceChildren(new Option('なし',''));c3Select.value='';}syncMoves();hint.textContent=rec.source==='shared'?'初期技：厳選アプリの技設定（共有設定）を反映しました。':(rec.recommended?'初期技：スーパーリーグ推奨。大会・パーティによって最適な技は変わります。':'推奨構成が未登録のため、覚えられる技を仮入力しています。技を確認してください。');suggestions.hidden=true;input.setAttribute('aria-expanded','false');}
  let composing=false,picking=false,lockedPick=null,pickTimer=null;
  function clampPicked(){if(!lockedPick)return false;input.value=lockedPick.text;input.dataset.species=lockedPick.id;input.setCustomValidity('');suggestions.hidden=true;input.setAttribute('aria-expanded','false');return true;}
  function pickSuggestion(id){
@@ -163,7 +166,7 @@ function createMon(data={}){
  body.append(hint,shareBtn);const l=node('label'),locked=node('input');locked.type='checkbox';locked.dataset.field='locked';locked.checked=!!data.locked;l.append(locked,document.createTextNode(' 自動構築では固定'));body.append(l);if(data.species)choose(data.species,true);return box;
 }
 function parseCsv(source){return source.trim().split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map((line,i)=>{const a=line.split(',').map(s=>s.trim());if(![1,4,7].includes(a.length))throw Error((i+1)+'行目は名前だけ、または従来の4・7列CSVで指定してください');const id=resolvePartyName(a[0]),p=catalog[id];const moves=a.length===1?partyDefaultMoves(p,id).moves:{
- fast:resolvePartyMove(a[1],p.fastMoves),charged1:resolvePartyMove(a[2],p.chargedMoves),charged2:resolvePartyMove(a[3],p.chargedMoves)};
+ fast:resolvePartyMove(a[1],p.fastMoves),charged1:resolvePartyMove(a[2],p.chargedMoves),charged2:a[3]===''&&new Set(p.chargedMoves).size===1?'':resolvePartyMove(a[3],p.chargedMoves)};
  if(moves.charged1===moves.charged2)throw Error((i+1)+'行目: ゲージ技は異なる2種類を指定してください');const r={species:id,...moves};if(a.length===7)for(let n=4;n<7;n++){if(!/^(?:[0-9]|1[0-5])$/.test(a[n]))throw Error((i+1)+'行目のIVが不正です');r[['atk','def','hp'][n-4]]=Number(a[n]);}return r;});}
 function partyRosterEditor(textareaId,max){
  let importError=null;const text=$(textareaId),editor=node('div'),cards=node('div',null,'grid'),add=node('button','ポケモンを追加');add.type='button';editor.append(cards,add);text.before(editor);
@@ -215,6 +218,7 @@ function readPartyCard(box,slotIndex){
   }
   if(x.type==='number'&&x.validity&&!x.validity.valid)throw partyFieldFailure(x,
    k==='level_override'?'レベルは1〜50の範囲で0.5刻みで入力してください':'IVは0〜15の整数で入力してください');
+  if(k==='charged2'&&x.disabled&&x.value==='')r[k]='';
   if(x.value.trim())r[k]=(x.type==='number'||k==='mega_level')?Number(x.value):x.value;
  });
  return r;

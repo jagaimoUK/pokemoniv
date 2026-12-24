@@ -99,6 +99,79 @@ class EventSyncTests(unittest.TestCase):
         self.assertEqual(len(ranks2), 100)
         self.assertEqual(audit2["excluded_illegal_count"], 1)
 
+    def test_single_charged_recommendations_use_current_great_league_pool(self):
+        from pvpoke_app_catalog import enrich_catalog
+        from pvpoke_batch_v2 import charged_move_pool
+
+        baseline = {
+            f"test{i}": ("FAST", ["ONE", "TWO"], [], None, ["FAST", "ONE", "TWO"])
+            for i in range(100)
+        }
+        accepted = {
+            "pyukumuku": ("SOAK", ["MIRROR_COAT"], [], None, ["SOAK", "MIRROR_COAT"]),
+            "explicit_empty": ("FAST", ["ONE"], [], None, ["FAST", "ONE", ""]),
+            "add_return_too_high": ("FAST", ["ONE"], ["shadoweligible"], 1501, ["FAST", "ONE"]),
+            "add_return_exact_cap": ("FAST", ["ONE"], ["shadoweligible"], 1500, ["FAST", "ONE", "RETURN"]),
+            "shadow_two": ("FAST", ["ONE"], ["shadow"], None, ["FAST", "ONE", "FRUSTRATION"]),
+            "shadow_frustration_only": ("FAST", [], ["shadow"], None, ["FAST", "FRUSTRATION"]),
+        }
+        illegal = {
+            "multi_move_omitted": ("FAST", ["ONE", "TWO"], [], None, ["FAST", "ONE"]),
+            "multi_move_explicit_empty": ("FAST", ["ONE", "TWO"], [], None, ["FAST", "ONE", ""]),
+            "duplicate_charge": ("FAST", ["ONE"], [], None, ["FAST", "ONE", "ONE"]),
+            "unknown_fast": ("FAST", ["ONE"], [], None, ["BAD", "ONE"]),
+            "unknown_charge": ("FAST", ["ONE"], [], None, ["FAST", "BAD"]),
+            "shadow_omitted": ("FAST", ["ONE"], ["shadow"], None, ["FAST", "ONE"]),
+            "return_omitted": ("FAST", ["ONE"], ["shadoweligible"], 1500, ["FAST", "ONE", ""]),
+            "return_too_high": ("FAST", ["ONE"], ["shadoweligible"], 1501, ["FAST", "ONE", "RETURN"]),
+            "return_missing_level25_cp": ("FAST", ["ONE"], ["shadoweligible"], None, ["FAST", "ONE", "RETURN"]),
+            "bad_first_charge": ("FAST", ["ONE"], [], None, ["FAST", "", "ONE"]),
+            "null_second_charge": ("FAST", ["ONE"], [], None, ["FAST", "ONE", None]),
+            "dict_second_charge": ("FAST", ["ONE"], [], None, ["FAST", "ONE", {}]),
+            "not_array": ("FAST", ["ONE"], [], None, "FAST,ONE"),
+            "four_slots": ("FAST", ["ONE"], [], None, ["FAST", "ONE", "", ""]),
+        }
+        excluded = {
+            "unreleased_single": ("FAST", ["ONE"], ["unreleased"], None, ["FAST", "ONE"]),
+            "duplicate_species_single": ("FAST", ["ONE"], ["duplicate"], None, ["FAST", "ONE"]),
+        }
+        species = {}
+        rankings = []
+        for sid, (fast, charges, tags, level25_cp, moves) in (baseline | accepted | illegal | excluded).items():
+            species[sid] = {"speciesId": sid, "speciesName": sid, "dex": 771 if sid == "pyukumuku" else None,
+                            "fastMoves": [fast], "chargedMoves": charges, "tags": tags}
+            if level25_cp is not None:
+                species[sid]["level25CP"] = level25_cp
+            rankings.append({"speciesId": sid, "moveset": moves})
+
+        recommended, audit = sync.load_recommended_with_audit(
+            json.dumps(rankings).encode(), {"pokemon": list(species.values())})
+        self.assertEqual(set(recommended), baseline.keys() | accepted.keys())
+        self.assertEqual(audit["excluded_illegal_count"], len(illegal))
+        self.assertEqual(audit["excluded_unreleased"], ["unreleased_single"])
+        self.assertEqual(audit["excluded_duplicates"], ["duplicate_species_single"])
+        for sid, fixture in accepted.items():
+            moves = fixture[-1]
+            with self.subTest(sid=sid):
+                self.assertEqual(recommended[sid], moves if len(moves) == 3 else [*moves, ""])
+        self.assertEqual(recommended["test0"], ["FAST", "ONE", "TWO"])
+
+        # Exercise the real catalog reader against the updater's serialized moves.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data" / "pvpoke_recommended_moves.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"schema": 1, "league": "great", "moves": recommended,
+                                        "source_commit": "a" * 40}), encoding="utf-8")
+            catalog = {sid: {"name": species[sid]["speciesName"], "fastMoves": species[sid]["fastMoves"],
+                             "chargedMoves": charged_move_pool(species[sid])} for sid in accepted}
+            with patch("pvpoke_app_catalog.__file__", str(Path(tmp) / "pvpoke_app_catalog.py")):
+                enrich_catalog(catalog, {sid: species[sid] for sid in accepted})
+        for sid in accepted:
+            with self.subTest(catalog=sid):
+                self.assertEqual(catalog[sid]["default_moves"],
+                                 dict(zip(("fast", "charged1", "charged2"), recommended[sid])))
+                self.assertEqual(catalog[sid]["default_moves_source"], "PvPoke GL overall / " + "a" * 12)
+
     def test_diff_gamemaster_flags_released_moves_and_unreleased_changes(self):
         old_gm = {
             "moves": [{"moveId": "FAIRY_WIND", "power": 3}, {"moveId": "MYSTICAL_FIRE", "power": 60}],

@@ -22,6 +22,8 @@ from pvpoke_selection_quota import load_snapshot, validate_quota
 from pvpoke_mega import (compute_cp, load_cpms, base_species_id, can_mega_evolve, discover_reachable_forms,
                          evaluate_gl_mega_score_70_or, is_mega_form, is_shadow_form)
 
+from pvpoke_app_catalog import legal_moves
+
 FIELDS = ('species', 'fast', 'charged1', 'charged2')
 TRIPLE = re.compile(r'^\d{1,2}\s*[,/]\s*\d{1,2}\s*[,/]\s*\d{1,2}$')
 
@@ -40,8 +42,7 @@ def app_presets(species: dict, legacy: list[dict], meta_text: str) -> list[dict]
         sid = candidate.get('species')
         p = species.get(sid, {})
         if (candidate.get('fast') not in p.get('fastMoves', [])
-                or any(candidate.get(k) not in p.get('chargedMoves', []) for k in FIELDS[2:])
-                or candidate['charged1'] == candidate['charged2']):
+                or not legal_moves(tuple(candidate.get(k) for k in FIELDS[1:]), p)):
             continue
         key = tuple(candidate[k] for k in FIELDS)
         if key in seen:
@@ -227,7 +228,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 add_iv(fields[-3:], number)
                 section['levels'] = len(fields) == 8
             continue
-        if len(fields) == 3 and all(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', x) for x in fields):
+        if (len(fields) == 3 and all(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', x) for x in fields[:2])
+                and (fields[2] == '' or re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', fields[2]))):
             if section['moves'] is not None and section['ivs'] and section['moves'] != tuple(x.upper() for x in fields):
                 raise ValueError('同じ区間内に異なる技指定があります。見出しで区間を分けてください')
             section['moves'] = tuple(x.upper() for x in fields)
@@ -235,8 +237,7 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
         raise ValueError(f'{number}行目を読み取れません: {line[:80]}。分からない部分を修正してください')
     def valid(sid, moves):
         p = species[sid]
-        return (len(moves) == 3 and moves[0] in p.get('fastMoves', [])
-                and all(x in p.get('chargedMoves', []) for x in moves[1:]) and moves[1] != moves[2])
+        return legal_moves(moves, p)
     def selected_registered(sid):
         """Browser-owned enabled configurations; never trust unvalidated move IDs."""
         rows = registered_movesets.get(sid, [])
@@ -439,9 +440,14 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                 # An explicit form choice takes precedence only for unnamed input.
                 # Named species use their saved enabled movesets before a catalog default.
                 use_current = (part['species'] is None and sid == current.get('species')
-                               and all(current.get(k) for k in FIELDS[1:]))
+                               and any(k in current for k in FIELDS[1:]))
                 registered = [] if use_current else selected_registered(sid)
                 if use_current:
+                    # A partial or malformed explicit form is not a missing
+                    # moveset. Never silently substitute a recommendation.
+                    if (not all(isinstance(current.get(k), str) and current[k] for k in FIELDS[1:3])
+                            or not isinstance(current.get('charged2'), str)):
+                        raise ValueError(f'{p.get("name_ja") or sid}: 現在フォームの技構成を確認してください')
                     moves = tuple(current[k].upper() for k in FIELDS[1:])
                     charged3 = current.get('charged3')
                     source = '現在フォームの技構成'
@@ -459,8 +465,8 @@ def parse_import(text: str, catalog: dict, current: dict | None = None,
                     if len(choices) != 1 and reader_target:
                         fast = p.get('fastMoves', [])
                         charged = list(dict.fromkeys(p.get('chargedMoves', [])))
-                        if fast and len(charged) >= 2:
-                            choices = {(fast[0], *charged[:2])}
+                        if fast and charged:
+                            choices = {(fast[0], charged[0], charged[1] if len(charged)>1 else '')}
                             source = 'GameMaster暫定技（ランキング推奨未取得）'
                     if len(choices) != 1:
                         raise ValueError(f'{p.get("name_ja") or p.get("name") or sid}: 検証済みの推奨技がありません。この種類だけ技構成を指定してください')
