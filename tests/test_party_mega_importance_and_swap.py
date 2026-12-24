@@ -202,6 +202,21 @@ class PartyMegaImportanceAndSwapTests(unittest.TestCase):
                 self.assertGreater(swap_res["comparison"]["by_shield"]["2-2"]["coverage_delta"], 0)
                 self.assertGreater(swap_res["comparison"]["by_shield"]["0-0"]["coverage_delta"], 0)
 
+                ranked = store.compare_swap(
+                    {**args_base, "slot": "all", "replacement": replacement},
+                    catalog=catalog, species=species, cpms=cpms, engine=FakeEngine, work=work)
+                self.assertEqual(ranked["kind"], "swap_rank")
+                self.assertEqual(ranked["rows"][0]["rank"], 1)
+                self.assertEqual(ranked["rows"][0]["comparison"], swap_res["comparison"])
+                self.assertEqual({x["reason"] for x in ranked["rows"][1:]}, {"duplicate"})
+                with patch.object(store, "_matrix", return_value=({}, {"hits": 0, "computed": 0})):
+                    incomplete = store.compare_swap(
+                        {**args_base, "slot": "all", "replacement": replacement},
+                        catalog=catalog, species=species, cpms=cpms, engine=FakeEngine, work=work)
+                uncomputed = incomplete["rows"][-1]
+                self.assertEqual(uncomputed["status"], "unknown")
+                self.assertNotIn("rank", uncomputed)
+
                 imp_res = store.mega_importance(
                     args_base,
                     catalog=catalog, species=species, cpms=cpms, engine=FakeEngine, work=work,

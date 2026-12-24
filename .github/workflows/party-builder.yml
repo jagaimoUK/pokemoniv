@@ -68,6 +68,8 @@ on:
       - "pvpoke_tournament_event_analysis.py"
       - "tests/test_tournament_event_analysis.py"
       - "tests/browser_party_selected_swap_continuity.cjs"
+      - "tests/browser_party_incoming_swap.cjs"
+      - "tests/test_party_incoming_swap_ui.cjs"
       - "tests/browser_selection_thinking_native.cjs"
       - "tests/party_strategy_fixture_server.py"
       - "tests/test_battle_policy.cjs"
@@ -102,7 +104,7 @@ jobs:
           node --test tests/test_tournament_roles.cjs
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
-          node --test tests/test_party_selection_hint_ui.cjs tests/test_party_field.cjs
+          node --test tests/test_party_selection_hint_ui.cjs tests/test_party_field.cjs tests/test_party_incoming_swap_ui.cjs
           node --test tests/test_party_policy_comparison_ui.cjs tests/test_party_cpu_native.cjs
           python -m unittest discover -s tests -p 'test_dynamic_policy_*.py' -v
           python -m unittest discover -s tests -p 'test_party*.py' -v
@@ -143,6 +145,7 @@ jobs:
       - name: Isolated Mega importance and manual swap browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_mega_importance_and_swap_browser.cjs
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_incoming_swap.cjs
 
       - name: Paired lineups and same-tab Quick Battle handoff with real Native worker
         run: |
