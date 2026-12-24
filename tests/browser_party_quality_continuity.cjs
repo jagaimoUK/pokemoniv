@@ -49,6 +49,23 @@ const path=require("node:path");
    try{await page.locator('[data-quality-apply]').first().waitFor();}
    catch(e){console.error((await page.locator('body').innerText()).slice(-750));throw e;}
    assert.equal(last.quality.status,'evaluated');
+   if(process.env.PARTY_POLICY_COMPARISON==='1'){
+    const policy=last.quality.policy_comparison;
+    assert.ok(policy?.requested_pairs>0,'missing final existing-policy comparison');
+    assert.equal(policy.completed_pairs+policy.excluded_pairs,policy.requested_pairs);
+    const summary=pane.locator('.quality-policy-comparison');
+    assert.equal(await summary.count(),1);
+    assert.match(await summary.textContent(),new RegExp(policy.completed_pairs+' / '+policy.requested_pairs+' 組'));
+    assert.match(await summary.textContent(),/最初にゲージ技を打てる場面で、1回だけ通常技に替えます/);
+    const result=summary.getByRole('table',{name:'同条件の3対3結果'});
+    assert.equal(await result.count(),policy.completed_pairs?1:0);
+    if(policy.completed_pairs){
+     const rows=await result.locator('tbody tr').allTextContents();
+     assert.equal(rows.length,2);
+     assert.match(rows[1],/ゲージ温存/);
+    }
+    assert.equal(await summary.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+   }
    assert.equal(requests.at(-1).quality.intent,'build');
    assert.ok(requests.at(-1).quality.development);
    const plans=last.quality.plans;
@@ -59,7 +76,20 @@ const path=require("node:path");
    assert.equal(Object.keys(last.quality.plans[0].by_shield).length,9);
    assert.equal(last.quality.plans[0].selection.orders,120);
    assert.equal(last.quality.plans[0].selection.groups,20);
-   assert.match(await pane.textContent(),/時間切れ/);
+   assert.equal(last.quality.policy_version,'party-public-v2');
+   assert.equal(last.quality.battle_clock_ms,270000);
+   assert.equal(new Set(last.quality.cases.map(group=>group[0])).size,6);
+   assert.equal(last.quality.boundary_status,'profiled');
+   assert.ok(plans.some(p=>p.boundaries.some(v=>v.changes.length)));
+   assert.ok(plans.some(p=>p.best?.validation.requested===6));
+   assert.ok(last.quality.cells.some(c=>c.facts.checkpoints?.some(x=>
+    x.bench.length && x.estimated_energy!=null && x.observed_fast_hits>0)));
+   assert.match(await pane.textContent(),/共通の完走/);
+   assert.match(await pane.textContent(),/別の相手順/);
+   if(last.quality.counts.timeouts)assert.match(await pane.textContent(),/試合の時間切れ（270秒）/);
+   assert.doesNotMatch(await pane.textContent(),/試合の時間切れ（240秒）/);
+   if((await pane.textContent()).includes('練習では初手が不利な場合'))
+    assert.match(await pane.textContent(),/構築比較は270秒、通常CPUの練習は240秒/);
    assert.equal(await page.evaluate(()=>getMon().filter(x=>x.species).length),0);
    assert.equal(await pane.evaluate(p=>p.scrollWidth<=p.clientWidth+2),true);
    assert.ok(plans.length>=3);
@@ -215,7 +245,20 @@ const path=require("node:path");
    await pane.getByText('選出・方針別の経過と練習',{exact:true}).first().click();
    const practice=pane.getByRole('button',{name:/この順番で最初から練習/,includeHidden:true}).first();
    await practice.evaluate(b=>b.closest('details').open=true);
-   await practice.click();
+   let clickedWin=false;
+   if(width===390){
+    for(const i of last.quality.ranking){
+     await pane.locator('[data-plan-choice="'+i+'"]').click();
+     const win=pane.getByRole('button',{name:/勝てた選出で練習/});
+     if(await win.count()){
+      assert.match(await pane.textContent(),/立ち回り · 勝敗が変わる条件/);
+      await win.click();
+      clickedWin=true;
+      break;
+     }
+    }
+    assert.ok(clickedWin,'expected a verified change in outcome');
+   }else await practice.click();
    await page.waitForURL(/\/app\/team-battle(?:#|$)/);
    await page.waitForFunction(()=>document.body.textContent.includes('練習'));
    console.log('verified',width);

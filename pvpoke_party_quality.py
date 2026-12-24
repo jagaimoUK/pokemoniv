@@ -7,6 +7,7 @@ import time
 import pvpoke_party_core as core
 import pvpoke_party_dynamic as dynamic
 import pvpoke_party_search as search
+import pvpoke_party_evidence as evidence
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_calculation_version import calculation_version
 from pvpoke_party_owned_build import OWNED, IDEAL, load_candidates
@@ -265,7 +266,8 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     ledger_cards = []
     if (source == OWNED or keep_species or manual_cards or intent == "current") and not build:
         ledger_cards, inventory = load_candidates(catalog=catalog, species=species, cpms=cpms,
-            engine=engine, fixed=[], capacity=42, normalize=normalize, pages=4)
+            engine=engine, fixed=[], capacity=42, normalize=normalize, pages=4,
+            only_species={p["species"] for p in base} if keep_species or intent=="current" else None)
         owned_ids = {p["id"] for p in ledger_cards}
         for p in ledger_cards:
             provenance[p["id"]] = "confirmed_inventory"
@@ -298,6 +300,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     if not set(initial) <= {p["id"] for p in pool}:
         return {"status": "unsupported_rules"}
     from pvpoke_party_variants import expand
+    master = json.loads((engine.DATA / "gamemaster.json").read_bytes())
     development = options.get("development") is True if intent is None else True
     pool, variants, omitted = expand(pool, base, meta, species, cpms, normalize,
         theory=source == IDEAL and not keep_species and intent != "current",
@@ -305,19 +308,16 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         variant_limit=8 if intent is not None else None,
         allow_evolution=not keep_species if intent is not None else True,
         move_variants=options.get("move_variants", False) if intent is not None else True,
+        frozen_species={p["species"] for i,p in enumerate(base) if i in fixed or locks[i].get("individual")},
+        move_locked_species={p["species"] for i,p in enumerate(base) if locks[i].get("moves")},
         preserve_ids={k for entries in manual_per_slot for k in entries},
-        catalog=catalog if intent is not None else None)
+        catalog=catalog if intent is not None else None,
+        move_data={m["moveId"]:m for m in master["moves"]})
     for vid, vinfo in variants.items():
         provenance.setdefault(vid, "development_hypothesis" if vinfo["requires_training"] else "theory_ideal")
-    # Keep the displayed preset order for reproducibility, and use explicitly
-    # entered sixes verbatim. A hypothesis never becomes a confirmed sighting.
-    targets, used = [], set()
-    for p in enemy or meta:
-        if p["roster_clause_id"] not in used:
-            targets.append(p)
-            used.add(p["roster_clause_id"])
-        if len(targets) == 6:
-            break
+    # Respect the player's ordered six. For a preset, combine the baseline's
+    # weakest matchups with important groups rather than using the file prefix.
+    targets = enemy or evidence.targets_for(meta, initial, matrix, weights)
     if len(targets) < 3:
         return {"status": "insufficient_opponents"}
     opponents = [p["id"] for p in targets]
@@ -362,13 +362,31 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
                                          fixed, allowed)
         aligned = [*combo_seeds, *aligned]
     target_weights = core.weight_rows(targets, args.get("group_weights") if not enemy else None)
+    boundaries, boundary_status = evidence.boundaries(pool, base, targets, species,
+        (engine.DATA / "gamemaster.json").resolve())
+    history_ids = {k for k in clauses if source == OWNED and provenance.get(k) == "selection_history"}
+    frontier = []
     plans, stats = search.shortlist(initial, list(clauses), opponents, matrix, target_weights,
         clauses, locked=fixed, allowed=allowed, seeds=aligned,
         origins={key: v["current"] for key, v in variants.items() if v["requires_training"]},
-        prioritize_seeds=bool(combo_seeds))
+        prioritize_seeds=bool(combo_seeds), frontier=frontier, cards=cards,
+        boundary_ids={key for key,v in boundaries.items() if v["changes"]}, history_ids=history_ids)
+    if calculation_version(engine.DATA) != versions:
+        return {"status": "stale"}
+    deadline = time.monotonic() + dynamic.CONSTRUCTION_SECONDS
+    references = [p for p in plans if p["reason"] == "history_hypothesis"]
+    competitors = [p for p in plans if p["reason"] != "history_hypothesis"]
+    plans, stats["screen"] = dynamic.screen(competitors,frontier,cards,opponents,master,options,
+        cache=builder,deadline=deadline,cancelled=lambda:builder._cancel,matrix=matrix)
+    plans.extend(references)
+    # Protect original answers outside the sampled six too. A highlighted
+    # matchup is never silently converted into a confirmed party member.
+    stats["guarded_targets"] = evidence.answer_guard(builder,initial,plans,cards,targets,
+        meta if not enemy else [],matrix,versions,engine,work)
     for p in plans:
         team = p["roster"]
-        p["lost_answers"] = search.lost_answers(initial, team, opponents, matrix)
+        p["conflicts"] = evidence.role_conflicts(team, opponents, matrix)
+        p["boundaries"] = [dict(v, candidate=k) for k in team if (v:=boundaries.get(k))]
         p["by_shield"] = {f"{a}-{b}": core.party_matchup_heatmap(team, opponents, matrix, (a, b))
                           for a, b in core.ALL_SHIELDS}
         p["profiles"] = {f"{a}-{b}": core.team_summary(team, opponents, matrix, target_weights, (a,b))
@@ -376,24 +394,24 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         p["matching"] = core.assignment_report(team, opponents[:3], matrix)
         p["static_delta"] = _static_delta(initial, team, opponents, matrix)
         p["unowned_slots"] = [i for i, k in enumerate(team) if provenance.get(k) not in owned_tags]
-        p["history_hypothesis_only"] = source == OWNED and any(provenance.get(k) == "selection_history" for k in team)
+        p["history_hypothesis_only"] = not history_ids.isdisjoint(team)
         if p is not plans[0]:
             p["current_reference_only"] = intent == "current"
     extra_cases = []
+    order = dynamic.settings(options)[0]
+    groups = dynamic._opposing(opponents, order) if max(order)<len(opponents) else []
     for variant in hypotheses:
         prior = next((p for p in targets if p["species"] == variant["species"]), None)
         if prior and prior["id"] != variant["id"]:
-            rest = [x for x in opponents if x != prior["id"]]
-            extra_cases.append((variant["id"], *rest[:2]))
+            group = next((g for g in groups if prior["id"] in g), None)
+            if group:
+                extra_cases.append(tuple(variant["id"] if x==prior["id"] else x for x in group))
     if builder._cancel:
         raise ValueError("cancelled")
-    master = json.loads((engine.DATA / "gamemaster.json").read_bytes())
-    if calculation_version(engine.DATA) != versions:
-        return {"status": "stale"}
     result["labels"].update(builder._labels_for(cards.values()))
     manual_used = [len(set(entries) & set(clauses)) for entries in manual_per_slot]
     manual_omitted = [len(set(entries)) - used for entries, used in zip(manual_per_slot, manual_used)]
-    metadata = dict(variants=variants, variants_omitted=omitted,
+    metadata = dict(boundary_status=boundary_status, variants=variants, variants_omitted=omitted,
                    pool_omitted=omitted_before_variants, pool_limit=MAX_QUALITY_POOL,
                    manual_omitted=manual_omitted, manual_invalid=manual_invalid,
                    provenance={k: provenance.get(k, "current_input") for k in clauses},
@@ -414,13 +432,18 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
             on_progress({**quality, **metadata})
 
     quality = dynamic.evaluate(plans, cards, opponents, matrix, master, options, extra_cases=extra_cases,
-        cache=builder, on_progress=progress if on_progress else None, cancelled=lambda: builder._cancel)
+        cache=builder, on_progress=progress if on_progress else None, cancelled=lambda: builder._cancel,
+        deadline=deadline)
     if builder._cancel:
         raise ValueError("cancelled")
     if calculation_version(engine.DATA) != versions:
         return {"status": "stale"}
     if quality["status"] != "evaluated":
         return quality
+    if stats["screen"].get("retryable"):
+        quality["retryable"] += stats["screen"]["retryable"]
+        quality["recommended"] = 0
+        quality["screen_incomplete"] = True
     winner = quality["plans"][quality["recommended"]]
     result["recommended_roster"] = list(winner["roster"])
     return {**quality, **metadata, "total_seconds": round(time.monotonic()-started, 3)}

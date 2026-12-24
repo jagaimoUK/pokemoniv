@@ -1,5 +1,5 @@
 // Compare a single documented trio with explicit assumptions, never a real-match replay.
-function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verifyEvidence,openRegisteredPractice,snapshotDigest,timelineEntry}){
+function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verifyEvidence,openRegisteredPractice,snapshotDigest,timelineEntry,onComparison}){
  const members=group?.slots;
  const known=match?.selected;
  let baseRules,savedState,owned;
@@ -63,12 +63,13 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
   if(!row||row.mega_level!=null||row.charged3)return false;
   const data=catalog[row.species];
   return !!(data&&!isPartyMegaSpecies(row.species,data)&&data.fastMoves?.includes(row.fast)&&
-    data.chargedMoves?.includes(row.charged1)&&data.chargedMoves?.includes(row.charged2)&&row.charged1!==row.charged2);
+    data.chargedMoves?.includes(row.charged1)&&(!row.charged2?new Set(data.chargedMoves).size===1:
+      data.chargedMoves.includes(row.charged2)&&row.charged1!==row.charged2));
  };
  const exactBuild=row=>exactMoves(row)&&['atk','def','hp'].every(k=>Number.isInteger(row[k])&&row[k]>=0&&row[k]<=15)&&
    typeof row.level_override==='number'&&row.level_override>=1&&row.level_override<=50&&Number.isInteger(row.level_override*2);
  const opponents=known.map(id=>members.find(slot=>slot.species===id));
- if(!opponents.every(exactMoves))return invalid('確認済みの通常技・ゲージ技2つがそろわないため未検証です。編成の技を確認し、再度観測を開いてください。');
+ if(!opponents.every(exactMoves))return invalid('確認済みの通常技・合法なゲージ技がそろわないため未検証です。編成の技を確認し、再度観測を開いてください。');
  const own=owned.filter(exactBuild);
  if(own.length<3){
   invalid('構築画面の自分のパーティから、技・個体値・PLを指定した3体以上が必要です。初期値では計算しません。');
@@ -122,7 +123,7 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
   revision++;result.replaceChildren();
   state.textContent='条件が変わりました。比較前の結果・練習は破棄しました。';
  };
- host.oninput=edit;host.onchange=edit;
+ host.oninput=host.onchange=()=>{edit();onComparison?.(null);};
  const names=rows=>rows.map(x=>partyDisplay(x.species)).join(' → ');
  const validCount=(n,max)=>Number.isInteger(n)&&n>=0&&n<=max;
  const moveText=id=>typeof id==='string'&&id?(typeof partyMoveLabel==='function'?partyMoveLabel(id):id):'';
@@ -331,6 +332,7 @@ function mountTournamentWinningLine(host,{group,match,hypothesis,isCurrent,verif
    }
    result.append(node('p','練習は表示した順番で通常GLの最初からです。同じ乱数や途中局面は再現しません。'));
    state.textContent=reply.counts.completed+'案計算済み・'+reply.counts.uncomputed+'案未計算。';
+   onComparison?.(reply.counts);
   }catch(error){if(active()&&revision===version)state.textContent=error?.message||'固定条件の計算は未検証です。';}
   finally{running=false;run.disabled=false;}
  };

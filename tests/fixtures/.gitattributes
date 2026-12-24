@@ -1,0 +1,2 @@
+# The switch-catch replay verifies this synthetic fixture by its byte digest.
+strategy_gamemaster.json text eol=lf

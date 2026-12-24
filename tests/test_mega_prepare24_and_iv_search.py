@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from contextlib import closing
 import tempfile
 import unittest
 import zipfile
@@ -143,11 +144,10 @@ class MegaPrepare24AndIVSearchTests(unittest.TestCase):
     def test_iv_search_mega_level_and_charged3_pool_boundaries_and_step(self):
         engine.game_data()
         gm_path = engine.DATA / 'gamemaster.json'
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, closing(
+                DirectMatrixClient(gamemaster=gm_path, log_dir=Path(td))) as client:
             root = Path(td)
             store = BattleStore(root / 'battle.sqlite3')
-            client = DirectMatrixClient(gamemaster=gm_path, log_dir=root)
-            self.addCleanup(client.close)
             service = BattleService(client, store=store)
             search = IVSearch(service)
 

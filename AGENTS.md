@@ -164,6 +164,13 @@ HEAD: <SHA>
 - モックアップを使うUI開発では、着手前に担当AIが採用モックを実際に閲覧できるか確認し、閲覧できない場合は未確認として記録する。実装後は採用モックと実装画面の照合結果を受入チェックリストに記録する。非公開のURLや画像は、公開PR・公開リポジトリ・公開ログに掲載しない。
 - Dotは実装を受け取ったら、項目ごとに **合格／不合格／未検証／対象外** と、検証した版・入口・期待値・実測・証跡を確認する。必須に残りがあれば完了扱いにせず、修正・再検証を担当へ戻す。本人の操作が必須な場合だけ、その操作と確認点を伝える。追加案や未承認の本番作業を確定事項と混同せず、公開済み範囲と残りを区別して報告する。
 
+## Notionの設計正本・論点・レビュー履歴
+
+- 設計書・レビューは、親ページの冒頭に「目的・最新版の要約・状態・改訂日／版・次の判断」と論点DBへの導線を置く。共通の前提・制約は親ページを正本とし、各行に重複させない。
+- 論点DBは **1行＝独立して判断・検証できる1論点**。一緒に成立すべき仕様と受入条件は分割しない。各行に結論または問い、設計状態（提案・確定・旧版）と検証状態（未検証・一部確認・確認済み・対象外）、適用版、根拠／出典、受入条件か次の判断を記録する。既存の適切なDBを優先し、別の作業管理DBや重複タスクは作らない。
+- 過去のレビュー原文は日付・対象版付きの履歴として保存し、最新版からリンクする。末尾への全文追記を主な導線にせず、旧案は旧版と明示する。担当AIは「親ページの最新版 → 対象論点 → 原典／証跡」の順に照合し、過去の提案や未検証の結果を確定仕様とみなさない。
+- 公開リポジトリ・PR・ログは共有可能な文書や公開証跡だけを参照し、非公開NotionやチャットへのURL、実データ、認証情報を載せない。既存の作業管理DB・GitHubの引き継ぎと検証証跡の正本は変更しない。
+
 ## 開発AIへの次回指示・引き継ぎ
 
 - チャットの最初の指示は自動タイトルの元になりやすいため、Codexなどに送る指示の1行目は、装飾や前置きのない `改善する機能名 | MMDD` とする。日付は指示を作る日の日本時間（例：12月8日は `1208`）。例：`大会相手分析の改善 | 1208`。本文は2行目以降に書き、コピー用の指示にはこの1行も含める。明示的にチャット名を設定できる場合も同じ形式を使う。
@@ -180,6 +187,7 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 - 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
 
 ### 進行中の開発指示書
+- **パーティの構築・選出・計算精度**：[受入と再現手順](docs/party-reliability.md)。初回は `feat/party-reliability-1223`。[初回の作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-reliability-1223/docs/party-reliability.md)・選出と時計の回帰は `fix/party-selection-regressions-1224` の[作業版](https://github.com/jagaimoUK/pokemoniv/blob/fix/party-selection-regressions-1224/docs/party-reliability.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-reliability.md)。
 - **大会準備7割：対戦・分析の統合改善**：[共通接続仕様と通し受入](docs/tournament-readiness-practice-analysis.md)。対戦と分析の分離開発、記録から練習・振り返りまで。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/docs/tournament-readiness-practice-analysis-20261218/docs/tournament-readiness-practice-analysis.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/tournament-readiness-practice-analysis.md)。#123 は Draft を維持。
 - **通常GLパーティの構築・動的推薦・個体連携**：[実施手順と受入条件](docs/party-quality-evaluation.md)。対象は `release/ce-party-quality-20261217`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-party-quality-20261217/docs/party-quality-evaluation.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-quality-evaluation.md)。確定15問と #123 Draft を維持。
 - **読み取り個体の区分連携**：[観測区分の引き継ぎと配布順](docs/reader-observed-status.md)。対象ブランチは `fix/observed-pokemon-status-20261211` とAndroidの `fix/box-status-history-20261211`。

@@ -59,6 +59,211 @@ class RecordSelection(TestCase):
                       if t not in ("tournament_record_events_v1","tournament_record_materials_v1","tournament_materials_v1")]
             return {t: db.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
 
+    def test_self_reported_selection_reflection_is_explicit_scoped_and_idempotent(self):
+        fields = ("species","fast","charged1","charged2")
+        own = [{k: row[k] for k in fields} for row in SLOTS]
+        context = dict(own=own, ruleset="cp1500-lv50", stats=[[None]*4 for _ in own])
+        self.assertEqual(self.call("list-selection-reflections",**context)["counts"],{})
+        value = dict(**context,id="a"*32,reason="lured",picks=[0,2,1],opponents=own[::-1])
+        for _ in range(2):
+            self.assertEqual(self.call("save-selection-reflection",**value)["counts"],{"lured":1})
+        self.assertEqual(self.call("list-selection-reflections",self.other,**context)["counts"],{})
+        self.assertEqual(self.call("list-selection-reflections",**dict(context,ruleset="cp2500"))["counts"],{})
+        with self.assertRaises(Denied):
+            self.call("save-selection-reflection",**dict(value,reason="overcommitted"))
+
+    def test_correction_replay_requires_the_applied_revision_to_be_current(self):
+        for supersession in ("correction", "event_link"):
+            with self.subTest(supersession=supersession):
+                roster = self.roster(name=supersession)
+                recorded = self.game(roster)
+                ref = next(r["ref"] for r in self.call("list-records")["records"]
+                           if r["series_id"] == recorded["series_id"])
+                original = self.original()["tournament_games_v1"]
+                first = dict(ref=ref, lead=1, bench=[2, 0], outcome="win", own=None)
+                applied = self.call("correct-match-review", **first)["ref"]
+                count = len(self.original()["tournament_match_edits_v1"])
+                self.assertEqual(self.call("correct-match-review", **first)["ref"], applied)
+                self.assertEqual(self.call("correct-match-review", **dict(first, ref=applied))["ref"], applied)
+                self.assertEqual(len(self.original()["tournament_match_edits_v1"]), count)
+                if supersession == "correction":
+                    current = self.call("correct-match-review", **dict(first, ref=applied, outcome="draw"))["ref"]
+                else:
+                    event = self.call("save-event", name="Synthetic Cup")["event"]["event_id"]
+                    current, = self.link([applied], event)["refs"]
+                with self.assertRaises(Denied) as conflict:
+                    self.call("correct-match-review", **first)
+                self.assertEqual((conflict.exception.status, conflict.exception.reason), (409, "stale_input"))
+                with self.assertRaises(Denied):
+                    self.call("correct-match-review", self.other, **first)
+                latest = self.call("read-match-review", ref=current)["matches"][0]
+                self.assertEqual(latest["observation"]["outcome"], "draw" if supersession == "correction" else "win")
+                self.assertEqual(self.original()["tournament_games_v1"], original)
+
+    def test_match_review_correction_conflict_and_restored_reflection(self):
+        roster = self.roster()
+        first = self.game(roster)
+        self.game(roster, "win", series_id=first["series_id"])
+        self.game(roster, "win", series_id=first["series_id"])
+        refs = self.refs()
+        before = self.original()["tournament_games_v1"]
+        review = self.call("read-match-review", ref=refs[1])
+        self.assertEqual([m["ref"] for m in review["matches"]], refs)
+        self.assertEqual([m["observation"]["outcome"] for m in review["matches"]], ["loss","win","win"])
+        self.assertIsNone(review["matches"][1]["own"])
+        packet = self.analyze(refs)
+        history_id = "a"*32
+        hypothesis = {"observations":["M002"],"calculation_facts":[],"hypotheses":[
+            {"kind":"lead_pressure","confidence":"limited","evidence":["M002"],"counterexamples":[]}]}
+        self.store.history.save_completed(self.owner,history_id,packet["report"],
+            {"status":"complete","analysis":hypothesis},record_selection=True,
+            verified_record_refs=[t["ref"] for t in packet["timeline"]])
+        with self.assertRaises(Denied):
+            self.call("save-match-reflection",ref=refs[1],refs=[refs[1]],analysis_id=history_id)
+        self.call("save-match-reflection", ref=refs[1], refs=refs, analysis_id=history_id)
+        self.call("save-match-reflection", ref=refs[1], refs=refs, analysis_id=history_id)
+        self.assertEqual(len(self.original()["tournament_match_reflections_v1"]), 1)
+        edit = dict(ref=refs[1], lead=1, bench=[0,2], outcome="draw", own=None)
+        revised = self.call("correct-match-review", **edit)["ref"]
+        self.assertEqual(self.call("correct-match-review", **edit)["ref"], revised)
+        self.assertEqual(self.refs(), [refs[0], revised, refs[2]])
+        self.assertEqual(self.original()["tournament_games_v1"], before)
+        self.assertEqual(self.call("list-series", roster_id=roster["roster_id"])["series"][0]["games"][1]["outcome"], "draw")
+        self.assertEqual(self.analyze([revised])["summary"]["draws"], 1)
+        self.assertNotIn(revised, json.dumps(self.analyze([revised])["report"]))
+        for args in [{"actor": self.other, "ref": revised}, {"ref": refs[1]}]:
+            with self.assertRaises(Denied):
+                self.call("read-match-review", **args)
+        with self.assertRaises(Denied) as conflict:
+            self.call("correct-match-review", **dict(edit, outcome="loss"))
+        self.assertEqual(conflict.exception.status, 409)
+        with closing(sqlite3.connect(self.store.history.path)) as current, closing(sqlite3.connect(self.path/"backup.sqlite")) as backup:
+            current.backup(backup)
+        restored = TournamentRegistry(self.path,lambda:self.catalog)
+        with closing(sqlite3.connect(self.path/"backup.sqlite")) as backup, closing(sqlite3.connect(restored.history.path)) as dest:
+            backup.backup(dest)
+        saved = restored.request(self.owner, dict(operation="read-match-review",ref=revised))["matches"][1]["saved"]
+        self.assertFalse(saved["current"])
+        self.assertEqual(saved["result"]["match_numbers"]["M002"],2)
+        self.assertEqual(saved["matches"][1]["observation"]["outcome"], "win")
+
+    def test_later_unordered_import_cannot_hide_an_explicit_correction(self):
+        rid = self.roster()["roster_id"]
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome"
+        game = f"合成同名,{rid},demo,1,1,?,?,?,loss"
+        self.call("import-games", csv=header+"\n"+game, preview=False)
+        ref = self.call("correct-match-review", ref=self.refs()[0], lead=0, bench=[1, 2],
+                        outcome="win", own=None)["ref"]
+        csv = header+",observed1,observed2,observed3\n"+game+",skarmory,lanturn,altaria"
+        before = self.original()
+        for preview in (True, False):
+            result = self.store.request(self.owner, dict(operation="import-games", csv=csv, preview=preview))
+            self.assertIn("既存記録は変更しません", result["errors"][0]["message"])
+        self.assertEqual(self.refs(), [ref])
+        self.assertEqual(self.original(), before)
+
+    def test_later_pgtm_order_keeps_correction_and_invalidates_stale_ref(self):
+        rid = self.roster()["roster_id"]
+        event, match = "aa000000-0000-4000-8000-000000000001", "bb000000-0000-4000-8000-000000000002"
+        raw = ("opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3,source_match,PGTM表示順\n"
+               f"合成同名,{rid},{event},1,2,?,?,?,loss,skarmory,lanturn,altaria,{match},1")
+        legacy = raw.replace(",PGTM表示順", "")[:-2]
+        self.assertEqual(self.call("import-games", csv=legacy, preview=False)["errors"], [])
+        ref = self.call("correct-match-review", ref=self.refs()[0], lead=None,
+                        bench=[None, None], outcome="win", own=None)["ref"]
+        self.assertEqual(self.call("import-games", csv=raw, preview=False)["errors"], [])
+        new = self.refs()[0]
+        self.assertNotEqual(ref, new)
+        observation = self.call("read-match-review", ref=new)["matches"][0]["observation"]
+        self.assertEqual(observation["outcome"], "win")
+        self.assertIsNone(observation["lead"])
+        self.assertEqual(self.analyze([new])["timeline"][0]["display_order"], ["skarmory", "lanturn", "altaria"])
+        game = self.call("list-series", roster_id=rid)["series"][0]["games"][0]
+        self.assertEqual(game["display_order"], observation["display_order"])
+        self.assertEqual(game["outcome"], "win")
+        self.assertEqual(self.call("import-games", csv=legacy, preview=False)["errors"], [])
+        self.assertEqual(self.refs(), [new])
+
+    def test_display_order_forced_entry_reentry_claims_and_roles_are_separate(self):
+        rid = self.roster()["roster_id"]
+        event,match = "aa000000-0000-4000-8000-000000000001","bb000000-0000-4000-8000-000000000002"
+        raw = ("opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3,source_match,PGTM表示順\n"
+               f"合成同名,{rid},{event},1,2,?,?,?,loss,skarmory,lanturn,altaria,{match},1")
+        legacy = raw.replace(",PGTM表示順", "")[:-2]
+        self.assertEqual(self.call("import-games",csv=legacy,preview=False)["errors"], [])
+        self.assertEqual(self.analyze(self.refs())["timeline"][0]["display_order"], [])
+        self.assertEqual(self.call("import-games",csv=raw,preview=False)["errors"], [])
+        before=self.original()
+        self.assertEqual(self.call("import-games",csv=legacy,preview=False)["errors"], [])
+        changed = raw.replace("skarmory,lanturn,altaria", "altaria,lanturn,skarmory")
+        conflict = self.store.request(self.owner, dict(operation="import-games", csv=changed, preview=True))
+        self.assertIn("既存記録は変更しません", conflict["errors"][0]["message"])
+        refs=self.refs()
+        packet=self.analyze(refs)
+        self.assertEqual(packet["timeline"][0]["display_order"],["skarmory","lanturn","altaria"])
+        observed=packet["report"]["observations"]["matches"][0]
+        self.assertIsNone(observed["lead"])
+        self.assertEqual(observed["bench"],[None,None])
+        material=dict(video=[["lanturn","lead"],["skarmory","forced"],["altaria","switch"],["lanturn","switch"]],
+                      reported=["altaria",None,"altaria"],side="enemy",
+                      own=[s["species"] for s in SLOTS],plan=["lanturn","altaria","skarmory"],notes="private memo")
+        with self.assertRaises(Denied):
+            self.call("link-record-material",self.other,refs=refs,kind="roles",material=material)
+        reply=self.call("link-record-material",refs=refs,kind="roles",material=material)
+        with self.assertRaises(Denied):
+            self.analyze(refs)
+        after=self.analyze(reply["refs"])
+        reopened=self.call("read-match-review",ref=reply["refs"][0])["matches"][0]
+        self.assertEqual(reopened["roles"],material)
+        self.assertIsNone(reopened["observation"]["lead"])
+        with self.assertRaises(Denied):
+            self.call("read-match-review",self.other,ref=reply["refs"][0])
+        entry=after["timeline"][0]["materials"][0]
+        for k,v in material.items():
+            self.assertEqual(entry[k],v)
+        self.assertEqual(before,self.original())
+        self.assertEqual(packet["report"],after["report"])
+        self.assertNotIn("private memo",json.dumps(after["report"]))
+
+        with self.assertRaises(Denied):
+            self.call("link-record-material",self.other,refs=reply["refs"],kind="roles",material=None)
+        deleted=self.call("link-record-material",refs=reply["refs"],kind="roles",material=None)
+        self.assertEqual(deleted["materials"],[])
+        replay=self.call("link-record-material",refs=reply["refs"],kind="roles",material=None)
+        self.assertEqual(replay["changed"],0)
+        self.assertEqual(replay["refs"],deleted["refs"])
+        self.assertEqual(self.analyze(deleted["refs"])["timeline"][0]["materials"],[])
+        self.assertEqual(before,self.original())
+        self.assertEqual(packet["report"],self.analyze(deleted["refs"])["report"])
+
+        fresh=self.call("read-match-review",ref=deleted["refs"][0])["matches"][0]
+        self.assertIsNone(fresh["roles"])
+        corrected=self.call("correct-match-review",ref=fresh["ref"],lead=None,bench=[None,None],outcome="win",own=None)
+        observation=self.call("read-match-review",ref=corrected["ref"])["matches"][0]["observation"]
+        self.assertEqual(observation["display_order"],fresh["observation"]["display_order"])
+        self.assertIsNone(observation["lead"])
+        self.assertEqual(observation["bench"],[None,None])
+
+    def test_shared_role_note_only_removed_on_final_unlink(self):
+        r=self.roster()
+        self.game(r)
+        self.game(r, "win")
+        slots=[s["species"] for s in SLOTS]
+        note=dict(side="own",own=slots,plan=slots[:3],video=[],reported=[None]*3,notes="shared")
+        def update(refs,content):
+            return self.call("link-record-material",refs=refs,kind="roles",material=content)
+        a,b=self.refs()
+        for bad in (dict(note,plan=[slots[0]]*3), dict(note,own=slots[:5]+slots[:1])):
+            with self.assertRaises(Denied):
+                update([a],bad)
+        first=update([a],note)
+        second=update([b],note)
+        with self.assertRaises(Denied):
+            update(first["refs"]+second["refs"],None)
+        self.assertEqual(len(update(first["refs"],None)["materials"]),1)
+        self.assertEqual(self.analyze(second["refs"])["timeline"][0]["materials"][0]["notes"],"shared")
+        self.assertEqual(update(second["refs"],None)["materials"],[])
+
     def test_no_event_same_name_multiple_versions_and_readonly_snapshot(self):
         self.assertEqual(self.refs(), [])
         self.assertEqual(list(self.path.iterdir()), [])
@@ -116,7 +321,9 @@ class RecordSelection(TestCase):
         self.assertEqual(self.link(moved["refs"],b),dict(moved,changed=0))
         self.assertEqual(self.analyze(self.refs())["report"],prior["report"])
         self.assertNotEqual(self.analyze(self.refs())["digest"],prior["digest"])
-        self.assertEqual(self.call("rehearsal-events")["event_ids"],sorted([a,b]))
+        choices = self.call("rehearsal-events")
+        self.assertEqual(choices["event_ids"], sorted([a,b]))
+        self.assertEqual({row["event_id"]: row["name"] for row in choices["events"]}, {a:"First",b:"Next"})
         for event, outcome in ((a,"win"),(b,"loss")):
             snap = prepare(self.store,self.owner,event_id=event,own=self.own)
             self.assertEqual([m["outcome"] for m in snap["report"]["observations"]["matches"]],[outcome])

@@ -166,9 +166,8 @@ class DirectMatrixClient:
                 start_new_session=(os.name == "posix"),
                 env=child_environment({"PVP_PVPOKE_SOURCE": str(self.source)})
             )
-            if self.proc.stdin is not None:
+            if os.name != "nt":
                 os.set_blocking(self.proc.stdin.fileno(), False)
-            if self.proc.stdout is not None:
                 os.set_blocking(self.proc.stdout.fileno(), False)
         except Exception:
             self.close()
@@ -178,6 +177,46 @@ class DirectMatrixClient:
         self._poisoned = True
         self.close()
         raise DirectMatrixError(message)
+
+    def _windows_frame(self, frame, timeout_message):
+        # Windows selectors accept sockets only. Bound the same binary pipe
+        # transaction with a watchdog; killing this private worker unblocks I/O.
+        proc = self.proc
+        expired = threading.Event()
+
+        def timeout():
+            expired.set()
+            proc.kill()
+
+        timer = threading.Timer(self.timeout_seconds, timeout)
+        timer.start()
+        try:
+            if proc.stdin.write(frame) != len(frame):
+                self._fail_close("PvPoke Node write failed")
+            response = bytearray()
+            while len(response) <= self.max_response_bytes:
+                chunk = proc.stdout.read(min(65536, self.max_response_bytes+1-len(response)))
+                if not chunk:
+                    if expired.is_set():
+                        self._fail_close(timeout_message)
+                    if not response:
+                        self._fail_close("PvPoke Node exited without a response")
+                    self._fail_close("PvPoke Node exited with incomplete response")
+                response.extend(chunk)
+                if b"\n" in chunk:
+                    if response.find(b"\n") != len(response)-1:
+                        self._fail_close("Unexpected trailing bytes in PvPoke Node response")
+                    if len(response) <= self.max_response_bytes:
+                        return response[:-1]
+                    break
+            self._fail_close("PvPoke Node response exceeded frame limit")
+        except OSError:
+            self._fail_close(timeout_message if expired.is_set() else "PvPoke Node pipe failed")
+        finally:
+            timer.cancel()
+            timer.join()
+            if expired.is_set() and not self._closed:
+                self._fail_close(timeout_message)
 
     def _exchange_frame(self, request: dict, *, timeout_message: str) -> dict:
         with self._io_lock:
@@ -191,6 +230,9 @@ class DirectMatrixClient:
 
             if len(frame) > MAX_REQUEST_BYTES:
                 self._fail_close("PvPoke Node request exceeded frame limit")
+
+            if os.name == "nt":
+                return self._decode_frame(self._windows_frame(frame, timeout_message))
 
             deadline = time.monotonic() + self.timeout_seconds
             stdin_fd = self.proc.stdin.fileno()
@@ -252,21 +294,24 @@ class DirectMatrixClient:
             if sent < len(view):
                 self._fail_close("PvPoke Node responded before request completed")
 
-            line_bytes = bytes(rx_buf[:nl_index]).rstrip(b"\r")
-            try:
-                line_text = line_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                self._fail_close("PvPoke Node response decoding failed")
+            return self._decode_frame(rx_buf[:nl_index])
 
-            try:
-                response = json.loads(line_text, parse_constant=_reject_constant)
-            except Exception as exc:
-                self._fail_close("PvPoke Node response parsing failed")
+    def _decode_frame(self, data):
+        line_bytes = bytes(data).rstrip(b"\r")
+        try:
+            line_text = line_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            self._fail_close("PvPoke Node response decoding failed")
 
-            if not isinstance(response, dict):
-                self._fail_close("Invalid PvPoke Node response")
+        try:
+            response = json.loads(line_text, parse_constant=_reject_constant)
+        except Exception as exc:
+            self._fail_close("PvPoke Node response parsing failed")
 
-            return response
+        if not isinstance(response, dict):
+            self._fail_close("Invalid PvPoke Node response")
+
+        return response
 
     def simulate(self, candidates: list, opponents: list, shields: tuple[int, int], *,
                  cp_cap: int | None = None) -> list[list]:

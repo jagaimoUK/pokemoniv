@@ -1,0 +1,76 @@
+{
+  "pokemon": {
+    "dex": 771,
+    "speciesName": "Pyukumuku",
+    "speciesId": "pyukumuku",
+    "baseStats": {
+      "atk": 97,
+      "def": 224,
+      "hp": 146
+    },
+    "types": [
+      "water",
+      "none"
+    ],
+    "fastMoves": [
+      "COUNTER",
+      "SOAK"
+    ],
+    "chargedMoves": [
+      "MIRROR_COAT"
+    ],
+    "defaultIVs": {
+      "cp500": [
+        14,
+        5,
+        14,
+        15
+      ],
+      "cp1500": [
+        49.5,
+        12,
+        15,
+        15
+      ],
+      "cp2500": [
+        50,
+        15,
+        15,
+        15
+      ],
+      "cp1500l40": [
+        40,
+        15,
+        15,
+        15
+      ]
+    },
+    "searchPriority": 4,
+    "buddyDistance": 3,
+    "thirdMoveCost": 75000,
+    "released": true
+  },
+  "member": {
+    "species": "pyukumuku",
+    "fast": "COUNTER",
+    "charged1": "MIRROR_COAT",
+    "charged2": "",
+    "atk": 12,
+    "def": 15,
+    "hp": 15,
+    "level": 49.5,
+    "cp": 1500
+  },
+  "extra_move": {
+    "moveId": "SOAK",
+    "name": "Soak",
+    "abbreviation": "Sk",
+    "type": "water",
+    "power": 6,
+    "energy": 0,
+    "energyGain": 8,
+    "cooldown": 1000,
+    "archetype": "Multipurpose",
+    "turns": 2
+  }
+}

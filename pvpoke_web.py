@@ -47,6 +47,8 @@ import pvpoke_team_battle as team_battle
 import pvpoke_party_continuity as party_continuity
 import pvpoke_purification_transfer as purification
 import pvpoke_tactical_generated_shield as generated_shield
+import pvpoke_tactical_b05 as b05
+import pvpoke_tactical_b06 as b06
 import pvpoke_tactical_fixed_lessons as fixed_lessons
 import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
@@ -903,6 +905,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Battle scope required'})
         scope = scopes[0]
         try:
+            role_switch = "role_ref" in payload and (
+                operation == b06.OPERATION or
+                (operation == "start" and payload.get(fixed_lessons.SELECTOR) == b05.SELECTED_STAGE))
+            selector_input = {k: v for k, v in payload.items() if k != "role_ref"} if role_switch else payload
+            if operation == b06.OPERATION:
+                stage = b06.validate(selector_input)
+                if role_switch and "own_members" not in selector_input:
+                    raise team_battle.BattleRequestError(400, "Missing selected teams")
+                with LOCK:
+                    ready, catalog = CATALOG['ready'], CATALOG['species']
+                if not ready:
+                    return self.respond(503, {'error': 'Game data unavailable'})
+                token = try_reserve_compute('team_battle')
+                if token is None:
+                    return self.respond(409, {'error': 'Another calculation is running'})
+                try:
+                    game_master, cpms, species = engine.game_data()
+                    if role_switch:
+                        import pvpoke_tournament_roles as roles
+                        payload = roles.switch_payload(scope, payload, game_master)
+                    result = b06.compare(stage, engine.DATA / 'gamemaster.json',
+                                         selected=payload if 'own_members' in payload else None,
+                                         catalog=catalog, cpms=cpms, species=species, engine=engine)
+                finally:
+                    release_compute(token)
+                return self.respond(200, result)
             if operation == party_continuity.OPERATION:
                 party_continuity.validate(payload)
                 with LOCK:
@@ -936,9 +964,18 @@ class Handler(BaseHTTPRequestHandler):
                     result = tactical_history.request(TEAM_BATTLES, scope, owners[0], payload,
                                                       engine.DATA / 'gamemaster.json')
                 return self.respond(200, result)
-            if operation == 'start':
+            if operation in ('start', 'selection-roles'):
+                import pvpoke_tournament_roles as roles
                 exercise = None
-                if generated_shield.SELECTOR in payload:
+                if "role_ref" in payload and not role_switch and (payload.get("quick_three") is not True or
+                                              generated_shield.SELECTOR in payload or fixed_lessons.SELECTOR in payload):
+                    raise team_battle.BattleRequestError(409, "Expired or changed selection")
+                if b05.accepts_selector(payload.get(fixed_lessons.SELECTOR)):
+                    b05.validate(selector_input)
+                    if not b05.enabled():
+                        return self.respond(404, {'error': 'Synthetic switch timing exercise is unavailable'})
+                    exercise = b05
+                elif generated_shield.SELECTOR in payload:
                     exercise = generated_shield
                     if not exercise.enabled():
                         return self.respond(404, {'error': 'Generated practice is unavailable'})
@@ -1004,15 +1041,33 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
+                if operation == "selection-roles":
+                    if "role_ref" in payload:
+                        _, _, plan = roles.resolve(scope, payload, game_master)
+                        return self.respond(200, {"plan": plan})
+                    token = try_reserve_compute("team_battle")
+                    if token is None:
+                        return self.respond(409, {"error": "Another calculation is running"})
+                    try:
+                        result = roles.compare(scope, payload, game_master, game_data)
+                    finally:
+                        release_compute(token)
+                    return self.respond(200, result)
                 if exercise or "quick_three" in payload:
                     token = try_reserve_compute('team_battle')
                     if token is None:
                         return self.respond(409, {'error': 'Another calculation is running'})
                     try:
+                        if role_switch:
+                            payload = roles.switch_payload(scope, payload, game_master)
                         if exercise is fixed_lessons:
                             result = exercise.start_banked(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
                         elif exercise:
                             result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=PARTY.get_party, **game_data)
+                        elif "role_ref" in payload:
+                            own, opponent, _ = roles.resolve(scope, payload, game_master)
+                            result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
+                                                        quick_game_master=game_master, practice_seed=party_continuity.SEED)
                         else:
                             own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
                             result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,

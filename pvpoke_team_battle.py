@@ -28,7 +28,7 @@ APP_PATH = "/app-api/team-battle/"
 API_PATH = "/api/team-battle/"
 CONTINUITY_OPERATION = "party-continuity"
 OPERATIONS = ("history", "start", "state", "step", "review", "scenario-review", "rematch", "restart", "close",
-              CONTINUITY_OPERATION)
+              CONTINUITY_OPERATION, "switch-compare", "selection-roles")
 APP_ROUTES = frozenset(APP_PATH + operation for operation in OPERATIONS)
 API_ROUTES = frozenset(API_PATH + operation for operation in OPERATIONS)
 SCOPE_HEADER = "X-PvPoke-Battle-Scope"
@@ -235,6 +235,8 @@ def _battle_move_catalog(engine):
 def _unsupported_move(row, moves):
     for field in MOVE_FIELDS:
         move_id = row[field]
+        if field == "charged2" and move_id == "":
+            continue
         move = moves.get(move_id)
         if not move or move.get("formChange") or {"instant", "ignoresFaint"}.intersection(move.get("tags") or ()):
             return move_id
@@ -254,11 +256,13 @@ def _require_battle_members(rows, species, engine, label):
                                      diagnostic=f"move:{sid}:{move}")
 
 
-def _require_two_charged_moves(row, sid, catalog):
-    """Party analysis can use a blank second move; the battle contract cannot."""
+def _validate_single_charge(row, sid, catalog, species):
+    """Allow an empty second slot only if both catalogs agree."""
+    from pvpoke_batch_v2 import charged_move_pool
     pool = (catalog.get(sid) or {}).get("chargedMoves") or ()
-    if len(set(pool)) == 1 and not str(row.get("charged2") or "").strip():
-        raise BattleRequestError(422, f"練習対戦ではゲージ技が1つのポケモンは未対応です ({sid})",
+    if (len(set(pool)) == 1 and not row.get("charged2") and
+            set(pool) != set(charged_move_pool(species.get(sid, {})))):
+        raise BattleRequestError(422, f"ゲージ技の一覧が一致しません ({sid})",
                                  diagnostic=f"single_charged:{sid}")
 
 
@@ -274,7 +278,7 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
         sid = str(row.get("species") or "").strip().lower()
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
-        _require_two_charged_moves(row, sid, catalog)
+        _validate_single_charge(row, sid, catalog, species)
         if row.get("mega_level") not in (None, "") or row.get("charged3") not in (None, ""):
             raise BattleRequestError(422, "保存パーティのメガ段階・追加ゲージ技はこの対戦で使えません")
         if is_mega_form(sid) or "mega" in ((species.get(sid) or {}).get("tags") or ()):
@@ -296,7 +300,7 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
         sid = str(row.get("species") or "").strip().lower()
         if sid.endswith("_shadow-shadow"):
             sid = sid.removesuffix("-shadow")
-        _require_two_charged_moves(row, sid, catalog)
+        _validate_single_charge(row, sid, catalog, species)
         raw = species.get(sid)
         if not sid or sid not in catalog or not _is_legal_cpu_species(sid, raw, allow_cramorant=True):
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
@@ -1339,7 +1343,7 @@ class BattleSessions:
         self._idle_seconds = idle_seconds
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None,
-              quick=False, fixed_replay=None, quick_game_master=None):
+              quick=False, fixed_replay=None, quick_game_master=None, practice_seed=None):
         if fixed_replay is not None and (not quick or gamemaster is not None or quick_game_master is not None):
             raise ValueError("A fixed replay requires pinned quick practice")
         if fixed_replay is None and quick != (quick_game_master is not None):
@@ -1350,7 +1354,7 @@ class BattleSessions:
             preview = [{key: row[key] for key in ("species", "roster_clause_id")} for row in opponent]
             if ordered_selection:
                 for item, row in zip(preview, opponent):
-                    item["known_moves"] = [row[key] for key in MOVE_FIELDS]
+                    item["known_moves"] = [row[key] for key in MOVE_FIELDS if row[key]]
             active_master = gamemaster
             if fixed_replay:
                 active_master = files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster))
@@ -1359,12 +1363,13 @@ class BattleSessions:
                     quick_gamemaster_bytes(quick_game_master), prefix="pokemoniv-quick-three-"))
             def make_environment():
                 if quick:
-                    return QuickPracticeEnvironment(active_master, own, opponent, ruleset_id=RULESET)
+                    environment_type = getattr(fixed_replay, "environment_type", QuickPracticeEnvironment)
+                    return environment_type(active_master, own, opponent, ruleset_id=RULESET)
                 return SixToThreeEnvironment(
                     gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                     ordered_selection=ordered_selection, web_ui=True)
             environment = make_environment()
-            seed = secrets.randbits(32)
+            seed = secrets.randbits(32) if practice_seed is None else practice_seed
             try:
                 if fixed_replay:
                     view = fixed_replay.restore(environment)
@@ -1450,7 +1455,8 @@ class BattleSessions:
                 return {"battle_id": battle_id, "closed": True}
             try:
                 if session.fixed_replay and (
-                    operation in ("review", "scenario-review") or
+                    (operation == "rematch" and getattr(session.fixed_replay, "supports_rematch", True) is not True)
+                    or operation in ("review", "scenario-review") or
                     (operation == "restart" and getattr(session.fixed_replay, "supports_active_restart", False) is not True)
                 ):
                     raise BattleRequestError(409, "Ordinary battle operations are unavailable for tactical replays")

@@ -81,11 +81,16 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.addCleanup(stop)
         return server
 
-    def request(self, operation, payload, headers=None):
+    def request(self, operation, payload, headers=None, *, headers_only=False):
         connection = http.client.HTTPConnection(*self.gateway.server_address, timeout=20)
         try:
-            connection.request("POST", battle.APP_PATH + operation, json.dumps(payload),
-                               {"Content-Type": "application/json", **(self.root if headers is None else headers)})
+            body = json.dumps(payload).encode()
+            # Send just the headers for pre-body rejections on Windows. Sending
+            # unread bytes can reset the connection before we receive the status.
+            connection.request("POST", battle.APP_PATH + operation,
+                               None if headers_only and os.name == "nt" else body,
+                               {"Content-Type": "application/json", "Content-Length": str(len(body)),
+                                **(self.root if headers is None else headers)})
             response = connection.getresponse()
             body = response.read()
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
@@ -138,8 +143,8 @@ class TeamBattleHTTPTests(unittest.TestCase):
         from pvpoke_party_opponent_contrast import MODE
         op = battle.CONTINUITY_OPERATION
         request = {"quick_three": True, "ruleset_id": battle.RULESET, "mode": MODE,"contrast":"built_in"}
-        self.assertEqual(self.request(op, request, headers={})[0], 401)
-        self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"})[0],403)
+        self.assertEqual(self.request(op, request, headers={}, headers_only=True)[0], 401)
+        self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"}, headers_only=True)[0],403)
         self.assertEqual(self.request(op, {**request,"seed":31})[0],400)
         self.assertEqual(self.request(op, {**request,"own_members":self.rows[:3]})[0],400)
         self.assertEqual(self.request(op, {**request,"contrast":"selected","own_members":self.rows,
@@ -257,7 +262,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertRegex(result.stdout, r"(?m)^.*pass 25$")
+        self.assertRegex(result.stdout, r"(?m)^.*pass 26$")
         self.assertRegex(result.stdout, r"(?m)^.*skipped 0$")
 
     def test_paired_native_same_conditions_one_member_difference_and_policy(self):
@@ -344,16 +349,97 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.sessions._sessions, {})
         self.assertEqual(self.store.get_party(self.party["id"])["revision"], self.party["revision"])
 
+    def test_selection_roles_requires_authenticated_origin_and_bound_reference(self):
+        op = "selection-roles"
+        request = {"quick_three": True, "role_ref": "unissued"}
+        self.assertEqual(self.request(op, request, headers={}, headers_only=True)[0], 401)
+        self.assertEqual(self.request(op, request, headers={**self.root, "Origin": "https://evil.example"},
+                                      headers_only=True)[0], 403)
+        self.assertEqual(self.request(op, request)[0], 409)
+        self.assertEqual(self.request("start", request)[0], 409)
+        self.assertEqual(self.request(op, {"seed": 1})[0], 422)
+        self.assertIsNone(web.COMPUTE_OWNER)
+
+    def test_selection_roles_same_cookie_only_and_worker_restart(self):
+        import pvpoke_tournament_roles as roles
+        op = "selection-roles"
+        def login():
+            return {"Cookie": self.browser_login.issue(secure=False).split(";", 1)[0]}
+        first, second = login(), login()
+        payload = dict(own=self.rows, enemy=[{k:r[k] for k in roles.MOVE_KEYS} for r in self.enemy],
+                       side="own", base=[0,1,2], observed=[0,1], lead=0, ruleset=battle.RULESET)
+        with patch.object(roles, "_OPENINGS", {}):
+            code, result = self.request(op, payload, first)
+            self.assertEqual(code, 200, result.get("error"))
+            self.assertEqual(result["info"]["consistent"], 4)
+            packet = next(c["practice"] for row in result["rows"] for c in row["cells"] if "practice" in c)
+            self.assertEqual(self.request(op, packet, first)[0], 200)
+            for operation in (op, "start"):
+                self.assertEqual(self.request(operation, packet, second)[0], 409)
+                self.assertEqual(self.request(operation, packet, self.root)[0], 409)
+                self.assertEqual(self.request(operation, dict(packet, seed=17), first)[0], 409)
+            self.assertFalse(self.sessions._sessions)
+            code, state = self.request("start", packet, first)
+            self.assertEqual(code, 200, state.get("error"))
+            self.battles.append((state["battle_id"], first))
+            self.assertEqual(self.sessions._sessions[state["battle_id"]].seed, roles.dynamic.paired.SEED)
+            roles._OPENINGS.clear()
+            self.assertEqual(self.request(op, packet, first)[0], 409)
+            self.assertEqual(self.request("start", packet, first)[0], 409)
+            self.assertEqual(len(self.sessions._sessions), 1)
+            self.assertIsNone(web.COMPUTE_OWNER)
+
+    def test_selection_roles_switch_uses_only_the_private_verified_lineups(self):
+        import pvpoke_tournament_roles as roles
+        owner = {"Cookie": self.browser_login.issue(secure=False).split(";", 1)[0]}
+        other = {"Cookie": self.browser_login.issue(secure=False).split(";", 1)[0]}
+        self.enterContext(patch.object(roles, "_OPENINGS", {}))
+        self.enterContext(patch.dict(os.environ, {web.b05.ENABLE: "1", "PVP_TACTICAL_B06_ENABLED": "1"}))
+        code, comparison = self.request("selection-roles", dict(
+            own=self.rows, enemy=[{k:r[k] for k in roles.MOVE_KEYS} for r in self.enemy],
+            side="own", base=[0,1,2], observed=[0,1], lead=0, ruleset=battle.RULESET), owner)
+        self.assertEqual(code, 200, comparison.get("error"))
+        packet = next(c["practice"] for row in comparison["rows"] if row["kind"] == "replace"
+                      for c in row["cells"] if "practice" in c)
+        payload = {k:v for k,v in packet.items() if k != "quick_three"}
+        payload["stage"] = web.b05.STAGES[1]
+        start = dict(payload, tactical_problem=web.b05.SELECTED_STAGE)
+        for op, data in (("start", start), (web.b06.OPERATION, payload)):
+            self.assertEqual(self.request(op, data, other)[0], 409)
+            self.assertEqual(self.request(op, dict(data, seed=1), owner)[0], 400)
+            tampered = deepcopy(data)
+            tampered["opponent_members"].reverse()
+            self.assertEqual(self.request(op, tampered, owner)[0], 409)
+            with patch.dict(os.environ, {web.b05.ENABLE:"0"}):
+                self.assertEqual(self.request(op, data, owner)[0], 404)
+        with patch.object(web.b06, "compare", return_value={"status":"test"}) as compare:
+            self.assertEqual(self.request(web.b06.OPERATION, payload, owner)[0], 200)
+            actual = compare.call_args.kwargs["selected"]
+            self.assertNotIn("role_ref", actual)
+            for side in ("own_members", "opponent_members"):
+                self.assertEqual([{k:r[k] for k in roles.MOVE_KEYS} for r in actual[side]], packet[side])
+                for public, private in zip(packet[side], actual[side]):
+                    self.assertEqual(set(public), set(roles.MOVE_KEYS))
+                    self.assertEqual(set(private), set(roles.MOVE_KEYS) | {"atk","def","hp","level_override"})
+        with patch.object(web.b05, "start", return_value={"status":"test"}) as begin:
+            self.assertEqual(self.request("start", start, owner)[0], 200)
+            self.assertEqual(begin.call_args.args[2], dict(actual, tactical_problem=web.b05.SELECTED_STAGE))
+            roles._OPENINGS.clear()
+            self.assertEqual(self.request("start", start, owner)[0], 409)
+            self.assertEqual(begin.call_count, 1)
+        self.assertFalse(self.sessions._sessions)
+        self.assertIsNone(web.COMPUTE_OWNER)
+
     def test_paired_gateway_auth_origin_limits_disabled_and_fail_closed(self):
         request = self._paired()
         op = battle.CONTINUITY_OPERATION
         with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "0"}):
             self.assertEqual(self.request(op, request)[0], 503)
         with patch.dict(os.environ, {"PVP_TEAM_BATTLE_ENABLED": "1"}):
-            self.assertEqual(self.request(op, request, headers={})[0], 401)
-            self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"})[0], 403)
+            self.assertEqual(self.request(op, request, headers={}, headers_only=True)[0], 401)
+            self.assertEqual(self.request(op, request, headers={**self.root, "Origin":"https://evil.example"}, headers_only=True)[0], 403)
             self.assertEqual(self.request(op, {**request, "seed": 1})[0], 400)
-            self.assertEqual(self.request(op, {**request, "oversize": "a"*16385})[0], 413)
+            self.assertEqual(self.request(op, {**request, "oversize": "a"*16385}, headers_only=True)[0], 413)
             self.assertEqual(self.request(op, {**request, "ruleset_id": "mega-cup"})[0], 422)
             self.assertEqual(self.request(op, {**request, "candidates":[{
                 **request["candidates"][0], "members": [request["candidates"][0]["members"][0]]*3
@@ -473,8 +559,11 @@ class TeamBattleHTTPTests(unittest.TestCase):
         path=session.environment._gamemaster
         self.assertNotEqual(path,self.master)
         self.assertEqual(json.loads(path.read_bytes()),self.gm)
-        self.assertEqual(path.stat().st_mode & 0o777,0o400)
-        self.assertEqual(path.parent.stat().st_mode & 0o777,0o700)
+        if os.name == "nt":
+            self.assertEqual(path.stat().st_mode & 0o222, 0)  # Windows read-only attribute
+        else:
+            self.assertEqual(path.stat().st_mode & 0o777,0o400)
+            self.assertEqual(path.parent.stat().st_mode & 0o777,0o700)
         first=self._snapshot_follow_opening(opening)
         self.assertTrue(first)
         self._snapshot_alter_fixture()
@@ -673,6 +762,8 @@ class TeamBattleHTTPTests(unittest.TestCase):
         @contextmanager
         def stage_but_lose_path(*args,**kw):
             with real(*args,**kw) as path:
+                if os.name == "nt":
+                    path.chmod(0o600)
                 path.unlink()
                 recorded.append(path)
                 self.assertTrue(self.master.is_file())
@@ -691,6 +782,8 @@ class TeamBattleHTTPTests(unittest.TestCase):
         session=self.sessions._sessions[state["battle_id"]]
         old_worker=session.environment
         path=old_worker._gamemaster
+        if os.name == "nt":
+            path.chmod(0o600)
         path.unlink()
         self.assertTrue(self.master.is_file())
         self.assertEqual(self.request("restart",self._snapshot_revision(state))[0],503)

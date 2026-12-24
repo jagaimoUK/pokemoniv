@@ -18,7 +18,9 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
-                        "read-record-analysis", "list-practice-positions"})
+                        "read-record-analysis", "list-practice-positions",
+                        "read-match-review", "correct-match-review", "save-match-reflection",
+                        "save-selection-reflection", "list-selection-reflections"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -244,16 +246,38 @@ def _observed_game(record, picks, source, source_match=None):
 def _stored_game(record):
     base = {"lead", "bench", "outcome"}
     observed = base | {"observed_picks", "observed_source"}
-    if type(record) is not dict or set(record) not in (base, observed, observed | {"source_match"}):
+    if type(record) is not dict or set(record) not in (base, observed, observed | {"source_match"}, observed | {"source_match","display_order"}):
         raise Invalid("保存済み試合の入力項目を確認してください")
     result = _game(record["lead"], record["bench"], record["outcome"])
     if "observed_picks" in record:
         result = _observed_game(result, record["observed_picks"], record["observed_source"], record.get("source_match"))
         if "source_match" in record and result.get("source_match") != record["source_match"]:
             raise Invalid("保存済みPGTM対戦IDを確認してください")
+        if "display_order" in record:
+            order = record["display_order"]
+            if (type(order) is not list or not all(type(i) is int for i in order)
+                    or sorted(order) != result["observed_picks"]):
+                raise Invalid("PGTM表示順を確認してください")
+            result["display_order"] = order
         if result["observed_picks"] != record["observed_picks"]:
             raise Invalid("保存済みの選出順序を確認してください")
     return result
+
+
+def _saved_relation(db, owner, series, game, prior, incoming):
+    relation = _record_relation(json.loads(prior), incoming)
+    if relation != "enrich":
+        return relation
+    # Unordered evidence cannot silently replace a corrected lead or bench.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tournament_match_edits_v1'").fetchone():
+        edit = db.execute("""SELECT body FROM tournament_match_edits_v1
+            WHERE owner=? AND source_key=? ORDER BY rowid DESC LIMIT 1""",
+            (owner, f"bo3:{series}:{game}")).fetchone()
+        if edit:
+            corrected = _stored_game(json.loads(edit[0]))
+            if corrected["lead"] is not None or corrected["bench"] != [None, None]:
+                return "conflict"
+    return relation
 
 
 def _record_relation(prior, incoming):
@@ -264,6 +288,10 @@ def _record_relation(prior, incoming):
         return "conflict"
     if prior == incoming:
         return "same"
+    if "display_order" in incoming and prior == {k:v for k,v in incoming.items() if k!="display_order"}:
+        return "enrich"
+    if "display_order" in prior and incoming == {k:v for k,v in prior.items() if k!="display_order"}:
+        return "same"  # A legacy reimport must not erase a confirmed display order.
     left,right = ("observed_picks" in row for row in (prior,incoming))
     base = ("lead", "bench", "outcome")
     if left == right or any(prior[k] != incoming[k] for k in base):
@@ -332,6 +360,7 @@ BULK_COLUMNS = {
     "選出確認1":"observed1", "observed1":"observed1",
     "選出確認2":"observed2", "observed2":"observed2",
     "選出確認3":"observed3", "observed3":"observed3",
+    "pgtm表示順":"pgtm_order",
     "pgtm対戦id":"source_match", "source_match":"source_match",
     "勝敗":"outcome", "outcome":"outcome",
 }
@@ -489,6 +518,8 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 event=_pgtm_id(event)
                 if all(pick in UNKNOWN for pick in observed):
                     raise Invalid("PGTM対戦IDには確認済みの選出3体が必要です")
+            if "pgtm_order" in fields and (fields["pgtm_order"] != "1" or not source_match):
+                raise Invalid("PGTM表示順には対戦IDが必要です")
             if any(raw_pick not in UNKNOWN for raw_pick in observed):
                 # An explicit versioned roster and event-scoped numbered game
                 # bind the evidence; never resolve it by display name alone.
@@ -500,6 +531,8 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 if any(species not in selected for species in observed_species):
                     raise Invalid("選出に登録済み6体以外のポケモンがいます")
                 record=_observed_game(record,[selected[species] for species in observed_species],OBSERVED_SOURCE,source_match)
+                if "pgtm_order" in fields:
+                    record["display_order"] = [selected[species] for species in observed_species]
                 if source_match:
                     scope=(rid,event,series)
                     source=(event,source_match)
@@ -537,7 +570,7 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 if resolved is not None:
                     prior=db.execute("SELECT record FROM tournament_games_v1 WHERE owner=? AND series=? AND game=?",
                                      (owner,resolved,game)).fetchone()
-                    if prior is not None and _record_relation(json.loads(prior[0]),record)=="conflict":
+                    if prior is not None and _saved_relation(db,owner,resolved,game,prior[0],record)=="conflict":
                         raise Invalid("保存済みの同じ試合と一致しません。既存記録は変更しません")
             output.append(row)
         except Invalid as exc:
@@ -645,6 +678,18 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_unassigned_games_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,record_key TEXT NOT NULL,record TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,record_key));
+              CREATE TABLE IF NOT EXISTS tournament_match_edits_v1(
+                owner TEXT NOT NULL, roster TEXT NOT NULL, source_key TEXT NOT NULL,
+                base_ref TEXT NOT NULL, body TEXT NOT NULL, own TEXT, applied_ref TEXT NOT NULL,
+                PRIMARY KEY(owner,roster,source_key,base_ref));
+              CREATE TABLE IF NOT EXISTS tournament_match_reflections_v1(
+                owner TEXT NOT NULL, record_id TEXT NOT NULL, ref TEXT NOT NULL, snapshot TEXT NOT NULL,
+                PRIMARY KEY(owner,record_id,ref));
+              CREATE TABLE IF NOT EXISTS tournament_selection_reflections_v1(
+                owner TEXT NOT NULL, id TEXT NOT NULL, context TEXT NOT NULL, reason TEXT NOT NULL,
+                picks TEXT NOT NULL, opponents TEXT NOT NULL, PRIMARY KEY(owner,id));
+              CREATE INDEX IF NOT EXISTS tournament_selection_reflections_context
+                ON tournament_selection_reflections_v1(owner,context);
               CREATE TABLE IF NOT EXISTS tournament_games_v1(
                 owner TEXT NOT NULL,series TEXT NOT NULL,game INTEGER NOT NULL,record TEXT NOT NULL,
                 PRIMARY KEY(owner,series,game));
@@ -734,7 +779,7 @@ class TournamentRegistry:
             raise Denied("registry_series_full",409)
         raw = _json(row)
         if game in records:
-            relation=_record_relation(json.loads(records[game]),row)
+            relation=_saved_relation(db,owner,series,game,records[game],row)
             if relation=="conflict":
                 raise Denied("registry_game_conflict",409)
             if relation=="enrich":
@@ -790,7 +835,7 @@ class TournamentRegistry:
             signature=sha256(_json([{k:v for k,v in r.items() if k!="row"} for r in rows]).encode()).hexdigest()
             for index,row in enumerate(rows):
                 rid,series,sid,event,game=(row[k] for k in ("roster_id","series","series_id","event","game"))
-                record={k:row[k] for k in ("lead","bench","outcome","observed_picks","observed_source","source_match") if k in row}
+                record={k:row[k] for k in ("lead","bench","outcome","observed_picks","observed_source","source_match","display_order") if k in row}
                 if (sid is None and series is None) or game is None:
                     key=f"{signature}:{index}"
                     prior=db.execute("SELECT 1 FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? AND record_key=?",
@@ -818,6 +863,12 @@ class TournamentRegistry:
         owner = _owner(actor)
         op = args.get("operation")
         try:
+            if op in ("read-match-review", "correct-match-review", "save-match-reflection"):
+                from pvpoke_tournament_match_review import request
+                return request(self, owner, args, op)
+            if op in ("save-selection-reflection", "list-selection-reflections"):
+                from pvpoke_tournament_match_review import selection_reflection
+                return selection_reflection(self, owner, args, save=op == "save-selection-reflection")
             if op == "list-practice-positions":
                 from pvpoke_tournament_event_analysis import list_practice_positions
                 _keys(args)
@@ -968,6 +1019,13 @@ class TournamentRegistry:
                         WHERE l.owner=? AND l.series_id=? LIMIT 1""",(owner,item["id"])).fetchone()
                     if detail:
                         item.update(zip(("event_id","set_number","event_name","event_date","round_label","played_on"),detail))
+                from pvpoke_tournament_event_analysis import _records, _read_game
+                changed = {(row.series,row.game):_read_game(row)
+                           for row in _records(db, owner, rosters=[args["roster_id"]], limit=-1)
+                           if row.edit_ref is not None}
+                for item in result["series"]:
+                    item["games"] = [{"game": g["game"], **changed.get((item["id"], g["game"]), g)}
+                                     for g in item["games"]]
                 if unassigned:
                     result["unassigned"]=[json.loads(row) for (row,) in unassigned]
                 return result

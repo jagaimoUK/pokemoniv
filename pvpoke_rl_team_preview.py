@@ -23,8 +23,10 @@ def ident(value):
 def prepared(row):
     if (type(row) is not dict or set(row) != FIELDS or
             not all(ident(row[k]) for k in
-                    ("species", "fast", "charged1", "charged2",
+                    ("species", "fast", "charged1",
                      "combatant_id", "roster_clause_id")) or
+            (row["charged2"] != "" and not ident(row["charged2"])) or
+            row["charged1"] == row["charged2"] or
             not all(type(row[k]) is int and 0 <= row[k] <= 15
                     for k in ("atk", "def", "hp")) or
             type(row["level"]) not in (int, float) or

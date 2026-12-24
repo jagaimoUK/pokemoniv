@@ -62,7 +62,7 @@ function preparePgtmObservedParty(input, expectedName) {
     indices.push(matches[0]);
    }
    // Canonical display index is presentation, NEVER selection/lead order.
-   return {player:roster.player,picks:indices.slice().sort((a,b)=>a-b),reason:null};
+   return {player:roster.player,displayOrder:indices,picks:indices.slice().sort((a,b)=>a-b),reason:null};
   });
   games.push({game:game.game,groups});
  }
@@ -294,16 +294,16 @@ function showPgtmObservedPreview(container, view, expiry, onOpen, now=()=>Date.n
    if(!registered){status.textContent='相手の種・形態と確認できたCPが一致する保存済み編成を一意に確認できません。確認画面は利用できます。';return;}
    const rows=row.observed.games.flatMap(g=>{
     const formal=row.games.find(actual=>actual.game===g.game);
-    const picks=g.groups.find(group=>group.player===row.opponent)?.picks;
+    const picks=g.groups.find(group=>group.player===row.opponent)?.displayOrder;
     if(!formal||!Array.isArray(picks))return [];
     const ids=picks.map(i=>registered.keys[i]);
     if(ids.some(id=>typeof id!=='string')||new Set(ids).size!==3)return [];
-    return [[row.opponent,registered.id,packet.tournament,row.series,g.game,'?','?','?',outcome[formal.outcome]||'?',...ids,row.match].map(quote).join(',')];
+    return [[row.opponent,registered.id,packet.tournament,row.series,g.game,'?','?','?',outcome[formal.outcome]||'?',...ids,row.match,'1'].map(quote).join(',')];
    });
    if(!rows.length)return;
    kind.value='games-multi';if(kind.value!=='games-multi')return;
    kind.dispatchEvent(new Event('change',{bubbles:true}));
-   input.value=['相手名,編成ID,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗,選出確認1,選出確認2,選出確認3,PGTM対戦ID',...rows].join('\n');
+   input.value=['相手名,編成ID,大会ID,セット番号,試合番号,先発,控え1,控え2,勝敗,選出確認1,選出確認2,選出確認3,PGTM対戦ID,PGTM表示順',...rows].join('\n');
    input.dispatchEvent(new Event('input',{bubbles:true}));csvPanel.open=true;
    status.textContent='相手の順不同の選出をCSV下書きに入れました。先発・控えは未確認です。「内容を確認」から進めてください。未保存です。';
    input.focus();
