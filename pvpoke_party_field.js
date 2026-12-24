@@ -229,11 +229,13 @@ function fieldResult(result,still){
      addLine(box,'総勝数が増えた別選出です。相手の戦術は標準のみで、特定の相手先発への勝数が低下する場合があります。');
      for(const ref of references){
       const candidate=options[ref.index];
-      addLine(box,line(candidate.order)+'　基本 '+p.results[0].wins+'勝 → '+candidate.wins+'勝');
-      for(const drop of ref.lead_drops)addLine(box,'相手先発 '+show(drop.lead)+'　'+drop.before+'勝 → '+drop.after+'勝');
-      if(ref.clocks.some(Boolean))addLine(box,'試合時計で未決着　基本 '+ref.clocks[0]+'件 ／ 参考 '+ref.clocks[1]+'件');
+      const item=node('div',null,'field-line');box.append(item);
+      item.append(node('strong',line(candidate.order)));
+      addLine(item,'基本 '+p.results[0].wins+'勝 → '+candidate.wins+'勝');
+      for(const drop of ref.lead_drops)addLine(item,'相手先発 '+show(drop.lead)+'　'+drop.before+'勝 → '+drop.after+'勝');
+      if(ref.clocks.some(Boolean))addLine(item,'試合時計で未決着　基本 '+ref.clocks[0]+'件 ／ 参考 '+ref.clocks[1]+'件');
       const button=node('button','この参考選出で試す');button.type='button';
-      referenceButtons.push({button,ref,box});
+      referenceButtons.push({button,ref,item});
      }
     }
     const alternatives=Object.entries(p.structures).filter(([k])=>['ABX','XAB','ABB'].includes(k));
@@ -279,14 +281,14 @@ function fieldResult(result,still){
         return {quick_three:true,own_members:own,opponent_members:other};
        });
       if(launch)training.append(launch);
-      if(launch)for(const {button,ref,box} of referenceButtons){
+      if(launch)for(const {button,ref,item} of referenceButtons){
        button.onclick=()=>{
         pick.value=String(ref.index);
         const worse=[...ref.difference.worse,...ref.difference.draws_lost][0];
         if(worse!==undefined)foe.value=String(worse);
         refreshAdvice();training.open=true;pick.focus();
        };
-       box.append(button);
+       item.append(button);
       }
      }
     }
