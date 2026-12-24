@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from pvpoke_match_record_csv import ID, MAX_ROWS, MatchRecordError, _json, export_csv, normalize_record
+from pvpoke_match_record_csv import ID, MAX_ROWS, MatchRecordError, _json, export_csv, import_csv, normalize_record
 
 
 class MatchRecordConflict(MatchRecordError):
@@ -35,6 +35,42 @@ class MatchRecordStore:
     def __init__(self, path):
         self.path = Path(path)
 
+    @staticmethod
+    def _ensure_schema(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS match_records_v1 (
+            owner TEXT NOT NULL, battle_id TEXT NOT NULL, record_json TEXT NOT NULL,
+            PRIMARY KEY (owner, battle_id)
+        )""")
+
+    def import_owned_csv(self, owner, data):
+        """Atomically import bounded manual observations for a server-derived owner.
+
+        Like the offline preflight, compare normalized records. Preserve any
+        semantically identical legacy payload bytes. Single-save remains strict.
+        """
+        _validate_owner(owner)
+        records = import_csv(data)
+        if any(record["source"] != "manual" for record in records):
+            raise MatchRecordError("manual observation required")
+        if not records:
+            return {"inserted": 0, "unchanged": 0}
+        inserted = 0
+        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._ensure_schema(db)
+            for record in records:
+                battle_id = record["battle_id"]
+                old = self._get(db, owner, battle_id)
+                if old is not None:
+                    if _decode_stored(old, battle_id) != record:
+                        raise MatchRecordConflict("conflicting battle_id")
+                    continue
+                payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                db.execute("INSERT INTO match_records_v1(owner,battle_id,record_json) VALUES (?,?,?)",
+                           (owner, battle_id, payload))
+                inserted += 1
+        return {"inserted": inserted, "unchanged": len(records) - inserted}
+
     def save(self, owner, record):
         _validate_owner(owner)
         record = normalize_record(record)
@@ -43,10 +79,7 @@ class MatchRecordStore:
         payload = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS match_records_v1 (
-                owner TEXT NOT NULL, battle_id TEXT NOT NULL, record_json TEXT NOT NULL,
-                PRIMARY KEY (owner, battle_id)
-            )""")
+            self._ensure_schema(db)
             inserted = db.execute(
                 """INSERT INTO match_records_v1 VALUES (?, ?, ?)
                    ON CONFLICT(owner, battle_id) DO NOTHING""",
