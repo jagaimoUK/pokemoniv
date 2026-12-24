@@ -1279,6 +1279,12 @@ def public_observation(view, fast_timing=(), hit_effects=()):
             "recent_events": public_events}
 
 
+def _public_enemy_has_disguise(observation):
+    enemy = (observation or {}).get("opponent", {})
+    return (enemy.get("active_species") == "mimikyu" or
+            any(row.get("species") == "mimikyu" for row in enemy.get("revealed", [])))
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1304,6 +1310,7 @@ class BattleSession:
     lock: Lock = field(default_factory=Lock)
     timer: Timer | None = None
     closed: bool = False
+    terminal_public_disguise: bool = False
 
     def reset_exercise(self):
         self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
@@ -1311,13 +1318,12 @@ class BattleSession:
 
     def snapshot(self, battle_id):
         disguise_model = self.disguise_model
-        if self.quick and self.observation:
-            # Quick practice doesn't publish the opponent bench. The metadata
-            # must not reveal a rule before a matching opponent is visible.
-            public_enemy = self.observation.get("opponent", {})
-            if (public_enemy.get("active_species") == "mimikyu" or
-                    any(row.get("species") == "mimikyu" for row in public_enemy.get("revealed", []))):
-                disguise_model = DISGUISE_MODEL
+        if self.quick and (_public_enemy_has_disguise(self.observation) or
+                (self.status in ("terminated", "truncated") and self.terminal_public_disguise)):
+            # Only preserve metadata already public during the match. At KO or
+            # timeout the worker no longer supplies an observation; never
+            # inspect its private terminal state to recover the label.
+            disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
@@ -1532,6 +1538,7 @@ class BattleSessions:
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
+                    session.terminal_public_disguise = False
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
@@ -1572,6 +1579,7 @@ class BattleSessions:
         session.observation = observation
         session.revision += 1
         session.result = None
+        session.terminal_public_disguise = False
         session.review_actions.clear()
         session.review_result = None
         session.scenario_result = None
@@ -1611,6 +1619,7 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
+                session.terminal_public_disguise = session.quick and _public_enemy_has_disguise(previous)
                 session.observation = None
                 session.environment.close()
             else:
