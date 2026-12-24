@@ -13,7 +13,10 @@ permissions:
   contents: read
 jobs:
   notification-qa:
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -29,7 +32,7 @@ jobs:
           node tests/test_app_batch_notifications_nonblocking.cjs
       - run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.57.0
-          npx --no-install playwright install --with-deps chromium
+          npx --no-install playwright install chromium
       - run: node --test tests/browser_task26_notification.cjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
