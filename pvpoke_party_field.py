@@ -222,8 +222,13 @@ def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadl
     for match, queue in zip(matches, queues, strict=True):
         match["pending"] = sum(cells[k].get("reason") in dynamic.RETRYABLE for k in queue)
         _summarize(match, cells)
+    # A worker can spend several turns on a row and still need to retry it.
+    # Activity and cache hits are diagnostics, not disjoint result buckets.
+    tally = dynamic.tally(cells.values())
+    pending = sum(v.get("reason") in dynamic.RETRYABLE for v in cells.values())
     return matches, dict(executed=executed, cached=cached, unique=len(trials),
-                         pending=sum(v.get("reason") in dynamic.RETRYABLE for v in cells.values()))
+                         completed=tally["completed"], timeouts=tally["timeouts"], pending=pending,
+                         unavailable=tally["other_uncomputed"]-pending)
 
 
 def evaluate(builder, teams, foe, public, matrix, cards, master, deadline, focus=None):

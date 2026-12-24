@@ -102,7 +102,10 @@ function fieldResult(result,still){
  const summary=result.aggregate,check=summary.comparison;
  const total=k=>result.fields.reduce((n,f)=>n+(f.trials?.[k]||0),0);
  if(total('unique')){
-  pane.append(node('div','対戦 '+total('unique')+'件　今回計算 '+total('executed')+' ／ 再利用 '+total('cached')+' ／ 再開待ち '+total('pending'),'field-summary'));
+  const counts=node('div',null,'field-summary');pane.append(counts);
+  counts.append(node('strong','全 '+total('unique')+'件　決着・引分 '+total('completed')+'件'));
+  addLine(counts,'時計終了 '+total('timeouts')+' ／ 再開待ち '+total('pending')+' ／ その他の未計算 '+total('unavailable'));
+  addLine(pane,'今回の処理　再利用 '+total('cached')+'件 ／ 新たに着手 '+total('executed')+'件（途中で止まった対戦を含む）');
   if(total('pending')){
    const retry=node('button','未計算の対戦を再開');retry.type='button';
    retry.onclick=()=>{
@@ -227,7 +230,8 @@ function fieldResult(result,still){
       pick.setAttribute('aria-label','練習する自分の選出');foe.setAttribute('aria-label','練習する相手の選出');
       for(const [n,r] of options.entries())pick.append(new Option((practice?.index===n?'練習候補・':'')+(role[r.role]||'別の先発')+'　'+line(r.order),n));
       for(const t of trouble)foe.append(new Option((t.worse?'練習候補で悪化':t.draw?'基本で引分':t.remaining?'5条件で負け':'基本で負け')+'　'+line(t.order),t.k));
-      training.append(pick,foe);
+      const ownLabel=node('label','自分の3体'),foeLabel=node('label','相手の3体');
+      ownLabel.append(pick);foeLabel.append(foe);training.append(ownLabel,foeLabel);
       const advice=node('p');training.append(advice);
       const refreshAdvice=()=>{
        const k=Number(foe.value),n=Number(pick.value),r=options[n];

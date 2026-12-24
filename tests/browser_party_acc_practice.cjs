@@ -111,8 +111,8 @@ async function verifyWidth(browser, conf, width) {
         match.plans.push(alt);
         match.lost_answers = [{ target: match.foe[1], members: result.teams[0].slice(0, 2), shields: [1] }];
       }
-      result.fields[0].trials = {unique: 15, executed: 9, cached: 5, pending: requests.length === 1 ? 1 : 0};
-      if (requests.length > 1) result.fields[0].trials = {unique: 15, executed: 1, cached: 14, pending: 0};
+      result.fields[0].trials = {unique: 15, executed: 10, cached: 5, completed: 14, pending: 1};
+      if (requests.length > 1) result.fields[0].trials = {unique: 15, executed: 1, cached: 14, completed: 15, pending: 0};
       await route.fulfill({ json: { job_id: "acc-practice-fixture" } });
     });
     await page.route("**/app-api/party/status", async route => {
@@ -133,8 +133,11 @@ async function verifyWidth(browser, conf, width) {
     await page.locator("#fieldJump").click();
     await page.getByText("入力済みの6体で選出を比較します。", {exact:true}).waitFor();
     await page.locator("#fieldRun").click();
+    await page.locator("#partyFieldResult .field-summary").filter({hasText:"決着・引分 14件"}).waitFor();
+    assert(await page.locator("#calcDock").isHidden());
     await page.getByRole("button", {name:"未計算の対戦を再開"}).click();
-    await page.locator("#partyFieldResult .field-summary").filter({ hasText: "再利用 14" }).waitFor();
+    await page.locator("#partyFieldResult .field-summary").filter({hasText:"決着・引分 15件"}).waitFor();
+    await page.locator("#partyFieldResult").getByText(/再利用 14件/).waitFor();
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], requests[1]);
     if (width === 390) await page.getByText(/②では勝てる担当がいません/).waitFor();

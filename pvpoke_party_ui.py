@@ -1525,8 +1525,11 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='strategic_preview'){
  fieldResult(s.result,inputsStillMatch);
  const pending=s.result.fields.reduce((n,f)=>n+(f.trials?.pending||0),0);
- const note=pending?'計算の続きがあります。結果欄から再開できます。':'補完と選出を比較しました。試合時計が終了した対戦は未決着です。';
- status(note);dockFinish(true,pending?'途中結果':'比較完了',note);break;
+ const note=pending?'計算の続きがあります。結果欄から再開できます。':s.result.aggregate.complete===false?'時計終了や未計算を含むため、総合判定は保留です。':'補完と選出を比較しました。';
+ status(note);dockFinish(true,pending?'途中結果':'比較完了',note);
+ // The result itself has a live summary. Keep the mobile practice controls
+ // visible and do not show a full progress bar for a partial calculation.
+ $('calcDock').hidden=true;break;
  }else if(s.result.kind==='practice_opponent'){
  const composition=selectionCompositionKey(s.result.opponents);
  const differentBand=practiceThinking?.expectedBand&&practiceThinking.expectedBand!==s.result.band;

@@ -64,6 +64,20 @@ class FieldComparison(unittest.TestCase):
         self.assertEqual(before["panel"], after["panel"])
         self.assertEqual(len(set(before["panel"])), 60)
 
+    def test_started_but_interrupted_is_pending_not_a_clock_finish(self):
+        def partial(trials, *args, **kwargs):
+            rows = {k:dict(status="completed", outcome=field.dynamic.WIN) for k in trials}
+            for i,reason in enumerate(("timeout","time_budget","unsupported","decision_budget")):
+                rows[trials[i]] = dict(status="uncomputed", reason=reason, decisions=8)
+            return rows, len(trials)-1, 0, "fixture", "test"
+        self.native = partial
+        match = self.run_pair()
+        self.assertEqual(match["timeouts"], 1)
+        self.assertEqual(match["pending"], 1)
+        self.assertEqual(match["unavailable"], 2)
+        self.assertEqual(match["completed"]+4, match["unique"])
+        self.assertGreater(match["executed"], match["completed"])
+
     def test_loss_of_last_counter_is_visible_even_if_simulations_improve(self):
         for shield in field.dynamic.search.DIAGONAL:
             self.matrix["f", "A", shield] = 501
