@@ -1,0 +1,76 @@
+# Dracoviz visible-page observation prototype
+
+Scope: an inert DOM adapter only. This is not an application import route,
+browser extension, authenticated connector, or automated browser service.
+It performs no network or storage operations and does not read hidden data.
+Use the normal site/browser path with the user's authorization.
+
+The snapshot uses the provider's native tournament identifier. Participant
+indices are unique only within that snapshot, not persistent account IDs.
+Do not bind accounts by display name or generate PGTM UUIDs for this source.
+Raw CP and move labels (including no icon, explicit None, or unknown CP)
+must remain distinct from legal simulator inputs. Validate species, forms,
+and moves via the current roster catalog before connecting to calculation.
+Do not use an invalid observed CP as a simulated level.
+
+Visible match-score rows are raw set-level observations. A score alone does not
+establish selected Pokémon or the ordering of individual games; preserve bye
+and edited-score indicators and do not count them as played matches.
+
+For a large tournament snapshot, do not write all participants into the
+existing personal opponent registry. Its bounded CSV and owner quotas still
+apply. Next implementation step: owner-scoped versioned source snapshots,
+idempotent imports, explicit same-name/correction bindings, and selected
+roster projection via the existing registry/catalog. No production integration
+is proposed by this prototype.
+
+Tests:
+- `node --test tools/dracoviz-import/test-unit.cjs` (DOM-shaped fixture)
+- `CHROMIUM_PATH=/path/to/chromium node --test tools/dracoviz-import/test.cjs`
+  (synthetic browser fixtures; needs installed Playwright/Chromium).
+- On an authorized real public page, evaluate the read-only function in that
+  page's DOM; compare participant count, roster count, CP coverage, raw move
+  labels/types and score-row structure. Avoid exporting real data into logs,
+  test fixtures or PRs.
+
+The browser tests were prepared but could not start in the isolated test
+environment because its Chromium binary was missing. The DOM-shaped tests
+do not constitute smartphone or end-to-end application acceptance.
+
+## Isolated persistence and selected roster preview
+
+`snapshot_store.py` is a separate SQLite prototype, not registered with an
+application endpoint or a live database. Its caller must pass an independently
+verified owner; do not use a client-provided owner. The raw payload is a
+canonical observation: participant order is normalized for deterministic
+same-content re-import; duplicate indistinguishable participants remain
+separate occurrences. Original DOM indices are invalid after normalization.
+Always show and select the persisted canonical participant record from
+`read_snapshot` and pass its corresponding `participantToken` with the
+selected index. A token checks row consistency, not authentication.
+
+Identical imports do not create another revision. An explicit attribution
+override relocates a captured roster only to a unique, empty participant in
+the same saved snapshot. It leaves the original observation intact. New
+revisions do not automatically carry attribution overrides. Repeating a
+confirmed attribution does not duplicate it; a contradictory assignment
+is rejected. An undo/replacement UX requires separate explicit design.
+
+`imported_at` records server insertion time; `observed_at` stays unknown.
+The last imported revision is not necessarily the newest official observation.
+Never automatically overwrite a saved opponent or past game from a late import.
+
+Bracket rows and header visibility have separate coverage. An empty or
+unobserved bracket is not evidence of zero played matches. The snapshot does
+not create individual game records, picks, or winning paths. The pure selected
+roster preview uses the existing catalog validator (no writes or calculation).
+It retains metadata in the snapshot and stops on an invalid observed CP,
+contradictory form markers or explicitly impossible Weather Ball type.
+
+`python -m unittest discover -s tools/dracoviz-import -p test_snapshot_store.py`
+runs owner isolation, immutable revisions, correction, token/reorder, late
+arrival, concurrent repeat and projection synthetic tests. For HTTP integration,
+enforce request byte limits before JSON parsing; authenticate ownership and
+verify the acquisition/source separately. Do not expose raw identifiers,
+trainer names, or local data to external AI. The private real-data checks
+are not committed to this repository.
