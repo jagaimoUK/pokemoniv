@@ -1,3 +1,19 @@
+## 2026-12-19: catalog refresh and release guard
+
+The bundled offline catalog and the public catalog response share the same
+artifact, separate from user decks/review data. Rebuild data/flashcard_catalog.json
+whenever the approved Game Master in pvpoke_data_snapshot.py changes. The
+Flashcards regression runs for both inputs and checks that the digest matches.
+
+For the 2026-12 refresh, fetch public pinned PvPoke 551be0ea72262a7902443c76a31bfe6677c71525
+(src/data/gamemaster.json and src/data/rankings/all/overall/rankings-{1500,2500,10000}.json)
+and PokeAPI 0b66fb5beb02c82200d9b70a7e6c9aa6bcd8aeb9
+(data/v2/csv/move_names.csv) into a staging directory. Run
+python tools/build_flashcard_catalog.py <staging-directory> under Python
+with Asia/Tokyo zone data (or tzdata on Windows). The generator records
+SHA-256 for all five original files. Verify the Web response and bundle
+the same JSON in Android; neither step synchronizes private study history.
+
 ## 使用順・ターン表示 1.5.5
 
 デッキ編集→ポケモン検索→通常技を選択→「ゲージ技の使用順」の4欄を左上、右上、左下、右下の順に設定→「使用順を別問題として追加」→保存。複数の順番を登録でき、順番ごとに問題・採点・復習期限を分離する。例：サンドのすなかけ＋がんせきふうじ→がんせきふうじ→すなじごく→すなじごくは13→12→12→11。各回は必要最小限の通常技を打ち、エネルギーの余りと100上限を次に渡す。以前の初手違いの補足も、条件を満たすものだけ独立した問題にする。1回目、2回目などの表示は削除。
