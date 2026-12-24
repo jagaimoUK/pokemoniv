@@ -128,6 +128,14 @@ function makeDomStub(){
  vm.runInContext(ui.slice(ui.indexOf('function createMoveEditorRow('),ui.indexOf('function renderManualSwapMoveEditor(')),imeCtx);
  const editor=imeCtx.createMoveEditorRow('singleton',chosen);
  assert.deepEqual({...editor.readValues()},chosen);
+ const singletonShadow={...chosen,species:'singleton_shadow'};
+ cat.singleton_shadow={...cat.singleton};
+ imeCtx.partyRosterRows=()=>[];
+ vm.runInContext(ui.slice(ui.indexOf('function baseSpeciesForSwap('),ui.indexOf('function quickFormsForSpecies(')),imeCtx);
+ vm.runInContext(ui.slice(ui.indexOf('function buildReplacementRow('),ui.indexOf('function openSwapComparisonDialog(')),imeCtx);
+ assert.deepEqual({...imeCtx.buildReplacementRow('singleton_shadow',chosen)},singletonShadow);
+ const normal={species:'corsola',fast:'A',charged1:'B',charged2:'D'};
+ assert.deepEqual({...imeCtx.buildReplacementRow('corsola_mega',normal)},{...normal,species:'corsola_mega'});
  s.saveSharedMoveset(chosen);
  assert.equal(s.partyDefaultMoves(cat.singleton,'singleton').source,'shared');
  assert.equal(s.sharedDefaultMoveset('singleton').fast,'FIRST');

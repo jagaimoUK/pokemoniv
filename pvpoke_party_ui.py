@@ -2950,7 +2950,7 @@ function buildReplacementRow(sid,template){
  const sameFamily=Boolean(template&&baseSpeciesForSwap(template.species)===baseSpeciesForSwap(sid));
  if(sameFamily){
   if(fasts.includes(template.fast))fast=template.fast;
-  if(chargeds.includes(template.charged1)&&chargeds.includes(template.charged2)&&template.charged1!==template.charged2){
+  if(partyChargedPair(chargeds,template.charged1,template.charged2)){
    c1=template.charged1;c2=template.charged2;
   }
  }
