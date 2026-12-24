@@ -80,11 +80,16 @@ reviewed derived roster token obtained from the same saved view. The latter
 changes after an attribution correction. A fresh read rejects a stale review
 rather than appearing to have approved the replacement. The future write
 route must revalidate the snapshot/source/slots in its own owner-scoped
-transaction; this prototype has no write-to-registry path. Dracoviz's
+transaction; the isolated registry binding does this on the owner-scoped DB, but no live route is activated. Dracoviz's
 Mud-Slap display resolves to the canonical MUD_SLAP ID (registry still
 checks legality); typed observation conflicts are not silently resolved.
 
 The local browser installation was unavailable (download returned HTTP 403);
-the dedicated isolated CI is the next place to execute synthetic Chromium
-fixtures. The branch is intentionally isolated from the shared preview
+the dedicated isolated CI has run synthetic Chromium fixtures on earlier candidate commits; check each new exact commit separately. The branch is intentionally isolated from the shared preview
 deployment.
+
+## Isolated UI and public acquisition candidate
+
+The three-step mobile component (saved/public event -> coverage review -> registration frequency and roster analysis) is intentionally not mounted in the live product. All transport callbacks are explicit, and unavailable login/acquisition/analysis is visibly disabled. `snapshot_summary.py` counts teams with six observed slots, including raw invalid CP observations, never inferred selections or win rates. The `reviewed_preview.py` adapter accepts a server-verified private actor and exact immutable snapshot/participant/reviewed tokens. UI fixtures use synthetic transport and cannot establish real login or analysis.
+
+`acquire-public.cjs` is a separate experimental browser worker, not a new production route. It observes only the requested exact public page and strict same-origin static resources; it rejects redirects, credentialed or arbitrary URLs, fetch/XHR and WebSockets, and has bounded input/output/response bytes and timeout. Do not confuse that strict fixture path with real provider readiness. Normal public browser rendering may need additional first-party page-initiated communication: validate the ordinary public UI separately, do not discover/replay hidden API endpoints. No automatic retry or snapshot on incomplete observation; unsupported access must be shown as unavailable and retain existing saved data. No authentication, session transfer, account creation or Vertex usage in this worker. Before a real service can run it, require a separate non-root sandboxed runtime, OS-level host egress/process/resource limits and hard timeout, bounded private IPC and no logging of raw snapshots; do not install a browser in the existing production runtime or bypass its disabled browser policy. Synthetic CI only validates fixtures and UI width (320/390); actual mobile sign-in and end-to-end provider acquisition remain unverified.

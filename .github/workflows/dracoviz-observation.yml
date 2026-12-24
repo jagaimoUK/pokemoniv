@@ -38,4 +38,13 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.57.0
           npx --no-install playwright install --with-deps chromium
       - name: Run synthetic browser fixtures
-        run: node --test tools/dracoviz-import/test.cjs
+        env:
+          DRACOVIZ_UI_SCREENSHOTS: qa-dracoviz-ui
+        run: node --test tools/dracoviz-import/test.cjs tools/dracoviz-import/test-acquire-public.cjs tools/dracoviz-import/test-ui.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: synthetic-dracoviz-ui
+          path: qa-dracoviz-ui/*.png
+          if-no-files-found: ignore
+          retention-days: 7
