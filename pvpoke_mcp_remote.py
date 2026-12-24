@@ -707,8 +707,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/app/match-record':
             if os.environ.get('PVP_MATCH_RECORD_ENABLED') != '1':
                 return self.respond(404, {'error':'Not found'})
-            from pvpoke_match_record_ui import HTML as match_record_html
-            page = match_record_html
+            from pvpoke_match_record_ui import page as match_record_page
+            try:
+                catalog=flashcards.public_catalog()
+            except (OSError, ValueError):
+                catalog=None
+            page = match_record_page(catalog)
         elif self.path == team_battle.PAGE_PATH:
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})

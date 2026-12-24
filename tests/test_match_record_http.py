@@ -61,7 +61,7 @@ class MatchRecordHTTPTests(unittest.TestCase):
     def test_private_record_ui_fail_closed_and_flag(self):
         code,h,body=self.req('/app/match-record',method='GET')
         self.assertEqual(code,200);self.assertEqual(h['Cache-Control'],'no-store')
-        self.assertIn('sha256-',h['Content-Security-Policy']);self.assertIn(b'const OWNER_TRANSPORT = null;',body)
+        self.assertIn('sha256-',h['Content-Security-Policy']);self.assertIn(b'const OWNER_TRANSPORT = null;',body);self.assertIn(b'\"bulbasaur\"',body);self.assertNotIn(b'const OBSERVED_CATALOG = null;',body)
         self.assertIn('本人確認済みの接続がない'.encode(),body);self.assertNotIn(b'type="password"',body)
         self.assertNotIn(b'Bearer ',body);self.assertFalse(self.db.exists())
         self.assertIn(b'/app/match-record',self.req('/app/party',method='GET')[2])
@@ -111,12 +111,18 @@ class MatchRecordHTTPTests(unittest.TestCase):
         with patch.dict(os.environ,{'PVP_MATCH_RECORD_ENABLED':'0'}):self.assertEqual(self.req(BASE+'/export',token=tok)[0],404)
     def test_explicit_save_and_get_same_origin(self):
         tok=self.token()
-        body=json.dumps({"record":record("manual")}).encode()
+        observation=dict(record("manual"),own_lead="bulbasaur",own_roster=[{"species_id":"bulbasaur","cp":1499,"fast_move":"TACKLE","charged_move_1":"SEED_BOMB"}],opponent_roster=[None,{"cp":1500}])
+        body=json.dumps({"record":observation}).encode()
         self.assertEqual(self.req(BASE,body,tok,headers={"Origin":remote.APP_ORIGIN})[0],201)
         self.assertEqual(self.req(BASE,body,tok)[0],200)
         data=self.req(BASE,b'{"battle_id":"manual"}',tok)
         self.assertEqual(data[0],200)
-        self.assertEqual(json.loads(data[2])["record"]["battle_id"],"manual")
+        row=json.loads(data[2])["record"]
+        self.assertEqual(row["battle_id"],"manual")
+        self.assertEqual(row["own_lead"],"bulbasaur");self.assertIsNone(row["opponent_lead"])
+        self.assertEqual(row["own_roster"][0]["cp"],1499);self.assertIsNone(row["own_roster"][0]["charged_move_2"])
+        self.assertIsNone(row["opponent_roster"][0]);self.assertIsNone(row["opponent_roster"][1]["species_id"])
+        self.assertEqual(import_csv(self.req(BASE+'/export',token=tok)[2]),[row])
         self.assertEqual(self.req(BASE,b'{"battle_id":"manual","owner":"instance"}',tok)[0],400)
     def test_persistence_unavailable_and_unknown_paths(self):
         tok=self.token()
@@ -178,7 +184,7 @@ class MatchRecordHTTPTests(unittest.TestCase):
     def test_five_game_exact_repeat_and_isolation(self):
         tok=self.token();rows=self.set_rows();sid=rows[0]['set_id']
         for r in rows:r.update(league='スーパーリーグ',season='2026-12 fixture')
-        rows[0]['rating']=0;rows[2]['rating']=2040
+        rows[0]['rating']=0;rows[2]['rating']=2040;rows[0]['own_roster']=[{'species_id':'bulbasaur','cp':1499,'fast_move':'TACKLE','charged_move_1':'SEED_BOMB'}];rows[2]['opponent_roster']=[None,{'cp':1500}]
         body=json.dumps({'set_records':rows}).encode()
         self.assertEqual(self.req(BASE,body)[0],401);self.assertFalse(self.db.exists())
         self.assertEqual(json.loads(self.req(BASE,body,tok)[2]),{'inserted':5,'unchanged':0})
@@ -187,7 +193,7 @@ class MatchRecordHTTPTests(unittest.TestCase):
         rows2=import_csv(self.req(BASE+'/export',token=tok)[2])
         self.assertEqual(len(rows2),5);self.assertEqual([r['set_position'] for r in rows2],list(range(1,6)))
         self.assertEqual(rows2[1]['outcome'],'unknown')
-        self.assertEqual([r['rating'] for r in rows2],[0,None,2040,None,None])
+        self.assertEqual([r['rating'] for r in rows2],[0,None,2040,None,None]);self.assertIsNone(rows2[0]['own_lead']);self.assertEqual(rows2[0]['own_roster'][0]['fast_move'],'TACKLE');self.assertIsNone(rows2[1]['own_roster']);self.assertEqual(rows2[2]['opponent_roster'][1]['cp'],1500)
         self.assertTrue(all(r['league']=='スーパーリーグ' and r['season']=='2026-12 fixture' for r in rows2))
         other=MatchRecordStore(self.db);self.assertIsNone(other.get(owner('B'),sid+':1'))
     def test_five_game_invalid_and_incomplete_conflict(self):
