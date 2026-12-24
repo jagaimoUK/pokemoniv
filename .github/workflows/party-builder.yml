@@ -53,6 +53,7 @@ on:
       - "tests/test_tournament_doc*.py"
       - "tests/browser_tournament_document_ui.cjs"
       - "tests/browser_tournament_registered_selection.cjs"
+      - "tests/browser_party_spectator_native.cjs"
       - "pvpoke_tournament_pgtm_ui.js"
       - "tools/pgtm-browser-bridge/**"
       - "tests/browser_tournament_pgtm_bridge.cjs"
@@ -130,6 +131,9 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.57.0
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_strategy_browser.cjs
+      - name: Registered CP spectator replay and exact Native practice handoff
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_party_spectator_native.cjs
       - name: Party workspace, inventory and blind practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_workspace.cjs
