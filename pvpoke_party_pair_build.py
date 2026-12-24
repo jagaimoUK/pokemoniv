@@ -295,7 +295,7 @@ def propose(ids, opponents, matrix, weights, locked, clause, *, limit=3, groups=
     """Return distinct static six-card hypotheses, keeping exact locked cards."""
     ids = sorted(set(ids), key=lambda x: (clause[x], x))
     candidates = set(ids)
-    locked = tuple(dict.fromkeys(locked))
+    locked = tuple(locked)
     opponents = tuple(dict.fromkeys(opponents))
     if not 1 <= limit <= BEAM_WIDTH or not opponents:
         raise ValueError("構築候補数または対戦相手の指定が不正です")

@@ -1525,8 +1525,12 @@ class Handler(BaseHTTPRequestHandler):
         is_app = self.path.startswith('/app-api/')
         record_request = self.path == team_battle.APP_PATH + tactical_history.OPERATION
         app_session = is_app and not record_request and APP_ACCESS.valid(token)
+        scoped_party = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
+                                     '/app-api/party/status', '/app-api/party/cancel')
         cookie_ok = False
-        if is_app and not record_request:
+        # An explicit identity selects the scenario namespace. A remembered
+        # browser cookie must not silently switch it to the instance account.
+        if is_app and not record_request and not (scoped_party and token):
             try:
                 cookie_ok = BROWSER_LOGIN.valid(self.headers.get('Cookie', ''))
             except (sqlite3.Error, OSError):
@@ -1554,8 +1558,7 @@ class Handler(BaseHTTPRequestHandler):
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
 
-        if authenticated and self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
-                                           '/app-api/party/status', '/app-api/party/cancel'):
+        if authenticated and scoped_party:
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
         if not authenticated:

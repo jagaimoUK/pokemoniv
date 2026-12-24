@@ -168,6 +168,33 @@ class ScenarioJobTests(unittest.TestCase):
 
 
 class ScenarioGatewayTests(unittest.TestCase):
+    def test_inventory_revision_reaches_the_actual_web_handler(self):
+        import pvpoke_web as web
+        with TemporaryDirectory() as folder, patch.object(
+                BattleStore, "from_volume", return_value=BattleStore(Path(folder)/"owned.sqlite3")), patch.object(
+                web, "CATALOG", dict(ready=True, species=CATALOG)):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for token, expected in (("", 403), (web.TOKEN, 200)):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        conn.request("POST", "/api/party/owned-candidates", "{}",
+                                     {"Content-Type":"application/json", "X-PvPoke-Token":token})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        result = json.loads(response.read())
+                        if expected == 200:
+                            self.assertEqual(result["ledger_revision"], 0)
+                            self.assertEqual(result["items"], [])
+                    finally:
+                        conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
     def test_requests_are_authenticated_and_gateway_overwrites_owner_headers(self):
         os.environ.setdefault('PVP_API_KEY','test-'+'p'*32)
         import pvpoke_mcp_remote as gateway
@@ -179,7 +206,7 @@ class ScenarioGatewayTests(unittest.TestCase):
             def post(path, payload, auth=True):
                 headers = {'Content-Type':'application/json', OWNER_HEADER:'oauth:'+'f'*64}
                 if auth:
-                    headers['Authorization'] = 'Bearer '+gateway.API_KEY
+                    headers['Authorization'] = 'Bearer '+(gateway.API_KEY if auth is True else auth)
                 conn = http.client.HTTPConnection(*server.server_address)
                 try:
                     conn.request('POST',path,json.dumps(payload),headers)
@@ -202,6 +229,17 @@ class ScenarioGatewayTests(unittest.TestCase):
                 for action in ('status','cancel'):
                     self.assertEqual(post('/app-api/party/'+action, {'job_id':'synthetic'})[0], 200)
                     self.assertEqual(upstream.call_args.kwargs['headers'][OWNER_HEADER],'instance')
+                with patch.object(gateway.BROWSER_LOGIN,'valid',return_value=True), patch.object(
+                        gateway,'AUTH0_ENABLED',True), patch.object(gateway,'oauth_token_valid',return_value=True) as oauth:
+                    for path in (APP_PATH, '/app-api/party/start', '/app-api/party/status', '/app-api/party/cancel'):
+                        self.assertEqual(post(path, {}, 'explicit-owner')[0], 200)
+                        self.assertTrue(upstream.call_args.kwargs['headers'][OWNER_HEADER].startswith('oauth:'))
+                    oauth.return_value = False
+                    upstream.reset_mock()
+                    self.assertEqual(post(APP_PATH, {}, 'expired-owner')[0], 401)
+                    upstream.assert_not_called()
+                    self.assertEqual(post(APP_PATH, {}, False)[0], 200)
+                    self.assertEqual(upstream.call_args.kwargs['headers'][OWNER_HEADER], 'instance')
         finally:
             server.shutdown()
             server.server_close()

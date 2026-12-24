@@ -33,6 +33,10 @@ MAX_POOL = 48
 MAX_META = meta_live.MAX_ROWS
 SHIELDS_META = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 MAX_PARTIES = 32
+# A saved-scenario comparison can use three environments, each with up to five
+# opposing rosters, 60 orders and 2 x 5 policy lines + one fixed exchange.
+# Keep the whole latest comparison so resuming does not evict its first rows.
+QUALITY_CACHE_LIMIT = 3 * 5 * 60 * 11
 
 
 def _json(obj):
@@ -125,7 +129,8 @@ class PartyBuilder:
             db.executemany("INSERT OR REPLACE INTO quality_cells VALUES(?,?)",
                            ((key, _json(value)) for key, value in results.items()))
             db.execute("""DELETE FROM quality_cells WHERE rowid IN
-                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET 2048)""")
+                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+                       (QUALITY_CACHE_LIMIT,))
 
     def meta_weights(self, changes=None):
         """Owner-wide defaults; atomic per-species patches preserve unrelated edits."""

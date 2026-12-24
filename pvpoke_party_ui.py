@@ -260,6 +260,20 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 #fieldSection button{max-width:100%;white-space:normal;min-height:44px}
 #partyFieldResult{scroll-margin-top:80px}
 #partyFieldResult select{max-width:100%;min-width:0}
+#fieldSection,#partyBuildSource{scroll-margin-top:80px}
+#fieldSource{justify-content:space-between;margin-bottom:6px}
+#fieldWatch{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:6px}
+#fieldWatch label{display:flex;align-items:center;gap:8px;padding:8px;border:1px solid #577974;border-radius:8px}
+#fieldWatch label:has(:checked){border-color:#9fe2c0;background:#274f43}
+#fieldWatch input{width:auto;flex:none;margin:0}
+#fieldSection .field-choice{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:10px}
+#fieldSection .field-choice .field-team{grid-column:auto}
+#fieldSection .field-alert{border-left:3px solid #ecbf71;background:#403831;padding:10px 12px;margin:10px 0;color:#ffe4a8}
+#fieldSection .field-summary{padding:10px 0;font-weight:700}
+#fieldSection .field-line{padding:8px 0;border-bottom:1px solid #577974}
+#fieldSection .field-line strong{display:block;font-variant-numeric:tabular-nums}
+#fieldSection .field-line p{margin:2px 0}
+#fieldSection .field-line .field-negative{color:#ffd0ac}
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>見せ合い6体・選出3体</h1><button id="partyLibraryOpen" type="button" aria-controls="partyLibrary" aria-haspopup="dialog" hidden>パーティ</button></div><p>重要メタへの穴、15ペアの補完、20組の3体、相手6体への選出を分析するにぇ。Battle Ratingは実戦勝率ではありません。</p>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
@@ -277,12 +291,14 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 </dialog>
 <div class="tabs"><button data-tab="compose" aria-pressed="true">構築</button><button data-tab="weakness">分析</button><button data-tab="selection">相手・選出</button><button data-tab="settings">共通設定</button></div>
 <div id="compose"><section><div class="party-result-head"><h2>自分の6体</h2><button id="partyCurrentTable" type="button" hidden>採用中の6体の相性表</button></div><p>枠をタップして編集し、下の「現在の6体を分析」で相性を確認できます。</p><details><summary>編成ルール・IVの扱い</summary><p>IV省略時はPvPoke標準値を使用。CP1500/Lv50・同一図鑑番号は1枠。6体登録と3体選出のメガ上限は大会ルールに従います。</p></details>
+<button type="button" id="fieldJump" class="secondary">後続対策・補完比較へ</button>
 <div class="grid" id="members"></div><div id="partyQualityApplied" aria-live="polite"></div><div id="ownedBuildResult" aria-live="polite"></div></section>
-<section id="fieldSection"><h2>補完から6体を作る・後続を対策する</h2>
-<p>通常スーパーリーグ用の試験機能。空き枠があれば下の候補設定で補完し、6体入力済みならそのまま選出を検証します。相手はメタから複数作成し、入力した相手6体も比較します。</p>
-<details><summary>後続に警戒する2体を指定（任意）</summary>
+<section id="fieldSection" tabindex="-1"><h2>後続対策と6体の補完</h2>
+<p>通常スーパーリーグ用の試算です。空き枠があれば補完し、6体そろっていればそのまま選出を比較します。相手の後続2体に対策役を1体ずつ当て、共通の弱点を先発で補う形をACCと呼びます。</p>
+<div id="fieldSource" class="tools"><span id="fieldSourceNote"></span><button type="button" id="fieldSettings" class="secondary">候補を設定</button></div>
+<details id="fieldWatchBox"><summary>警戒する後続2体を指定（任意）</summary>
 <p>「相手・選出」に6体を入力し、警戒する相手の枠を2つ選択してください。後続を仮定してACCを作り、先発に出る場合や選ばれない場合も検証します。空欄なら自動で予想します。</p>
-<div id="fieldWatch" class="tools"></div></details>
+<div id="fieldWatch" class="tools"></div><button id="fieldEnemy" type="button" class="secondary">相手の6体を編集</button></details>
 <div class="tools"><button type="button" id="fieldRun">補完と選出を比較（ACC含む）</button>
 <button type="button" class="secondary" id="fieldRemember">比較用に現在の6体を控える</button></div>
 <p id="fieldRememberNote"></p><div id="partyScenarios"></div>
@@ -509,7 +525,7 @@ function dockFinish(ok,title,msg){
 }
 $('calcDockClose').onclick=()=>{$('calcDock').hidden=true;};
 $('calcDockCancel').onclick=()=>{$('calcDockCancel').disabled=true;$('cancel').click();};
-function tab(target){currentTab=target;$('analyze').textContent=target==='strategy'?'詳細条件を比較':'現在の6体を分析';if(target==='strategy')strategyTargets();['compose','weakness','selection','strategy','settings'].forEach(id=>$(id).hidden=id!==target);document.querySelectorAll('[data-tab]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.tab===target)))}
+function tab(target){currentTab=target;if(target==='compose'&&typeof refreshFieldInputs==='function')refreshFieldInputs();$('analyze').textContent=target==='strategy'?'詳細条件を比較':'現在の6体を分析';if(target==='strategy')strategyTargets();['compose','weakness','selection','strategy','settings'].forEach(id=>$(id).hidden=id!==target);document.querySelectorAll('[data-tab]').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.tab===target)))}
 document.querySelectorAll('[data-tab]').forEach(x=>x.onclick=()=>tab(x.dataset.tab));
 $('strategyBack').onclick=()=>tab('weakness');
 async function api(path,body={},credential=key){
@@ -598,7 +614,7 @@ function createOwnPartySlot(row,slot){
  };
  return card;
 }
-function renderMon(rows=[]){clearQualityResult();$('partyFieldResult')?.replaceChildren();$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createOwnPartySlot(rows[i]||{},i))}
+function renderMon(rows=[]){clearQualityResult();$('partyFieldResult')?.replaceChildren();$('members').replaceChildren();for(let i=0;i<6;i++)$('members').append(createOwnPartySlot(rows[i]||{},i));if(typeof refreshFieldInputs==='function')refreshFieldInputs()}
 function getMon(){return [...$('members').children].map((box,i)=>readPartyCard(box,i))}
 function revealPartyFieldError(error){
  const field=error.partyField;if(!field)return;
@@ -1228,7 +1244,7 @@ function showMatchupBrief(result,root){
  }
  root.append(panel);
 }
-function showOwnedBuildProposal(result,still){
+function showOwnedBuildProposal(result,still,mode='build'){
  const pane=$('ownedBuildResult');pane.replaceChildren();
  const owned=result.search?.source==='confirmed_inventory'||result.kind==='owned_build_unavailable';
  const inv=result.inventory||result.search?.inventory||{};
@@ -1254,7 +1270,7 @@ function showOwnedBuildProposal(result,still){
   else if(inv.status==='inventory_unavailable')addLine(pane,'手持ち台帳を確認できませんでした。理想個体を混ぜたり、現在の編成を変更したりしていません。');
   else addLine(pane,'確認できない個体・不足する種を仮候補で埋めていません。未登録か未所持かはこの結果だけでは分かりません。');
   const ideal=node('button','理想の仮案を別に計算');ideal.type='button';
-  ideal.onclick=()=>{if(!still())return;$('partyBuildSource').value='theory';wrap('build');};pane.append(ideal);
+  ideal.onclick=()=>{if(!still())return;$('partyBuildSource').value='theory';wrap(mode==='field'?'field':'build');};pane.append(ideal);
   return;
  }
  latest=result;lastReportRevision=inputRevision;
@@ -1507,8 +1523,10 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   }
  }
  if(s.status==='done'){if(cancelRequestedJob===job){clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{if(s.result.kind==='strategic_preview'){
- fieldResult(s.result,inputsStillMatch);status('補完と選出の比較が完了しました。未計算の条件は判定を保留します。');
- dockFinish(true,'比較完了','結果と未計算の内訳を確認してください。');break;
+ fieldResult(s.result,inputsStillMatch);
+ const pending=s.result.fields.reduce((n,f)=>n+(f.trials?.pending||0),0);
+ const note=pending?'計算の続きがあります。結果欄から再開できます。':'補完と選出を比較しました。試合時計が終了した対戦は未決着です。';
+ status(note);dockFinish(true,pending?'途中結果':'比較完了',note);break;
  }else if(s.result.kind==='practice_opponent'){
  const composition=selectionCompositionKey(s.result.opponents);
  const differentBand=practiceThinking?.expectedBand&&practiceThinking.expectedBand!==s.result.band;
@@ -1520,7 +1538,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   const msg=$('status').textContent||'選出練習を開けませんでした。';
   dockFinish(false,'練習を開けません',msg);break;
  }
- }else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch,verifyReview:registeredSource?.reviewedMatch?.verify},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
+ }else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch,verifyReview:registeredSource?.reviewedMatch?.verify},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch,mode);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness');renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);}break}
  if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
  status('計算中 '+(s.progress||0)+'% / '+(s.message||'')+etaTxt);
@@ -1634,7 +1652,7 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
   let mode='challenge',step=2,axis=null,ownAxis=null,plan=null,hint=false,running=false;
   $('practiceReview').replaceChildren();$('selectionResult').replaceChildren();
   const pane=$('practicePick');pane.hidden=false;pane.replaceChildren(node('h3','6→3 選出思考練習'));
-  const context=node('p',registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
+  const context=node('p',requestedMode==='field'?'補完比較で選んだ相手6体':registeredSource?'登録済みの編成':drawn?((({hard:'自分が不利（苦手）',even:'拮抗',easy:'自分が有利'})[band]||'ランダム')+'で引いた編成'):'入力した相手編成');
   if(band)context.append(document.createTextNode('。見せ合い相性の目安で、選出・交代で変わります。'));
   if(requestedMode==='hard')context.append(document.createTextNode(' 過去の苦手傾向ではなく、今の6体との計算上の相性で出題しています。'));
   if(!registeredSource)context.append(document.createTextNode(' 実際の大会選出は記録なし。'));
@@ -1690,7 +1708,7 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
      ownAxis:mode==='learn'?members[ownAxis]?.species:null,plan:mode==='learn'?plan:null,
      // Read the bound registry history only in the after-submit view.
      registeredSource,again:()=>openSelectionPractice(opponents,band,drawn,registeredSource,requestedMode),
-     nextDraw:drawn&&requestedMode&&selectionCompositionKey(opponents)?()=>wrap('practice_draw',false,false,null,null,null,null,true,
+     nextDraw:drawn&&requestedMode&&requestedMode!=='field'&&selectionCompositionKey(opponents)?()=>wrap('practice_draw',false,false,null,null,null,null,true,
        {lastComposition:selectionCompositionKey(opponents),expectedBand:requestedMode==='random'?null:band,selectionUnchanged:()=>pane.contains(submit)&&
          captured===JSON.stringify([mode,picked,axis,ownAxis,plan])&&$('practiceOpponentMode').value===requestedMode}):null};
     await wrap('select',false,false,[...picked],drawn?opponents:null,registeredSource,null,false,practiceThinking);
@@ -1899,7 +1917,7 @@ function selectionPracticeLaunchPayload(pane,label,handoff,payload,still=()=>tru
    const target=new URL(battle.href,location.href);
    if(target.origin!==location.origin||target.pathname!=='/app/team-battle')return;
    const nonce=crypto.randomUUID(),saved=savedBattleSnapshot;
-   const source=savedSource?savedSource.ref:saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
+   const source=handoff.detached?null:savedSource?savedSource.ref:saved&&partyId===saved.id&&revision===saved.revision&&partyBattleState()===saved.state
      ?{id:saved.id,revision:saved.revision}:null;
    sessionStorage.setItem(SELECT_PRACTICE_TRANSFER,JSON.stringify({nonce,at:Date.now(),source,payload:transfer,...(intent?{intent}:{})}));
    target.search='';target.hash=new URLSearchParams({'selection-practice':nonce}).toString();

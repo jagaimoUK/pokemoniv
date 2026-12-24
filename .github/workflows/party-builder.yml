@@ -131,6 +131,9 @@ jobs:
       - name: Isolated ownership sync browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_ownership_sync_browser.cjs
+      - name: Resume the same field comparison and practise a specific loss
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_acc_practice.cjs
       - name: Isolated Mega importance and manual swap browser contract
         run: |
           docker run --rm -v "$PWD:/work" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/party_mega_importance_and_swap_browser.cjs

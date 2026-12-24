@@ -1,7 +1,7 @@
 """Explicit GL preview for party building, registered opponents and saved scenarios."""
 import json
 import time
-from itertools import combinations
+from itertools import combinations, zip_longest
 from collections import Counter
 
 import pvpoke_party_core as core
@@ -62,6 +62,35 @@ def delta(before, after):
                 unresolved=sum(a in "T?" or b in "T?" for a,b in pairs))
 
 
+def practice_alternative(panel, lines):
+    """One fixed standard-policy trio across every preview, never a per-row oracle."""
+    if len(panel) != 60 or len(set(panel)) != 60 or not lines:
+        return None
+    groups = {}
+    for i, order in enumerate(panel):
+        groups.setdefault(order[0], []).append(i)
+    if len(groups) != 6 or any(len(v) != 10 for v in groups.values()):
+        return None
+    # Missing outcomes can mask reversals. Only describe complete comparisons.
+    if any(len(line) != len(panel) or set(line) - set("WLD") for line in lines):
+        return None
+    def profile(line):
+        return [sum(line[i]=="W" for i in group) for group in groups.values()]
+    base = profile(lines[0])
+    def improves(line, wins):
+        # Prefer more wins without worsening the weakest lead or leaving a
+        # previously answerable lead with no winning continuations at all.
+        return (sum(wins) > sum(base) and line.count("L") <= lines[0].count("L")
+                and min(wins) >= min(base) and all(not a or b for a,b in zip(base,wins)))
+    options = [(sorted(wins), sum(wins), -line.count("L"), -i)
+               for i,line in enumerate(lines[1:], 1) if improves(line, wins := profile(line))]
+    if not options:
+        return None
+    i = -max(options)[-1]
+    return dict(index=i, difference=delta(lines[0],lines[i]), floor_before=min(base),
+                floor_after=min(profile(lines[i])))
+
+
 def fixed_order(before, after, order, cards):
     """Keep exact cards, then one-for-one same-species edits and a unique swap.
 
@@ -82,32 +111,60 @@ def fixed_order(before, after, order, cards):
     return tuple(mapped[k] for k in order) if all(k in mapped for k in order) else None
 
 
-def evaluate(builder, teams, foe, public, matrix, cards, master, deadline, focus=None):
-    """Freeze a selection per preview, never choose one per actual enemy trio."""
-    plans = [counters.plan(t,foe,[public[k] for k in t],[public[k] for k in foe],matrix,focus=focus)
+def lost_answers(before, after, opponents, matrix):
+    """Detect a known loss of the last answer at equal shields, from public data."""
+    lost = {}
+    for foe in opponents:
+        for n in range(3):
+            def rating(card):
+                return core.lookup(matrix, card, foe, (n, n))
+            if any(rating(card) is None for card in set(before) | set(after)):
+                continue
+            winners = tuple(card for card in before if rating(card) > 500)
+            if winners and not any(rating(card) > 500 for card in after):
+                lost.setdefault((foe, winners), []).append(n)
+    return [dict(target=q, members=list(keys), shields=shields) for (q,keys),shields in lost.items()]
+
+
+def _schedule(teams, foe, public, matrix, cards, focus):
+    """Freeze every choice before simulation, then pair all policies per opponent."""
+    preview = [public[k] for k in foe]
+    plans = [counters.plan(t, foe, [public[k] for k in t], preview, matrix, focus=focus)
              for t in teams]
-    # Union of threats keeps every team on the same opponent panel.
-    panel = list(dict.fromkeys(o for p in plans for o in p["enemy"]))
-    trials = {}
+    # Aggregate the danger rankings symmetrically. A union in insertion
+    # order would discard every ranking after the first full list of 60.
+    rankings = [{order: i for i,order in enumerate(p["enemy"])} for p in plans]
+    def priority(order):
+        positions = [rank[order] for rank in rankings]
+        return min(positions), sum(positions), order
+    threats = sorted(rankings[0], key=priority)
+    # Rotate the lead before assigning a second backline to any lead.
+    by_lead = {k: [] for k in sorted(foe)}
+    for order in threats:
+        by_lead[order[0]].append(order)
+    panel = [o for group in zip(*by_lead.values(), strict=True) for o in group]
     for p in plans:
-        tags = dict(zip(p["enemy"],p["tags"]))
+        tags = dict(zip(p.pop("enemy"), p["tags"], strict=True))
         p["tags"] = [tags[o] for o in panel]
-        p.pop("enemy")
-        choices = p["choices"]
-        if len(choices) != 2:
+        if len(p["choices"]) != 2:
             raise ValueError("比較可能な選出が不足しています")
-        trials.update({(ours,o,policy,"standard"):None for policy in ("standard","save_shield")
-                       for _,ours in choices for o in panel})
-    for p in plans:
-        if p["reserve"]:
-            trials.update({(p["reserve"],o,"standard","standard"):None for o in panel})
-    if len(teams)==2:
-        order = fixed_order(teams[0],teams[1],plans[0]["choices"][0][1],cards)
+    lines = [(p["choices"][index][1], policy) for policy in ("standard", "save_shield")
+             for index in range(2) for p in plans]
+    lines.extend((p["reserve"], "standard") for p in plans if p["reserve"])
+    lost = []
+    if len(teams) == 2:
+        order = fixed_order(teams[0], teams[1], plans[0]["choices"][0][1], cards)
         plans[1]["fixed_order"] = order
         if order:
-            trials.update({(order,o,"standard","standard"):None for o in panel})
-    cells, ran, cached, _, _ = dynamic._native(list(trials),cards,master,deadline=deadline,
-        cache=builder,cancelled=lambda:builder._cancel,construction=True)
+            lines.append((order, "standard"))
+        lost = lost_answers(*teams, preview, matrix)
+    lines = list(dict.fromkeys(lines))
+    trials = [(ours, o, policy, "standard") for o in panel for ours, policy in lines]
+    return dict(foe=foe, panel=panel, plans=plans, lost_answers=lost), trials
+
+
+def _summarize(match, cells):
+    plans, panel = match["plans"], match["panel"]
     for p in plans:
         results = []
         for policy in ("standard","save_shield"):
@@ -131,7 +188,49 @@ def evaluate(builder, teams, foe, public, matrix, cards, master, deadline, focus
             text = "".join(map(code,fixed))
             p["fixed"] = dict(outcomes=text,**dynamic.tally(fixed),
                 difference=delta(plans[0]["results"][0]["outcomes"],text))
-    return dict(foe=foe, panel=panel, plans=plans,executed=ran,cached=cached)
+        standard = results[:2] + ([p["extra"]] if "extra" in p else [])
+        p["practice"] = practice_alternative(panel, [r["outcomes"] for r in standard])
+
+
+def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadline, focus=None):
+    """Round-robin opposing rosters on one clock. Count overlapping trials only once."""
+    matches, queues = [], []
+    for foe, source in panels:
+        match, trials = _schedule(teams, foe, public, matrix, cards, focus if source == "specified" else None)
+        match["source"] = source
+        matches.append(match)
+        queues.append(trials)
+    # One enemy trio and its paired options per roster, round-robin. Each queue
+    # holds a constant number of options for each of the 60 opposing orders.
+    blocks = []
+    for match, queue in zip(matches, queues, strict=True):
+        width = len(queue) // len(match["panel"])
+        blocks.append([queue[i:i+width] for i in range(0, len(queue), width)])
+    trials = list(dict.fromkeys(key for cycle in zip_longest(*blocks, fillvalue=())
+                                for group in cycle for key in group))
+    cells = {}
+    executed = cached = 0
+    for start in range(0, len(trials), dynamic.CONSTRUCTION_LIMIT):
+        if builder._cancel:
+            raise ValueError("cancelled")
+        chunk = trials[start:start + dynamic.CONSTRUCTION_LIMIT]
+        batch, ran, reused, _, _ = dynamic._native(chunk, cards, master, deadline=deadline,
+            cache=builder, cancelled=lambda:builder._cancel, construction=True)
+        cells.update(batch)
+        executed += ran
+        cached += reused
+    for match, queue in zip(matches, queues, strict=True):
+        match["pending"] = sum(cells[k].get("reason") in dynamic.RETRYABLE for k in queue)
+        _summarize(match, cells)
+    return matches, dict(executed=executed, cached=cached, unique=len(trials),
+                         pending=sum(v.get("reason") in dynamic.RETRYABLE for v in cells.values()))
+
+
+def evaluate(builder, teams, foe, public, matrix, cards, master, deadline, focus=None):
+    """Single-panel entry point for the offline audit."""
+    matches, counts = evaluate_panels(builder, teams, [(foe, "specified")], public, matrix,
+                                      cards, master, deadline, focus)
+    return dict(matches[0], **counts)
 
 
 def aggregate(fields):
@@ -140,6 +239,8 @@ def aggregate(fields):
     for field in fields:
         tests = [row["plans"][0]["results"][0] for row in field["matches"]]
         counts = {k:sum(t[k] for t in tests) for k in ("wins","losses","draws","uncomputed","requested")}
+        counts["timeouts"] = sum(t.get("timeouts", 0) for t in tests)
+        counts["other_uncomputed"] = counts["uncomputed"] - counts["timeouts"]
         total = counts["requested"]
         values.append(dict(**counts, low=counts["losses"]/total if total else None,
                            high=(counts["losses"]+counts["uncomputed"])/total if total else None))
@@ -178,11 +279,12 @@ def aggregate(fields):
                     fixed_lost += len(diff["worse"])+len(diff["draws_lost"])
                     if diff["unresolved"]:
                         full = False
+    lost = sum(len(m.get("lost_answers", [])) for field in fields for m in field["matches"])
     status = ("single" if not compared else "incomplete" if not full else
-              "regressed" if regressions or fixed_lost else "unmapped" if unavailable else
+              "lost_answer" if lost else "regressed" if regressions or fixed_lost else "unmapped" if unavailable else
               "candidate" if resolved else "no_gain")
     return dict(environments=values, complete=full,
-                comparison=dict(status=status,resolved=resolved,remaining=remaining,
+                comparison=dict(status=status,lost_answers=lost,resolved=resolved,remaining=remaining,
                                 regressions=regressions,fixed_lost=fixed_lost,unmapped=unavailable),
                 worst=max(v["low"] for v in values) if full else None)
 
@@ -234,13 +336,18 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
 
     ids = register(pool)
     fixed = dict(zip(indices,locked,strict=True))
+    if len(fixed)!=len(locked) or len({cards[k]["roster_clause_id"] for k in locked})!=len(locked):
+        raise ValueError("固定枠に同種が含まれています")
     teams, origins, fields = [], [], []
     def add(team,source,pairs=()):
         if any(set(row)==set(team) for row in teams):
             return
         if len(team)!=6 or len({cards[k]["roster_clause_id"] for k in team})!=6:
             raise ValueError("同種重複または6体不足です")
-        teams.append(builder._restore_build_slots(team,fixed) if build else list(team))
+        restored = builder._restore_build_slots(team,fixed) if build else list(team)
+        if set(restored)!=set(team) or len(restored)!=6 or any(restored[i]!=k for i,k in fixed.items()):
+            raise ValueError("固定枠を維持した6体にできません")
+        teams.append(restored)
         origins.append(dict(source=source,pairs=pairs))
     if not build:
         add(ids,"input")
@@ -354,16 +461,11 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
         calculate(view_right,left)
         # Apply a wall limit to each environment; unstarted trials stay unknown.
         deadline = time.monotonic()+dynamic.CONSTRUCTION_SECONDS
-        matches = []
-        for foe,source in panels:
-            if builder._cancel:
-                raise ValueError("cancelled")
-            builder._record(jid,"running",dict(progress=96,message="先発・後続と盾温存を検証中"))
-            match = evaluate(builder,teams,foe,public,matrix,cards,master,deadline,
-                             watched if source=="specified" else None)
-            matches.append(dict(source=source,**match))
+        builder._record(jid,"running",dict(progress=96,message="先発・後続と盾温存を検証中"))
+        matches, counts = evaluate_panels(builder, teams, panels, public, matrix, cards, master,
+                                          deadline, watched)
         fields.append(dict(id=env["id"] if env else "selected",revision=env["revision"] if env else None,
-            matches=matches,meta_total=len(meta),meta_used=len(targets),eligible=len(active),
+            matches=matches, trials=counts,meta_total=len(meta),meta_used=len(targets),eligible=len(active),
             shadow_meta=sum(p["species"].endswith("_shadow") for p in meta)))
     if builder._cancel:
         raise ValueError("cancelled")

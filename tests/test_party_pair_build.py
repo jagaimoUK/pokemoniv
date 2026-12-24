@@ -30,6 +30,8 @@ class PairBuildTests(unittest.TestCase):
                 self.assertIn("a-shadow" if size == 0 else "a", field[0]["roster"])
         with self.assertRaisesRegex(ValueError, "固定枠に同種"):
             propose(ids, "xy", matrix, {"x": .5, "y": .5}, ["a", "a-shadow"], clause)
+        with self.assertRaisesRegex(ValueError, "固定枠に同種"):
+            propose(ids, "xy", matrix, {"x": .5, "y": .5}, ["a", "a"], clause)
 
     def test_fourth_slot_can_cover_the_third_attackers_weakness(self):
         ids = list("abcdef")

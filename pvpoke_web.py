@@ -1245,7 +1245,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         is_team_battle = path in team_battle.API_ROUTES
         if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
-                        '/api/party/list','/api/party/get','/api/party/save',
+                        '/api/party/list','/api/party/get','/api/party/save','/api/party/owned-candidates',
                         '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
                          '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH,
