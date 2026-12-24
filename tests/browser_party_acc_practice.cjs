@@ -39,8 +39,9 @@ function comparisonFixture(members) {
   });
   const primary = outcome("standard", basic, ["L", "L", "W"]);
   const alternate = outcome("alternative", alternative, ["L", "W", "W"]);
+  const reference = [0, 2, 1];
   return {
-    own, enemy, basic, alternative, enemyOrders,
+    own, enemy, basic, alternative, reference, enemyOrders,
     result: {
       kind: "strategic_preview", labels, teams: [ownIds],
       origins: [{ source: "input", pairs: [] }],
@@ -51,7 +52,7 @@ function comparisonFixture(members) {
           source: "meta", foe: foeIds, panel: enemyOrders.map(order => order.map(i => foeIds[i])),
           plans: [{
             results: [primary, alternate, primary, alternate],
-            extra: outcome("standard", [0, 2, 1], ["L", "L", "W"]),
+            extra: outcome("standard", reference, ["L", "W", "W"]),
             structures: {}, remedies: ["remaining", "selection", "other"],
             tags: [["ABB"], ["ABX"], ["XAB"]],
           }],
@@ -106,10 +107,15 @@ async function verifyWidth(browser, conf, width) {
         alt.results[0].outcomes = ["L", "D", "W"];
         alt.results[0].draws = 1;
         alt.results[0].losses = 1;
-        alt.practice = { index: 1, floor_before: 0, floor_after: 0,
-          difference: { improved: [1], worse: [], draws_lost: [] } };
+        alt.practice_references = [{ index: 2, clocks: [0, 0], lead_drops: [
+          { lead: match.foe[1], before: 5, after: 0 },
+        ], difference: { improved: [1], worse: [], draws_lost: [] } }];
         match.plans.push(alt);
-        match.lost_answers = [{ target: match.foe[1], members: result.teams[0].slice(0, 2), shields: [1] }];
+        const field = result.fields[0];
+        result.labels.meta_only = { ...result.labels[match.foe[1]] };
+        field.lost_answers = [{ target: "meta_only", members: result.teams[0].slice(0, 2), shields: [1] }];
+        field.sole_answers = [{ target: "meta_only", members: result.teams[0].slice(0, 2),
+          sole: result.teams[1][0], shields: [2] }];
       }
       result.fields[0].trials = {unique: 15, executed: 10, cached: 5, completed: 14, pending: 1};
       if (requests.length > 1) result.fields[0].trials = {unique: 15, executed: 1, cached: 14, completed: 15, pending: 0};
@@ -140,23 +146,33 @@ async function verifyWidth(browser, conf, width) {
     await page.locator("#partyFieldResult").getByText(/再利用 14件/).waitFor();
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], requests[1]);
-    if (width === 390) await page.getByText(/②では勝てる担当がいません/).waitFor();
+    if (width === 390) {
+      await page.getByText(/②では勝てる担当がいません/).waitFor();
+      await page.getByText(/①の複数の対策/).waitFor();
+    }
     await page.getByRole("button", {name:"この相手6体で選出練習"}).click();
     await page.locator("#practicePick").getByText(/補完比較で選んだ相手6体/).waitFor();
     await page.locator('[data-tab="compose"]').first().click();
 
+    const useReference = width === 390;
     const summary = page.getByText("苦手な相手の3体を指定して練習", { exact: true }).last();
-    await summary.click();
+    if (useReference) {
+      const referenceSummary = page.getByText("参考（相手が標準戦術の場合）", { exact: true });
+      const reference = referenceSummary.locator("..");
+      assert(await reference.getByRole("button", { name: "この参考選出で試す", includeHidden: true }).isHidden());
+      await referenceSummary.click();
+      await page.getByText(/相手先発 .*5勝 → 0勝/).waitFor();
+      await page.getByRole("button", { name: "この参考選出で試す" }).click();
+    } else await summary.click();
     const training = summary.locator("..");
     const ownChoice = training.getByRole("combobox", { name: "練習する自分の選出", exact: true });
     const enemyChoice = training.getByRole("combobox", { name: "練習する相手の選出", exact: true });
     assert.equal(await enemyChoice.locator("option").count(), 2);
     if (width === 390) assert.match(await enemyChoice.locator("option").last().innerText(), /基本で引分/);
-    const useAlternative = width === 390;
-    await ownChoice.selectOption(useAlternative ? "1" : "0");
-    await enemyChoice.selectOption(useAlternative ? "1" : "0");
-    const ownOrder = useAlternative ? fixture.alternative : fixture.basic;
-    const foeOrder = fixture.enemyOrders[useAlternative ? 1 : 0];
+    assert.equal(await ownChoice.inputValue(), useReference ? "2" : "0");
+    await enemyChoice.selectOption(useReference ? "1" : "0");
+    const ownOrder = useReference ? fixture.reference : fixture.basic;
+    const foeOrder = fixture.enemyOrders[useReference ? 1 : 0];
     const payload = {
       quick_three: true,
       own_members: ownOrder.map(i => fixture.own[i]),
@@ -178,7 +194,7 @@ async function verifyWidth(browser, conf, width) {
     assert.equal(entry.consumed, null);
     assert.equal(entry.currentHash, "");
     assert.deepEqual(JSON.parse(entry.packet).payload, payload);
-    if (useAlternative) assert.equal(JSON.parse(entry.packet).source, null);
+    if (useReference) assert.equal(JSON.parse(entry.packet).source, null);
     assert.equal(await page.locator("#practice-format").inputValue(), "quick");
     assert.equal(await page.locator("#quick-opponent").inputValue(), "custom");
     const editor = await page.evaluate(() => ({
@@ -222,7 +238,7 @@ async function verifyWidth(browser, conf, width) {
     assert.equal(closed.status(), 200);
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
-    console.log(width, "PASS ACC practice", useAlternative ? "alternative selection" : "basic selection");
+    console.log(width, "PASS ACC practice", useReference ? "reference selection" : "basic selection");
   } finally {
     await context.close();
   }
