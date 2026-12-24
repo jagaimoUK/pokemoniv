@@ -1,0 +1,32 @@
+name: Task97 isolated flashcard catalog staging QA
+
+on:
+  push:
+    branches:
+      - release/ce-task97-publisher-coverage-1224
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-staging-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify exact checkout and use runner-provided Python
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+      - name: Run offline synthetic catalog review regressions
+        env:
+          PYTHONPATH: .:tests
+        run: |
+          python3 -m unittest -v \
+            test_flashcard_catalog_builder \
+            test_flashcard_publisher_coverage \
+            test_flashcard_review_stage \
+            test_flashcard_builder_review
