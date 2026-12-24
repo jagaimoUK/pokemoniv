@@ -667,11 +667,11 @@ el('lowSearchRun').onclick=()=>loadLowScores();
 el('lowExcludeFavorites').onchange=()=>loadLowScores();
 if(el('lowAllSpecies'))el('lowAllSpecies').onchange=()=>loadLowScores();
 function option(select,values,selected,label=v=>v){select.replaceChildren();for(const v of values){const o=document.createElement('option');o.value=v;o.textContent=label(v);select.append(o);}if(values.includes(selected))select.value=selected;}
-function fillMoveFields(sid,row,[fast,charged1,charged2],label){
+function fillMoveFields(sid,row,[fast,charged1,charged2],label=v=>v){
  const p=catalog[sid]||{},charges=p.chargedMoves||[];
  option(fast,p.fastMoves||[],row.fast,label);
  option(charged1,charges,row.charged1,label);
- option(charged2,charges,row.charged2,label);
+ option(charged2,new Set(charges).size===1?['']:charges,row.charged2,v=>v===''?'なし（ゲージ技1つのみ）':label(v));
  if(charged1.value===charged2.value){
   const alternative=charges.find(move=>move!==charged1.value);
   if(alternative)charged2.value=alternative;
@@ -867,7 +867,7 @@ function renderReachableEvolutionLinks(sid,container=el('reachableEvolutionLinks
 }
 function moves(row={},sid=el('species').value){
  const p=catalog[sid]||{};
- const hasExplicit=Boolean(row&&row.fast&&row.charged1&&row.charged2);
+ const hasExplicit=Boolean(row&&row.fast&&row.charged1&&typeof row.charged2==='string');
  const shared=!hasExplicit?((typeof enabledMovesets==='function'?enabledMovesets(sid)[0]:null)||p.default_moves||null):null;
  const effectiveRow=shared?{...shared,...row}:(row||{});
  fillMoveFields(sid,effectiveRow,['fast','charged1','charged2'].map(el));
@@ -1272,7 +1272,7 @@ async function showSavedHistory(parent,instance){
     if(notice)node('p',notice,rows,'note');
     const ownedSid=row.owned_species_id||item.owned_species_id;
     if(ownedSid&&ownedSid!==item.species_id)node('p','所持形態 '+(catalog[ownedSid]?.name_ja||ownedSid)+' → 評価対象 '+name+'（形態を区別）',rows,'note');
-    node('p',row.moves.join(' / '),rows,'note');
+    node('p',row.moves.filter(Boolean).join(' / '),rows,'note');
     for(const evidence of row.evidence)node('p',evidence,rows,'note');
    }
    before=data.next_before;more.hidden=before===null;
@@ -1405,7 +1405,7 @@ function savedSelectionReport(saved,name){
  const notice=freshnessNoticeText(saved);if(notice)lines.push(notice);
  for(const row of saved.candidates){
   lines.push('',savedBuildText(row,false),
-   '技：'+row.moves.join(' / '));
+   '技：'+row.moves.filter(Boolean).join(' / '));
   if(row.nickname)lines.push('保存した名前：'+row.nickname);
   if(row.goal)lines.push('育成目標：'+row.goal);
   for(const evidence of row.evidence)lines.push(evidence);
@@ -1463,7 +1463,7 @@ function openSavedSelections(){
    recopy.onclick=()=>copy(savedSelectionReport(saved,name),recopy);
    node('p','保存時点の記録です。検索式やAndroidの自動操作には使いません。',output,'note');
    for(const row of saved.candidates){
-    node('p',savedBuildText(row,false)+'｜'+row.moves.join(' / '),output);
+    node('p',savedBuildText(row,false)+'｜'+row.moves.filter(Boolean).join(' / '),output);
     if(row.nickname)node('p','保存した名前：'+row.nickname,output,'note');
     if(row.instance_id)node('p','登録個体ID '+row.instance_id+'｜育成目標 '+(row.goal||'未設定'),output,'note');
     for(const evidence of row.evidence)node('p',evidence,output,'note');
@@ -2803,7 +2803,7 @@ function variantSpecies(sid,status){
 function statusJob(job,status){
  const target=variantSpecies(job.candidate.species,status),p=catalog[target];
  let candidate={...job.candidate,species:target};
- const valid=c=>p.fastMoves.includes(c.fast)&&p.chargedMoves.includes(c.charged1)&&p.chargedMoves.includes(c.charged2)&&c.charged1!==c.charged2;
+ const valid=c=>p.fastMoves.includes(c.fast)&&validChargedPair(p,c);
  let warnings=[...(job.warnings||[])];
  if(!valid(candidate)){
   const fallback=p.default_moves||presets.find(x=>x.species===target);
@@ -2905,7 +2905,8 @@ let savedMovesets=readSavedMovesets();
 function readSavedMovesets(){try{const data=JSON.parse(localStorage.getItem(MOVESET_STORAGE)||'{}');return data&&typeof data==='object'&&!Array.isArray(data)?data:{};}catch{return {};}}
 function baseMovesetKey(c){return [c.species,c.fast,...[c.charged1,c.charged2].sort()].join('|');}
 function movesetKey(c){return baseMovesetKey(c)+'|'+(c.charged3??defaultExtraChargedMove(c));}
-function validMoveset(c){const p=catalog[c?.species];return !!p&&p.fastMoves.includes(c.fast)&&c.charged1!==c.charged2&&[c.charged1,c.charged2].every(x=>p.chargedMoves.includes(x))&&(!c.charged3||extraChargedMoves(c).includes(c.charged3));}
+function validChargedPair(p,c){return p.chargedMoves.includes(c.charged1)&&(new Set(p.chargedMoves).size===1?c.charged2==='':p.chargedMoves.includes(c.charged2)&&c.charged1!==c.charged2);}
+function validMoveset(c){const p=catalog[c?.species];return !!p&&p.fastMoves.includes(c.fast)&&validChargedPair(p,c)&&(!c.charged3||extraChargedMoves(c).includes(c.charged3));}
 function registeredMovesets(sid){return Array.isArray(savedMovesets[sid])?savedMovesets[sid].filter(c=>c&&c.species===sid):[];}
 function enabledMovesets(sid){return registeredMovesets(sid).filter(c=>c.enabled!==false);}
 // Browser-owned enabled movesets must reach the server-side IV importer.
@@ -2921,7 +2922,7 @@ function saveSpeciesMovesets(sid,rows,status){
  savedMovesets=next;refreshQueuePreview();return true;
 }
 function registerMoveset(candidate,status){
- if(!validMoveset(candidate)){status.textContent='通常技と、異なるゲージ技2個を選んでください。';return false;}
+ if(!validMoveset(candidate)){status.textContent='通常技と、図鑑で使用可能なゲージ技を選んでください。';return false;}
  const sid=candidate.species,rows=registeredMovesets(sid),index=rows.findIndex(c=>movesetKey(c)===movesetKey(candidate));
  if(index<0)rows.push({...candidate,enabled:true});
  else{
@@ -2993,7 +2994,7 @@ el('autoMoves').onchange=refreshQueuePreview;
 if(el('saveDefaultMoveset'))el('saveDefaultMoveset').onclick=()=>{
  const note=el('saveDefaultMovesetNote');
  const cand=currentCandidate();
- if(!validMoveset(cand)){if(note)note.textContent='通常技と、異なるゲージ技2個を選んでください。';return;}
+ if(!validMoveset(cand)){if(note)note.textContent='通常技と、図鑑で使用可能なゲージ技を選んでください。';return;}
  const sid=cand.species,entry={species:sid,fast:cand.fast,charged1:cand.charged1,charged2:cand.charged2,enabled:true};
  if(cand.mega_level!=null)entry.mega_level=cand.mega_level;
  if(cand.charged3!==undefined)entry.charged3=cand.charged3;
@@ -3004,6 +3005,7 @@ if(el('saveDefaultMoveset'))el('saveDefaultMoveset').onclick=()=>{
 };
 function allMoveProfiles(sid){
  const p=catalog[sid],fast=[...new Set(p?.fastMoves||[])].sort(),charged=[...new Set(p?.chargedMoves||[])].sort(),profiles=[];
+ if(charged.length===1)return fast.map(f=>({species:sid,fast:f,charged1:charged[0],charged2:''}));
  for(const f of fast)for(let i=0;i<charged.length;i++)for(let j=i+1;j<charged.length;j++)profiles.push({species:sid,fast:f,charged1:charged[i],charged2:charged[j]});return profiles;
 }
 function moveEffect(m){return JSON.stringify([m.buffs||[],m.buffTarget||'',m.buffApplyChance??0]);}
@@ -3011,17 +3013,17 @@ function hasMoveStats(id,fast=false){const m=moveCatalog[id];return !!m&&typeof 
 // A cheap heuristic, not simulated wins. Preserve effects and type coverage;
 // timing/energy differences are useful even when raw DPE is lower.
 function shortlistMovesets(sid,profiles){
- const p=catalog[sid],ids=[...new Set(profiles.flatMap(c=>[c.fast,c.charged1,c.charged2]))];
+ const p=catalog[sid],ids=[...new Set(profiles.flatMap(c=>[c.fast,c.charged1,c.charged2].filter(Boolean)))];
  if(ids.some(id=>!hasMoveStats(id,p.fastMoves.includes(id))))return {profiles:[],incomplete:true};
  const stab=m=>(p.types||[]).includes(m.type)?1.2:1,turns=m=>Math.max(1,m.cooldown/500);
  const fastScore=id=>{const m=moveCatalog[id];return (m.power*stab(m)+1.4*m.energyGain)/turns(m);};
  const chargeScore=id=>{const m=moveCatalog[id];const effects=m.buffs||[],chance=Number(m.buffApplyChance)||0;const direction=m.buffTarget==='opponent'?-1:1;return Math.max(.01,m.power*stab(m)/m.energy+20/m.energy+effects.reduce((s,x)=>s+Number(x),0)*direction*chance*.35);};
  const fastMax=Math.max(...p.fastMoves.map(fastScore),.01),chargeMax=Math.max(...p.chargedMoves.map(chargeScore),.01);
  const dominated=(id,fast)=>{const a=moveCatalog[id];return (fast?p.fastMoves:p.chargedMoves).some(other=>{if(id===other)return false;const b=moveCatalog[other];if(a.type!==b.type||moveEffect(a)!==moveEffect(b))return false;if(fast){const ad=a.power/turns(a),ae=a.energyGain/turns(a),bd=b.power/turns(b),be=b.energyGain/turns(b);return a.cooldown===b.cooldown&&bd>=ad&&be>=ae&&(bd>ad||be>ae);}return b.energy<=a.energy&&b.power>=a.power&&(b.energy<a.energy||b.power>a.power);});};
- const role=c=>{const f=moveCatalog[c.fast];return new Set(['F:'+f.type+':'+Math.round(f.energyGain/turns(f))+':'+Math.round(f.power/turns(f))+':'+f.cooldown+':'+moveEffect(f),...[c.charged1,c.charged2].map(id=>{const m=moveCatalog[id];return 'C:'+m.type+':'+Math.floor(m.energy/15)+':'+moveEffect(m);})]);};
- let ranked=profiles.filter(c=>!dominated(c.fast,true)&&![c.charged1,c.charged2].some(id=>dominated(id,false))).map(c=>{
-  const charges=[chargeScore(c.charged1),chargeScore(c.charged2)].sort((a,b)=>b-a);
-  return {candidate:c,roles:role(c),score:fastScore(c.fast)/fastMax+1.2*charges[0]/chargeMax+.8*charges[1]/chargeMax+(moveCatalog[c.charged1].type!==moveCatalog[c.charged2].type?.15:0)};
+ const role=c=>{const f=moveCatalog[c.fast];return new Set(['F:'+f.type+':'+Math.round(f.energyGain/turns(f))+':'+Math.round(f.power/turns(f))+':'+f.cooldown+':'+moveEffect(f),...[c.charged1,c.charged2].filter(Boolean).map(id=>{const m=moveCatalog[id];return 'C:'+m.type+':'+Math.floor(m.energy/15)+':'+moveEffect(m);})]);};
+ let ranked=profiles.filter(c=>!dominated(c.fast,true)&&![c.charged1,c.charged2].filter(Boolean).some(id=>dominated(id,false))).map(c=>{
+  const charges=[c.charged1,c.charged2].filter(Boolean).map(chargeScore).sort((a,b)=>b-a);
+  return {candidate:c,roles:role(c),score:fastScore(c.fast)/fastMax+1.2*charges[0]/chargeMax+.8*(charges[1]||0)/chargeMax+(c.charged2&&moveCatalog[c.charged1].type!==moveCatalog[c.charged2].type?.15:0)};
  }).sort((a,b)=>b.score-a.score||movesetKey(a.candidate).localeCompare(movesetKey(b.candidate)));
  const best=ranked[0]?.score||0;ranked=ranked.filter(x=>x.score>=best*.85);const selected=[];
  while(ranked.length&&selected.length<6){
@@ -3075,14 +3077,14 @@ function planMovesets(jobs,mode='smart'){
 }
 function moveLabel(c){
  const label=id=>moveCatalog[id]?.name||id;
- const moves=[c.fast,c.charged1,c.charged2].map(label);
+ const moves=[c.fast,c.charged1,c.charged2].filter(Boolean).map(label);
  if(c.charged3||extraChargedMoves(c).length)moves.push(extraChargedLabel+'：'+(c.charged3?extraChargedName(c.charged3):'なし'));
  return moves.join(' / ');
 }
 function configuredMoveLabel(c){return moveLabel({...c,charged3:c.charged3??defaultExtraChargedMove(c)});}
 const moveAliasCache=new Map();
 function moveAliases(c){
- const p=catalog[c.species]||{},ids=[...new Set([...(p.fastMoves||[]),...(p.chargedMoves||[]),c.fast,c.charged1,c.charged2])].sort();
+ const p=catalog[c.species]||{},ids=[...new Set([...(p.fastMoves||[]),...(p.chargedMoves||[]),c.fast,c.charged1,c.charged2].filter(Boolean))].sort();
  const cacheKey=ids.join('|');if(moveAliasCache.has(cacheKey))return moveAliasCache.get(cacheKey);
  const preferred={SCRATCH:'Sc',THUNDER_PUNCH:'TP',ICE_PUNCH:'IP',SWIFT:'Sw',HIGH_HORSEPOWER:'HH'};
  const codes={},used=new Set();
@@ -3102,8 +3104,8 @@ function moveAliases(c){
 function movesetNickname(primary,members){
  // One physical IV shared by evolutions keeps the first target's adopted build.
  const c=primary.row.chosen_moves;
- const ids=[c.fast,c.charged1,c.charged2];
- if(ids.some(id=>typeof id!=='string'||!id)||!Number.isFinite(primary.row.moveset_mean))return null;
+ const ids=[c.fast,c.charged1,c.charged2].filter(Boolean);
+ if(!validMoveset(c)||ids.some(id=>typeof id!=='string'||!id)||!Number.isFinite(primary.row.moveset_mean))return null;
  const aliases=moveAliases(c),suffix=ids.map(id=>aliases[id]).join('');
  const grade=nicknameGrade(primary.row);
  for(const width of [4,3,2])for(const code of codeChoices(primary.sid,width)){

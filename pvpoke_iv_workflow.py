@@ -34,8 +34,8 @@ def _canonical(candidate: dict, ivs: str, batch_mode: str) -> tuple[dict, str, t
         raise ValueError("batch_mode must be simple or detailed")
     if not isinstance(candidate, dict) or any(
         not isinstance(candidate.get(key), str) or not candidate[key].strip()
-        for key in ("species", "fast", "charged1", "charged2")
-    ):
+        for key in ("species", "fast", "charged1")
+    ) or not isinstance(candidate.get("charged2"), str):
         raise ValueError("candidate requires species, fast, charged1, charged2")
     own = {"species": candidate["species"].strip().lower()}
     for key in ("fast", "charged1", "charged2"):
@@ -88,7 +88,7 @@ def _verify_zip(archive: ZipFile, ticket: dict) -> dict:
             raise ValueError(f"Missing mode rows for {mode}")
         seen = set()
         for row in rows:
-            if any(str(row.get(key, "")).lower() != own[key].lower()
+            if any(not isinstance(row.get(key), str) or row[key].lower() != own[key].lower()
                    for key in ("species", "fast", "charged1", "charged2")):
                 raise ValueError("The saved ZIP is for a different Pokemon or moves")
             triple = tuple(int(row[key]) for key in ("atk", "def", "hp"))

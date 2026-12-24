@@ -202,6 +202,8 @@ class MegaBackupAndRecoveryTests(unittest.TestCase):
         })
         expected_party = party_builder.get_party(saved_party['id'])
         with sqlite3.connect(party_builder.path) as pdb:
+            # Keep WAL live during backup, release the file before Windows cleanup.
+            self.addCleanup(pdb.close)
             pdb.execute('PRAGMA journal_mode=WAL')
             pdb.execute("INSERT INTO runs VALUES('run-tv02', 'done', '{\"ok\":true}', 100)")
             pdb.execute("INSERT INTO cells VALUES('cell-tv02', 550, 100)")
