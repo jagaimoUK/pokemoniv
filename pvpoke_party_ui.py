@@ -159,6 +159,7 @@ dialog.party-comparison{position:fixed;inset:0;margin:0;width:100%;max-width:100
 #manualSwapMovesWrap{margin:8px 0;padding:10px;border:1px solid #4c6a5f;border-radius:12px;background:#1d3031}
 .mega-diag-list{margin:8px 0;padding:8px 12px 8px 26px;border-radius:10px;background:rgba(231,177,122,.12);border-left:3px solid #e7b17a;font-size:13px;color:#f3dfc6}
 .calc-dock{position:fixed;right:16px;bottom:108px;z-index:45;width:min(340px,calc(100vw - 24px));padding:12px 14px;border:1px solid #82bca8;border-radius:16px;background:rgba(19,36,40,.96);box-shadow:0 8px 24px rgba(0,0,0,.55);backdrop-filter:blur(6px)}
+.calc-dock.done.inline-result{position:static;margin:16px auto 124px;width:min(340px,calc(100vw - 24px))}
 .calc-dock.done{border-color:#96debf}.calc-dock.error{border-color:#e28da3;background:rgba(56,28,36,.96)}
 .calc-dock-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
 .calc-dock-title{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;min-width:0}
@@ -1591,7 +1592,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   dockFinish(false,'練習を開けません',msg);break;
  }
  }else if(s.result.kind==='strategy')showStrategy(s.result);else if(s.result.kind==='selection_practice')showSelectOnlyPractice(s.result,{request,inputsStillMatch,verifyReview:registeredSource?.reviewedMatch?.verify},practiceThinking);else if(s.result.kind==='owned_build_unavailable'||(!isCompleteBuildReport(s.result)&&(s.result.search?.source==='confirmed_inventory'||s.result.search?.reference_only===true)))showOwnedBuildProposal(s.result,inputsStillMatch,mode);else show(s.result);if(request.quality){tab(actualMode==='build'?'compose':'weakness',true);renderPartyQuality(s.result,inputsStillMatch,()=>wrap(mode,findSwaps,autoComplete,practiceSlots,practiceOpponents,registeredSource,qualityIntent,true));partyShowResult(s.result,request,inputsStillMatch);}const msg=s.result.kind==='practice_opponent'?'相手6体が決まりました。':s.result.kind==='owned_build_unavailable'?'保有条件で完成できない理由を表示しました。':'計算完了。実戦勝率ではありません。';status(msg);dockFinish(true,'計算完了',msg);
- if(s.result.workspace||s.result.quality?.plans?.length)$('calcDock').hidden=true;
+ if(s.result.workspace||s.result.quality?.plans?.length)$('calcDock').classList.add('inline-result');
  }break}
  if(s.status==='error'||s.status==='cancelled'){clearQualityResult();const msg=s.message||s.status;status(msg);dockFinish(false,s.status==='cancelled'?'計算を中止しました':'計算エラー',msg);break}
  const etaTxt=typeof s.eta_seconds==='number'&&s.eta_seconds>0?' / 残り約'+fmtDur(s.eta_seconds):'';
