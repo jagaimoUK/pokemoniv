@@ -183,13 +183,26 @@ class SnapshotStore:
                        (owner,event,digest,datetime.now(timezone.utc).isoformat(),encoded.decode("utf-8")))
             return dict(snapshot_id=inserted.lastrowid,duplicate=False)
 
-    def _load(self,db,owner,snapshot_id):
+    @staticmethod
+    def _load(db,owner,snapshot_id):
         owner=_text(owner,128)
         _integer(snapshot_id,1,2**63-1)
-        row=db.execute("SELECT payload,imported_at FROM dracoviz_snapshots_v1 WHERE owner=? AND id=?",(owner,snapshot_id)).fetchone()
+        row=db.execute("SELECT payload,imported_at,event,digest FROM dracoviz_snapshots_v1 WHERE owner=? AND id=?",(owner,snapshot_id)).fetchone()
         if not row:
             raise Invalid("snapshot not found")
-        return json.loads(row[0]),row[1]
+        try:
+            payload=row[0].encode("utf-8")
+            if len(payload)>MAX_JSON_BYTES or hashlib.sha256(payload).hexdigest()!=row[3]:
+                raise Invalid("snapshot digest mismatch")
+            try:
+                raw,encoded=canonical_snapshot(json.loads(row[0]))
+            except Invalid:
+                raise Invalid("snapshot invalid") from None
+            if encoded!=payload or raw["nativeTournamentId"]!=row[2]:
+                raise Invalid("snapshot not canonical")
+        except (TypeError,AttributeError,UnicodeError,RecursionError,json.JSONDecodeError):
+            raise Invalid("snapshot invalid") from None
+        return raw,row[1]
 
     def last_imported_snapshot_id(self,owner,event):
         """Last new revision inserted, not the latest official observation."""
@@ -237,10 +250,11 @@ class SnapshotStore:
             db.execute("BEGIN")
             return self._read_snapshot_in_transaction(db,owner,snapshot_id)
 
-    def _read_snapshot_in_transaction(self,db,owner,snapshot_id):
+    @staticmethod
+    def _read_snapshot_in_transaction(db,owner,snapshot_id):
         if not db.in_transaction:
             raise Invalid("snapshot read requires a transaction")
-        raw,imported_at=self._load(db,owner,snapshot_id)
+        raw,imported_at=SnapshotStore._load(db,owner,snapshot_id)
         overrides=db.execute("SELECT source_index,target_index FROM dracoviz_attribution_v1 WHERE owner=? AND snapshot_id=? ORDER BY source_index",
                              (owner,snapshot_id)).fetchall()
         derived=json.loads(_json(raw["players"]))
