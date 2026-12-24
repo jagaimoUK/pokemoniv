@@ -6,6 +6,33 @@ const vm = require("node:vm");
 process.env.PVP_PVPOKE_SOURCE = path.resolve(__dirname, "../vendor/pvpoke");
 const {roleAction} = require("../pvpoke_party_continuity.js");
 
+test("copy preserves evidence boundaries and refuses mismatched record versions", () => {
+  const api = {};
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, "../pvpoke_tournament_match_review_ui.js"), "utf8"), api);
+  const slots = ["b","a","c","d","e","f"].map(species=>({species,cp:1490,privateName:"never-copy"}));
+  const item = {ref:"private-ref",observation:{own_pgtm:{slots,picks:[0,1,2],display_order:[2,1,0]}},
+    roles:{video:[["a","lead"],["b","switch"]],notes:"never-copy"}};
+  const value = {timeline:[{ref:item.ref,match_id:"M001"}],groups:[{id:"R001",slots}],
+    report:{opponents:[{id:"R001"}],observations:{matches:[{id:"M001",roster:"R001",lead:null,selected:["a","b","c"]}]}}};
+  const copy = (...keys)=>api.tournamentConsultation(value,[item],new Set(keys),()=>null);
+  assert.equal(copy(),null);
+  const payload = copy("games","simulation");
+  const match = payload.observations.matches[0];
+  assert.equal(match.ownLead,null);
+  assert.equal(match.enemyLead,null);
+  assert.equal(match.enemyAppearances[0][0],"a");
+  assert.equal(match.own.join(","),"a,b,c");
+  assert.equal(payload.trials[0].uncomputed,"no_current_comparison");
+  assert.doesNotMatch(JSON.stringify(payload),/1490|private-ref|never-copy|display_order/);
+  item.own = [slots[1],slots[2],slots[0]];
+  const corrected = copy("games","teams");
+  assert.equal(corrected.observations.matches[0].ownLead,"a");
+  assert.equal(corrected.opponents[0].slots[0].cp,1490);
+  assert.doesNotMatch(JSON.stringify(corrected),/private-ref|never-copy/);
+  item.ref = "modified";
+  assert.throws(()=>copy("games"), error=>error.status===409);
+});
+
 const both = ["both", "b", "c"];
 function view(hp, actions, slot = 0, ids = ["a", "b", "c"]) {
   return {
