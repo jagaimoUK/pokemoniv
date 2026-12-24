@@ -11,8 +11,10 @@ const {createPokemon, loadMaster} = require("./pvpoke_node_matrix.js");
 const TURN_MS = 500;
 const SWITCH_MS = 45000;
 const CHARGE_MS = 10000;
-const BATTLE_MS = 240000;
-const MAX_TURNS = 500;
+// Play! Pokémon GO Tournament Handbook, §§6.1 and 6.3 (2026-09-01).
+// The charged move duration remains a simulation assumption.
+const BATTLE_MS = 270000;
+const MAX_TURNS = BATTLE_MS / TURN_MS;
 const RECENT_EVENTS = 24;
 const VERSION = "rl-native-3v3-v1";
 // Only Web practice exposes this capability for the user's own charged moves.
@@ -478,7 +480,8 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
       if (!remaining[0] && !remaining[1]) return finish("simultaneous_ko", 0);
       return remaining[0] ? finish("self_ko_win", 1) : finish("opponent_ko_win", -1);
     }
-    if (elapsed === BATTLE_MS || currentTurn() - 1 >= horizon) return finish("timeout");
+    if (elapsed === BATTLE_MS) return finish("timeout");
+    if (currentTurn() - 1 >= horizon) return finish("turn_limit");
     if (pokemon.some(poke => poke.hp === 0)) {
       battle.getQueuedActions().length = 0;
       pokemon.forEach(poke => { poke.cooldown = 0; });
@@ -542,4 +545,4 @@ function createTeamSession(handoff, {gamemasterPath, seed, horizon = MAX_TURNS,
   return Object.freeze({observe, step, response, privateReplay, fastTiming, hitEffects});
 }
 
-module.exports = {createTeamSession};
+module.exports = {createTeamSession, TURN_MS, CHARGE_MS, BATTLE_MS, MAX_TURNS};

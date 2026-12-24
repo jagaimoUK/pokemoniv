@@ -11,7 +11,10 @@ import subprocess
 import sys
 import time
 
-from party_review_replay import Replay, paired, outcome
+if __package__:
+    from .party_review_replay import Replay, paired, outcome
+else:
+    from party_review_replay import Replay, paired, outcome
 
 # Splits 0..4 are development, 5..15 were the first evaluation and are
 # regression cases now. Keep their original results, including declines.
@@ -38,6 +41,20 @@ SPLITS = [
 for seed in range(2026122300,2026122396):
     sample = Random(seed).sample(range(56),14)
     SPLITS.append((tuple(sample[:8]),tuple(sample[8:])))
+# Splits 112..159 are a separate confirmation set fixed before evaluation.
+for split in range(112, 160):
+    sample = Random(2026122500 + split - 112).sample(range(56), 14)
+    SPLITS.append((tuple(sample[:8]), tuple(sample[8:])))
+
+# Second holdout for screening experiments, after 112..159 became diagnostics.
+for seed in range(2026122600, 2026122616):
+    sample = Random(seed).sample(range(56), 14)
+    SPLITS.append((tuple(sample[:8]), tuple(sample[8:])))
+
+# Fixed larger roster pool, to evaluate truncation of the candidate screen.
+for seed in range(2026122700, 2026122712):
+    sample = Random(seed).sample(range(56), 22)
+    SPLITS.append((tuple(sample[:16]), tuple(sample[16:])))
 
 UNSEEN = [(0,4,1),(1,4,5),(2,0,4),(3,5,1),(4,2,3),(5,1,2),
           (0,3,4),(1,2,5),(2,4,5),(3,0,2),(4,1,5),(5,2,3)]
@@ -52,15 +69,18 @@ def inputs(r, split):
 
 def plan(r, split, *, exhaustive_check=True):
     cards, ids = inputs(r, split)
+    n = len(SPLITS[split][0])
+    if n != 8 and exhaustive_check:
+        raise ValueError("large pools require --orders-only")
     clauses = {c["id"]:c["roster_clause_id"] for c in cards}
     with patch.object(r.search,"DIAGONAL",r.core.ALL_SHIELDS):
-        matrix = r.matrix(cards[:8],cards[8:])
-    pool, foes, base = ids[:8], ids[8:], ids[:6]
+        matrix = r.matrix(cards[:n],cards[n:])
+    pool, foes, base = ids[:n], ids[n:], ids[:6]
     mapping = dict(zip(ids,cards))
     frontier = []
     improved = hasattr(r.dynamic, "screen")
     start = perf_counter()
-    plans, stats = r.search.shortlist(base,pool,foes,matrix,r.core.weight_rows(cards[8:]),clauses,
+    plans, stats = r.search.shortlist(base,pool,foes,matrix,r.core.weight_rows(cards[n:]),clauses,
                                      **({"frontier":frontier, "cards":mapping} if improved else {}))
     with TemporaryDirectory() as tmp:
         cache = r.fixture.PartyBuilder(Path(tmp))
@@ -70,7 +90,7 @@ def plan(r, split, *, exhaustive_check=True):
             plans, screen = r.dynamic.screen(plans,frontier,mapping,foes,r.master,{},cache=cache,
                                              deadline=deadline,cancelled=lambda:False,matrix=matrix)
             from pvpoke_party_evidence import answer_guard
-            answer_guard(cache,base,plans,mapping,cards[8:],[],matrix,None,None,None)
+            answer_guard(cache,base,plans,mapping,cards[n:],[],matrix,None,None,None)
         else:
             for p in plans:
                 p["lost_answers"] = r.search.lost_answers(base,p["roster"],foes,matrix)
@@ -102,14 +122,14 @@ def plan(r, split, *, exhaustive_check=True):
         exhaustive = []
         if improved and exhaustive_check:
             assert {frozenset(p["roster"]) for p in frontier} == set(map(frozenset, combinations(pool,6)))
-            answer_guard(cache,base,frontier,mapping,cards[8:],[],matrix,None,None,None)
+            answer_guard(cache,base,frontier,mapping,cards[n:],[],matrix,None,None,None)
             for index in range(1,len(frontier),5):
                 batch = [frontier[0],*frontier[index:index+5]]
                 ref = r.dynamic.evaluate(batch,mapping,foes,matrix,r.master,{},cache=cache)
                 assert not ref["retryable"], ref["reasons"]
                 for item in ref["plans"][bool(exhaustive):]:
                     team = item["roster"]
-                    weights = r.core.weight_rows(cards[8:])
+                    weights = r.core.weight_rows(cards[n:])
                     quality = r.core.team_summary(team,foes,matrix,weights)
                     linear = sum(weights[q]*max(r.core.lookup(matrix,x,q) for x in team) for q in foes)
                     complete = [ref["cells"][u["cell"]]["facts"]["end"]["hp"] for u in item["runs"]
@@ -138,11 +158,12 @@ def plan(r, split, *, exhaustive_check=True):
                 interrupted=interrupted, executed=report["executed"]+sum(a["executed"] for a in interrupted),
                 reused=report["reused"], reasons=report["reasons"],
                 fixed=winner["counts"], common=winner["paired"]["common"],
-                measured=stats["evaluated"], cases=[[ids.index(x)-8 for x in group] for group in report["cases"]])
+                measured=stats["evaluated"], cases=[[ids.index(x)-n for x in group] for group in report["cases"]])
 
 
 def verify(r, split, before, after):
     cards, _ = inputs(r, split)
+    n = len(SPLITS[split][0])
     def key(order):
         return order[0], frozenset(order[1:])
     assert len(set(map(key,UNSEEN))) == len(UNSEEN)
@@ -158,7 +179,7 @@ def verify(r, split, before, after):
         for p in (before,after):
             pick = p["original"]
             trios.append((tuple(pick[0]),pick[1]) if pick else None)
-        tests = [[(own,tuple(i+8 for i in order),policy,("standard","save_shield","catch")[j%3])
+        tests = [[(own,tuple(i+n for i in order),policy,("standard","save_shield","catch")[j%3])
                   for j,order in enumerate(UNSEEN) if changed_slot is None or changed_slot in order] if trio else []
                  for trio in trios for own,policy in [trio or ((),None)]]
         unique = list(dict.fromkeys(t for ts in tests for t in ts))
@@ -173,15 +194,15 @@ def verify(r, split, before, after):
     groups = [run(cards,71),run(cards,127)]
     raw = r.fixture.cards()[SPLITS[split][1][0]]
     alt, = r.normalize([dict(raw,atk=3,hp=14)])
-    assert alt["id"]!=cards[8]["id"]
-    groups.append(run(cards[:8]+[alt]+cards[9:],71,0))
+    assert alt["id"]!=cards[n]["id"]
+    groups.append(run(cards[:n]+[alt]+cards[n+1:],71,0))
     changed = cards.copy()
-    m = cards[9]
+    m = cards[n+1]
     choices = sorted(set(r.species[m["species"]]["chargedMoves"])-{m["charged1"],m["charged2"],"FRUSTRATION","RETURN"})
     if choices:
         source = r.fixture.cards()[SPLITS[split][1][1]]
-        changed[9], = r.normalize([dict(source,charged2=choices[0])])
-        assert changed[9]["id"]!=m["id"]
+        changed[n+1], = r.normalize([dict(source,charged2=choices[0])])
+        assert changed[n+1]["id"]!=m["id"]
         groups.append(run(changed,71,1))
     def collect(lo,hi):
         return [row for group in groups for trials in group[lo:hi] for row in trials]
@@ -202,9 +223,15 @@ def main():
     args = p.parse_args()
     r = Replay(args.root.resolve())
     if args.baseline:
-        proc = subprocess.run([sys.executable,__file__,"--root",str(args.baseline),
-            "--splits",*map(str,args.splits)],capture_output=True,check=True)
+        command = [sys.executable, __file__, "--root", str(args.baseline),
+                   "--splits", *map(str, args.splits)]
+        if args.orders_only:
+            command.append("--orders-only")
+        proc = subprocess.run(command, capture_output=True, check=True)
         old = [json.loads(line) for line in proc.stdout.splitlines()]
+        returned_splits = [row.get("split") for row in old]
+        if returned_splits != args.splits:
+            p.error(f"baseline returned splits {returned_splits}, expected {args.splits}")
     for j,split in enumerate(args.splits):
         new = plan(r,split,exhaustive_check=not args.orders_only)
         row = dict(split=split, plan=new)
