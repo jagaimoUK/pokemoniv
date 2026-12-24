@@ -1,0 +1,52 @@
+name: Task 163 isolated owner CSV HTTP
+on:
+  push:
+    branches: [release/ce-task163-owner-export-1224]
+permissions:
+  contents: read
+concurrency:
+  group: ce-task163-owner-csv-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  owner-csv-http:
+    if: github.repository == 'jagaimoUK/pokemoniv' && github.ref == 'refs/heads/release/ce-task163-owner-export-1224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PVP_API_KEY: test-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      PVP_MCP_URL: https://synthetic.invalid/mcp
+      PVP_LOCAL_URL: http://127.0.0.1:1
+      AUTH0_ISSUER: ''
+      PVP_MATCH_RECORD_ENABLED: '0'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install locked dependencies
+        run: python -m pip install --require-hashes -r requirements.lock
+      - name: Verify owner CSV store and actual HTTP handler
+        run: |
+          set -eu
+          git rev-parse HEAD
+          python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_mcp_remote.py
+          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:8 test_gateway_auth_order:7; do
+            PYTHONPATH=.:tests python - "$spec" <<'PY'
+          import sys
+          import unittest
+          from pathlib import Path
+          name, expected = sys.argv[1].split(":")
+          if not Path("tests", name + ".py").is_file():
+              raise SystemExit("Missing required test: " + name)
+          suite = unittest.defaultTestLoader.loadTestsFromName(name)
+          count = int(expected)
+          if suite.countTestCases() != count:
+              raise SystemExit("Unexpected test count: " + name)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun != count or result.skipped:
+              raise SystemExit(1)
+          PY
+          done
