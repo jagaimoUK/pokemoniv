@@ -43,7 +43,7 @@ def private_decks(work):
 @lru_cache(maxsize=1)
 def page():
     template = (ROOT / 'flashcards.html').read_text(encoding='utf-8')
-    for token, filename in [('/*CORE*/', 'flashcards_core.js'), ('/*UI*/', 'flashcards_ui.js')]:
+    for token, filename in [('/*CORE*/', 'flashcards_core.js'), ('/*SYNC_CORE*/', 'flashcards_sync_core.js'), ('/*SYNC_UI*/', 'flashcards_sync_ui.js'), ('/*UI*/', 'flashcards_ui.js')]:
         template = template.replace(token, (ROOT / filename).read_text(encoding='utf-8'))
     bootstrap = json.dumps(public_catalog(), ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c')
     return template.replace('/*BOOTSTRAP*/', 'window.FLASHCARD_BOOTSTRAP=' + bootstrap + ';')

@@ -39,6 +39,8 @@ from pvpoke_party_ui import HTML as PARTY_HTML
 from pvpoke_missing_comparison import APP_PATH as MISSING_APP_PATH, API_PATH as MISSING_API_PATH
 from pvpoke_missing_comparison import PAGE_PATH as MISSING_PAGE_PATH, MAX_REQUEST_BYTES as MAX_MISSING_REQUEST_BYTES
 from pvpoke_missing_comparison import enabled as missing_enabled
+import pvpoke_flashcards_sync_route as flash_sync
+from pvpoke_flashcards_sync_store import FlashcardsSyncError, MAX_REQUEST_BYTES as MAX_FLASH_SYNC_BYTES
 from pvpoke_individual_sync import (
     ACTIONS as SYNC_ACTIONS, KIND as SYNC_KIND, READER_PATH as READER_SYNC_PATH,
     WEB_PATH as WEB_SYNC_PATH, IndividualConnections,
@@ -1450,6 +1452,47 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(503,{"error":"analysis_unavailable","manual_available":True})
 
 
+    def flashcards_progress_request(self, authorization):
+        # This legacy browser cookie has installation-owner scope, not an
+        # OAuth subject. Never interpret it as multi-account identity.
+        owner = os.environ.get("PVP_FLASHCARD_SYNC_SINGLE_OWNER")
+        storage = os.environ.get("PVP_FLASHCARD_SYNC_STORAGE")
+        if not owner or not storage or AUTH0_ENABLED:
+            return self.respond(503, {"error":"flashcards_sync_unavailable"})
+        origin = self.headers.get("Origin")
+        web = self.path == flash_sync.WEB_PATH
+        if web:
+            if origin != APP_ORIGIN:
+                return self.respond(403, {"error":"Origin not allowed"})
+            try:
+                authenticated = BROWSER_LOGIN.valid(self.headers.get("Cookie", ""))
+            except (sqlite3.Error, OSError):
+                return self.respond(503, {"error":"flashcards_sync_unavailable"})
+            if not authenticated:
+                return self.unauthorized()
+        elif origin is not None:
+            return self.respond(403, {"error":"Native connection required"})
+        if self.headers.get("Content-Type", "").split(";",1)[0].strip().lower() != "application/json":
+            return self.respond(415, {"error":"Content-Type must be application/json"})
+        if not self.rate_allowed("flashcards-progress", 120, 60):
+            return
+        if not APP_REQUEST_SLOTS.acquire(blocking=False):
+            return self.respond(503, {"error":"flashcards_sync_unavailable"})
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_FLASH_SYNC_BYTES:
+                return self.respond(413, {"error":"flashcards_sync_request_too_large"})
+            args = json.loads(self.read_body(size), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            bearer = authorization[7:] if not web and authorization.startswith("Bearer ") else None
+            return self.respond(200, flash_sync.handle(
+                self.path,args,storage=storage,scope_key=API_KEY,web_owner=owner if web else None,bearer=bearer))
+        except FlashcardsSyncError as exc:
+            return self.respond(exc.status, {"error":exc.code})
+        except (ValueError, UnicodeError, RecursionError):
+            return self.respond(400, {"error":"invalid_flashcards_sync"})
+        finally:
+            APP_REQUEST_SLOTS.release()
+
     def do_POST(self):
         # Framing check first with zero budget cost
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
@@ -1482,6 +1525,8 @@ class Handler(BaseHTTPRequestHandler):
                 BACKUP_SLOTS.release()
 
         token = self.headers.get('Authorization', '')
+        if self.path in flash_sync.ROUTES:
+            return self.flashcards_progress_request(token)
         if self.path == tournament_documents.PATH:
             return self.tournament_document_request(token)
         if self.path == tournament_gateway.PATH:
