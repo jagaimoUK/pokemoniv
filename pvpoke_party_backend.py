@@ -1151,7 +1151,8 @@ class PartyBuilder:
             f = src.get("fast")
             c1 = src.get("charged1")
             c2 = src.get("charged2")
-            if f in fast_pool and valid_charged_pair(c1, c2, charged_pool):
+            if (all(isinstance(move, str) for move in (f, c1, c2))
+                    and f in fast_pool and valid_charged_pair(c1, c2, charged_pool)):
                 return f, c1, c2
             return None
 
@@ -1161,7 +1162,8 @@ class PartyBuilder:
         if catalog_moves:
             fast, c1, c2 = catalog_moves
             move_source = "catalog_default"
-        elif len(defaults) >= 3 and defaults[0] in fast_pool and valid_charged_pair(defaults[1], defaults[2], charged_pool):
+        elif (len(defaults) >= 3 and all(isinstance(m, str) for m in defaults[:3])
+              and defaults[0] in fast_pool and valid_charged_pair(defaults[1], defaults[2], charged_pool)):
             fast, c1, c2 = defaults[0], defaults[1], defaults[2]
             move_source = "catalog_default"
         else:

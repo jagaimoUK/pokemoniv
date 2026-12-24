@@ -23,6 +23,10 @@ class PartySelectionHintTests(unittest.TestCase):
         row = PartyBuilder._default_member_row("solo", catalog)
         self.assertEqual(row, dict(species="solo", **default))
         shared = dict(default, fast="FAST")
+        for invalid in ([], {}, None, 0):
+            for field in ("charged1", "charged2"):
+                self.assertEqual(PartyBuilder._default_member_row(
+                    "solo", catalog, shared_moves={**shared, field: invalid}), row)
         self.assertEqual(PartyBuilder._default_member_row("solo", catalog, shared_moves=shared),
                          dict(species="solo", **shared))
         del catalog["solo"]["default_moves"]
