@@ -342,6 +342,8 @@ function renderPartyQuality(result,still,resume){
  if(conditions){
   if(q.search?.screen?.teams){
    const s=q.search.screen;
+   if(s.known_answer_losses)addLine(conditions,'現在の構築が持つ有利対面を失う '+s.known_answer_losses+'構築は、事前対戦の対象から外しました。');
+   if(s.fixed_per_team)addLine(conditions,'事前対戦は各構築に共通の '+s.fixed_per_team+'条件で行います。');
    addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規実行を確認 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
   }
   if(q.search?.guarded_targets)addLine(conditions,'唯一の担当を失うか確認した相手 '+q.search.guarded_targets+'条件。');
