@@ -364,17 +364,21 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
     target_weights = core.weight_rows(targets, args.get("group_weights") if not enemy else None)
     boundaries, boundary_status = evidence.boundaries(pool, base, targets, species,
         (engine.DATA / "gamemaster.json").resolve())
+    history_ids = {k for k in clauses if source == OWNED and provenance.get(k) == "selection_history"}
     frontier = []
     plans, stats = search.shortlist(initial, list(clauses), opponents, matrix, target_weights,
         clauses, locked=fixed, allowed=allowed, seeds=aligned,
         origins={key: v["current"] for key, v in variants.items() if v["requires_training"]},
         prioritize_seeds=bool(combo_seeds), frontier=frontier, cards=cards,
-        boundary_ids={key for key,v in boundaries.items() if v["changes"]})
+        boundary_ids={key for key,v in boundaries.items() if v["changes"]}, history_ids=history_ids)
     if calculation_version(engine.DATA) != versions:
         return {"status": "stale"}
     deadline = time.monotonic() + dynamic.CONSTRUCTION_SECONDS
-    plans, stats["screen"] = dynamic.screen(plans,frontier,cards,opponents,master,options,
+    references = [p for p in plans if p["reason"] == "history_hypothesis"]
+    competitors = [p for p in plans if p["reason"] != "history_hypothesis"]
+    plans, stats["screen"] = dynamic.screen(competitors,frontier,cards,opponents,master,options,
         cache=builder,deadline=deadline,cancelled=lambda:builder._cancel,matrix=matrix)
+    plans.extend(references)
     # Protect original answers outside the sampled six too. A highlighted
     # matchup is never silently converted into a confirmed party member.
     stats["guarded_targets"] = evidence.answer_guard(builder,initial,plans,cards,targets,
@@ -390,7 +394,7 @@ def compare(builder, args, result, *, pool, enemy, meta, matrix, weights, hypoth
         p["matching"] = core.assignment_report(team, opponents[:3], matrix)
         p["static_delta"] = _static_delta(initial, team, opponents, matrix)
         p["unowned_slots"] = [i for i, k in enumerate(team) if provenance.get(k) not in owned_tags]
-        p["history_hypothesis_only"] = source == OWNED and any(provenance.get(k) == "selection_history" for k in team)
+        p["history_hypothesis_only"] = not history_ids.isdisjoint(team)
         if p is not plans[0]:
             p["current_reference_only"] = intent == "current"
     extra_cases = []

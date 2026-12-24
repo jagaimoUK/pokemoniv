@@ -100,7 +100,8 @@ if __name__=="__main__":
             for s in Path(file).read_text(encoding="utf-8-sig").splitlines() if s.strip()]
     assert len(rows)==len(set(r["split"] for r in rows))
     groups = {"development":range(5),"initial_review":range(5,16),"confirmation":range(16,40),
-              "balanced":range(40,64), "lineups":range(64,112)}
+              "balanced":range(40,64), "lineups":range(64,112), "retained":range(112,160),
+              "rescreen":range(160,176), "large_pool":range(176,188)}
     assert all(any(r["split"] in group for group in groups.values()) for r in rows)
     output = {}
     for name,group in groups.items():

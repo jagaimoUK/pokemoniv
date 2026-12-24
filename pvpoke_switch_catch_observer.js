@@ -6,9 +6,9 @@ const token = value => typeof value === "string" && /^[A-Za-z0-9_:-]{1,100}$/.te
 const int = (n,lo,hi) => Number.isSafeInteger(n) && n>=lo && n<=hi;
 const same = (a,b) => JSON.stringify(a)===JSON.stringify(b);
 
-function snapshot(view) {
-  if (!view || !["turn","shield"].includes(view.phase) || !int(view.turn,1,501) ||
-      !int(view.elapsed_ms,0,240000) || !token(view.opponent?.active_species) ||
+function snapshot(view, limits) {
+  if (!view || !["turn","shield"].includes(view.phase) || !int(view.turn,1,limits.maxTurn) ||
+      !int(view.elapsed_ms,0,limits.maxElapsedMs) || !token(view.opponent?.active_species) ||
       !Array.isArray(view.legal_actions) || view.legal_actions.length>32 ||
       view.legal_actions.some(action=>!token(action)) ||
       !Array.isArray(view.own?.team) || view.own.team.length!==3 ||
@@ -72,7 +72,7 @@ function resolve(state,prior,final,action) {
     move:hit.move_id,own_hp_lost:diffs[target]};
 }
 
-function createSwitchCatchObserver() {
+function createSwitchCatchObserver(limits = {maxTurn:501, maxElapsedMs:240000}) {
   let pending=null;
   return Object.freeze({
     reset() { pending=null; },
@@ -80,7 +80,7 @@ function createSwitchCatchObserver() {
       // A pending prompt is valid for its single matching transition only.
       // Never carry an abandoned one into a later charge/restart.
       const state=pending;pending=null;
-      const from=snapshot(previous),to=snapshot(current);
+      const from=snapshot(previous,limits),to=snapshot(current,limits);
       if (state) return resolve(state,from,to,action);
       pending=arm(from,to,action);
       return null;

@@ -12,14 +12,13 @@ const {performance} = require("node:perf_hooks");
 const root = path.resolve(__dirname, "..");
 process.env.PVP_PVPOKE_SOURCE = path.join(root, "vendor", "pvpoke");
 const {chooseTeamCpu} = require("../pvpoke_rl_team_native.js");
-const {createTeamSession} = require("../pvpoke_party_native.js");
+const {createTeamSession, BATTLE_MS: BATTLE_CLOCK_MS} = require("../pvpoke_party_native.js");
 const {createPartyCpu, PARTY_CPU_VERSION} = require("../pvpoke_party_cpu.js");
 const {intentAction} = require("../pvpoke_party_continuity.js");
 
 const SEEDS = [17, 73, 131];
 const PAIRS_PER_SEED = 12;
 const DECISION_LIMIT = 300;
-const BATTLE_CLOCK_MS = 240000;
 const CONFIGURATIONS = {
   legacy_legacy: [false, false],
   legacy_new: [false, true],

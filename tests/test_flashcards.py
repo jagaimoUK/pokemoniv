@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault('PVP_API_KEY', 'test-' + 'x'*32)
 import pvpoke_flashcards as fc
+import pvpoke_data_snapshot as upstream
 import pvpoke_mcp_remote as remote
 import pvpoke_meta_variants as variants
 import pvpoke_meta_presets as presets
@@ -29,6 +30,21 @@ class FlashcardTests(unittest.TestCase):
                 self.assertTrue(all(m in p['charged'] and 0<d['moves'][m]['cost']<=100 for m in row['charged']))
         self.assertIn('ニドクイン', d['species']['nidoqueen']['ja'])
         self.assertEqual(d['moves']['POISON_FANG']['ja'],'どくどくのキバ')
+
+    def test_daydream_destinations_move_data_is_current(self):
+        d = fc.public_catalog()
+        self.assertEqual(d['sources']['sha256']['gamemaster.json'],
+                         upstream.FILES['gamemaster.json'][1],
+                         'Rebuild the Flashcards catalog along with the approved Game Master update')
+        self.assertGreaterEqual(d['timestamp'][:10], '2026-12-06')
+        if upstream.COMMIT != '551be0ea72262a7902443c76a31bfe6677c71525':
+            return  # A later Game Master may legitimately rebalance the December moves.
+        self.assertIn('MYSTICAL_FIRE', d['species']['clefable']['charged'])
+        self.assertEqual(d['moves']['MYSTICAL_FIRE']['ja'], '\u30de\u30b8\u30ab\u30eb\u30d5\u30ec\u30a4\u30e0')
+        self.assertEqual(d['moves']['MYSTICAL_FIRE']['cost'], 45)
+        for league in d['leagues'][:2]:
+            row = next(r for r in league['rows'] if r['species'] == 'clefable')
+            self.assertIn('MYSTICAL_FIRE', row['charged'])
 
     def test_rows_keep_pairs_and_unlimited_internal_decks(self):
         rows=fc.rows_from_csv('a,F,X,Y\na,G,Y,Z\na,F,X,Z\n')

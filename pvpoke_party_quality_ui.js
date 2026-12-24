@@ -209,7 +209,8 @@ function renderPartyQuality(result,still,resume){
  const planName=i=>i===0?'現在の構築':'案 '+String.fromCharCode(64+i);
  const verdict={baseline:'比較の基準',current_reference:'育成後の参考',incomplete:'共通の完走不足',
   uncertain:'未決着次第で優劣が変化',selection_risk:'別の相手順で悪化または不確実',history_hypothesis:'保有未確認の仮案',static_risk:'担当消失・未計算あり',no_dominance:'優位を確認できず',balanced_tradeoff:'全体で改善、一部の対戦は悪化',more_matched_wins:'同条件で勝ちが増加'};
- const reasons={timeout:'試合の時間切れ（240秒）',decision_budget:'行動判定の上限（300回）',
+ const clockLabel=Number.isSafeInteger(q.battle_clock_ms)&&q.battle_clock_ms>0?'（'+q.battle_clock_ms/1000+'秒）':'';
+ const reasons={timeout:'試合の時間切れ'+clockLabel,decision_budget:'行動判定の上限（300回）',turn_limit:'計算ターン数の上限',
   time_budget:'一度の計算予算に到達',worker_timeout:'計算プロセスの打ち切り',
   native_unavailable:'計算プロセスのエラー',unsupported:'この選出は未対応',
   opening_unverified:'開始状態を確認できず',pending:'順次計算中'};
@@ -288,7 +289,7 @@ function renderPartyQuality(result,still,resume){
  addLine(pane,'下の帯は各案の全固定条件です。勝ち差は両案が完走した同条件だけで比べます。');
  if(q.screen_incomplete)addLine(pane,'事前対戦が途中なので、構築の変更は保留しています。');
  if(q.mandatory_incomplete&&!q.running)addLine(pane,'必須の対戦が途中なので、全案の推薦を保留しています。未計算の対戦から再開できます。');
- if(q.counts.timeouts)addLine(pane,'試合時計の終了 '+q.counts.timeouts+'件は勝敗なし。');
+ if(q.counts.timeouts)addLine(pane,'試合時計の終了 '+q.counts.timeouts+'件は、この比較の勝敗に含めません。');
  if(q.counts.other_uncomputed)addLine(pane,'計算打ち切り・未対応など '+q.counts.other_uncomputed+'件。');
  const battleBars=node('div',null,'quality-battle-bars');pane.append(battleBars);
  for(const i of ids){
@@ -341,6 +342,8 @@ function renderPartyQuality(result,still,resume){
  if(conditions){
   if(q.search?.screen?.teams){
    const s=q.search.screen;
+   if(s.known_answer_losses)addLine(conditions,'現在の構築が持つ有利対面を失う '+s.known_answer_losses+'構築は、事前対戦の対象から外しました。');
+   if(s.fixed_per_team)addLine(conditions,'事前対戦は各構築に共通の '+s.fixed_per_team+'条件で行います。');
    addLine(conditions,'事前対戦 '+s.teams+'構築 · 相手 '+s.opposing_orders+'順 · '+s.unique+'戦（新規実行を確認 '+s.executed+'、再利用 '+s.cached+'、上限 '+s.limit+'戦）。本比較と'+q.budget_seconds+'秒を共有します。');
   }
   if(q.search?.guarded_targets)addLine(conditions,'唯一の担当を失うか確認した相手 '+q.search.guarded_targets+'条件。');
@@ -470,6 +473,7 @@ function renderPartyQuality(result,still,resume){
    }
    const win=[normal,branch].find(r=>q.cells[r.cell].outcome==='self_ko_win');
    const mine=win.slots.map(i=>p.roster[i]),enemy=q.cases[win.case];
+   if(q.battle_clock_ms===270000)addLine(detail,'構築比較は270秒、通常CPUの練習は240秒です。長引く試合では結果が変わることがあります。');
    addLine(detail,'練習では初手が不利な場合の交代先と、誰に盾を残すかを先に決めます。通常CPUとの再戦で結果は変わり得ます。');
    if(!q.running&&[...mine,...enemy].every(id=>result.labels[id].moves.slice(0,2).every(Boolean))){
     const row=k=>qualityCard(result.labels[k]);
