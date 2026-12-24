@@ -262,7 +262,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertRegex(result.stdout, r"(?m)^.*pass 25$")
+        self.assertRegex(result.stdout, r"(?m)^.*pass 26$")
         self.assertRegex(result.stdout, r"(?m)^.*skipped 0$")
 
     def test_paired_native_same_conditions_one_member_difference_and_policy(self):

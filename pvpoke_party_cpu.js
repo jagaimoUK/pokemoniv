@@ -4,8 +4,8 @@
 // private replay, selected enemy move, learned values or an opposing lineup.
 const vm = require("node:vm");
 const {decideShield} = require("./pvpoke_battle_policy.js");
-const PARTY_CPU_VERSION = "party-public-v1";
-const CHARGE_MS = 10000, LIMIT_MS = 240000;
+const {TURN_MS, CHARGE_MS, BATTLE_MS} = require("./pvpoke_party_native.js");
+const PARTY_CPU_VERSION = "party-public-v2";
 const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 const cheap = (a, b) => a.cost - b.cost || b.damage - a.damage || byId(a, b);
 const health = p => p.hp / p.max_hp;
@@ -173,7 +173,7 @@ function createPartyCpu() {
     if (legal.includes("shield_yes")) return shield(view, here);
     const {member, fast, charges, farmTurns, pressure, fastHit, possibleKo, turnsToThreat} = here;
     const canFast = legal.includes("fast");
-    const time = LIMIT_MS - view.elapsed_ms;
+    const time = BATTLE_MS - view.elapsed_ms;
     const ready = charges.filter(c => legal.includes(c.action) && time >= CHARGE_MS);
     const risk = member.hp <= Math.max(fastHit, pressure * fast.turns) || possibleKo && !own.shields;
     if (canFast && !risk && farmTurns <= Math.min(2 * fast.turns, turnsToThreat) &&
@@ -187,14 +187,14 @@ function createPartyCpu() {
       const best = charges.slice().sort((a,b) => b.efficiency - a.efficiency || cheap(a,b))[0];
       // Avoid throwing a resisted cheap move just before reaching coverage.
       if (canFast && best.turns > 0 && best.turns <= turnsToThreat &&
-          time >= CHARGE_MS + best.turns * 500 && member.hp > pressure * best.turns &&
+          time >= CHARGE_MS + best.turns * TURN_MS && member.hp > pressure * best.turns &&
           best.efficiency > 1.15 * Math.max(...ready.map(c => c.efficiency))) return "fast";
       // A shield can absorb all but one damage. Prefer a cheap threat if
       // the other option would only improve damage efficiency marginally.
       const efficiency = c => c.efficiency + (foe.blocked ? foe.maxHp * .12 / c.cost : 0);
       return ready.sort((a,b) => efficiency(b) - efficiency(a) || cheap(a,b))[0].action;
     }
-    if (alternatives.length && time > 500) {
+    if (alternatives.length && time > TURN_MS) {
       const next = bench(), current = reserve(here, foe);
       const escape = current.band < 0 && next.band >= 0 && next.score > current.score;
       const save = risk && (member.energy_points >= 25 || health(member) > .25) &&

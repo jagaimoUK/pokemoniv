@@ -12,7 +12,8 @@ import sys
 from unittest.mock import patch
 
 WIN, LOSS, DRAW = "self_ko_win", "opponent_ko_win", "simultaneous_ko"
-BATTLE_CLOCK_MS = 240000
+BATTLE_CLOCK_MS = 270000
+LEGACY_CLOCK_MS = 240000
 OPPONENTS = range(8, 14)
 # Shortlist captured with the original matrix and planner before reversing the preview.
 ADDITIONAL_SEARCH_ROSTERS = (
@@ -37,7 +38,7 @@ STEEL_SAMPLE = (
 def outcome(row):
     if row["status"] == "completed":
         return {WIN: "W", LOSS: "L", DRAW: "D"}[row["outcome"]]
-    if row["reason"] == "timeout" and row.get("elapsed_ms") == BATTLE_CLOCK_MS:
+    if row["reason"] == "timeout" and row.get("elapsed_ms") == row.get("battle_clock_ms", BATTLE_CLOCK_MS):
         return "clock"
     return row["reason"]
 
@@ -89,6 +90,11 @@ class Replay:
         for offset in range(0, len(trials), 48):
             rows.extend(self.dynamic._run_stage(
                 self.game_path, self.digest, prepared, trials[offset:offset + 48], 10))
+        # A legacy checkout ran a shorter clock. Never accept a truncated
+        # current battle as a clock expiry merely because it reached 240 s.
+        for row in rows:
+            if row.get("reason") == "timeout":
+                row["battle_clock_ms"] = getattr(self.dynamic, "BATTLE_CLOCK_MS", LEGACY_CLOCK_MS)
         diagnostics = Counter(outcome(row) for row in rows)
         unexpected = set(diagnostics) - {"W", "L", "D", "clock"}
         if unexpected:
@@ -280,14 +286,18 @@ class Replay:
         alternative = (0, 3, 2)
         opposing = (6, 4, 5)
 
-        def evaluate(roster, selection, foe_policy="standard"):
-            return self.native(roster, [(own, foe, "standard", foe_policy)
+        def evaluate(roster, selection, foe_policy="standard", own_policy="standard"):
+            return self.native(roster, [(own, foe, own_policy, foe_policy)
                                        for own, foe in product(permutations(selection), permutations(opposing))])
 
         before = evaluate(low, baseline)
         after = evaluate(low, alternative)
         changed = evaluate(high, alternative)
         shield_hold = evaluate(low, alternative, "save_shield")
+        # Hold back the first shield that either CPU would actually spend.
+        # Keep the old saved_first_shield field as the opposing-side control.
+        own_hold = evaluate(low, alternative, own_policy="save_shield")
+        both_hold = evaluate(low, alternative, "save_shield", "save_shield")
         matrix = self.matrix(low[:4], low[4:6])
         targets = [row["id"] for row in low[4:6]]
 
@@ -316,6 +326,8 @@ class Replay:
                                         "alternative": assignments(alternative)},
             baseline=counts(before), alternative=counts(after), paired=paired(before, after),
             changed_tinkaton_iv=paired(after, changed), saved_first_shield=paired(after, shield_hold),
+            own_shield_vs_standard=paired(after, own_hold),
+            own_shield_vs_hold=paired(shield_hold, both_hold),
             clock_end_ms=sorted({row.get("elapsed_ms") for row in [*before, *after, *changed, *shield_hold]
                                  if outcome(row) == "clock"}),
             branch_outcomes=branch_outcomes, branches=branches,

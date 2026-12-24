@@ -21,6 +21,15 @@ const views=()=>{
  ];
 };
 const expected={kind:"observed_switch_catch",turn:11,seq:13,target:"bench",move:"DRILL_PECK",own_hp_lost:52};
+test("only construction can observe a late switch catch beyond the practice clock",()=>{
+ const [a,b,c]=views();
+ for(const v of [a,b,c]) v.elapsed_ms+=240000;
+ for(const construction of [false,true]){
+  const observer=construction ? createSwitchCatchObserver({maxTurn:541,maxElapsedMs:270000}) : createSwitchCatchObserver();
+  assert.equal(observer.observe(a,b,"switch_1"),null);
+  assert.deepEqual(observer.observe(b,c,"shield_no"),construction?expected:null);
+ }
+});
 test("only a completed same-target, unshielded resolution of the announced charge is observed",()=>{
  const [a,b,c]=views(), observer=createSwitchCatchObserver();
  assert.equal(observer.observe(a,b,"switch_1"),null);

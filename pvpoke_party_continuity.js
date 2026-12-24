@@ -48,8 +48,8 @@ function side(view) {
   })};
 }
 
-function visible(view, roster) {
-  if (!view || !int(view.turn, 0, 501) || !int(view.elapsed_ms, 0, 240000) ||
+function visible(view, roster, limits) {
+  if (!view || !int(view.turn, 0, limits.maxTurn) || !int(view.elapsed_ms, 0, limits.maxElapsedMs) ||
       view.ruleset_id !== RULESET || view.own.team.length !== 3 ||
       view.own.team.some((row, i) => row.combatant_id !== roster[i].combatant_id ||
         row.species !== roster[i].species) || !int(view.opponent.shields, 0, 2))
@@ -249,7 +249,10 @@ function observeHandoff(log, before, now, events, view) {
 
 function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, policy,
                  ownIntent = policy === HOLD_POLICY ? "hold" : "standard", foeIntent = "standard", construction = false) {
-  const start = construction ? require("./pvpoke_party_native.js").createTeamSession : createTeamSession;
+  // Quick practice and role traces use the pinned legacy coordinator.
+  const {createTeamSession: start, BATTLE_MS, MAX_TURNS} = construction
+    ? require("./pvpoke_party_native.js") : {createTeamSession, BATTLE_MS:240000, MAX_TURNS:500};
+  const limits = {maxTurn:MAX_TURNS + 1, maxElapsedMs:BATTLE_MS};
   const team = start({schema:"rl-private-3v3-handoff-v1", ruleset_id:RULESET,
     own_team:own, opponent_team:opponent}, {gamemasterPath:master, seed, practiceCramorant:true, practiceSwipe:true});
   const cpuPolicy = construction ? require("./pvpoke_party_cpu.js").createPartyCpu : () => chooseTeamCpu;
@@ -258,7 +261,7 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
   const opening = team.observe(0);
   if (!opening) return {status:"uncomputed", reason:team.response().info.outcome === "unsupported" ?
     "unsupported" : "opening_unverified", decisions:0};
-  const initial = visible(opening, own), proof = team.privateReplay();
+  const initial = visible(opening, own, limits), proof = team.privateReplay();
   // Verify that the exact bound inputs were consumed; never use this object
   // as policy input or emit its contents.
   if (proof.game_data_sha256 !== sha || proof.ruleset_id !== RULESET || proof.seed !== seed ||
@@ -276,7 +279,7 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
   let foeChanged = false;
   // The observer belongs to exactly this cell and cannot consume another
   // candidate, case, or process's pending prompt. Feed only public views.
-  const switchCatch = createSwitchCatchObserver();
+  const switchCatch = createSwitchCatchObserver(limits);
   for (; decisions < maxDecisions; ) {
     if (performance.now() >= deadline) {result.reason="time_budget";break;}
     const standard = ownPolicy(view);
@@ -309,11 +312,11 @@ function runCell(master, sha, seed, own, opponent, deadline, maxDecisions, polic
     }
     if (!move.observation) {
       result = terminal(team, move, sha, own) ?? {status:"uncomputed",
-        reason:move.info.outcome === "timeout" ? "timeout" : "unsupported",
+        reason:["timeout", "turn_limit"].includes(move.info.outcome) ? move.info.outcome : "unsupported",
         turns:move.info.turns,elapsed_ms:move.info.elapsed_ms};
       break;
     }
-    const now = visible(move.observation, own);
+    const now = visible(move.observation, own, limits);
     if (now.turn < prior.turn || now.turn > prior.turn + 1 || now.elapsed_ms < prior.elapsed_ms)
       fail("inconsistent_timeline");
     const events = freshEvents(move.observation.recent_events, last);
