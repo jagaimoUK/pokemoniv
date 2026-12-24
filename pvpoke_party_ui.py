@@ -2788,18 +2788,19 @@ function createMoveEditorRow(sid,initialRow,options={}){
  for(const [k,label,pool] of [['fast','通常技',fasts],['charged1','ゲージ技1',chargeds],['charged2','ゲージ技2',chargeds]]){
   const lbl=node('label',label),sel=node('select');
   sel.setAttribute('aria-label',(options.ariaPrefix||partyDisplay(sid))+' '+label);
-  for(const m of pool)sel.append(new Option(partyMoveLabel(m),m));
+  if(k==='charged2'&&new Set(pool).size===1){
+   sel.append(new Option('なし',''));sel.disabled=true;
+  }else for(const m of pool)sel.append(new Option(partyMoveLabel(m),m));
   if(initialRow[k]&&pool.includes(initialRow[k]))sel.value=initialRow[k];
   selects[k]=sel;lbl.append(sel);fields.append(lbl);
  }
  function syncChoice(){
   const one=selects.charged1,two=selects.charged2;
-  for(const s of [one,two])for(const o of s.options)o.disabled=o.value===(s===one?two.value:one.value);
   if(one.value===two.value){
    const alt=chargeds.find(m=>m!==one.value);
    if(alt)two.value=alt;
-   syncChoice();
   }
+  for(const s of [one,two])for(const o of s.options)o.disabled=o.value===(s===one?two.value:one.value);
   if(selects.charged3){
    for(const o of selects.charged3.options)o.disabled=!!o.value&&(o.value===one.value||o.value===two.value);
    if(selects.charged3.value&&(selects.charged3.value===one.value||selects.charged3.value===two.value))selects.charged3.value='';
@@ -2945,7 +2946,7 @@ function buildReplacementRow(sid,template){
  const defs=Array.isArray(entry.defaultMoves)?entry.defaultMoves:[];
  let fast=dm&&fasts.includes(dm.fast)?dm.fast:(defs[0]&&fasts.includes(defs[0])?defs[0]:(fasts[0]||''));
  let c1=dm&&chargeds.includes(dm.charged1)?dm.charged1:(defs[1]&&chargeds.includes(defs[1])?defs[1]:(chargeds[0]||''));
- let c2=(dm&&chargeds.includes(dm.charged2)&&dm.charged2!==c1)?dm.charged2:((defs[2]&&chargeds.includes(defs[2])&&defs[2]!==c1)?defs[2]:(chargeds.find(m=>m!==c1)||c1));
+ let c2=(dm&&chargeds.includes(dm.charged2)&&dm.charged2!==c1)?dm.charged2:((defs[2]&&chargeds.includes(defs[2])&&defs[2]!==c1)?defs[2]:(chargeds.find(m=>m!==c1)||''));
  const sameFamily=Boolean(template&&baseSpeciesForSwap(template.species)===baseSpeciesForSwap(sid));
  if(sameFamily){
   if(fasts.includes(template.fast))fast=template.fast;

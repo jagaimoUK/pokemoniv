@@ -117,6 +117,28 @@ function makeDomStub(){
  vm.createContext(sharedCtx);
  vm.runInContext(fs.readFileSync('pvpoke_party_input.js','utf8'),sharedCtx);
  const s=sharedCtx.module.exports;
+ cat.singleton={name:'Singleton',fastMoves:['FIRST','CHOSEN'],chargedMoves:['ONLY'],
+  default_moves:{fast:'CHOSEN',charged1:'ONLY',charged2:''}};
+ assert.equal(s.partyDefaultMoves(cat.singleton,'singleton').moves.fast,'CHOSEN');
+ const chosen={species:'singleton',fast:'FIRST',charged1:'ONLY',charged2:''};
+ const singleCard=imeCtx.createMon(chosen);
+ assert.equal(singleCard.querySelector('[data-field=charged2]').disabled,true);
+ assert.equal(imeCtx.readPartyCard(singleCard).charged2,'');
+ const ui=fs.readFileSync('pvpoke_party_ui.py','utf8');
+ vm.runInContext(ui.slice(ui.indexOf('function createMoveEditorRow('),ui.indexOf('function renderManualSwapMoveEditor(')),imeCtx);
+ const editor=imeCtx.createMoveEditorRow('singleton',chosen);
+ assert.deepEqual({...editor.readValues()},chosen);
+ s.saveSharedMoveset(chosen);
+ assert.equal(s.partyDefaultMoves(cat.singleton,'singleton').source,'shared');
+ assert.equal(s.sharedDefaultMoveset('singleton').fast,'FIRST');
+ assert.equal(s.sharedDefaultMoveset('singleton').charged2,'');
+ assert.equal(sharedCtx.parseCsv('Singleton,CHOSEN,ONLY,')[0].charged2,'');
+ assert.throws(()=>sharedCtx.parseCsv('Corsola,A,C,'));
+ assert.throws(()=>s.saveSharedMoveset({...chosen,charged2:'ONLY'}));
+ cat.singleton.chargedMoves.push('RETURN');
+ assert.equal(s.sharedDefaultMoveset('singleton'),null);
+ assert.throws(()=>s.saveSharedMoveset(chosen));
+ assert.equal(JSON.parse(storeMap.get('pvpoke-app-movesets-v1')).singleton[0].fast,'FIRST');
  s.saveSharedMoveset({species:'corsola_mega',fast:'A',charged1:'B',charged2:'D',mega_level:4});
  const defMega=s.partyDefaultMoves(cat.corsola_mega,'corsola_mega');
  assert.equal(defMega.source,'shared');

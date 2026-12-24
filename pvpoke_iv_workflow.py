@@ -88,7 +88,7 @@ def _verify_zip(archive: ZipFile, ticket: dict) -> dict:
             raise ValueError(f"Missing mode rows for {mode}")
         seen = set()
         for row in rows:
-            if any(str(row.get(key, "")).lower() != own[key].lower()
+            if any(not isinstance(row.get(key), str) or row[key].lower() != own[key].lower()
                    for key in ("species", "fast", "charged1", "charged2")):
                 raise ValueError("The saved ZIP is for a different Pokemon or moves")
             triple = tuple(int(row[key]) for key in ("atk", "def", "hp"))
