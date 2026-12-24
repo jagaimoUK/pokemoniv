@@ -177,6 +177,8 @@ class MatchRecordHTTPTests(unittest.TestCase):
                      set_id=sid,set_position=i,set_status=status) for i in positions]
     def test_five_game_exact_repeat_and_isolation(self):
         tok=self.token();rows=self.set_rows();sid=rows[0]['set_id']
+        for r in rows:r.update(league='スーパーリーグ',season='2026-12 fixture')
+        rows[0]['rating']=0;rows[2]['rating']=2040
         body=json.dumps({'set_records':rows}).encode()
         self.assertEqual(self.req(BASE,body)[0],401);self.assertFalse(self.db.exists())
         self.assertEqual(json.loads(self.req(BASE,body,tok)[2]),{'inserted':5,'unchanged':0})
@@ -185,12 +187,15 @@ class MatchRecordHTTPTests(unittest.TestCase):
         rows2=import_csv(self.req(BASE+'/export',token=tok)[2])
         self.assertEqual(len(rows2),5);self.assertEqual([r['set_position'] for r in rows2],list(range(1,6)))
         self.assertEqual(rows2[1]['outcome'],'unknown')
+        self.assertEqual([r['rating'] for r in rows2],[0,None,2040,None,None])
+        self.assertTrue(all(r['league']=='スーパーリーグ' and r['season']=='2026-12 fixture' for r in rows2))
         other=MatchRecordStore(self.db);self.assertIsNone(other.get(owner('B'),sid+':1'))
     def test_five_game_invalid_and_incomplete_conflict(self):
         tok=self.token();rows=self.set_rows()
         invalid=[rows[:4],rows+[rows[0]],rows[:4]+[dict(rows[4],battle_id='external')],
                  rows[:4]+[dict(rows[4],set_status='incomplete')], rows[:4]+[dict(rows[4],outcome=None)],
-                 self.set_rows(status=None), self.set_rows(positions=[1,1])]
+                 self.set_rows(status=None), self.set_rows(positions=[1,1]),
+                 rows[:4]+[dict(rows[4],rating=100000)], rows[:4]+[dict(rows[4],rating=True)]]
         for bad in invalid:
             self.assertEqual(self.req(BASE,json.dumps({'set_records':bad}).encode(),tok)[0],400)
         self.assertFalse(self.db.exists())
