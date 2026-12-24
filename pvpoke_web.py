@@ -337,7 +337,7 @@ def normalize_pokemon(row, species, label):
     moves = [str(row.get(key) or '').strip().upper() for key in ('fast', 'charged1', 'charged2')]
     if moves[0] not in p['fastMoves']:
         raise ValueError(f'{label}: 通常技 {moves[0]} は選択できません')
-    if any(m not in p['chargedMoves'] for m in moves[1:]) or moves[1] == moves[2]:
+    if not isinstance(row.get('charged2'), str) or not engine.valid_charged_pair(moves[1], moves[2], p['chargedMoves']):
         raise ValueError(f'{label}: ゲージ技2つを別々に正しく選択してください')
     return [sid, *moves]
 

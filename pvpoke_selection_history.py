@@ -2,6 +2,7 @@
 import json
 import re
 
+from pvpoke_app_catalog import legal_moves
 from pvpoke_battle_service import _canonical_json, _integer, _items, _object
 from pvpoke_ownership import Ownership, OwnershipConflict, _id, _now
 
@@ -48,7 +49,11 @@ def _candidate(value):
     ivs = _id(value['ivs'], IV)
     if value['role'] not in ('important', 'alternative'):
         raise ValueError('Invalid selection role')
-    moves = [_id(m, r'[A-Z0-9_]{1,100}') for m in _items(value['moves'], 'moves', 3, 3)]
+    raw_moves = _items(value['moves'], 'moves', 3, 3)
+    moves = [_id(m, r'[A-Z0-9_]{1,100}') for m in raw_moves[:2]]
+    # Empty third slot is a valid representation of a single charged move.
+    # Catalog validation for *new* writes happens after exact replay detection.
+    moves.append('' if raw_moves[2] == '' else _id(raw_moves[2], r'[A-Z0-9_]{1,100}'))
     evidence = [_text(item, 240) for item in _items(value['evidence'], 'evidence', 0, 3)]
     instance_id = value.get('instance_id')
     goal = _text(value.get('goal', ''), 400)
@@ -79,7 +84,27 @@ def _candidate(value):
     return row
 
 
-def _save(store, payload, species_ids):
+def _validate_new_moves(rows, species, species_catalog):
+    if not rows:
+        return
+    entry = species_catalog.get(species) if isinstance(species_catalog, dict) else None
+    fast_pool = entry.get('fastMoves') if isinstance(entry, dict) else None
+    charged_pool = entry.get('chargedMoves') if isinstance(entry, dict) else None
+    verified_pool = (isinstance(fast_pool, list) and isinstance(charged_pool, list)
+                     and all(type(m) is str and re.fullmatch(r'[A-Z0-9_]{1,100}', m)
+                             for m in fast_pool + charged_pool))
+    for row in rows:
+        moves = row['moves']
+        _, charged, second = moves
+        if charged == second:
+            raise ValueError('Invalid duplicate selection moves')
+        if second == '' and (not verified_pool or charged_pool != [charged]):
+            raise ValueError('Invalid single charged selection moves')
+        if species_catalog is not None and (not verified_pool or not legal_moves(moves, entry)):
+            raise ValueError('Invalid selection moves for the evaluated form')
+
+
+def _save(store, payload, species_ids, *, species_catalog=None):
     _object(payload, 'selection save',
             ('action', 'species_id', 'request_id', 'meta_sha256', 'calculation_version',
              'policy_version', 'candidates'),
@@ -130,6 +155,10 @@ def _save(store, payload, species_ids):
             if _canonical_json(saved_body) != body:
                 raise OwnershipConflict('Selection request ID already used')
             return {'revision': existing[0]}
+        # Exact retries are reads of an already accepted snapshot, not new
+        # approvals. A later catalog update must not break those retries.
+        # Validate against the evaluated form, not the owned base form.
+        _validate_new_moves(rows, species, species_catalog)
         for row in linked:
             record = inventory._instance(db, row['instance_id']) if inventory._exists(db) else None
             if record is None or record['state'] != 'confirmed_owned':
@@ -217,7 +246,7 @@ def _pool(db, owner, species_ids, current_context=None):
 def app_operation(store, payload, species_ids=(), *, current_context=None, species_catalog=None):
     action = payload['action']
     if action == 'selection_save':
-        return _save(store, payload, species_ids)
+        return _save(store, payload, species_ids, species_catalog=species_catalog)
     if action == 'selection_latest':
         _object(payload, 'latest selection', ('action', 'species_id'), ('revision',))
         key = _species(payload['species_id'])

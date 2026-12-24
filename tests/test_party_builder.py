@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pvpoke_batch_v2 as engine
 import pvpoke_party_core as core
 from pvpoke_party_backend import PartyBuilder
 
@@ -19,6 +20,26 @@ class PartyEmptySpeciesTests(unittest.TestCase):
             PartyBuilder._normalize([{"species": "  "}], {}, {}, [], None, "自分の候補")
         with self.assertRaisesRegex(ValueError, "未登録ポケモン unknown_mega"):
             PartyBuilder._normalize([{"species": "unknown_mega"}], {}, {}, [], None, "自分の候補")
+
+
+class PartyMoveValidationTests(unittest.TestCase):
+    def test_single_charge_slot_accepts_empty_text_but_rejects_non_text_moves(self):
+        row = {"species": "singleton", "fast": " quick ", "charged1": " only ",
+               "atk": 0, "def": 15, "hp": 15}
+        catalog = {"singleton": {"fastMoves": ["QUICK"], "chargedMoves": ["ONLY"]}}
+        species = {"singleton": {**catalog["singleton"], "baseStats": {"atk": 80, "def": 85, "hp": 90}}}
+
+        for value in ("", " \t"):
+            with self.subTest(value=value):
+                prepared, = PartyBuilder._normalize(
+                    [dict(row, charged2=value)], catalog, species, [0.1], engine, "対戦パーティ")
+                self.assertEqual((prepared["fast"], prepared["charged1"], prepared["charged2"]),
+                                 ("QUICK", "ONLY", ""))
+        for field in ("fast", "charged1", "charged2"):
+            for value in (False, 0, [], {}, None):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "技の形式が不正です"):
+                    PartyBuilder._normalize(
+                        [{**row, field: value}], catalog, species, [0.1], engine, "対戦パーティ")
 
 
 class PartyCoreTests(unittest.TestCase):

@@ -10,12 +10,35 @@ import pvpoke_batch_v2 as engine
 from pvpoke_battle_store import BattleStore
 from pvpoke_mega import compute_cp, load_cpms
 from pvpoke_ownership import Ownership
-from pvpoke_party_backend import PartyBuilder
+from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 from pvpoke_party_selection_hint import latest_selection_hints
 from pvpoke_selection_history import app_operation
 
 
 class PartySelectionHintTests(unittest.TestCase):
+    def test_single_charge_in_defaults_shared_and_confirmed_inventory(self):
+        from types import SimpleNamespace
+        default = dict(fast="ALT", charged1="ONLY", charged2="")
+        catalog = {"solo": dict(fastMoves=["FAST", "ALT"], chargedMoves=["ONLY"], default_moves=default)}
+        row = PartyBuilder._default_member_row("solo", catalog)
+        self.assertEqual(row, dict(species="solo", **default))
+        shared = dict(default, fast="FAST")
+        for invalid in ([], {}, None, 0):
+            for field in ("charged1", "charged2"):
+                self.assertEqual(PartyBuilder._default_member_row(
+                    "solo", catalog, shared_moves={**shared, field: invalid}), row)
+        self.assertEqual(PartyBuilder._default_member_row("solo", catalog, shared_moves=shared),
+                         dict(species="solo", **shared))
+        del catalog["solo"]["default_moves"]
+        self.assertEqual(PartyBuilder._default_member_row("solo", catalog)["charged2"], "")
+        item = dict(species_id="solo", ivs=dict(attack=1, defense=2, hp=3),
+                    current_moves=dict(fast="ALT", charged=["ONLY"]))
+        store = SimpleNamespace(list_snapshot=lambda **kw: dict(items=[item, dict(item, current_moves={})]))
+        result = owned_candidates_for_party(store, catalog)
+        self.assertEqual(result["skipped_count"], 1)
+        self.assertEqual(result["items"][0]["charged2"], "")
+        self.assertEqual(result["items"][0]["fast"], "ALT")
+
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixtures = Path(__file__).parent / 'fixtures'
@@ -112,6 +135,23 @@ class PartySelectionHintTests(unittest.TestCase):
         saved = self.party.get_party(b['id'])
         self.assertEqual(saved['locked_slots'], [0])
         self.assertEqual(saved['revision'], b['revision'])
+
+    def test_single_charged_snapshot_produces_confirmed_candidate_hint(self):
+        fast, charged, _ = self.moves()
+        self.catalog[self.sid]['chargedMoves'] = [charged]
+        self.species[self.sid]['chargedMoves'] = [charged]
+        self.capture('single-charged', observed_moves=[fast, charged])
+        self.save_party([self.other, dict(self.row, charged2='')])
+        candidate = dict(ivs='/'.join(map(str, self.ivs().values())), role='important',
+                         moves=[fast, charged, ''], evidence=[], instance_id='single-charged')
+        payload = dict(action='selection_save', request_id=self.next_id(),
+                       species_id=self.sid, **self.context, candidates=[candidate])
+        rev = app_operation(self.store, payload, self.catalog,
+                            species_catalog=self.catalog)['revision']
+        self.assertEqual(self.run_hint(rev)['confirmed_candidates'], 1)
+        self.inventory.confirm(self.next_id(), 'single-charged', expected_revision=1,
+                               state='confirmed_absent')
+        self.assertEqual(self.run_hint(rev)['status'], 'no_confirmed_links')
 
     def test_no_link_no_hint_and_does_not_open_party_storage(self):
         self.save_party()

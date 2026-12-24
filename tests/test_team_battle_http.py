@@ -917,6 +917,139 @@ class TeamBattleHTTPTests(unittest.TestCase):
         ):
             self.assertEqual(self.request("start", bad)[0], 400)
 
+    def test_single_charged_fixed_cpu_uses_exact_only_move(self):
+        fixture = json.loads((FIXTURES / "strategy_pyukumuku.json").read_bytes())
+        pokemon = fixture["pokemon"]
+        sid = pokemon["speciesId"]
+        self.gm["pokemon"].append(pokemon)
+        self.gm["moves"].append(fixture["extra_move"])
+        self.species[sid] = pokemon
+        self.catalog[sid] = dict(fastMoves=pokemon["fastMoves"],
+                                 chargedMoves=pokemon["chargedMoves"])
+        # The human lead waits to observe the CPU charge, then has time to KO
+        # the opposing team before the practice clock expires.
+        lead_fast = next(move for move in self.gm["moves"] if move["moveId"] == ROWS[0]["fast"])
+        lead_fast["power"] = 75
+        self.master.write_text(json.dumps(self.gm))
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+        fixed = dict(species=sid, fast="COUNTER", charged1="MIRROR_COAT", charged2="")
+        self.catalog[sid]["default_moves"] = {**fixed, "fast": "SOAK"}
+
+        def choose_singleton_lead(scores, _rng):
+            lead = next(i for i,row in enumerate(scores["cpu_six"]) if row["species"] == sid)
+            return [lead, *[i for i in range(6) if i != lead][:2]]
+
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19)),
+              patch.object(battle, "choose_cpu_three", side_effect=choose_singleton_lead)):
+            for current in (fixed, dict(fixed, charged2=" \t "), {"species": sid},
+                            {k:v for k,v in fixed.items() if k!="charged2"},
+                            dict(species=sid,fast="",charged1="",charged2="")):
+                with self.subTest(current=current):
+                    payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [current]}
+                    status, state = self.request("start", payload)
+                    self.assertEqual(status, 200, state)
+                    public = state["observation"]["opponent_public_six"]
+                    matched = next(row for row in public if row["species"] == sid)
+                    expected_fast = current.get("fast") or "SOAK"
+                    self.assertEqual(matched["known_moves"], [expected_fast, "MIRROR_COAT"])
+                    self.assertEqual(len(public), 6)
+                    state = self.step(state, "0,1,2|0")
+                    self.assertEqual(state["status"], "battle")
+                    self.assertEqual(state["observation"]["opponent"]["active_species"], sid)
+                    if current is fixed:
+                        # Inspect only the trusted synthetic server replay; never
+                        # expose opponent energy or legal actions in HTTP output.
+                        session = self.sessions._sessions[state["battle_id"]]
+                        for _ in range(40):
+                            legal = state["observation"]["legal_actions"]
+                            state = self.step(state, "shield_no" if "shield_no" in legal else
+                                              "wait" if "wait" in legal else legal[0])
+                            replay = session.environment.private_replay()["battle"]
+                            if any(e["kind"] == "charged" and e["actor"] == 1
+                                   for e in replay["events"]):
+                                break
+                        else:
+                            self.fail("CPU singleton did not use its only charged move")
+                        cpu_actions = [d["actions"][1] for d in replay["decisions"]]
+                        self.assertIn("charge_0", cpu_actions)
+                        self.assertNotIn("charge_1", cpu_actions)
+                        self.assertEqual(replay["handoff"]["opponent_team"][0]["charged2"], "")
+                        cpu_events = [e for e in replay["events"] if e["actor"] == 1]
+                        self.assertEqual([e["move_id"] for e in cpu_events if e["kind"] == "charged"],
+                                         ["MIRROR_COAT"])
+                        fast_count = sum(e["kind"] == "fast" and e["move_id"] == "COUNTER" for e in cpu_events)
+                        self.assertGreater(fast_count, 0)
+                        gains = next(m["energyGain"] for m in self.gm["moves"] if m["moveId"] == "COUNTER")
+                        cost = next(m["energy"] for m in self.gm["moves"] if m["moveId"] == "MIRROR_COAT")
+                        cpu = replay["state"]["sides"][1]
+                        self.assertEqual(cpu["team"][cpu["active_slot"]]["energy_points"], fast_count*gains-cost)
+                        state, _ = self._snapshot_native_rollout(state)
+                        self.assertIn(state["result"]["outcome"], battle.OUTCOME_REWARD)
+                    self.assertEqual(self.request("close", self.reference(state))[0], 200)
+            for bad in (dict(fixed, charged2="MIRROR_COAT"), dict(fixed, charged2="AQUA_TAIL"),
+                        dict(fixed, charged2=None), dict(fixed, charged2=7),
+                        dict(fixed, fast=False), dict(fixed, fast=[]), dict(fixed, charged1=None)):
+                self.assertEqual(self.request("start", {"party_id": self.party["id"],
+                    "cpu_mode":"random","cpu_fixed":[bad]})[0], 422)
+
+    def test_fixed_cpu_single_move_without_recommendation_and_stale_catalog(self):
+        sid = "kakuna"
+        pokemon = {
+            "speciesId": sid, "speciesName": "Kakuna", "dex": 14, "released": True,
+            "baseStats": {"atk": 46, "def": 75, "hp": 128},
+            "types": ["bug", "poison"], "fastMoves": ["POISON_STING", "BUG_BITE"],
+            "chargedMoves": ["STRUGGLE"], "defaultIVs": {"cp1500": [50, 15, 15, 15]},
+        }
+        self.gm["pokemon"].append(pokemon)
+        self.species[sid] = pokemon
+        self.catalog[sid] = {"fastMoves": pokemon["fastMoves"], "chargedMoves": ["STRUGGLE"]}
+        self.master.write_text(json.dumps(self.gm))
+        ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
+        for row in ROWS:
+            self.catalog[row["species"]]["default_moves"] = {key: row[key] for key in battle.MOVE_FIELDS}
+        normal = ROWS[0]
+        fixed = [{"species": sid}, {"species": normal["species"]}]
+
+        def choose_kakuna_lead(scores, _rng):
+            lead = next(i for i, row in enumerate(scores["cpu_six"]) if row["species"] == sid)
+            return [lead, *[i for i in range(6) if i != lead][:2]]
+
+        with (patch.object(battle, "load_gl_import_rankings", return_value=(ranks, {})),
+              patch.object(battle.secrets, "SystemRandom", side_effect=lambda: Random(19)),
+              patch.object(battle, "choose_cpu_three", side_effect=choose_kakuna_lead)):
+            state = self.start(cpu_mode="random", cpu_fixed=fixed)
+            known = {row["species"]: row["known_moves"] for row in state["observation"]["opponent_public_six"]}
+            self.assertEqual(known[sid], ["POISON_STING", "STRUGGLE"])
+            self.assertEqual(known[normal["species"]], [normal[key] for key in battle.MOVE_FIELDS])
+            state = self.step(state, "0,1,2|0")
+            self.assertEqual(state["observation"]["opponent"]["active_species"], sid)
+            for _ in range(40):
+                revealed = state["observation"]["opponent"]["revealed"][0]["seen_moves"]
+                if "STRUGGLE" in revealed:
+                    break
+                legal = state["observation"]["legal_actions"]
+                state = self.step(state, "shield_no" if "shield_no" in legal else
+                                  "wait" if "wait" in legal else legal[0])
+            else:
+                self.fail("The second singleton did not reveal its only charged move")
+            self.assertEqual(self.request("close", self.reference(state))[0], 200)
+            self.battles.pop()
+
+            # The game data exposes a second legal move before the display catalog refreshes.
+            pokemon.update(tags=["shadoweligible"], level25CP=300)
+            data = {"catalog": self.catalog, "species": self.species, "cpms": self.cpms, "engine": web.engine}
+            for row in (fixed[0], {**fixed[0], "charged2": " \t "}):
+                with self.subTest(row=row):
+                    payload = {"party_id": self.party["id"], "cpu_mode": "random", "cpu_fixed": [row, fixed[1]]}
+                    self.assertEqual(self.request("start", payload)[0], 422)
+                with self.subTest(row=row), self.assertRaises(battle.BattleRequestError) as caught:
+                    battle.prepare_fixed_cpu([row], **data)
+                self.assertEqual(caught.exception.status, 422)
+                self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
+
     def test_cpu_fixed_slots_preserve_exact_forms_and_moves_and_fill_remainder(self):
         ranks = {row["species"]: 95 - i for i, row in enumerate(ROWS)}
         for row in ROWS:
@@ -1528,13 +1661,45 @@ class TeamBattleHTTPTests(unittest.TestCase):
         sid, first = cards[0]["species"], cards[0]["charged1"]
         data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
                 "species": self.species, "cpms": self.cpms, "engine": web.engine}
-        cards[0]["charged2"] = ""
+        singleton = {**self.species[sid], "chargedMoves": [first],
+                     "tags": [tag for tag in self.species[sid].get("tags", ()) if tag != "shadoweligible"]}
+        matching = {**data, "species": {**self.species, sid: singleton}}
         for prepare in (battle.prepare_roster, battle.prepare_free_roster):
-            with self.subTest(prepare=prepare.__name__), self.assertRaises(battle.BattleRequestError) as caught:
-                prepare(cards, **data)
-            self.assertEqual(caught.exception.status, 422)
-            self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
-        self.assertEqual(cards[0]["charged2"], "")
+            for value in ("", " \t "):
+                with self.subTest(prepare=prepare.__name__, value=value):
+                    cards[0]["charged2"] = value
+                    self.assertEqual(prepare(cards, **matching)[0]["charged2"], "")
+                    with self.assertRaises(battle.BattleRequestError) as caught:
+                        prepare(cards, **data)
+                    self.assertEqual(caught.exception.status, 422)
+                    self.assertEqual(caught.exception.diagnostic, f"single_charged:{sid}")
+                    self.assertEqual(cards[0]["charged2"], value)
+            for value in (False, 0, [], {}, None):
+                with self.subTest(prepare=prepare.__name__, value=value):
+                    cards[0]["charged2"] = value
+                    with self.assertRaisesRegex(battle.BattleRequestError, "技の形式が不正です") as caught:
+                        prepare(cards, **matching)
+                    self.assertEqual(caught.exception.status, 422)
+
+    def test_roster_move_types_take_precedence_over_stale_single_charge_diagnostic(self):
+        cards = deepcopy(self.rows)
+        sid, first = cards[0]["species"], cards[0]["charged1"]
+        data = {"catalog": {**self.catalog, sid: {**self.catalog[sid], "chargedMoves": [first]}},
+                "species": self.species, "cpms": self.cpms, "engine": web.engine}
+        cards[0]["charged2"] = ""
+        for prepare in (battle.prepare_roster, battle.prepare_free_roster, battle.prepare_fixed_cpu):
+            for field in battle.MOVE_FIELDS:
+                for value in (False, 0, [], {}, None):
+                    with self.subTest(prepare=prepare.__name__, field=field, value=value):
+                        row = dict(cards[0], **{field: value})
+                        if prepare is battle.prepare_fixed_cpu:
+                            rows = [{key: row[key] for key in ("species", *battle.MOVE_FIELDS)}]
+                        else:
+                            rows = [row, *cards[1:]]
+                        with self.assertRaisesRegex(battle.BattleRequestError, "技の形式が不正です") as caught:
+                            prepare(rows, **data)
+                        self.assertEqual(caught.exception.status, 422)
+                        self.assertIsNone(caught.exception.diagnostic)
 
     def test_adapter_handles_default_ivs_and_distinct_species_clause(self):
         own = deepcopy(self.rows)

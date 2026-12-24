@@ -76,7 +76,7 @@ def load_meta(path: Path, species: dict) -> tuple[list[dict], list[dict]]:
 def input_config(path: Path) -> tuple[dict, str]:
     obj = json.loads(path.read_text(encoding='utf-8'))
     cand = obj.get('candidate') or {}
-    if any(not str(cand.get(key, '')).strip() for key in POKE_FIELDS):
+    if (not isinstance(cand, dict) or any(not isinstance(cand.get(key), str) or not cand[key].strip() for key in POKE_FIELDS[:-1]) or not isinstance(cand.get('charged2'), str)):
         raise ValueError('config.candidateにはspeciesと技3種類が必要です')
     ivs = str(obj.get('ivs') or '').replace('，', ',').replace('、', ',')
     parsed, seen = [], set()
