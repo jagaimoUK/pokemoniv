@@ -11,7 +11,7 @@ jobs:
   owner-csv-http:
     if: github.repository == 'jagaimoUK/pokemoniv' && github.ref == 'refs/heads/release/ce-task163-owner-export-1224'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PVP_API_KEY: test-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
       PVP_MCP_URL: https://synthetic.invalid/mcp
@@ -33,7 +33,7 @@ jobs:
           set -eu
           git rev-parse HEAD
           python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_mcp_remote.py
-          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:8 test_gateway_auth_order:7; do
+          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:9 test_gateway_auth_order:7 test_match_record_report:4; do
             PYTHONPATH=.:tests python - "$spec" <<'PY'
           import sys
           import unittest
@@ -50,3 +50,21 @@ jobs:
               raise SystemExit(1)
           PY
           done
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install pinned browser fixture
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          npx --no-install playwright install --with-deps chromium
+      - name: Verify synthetic print report and browser PDF
+        env:
+          MATCH_REPORT_ARTIFACTS: qa-match-report
+        run: node --test tests/browser_match_record_report.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: synthetic-match-report
+          path: qa-match-report/*
+          retention-days: 7
+          if-no-files-found: ignore

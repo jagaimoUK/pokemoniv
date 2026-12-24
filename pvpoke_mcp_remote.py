@@ -59,7 +59,9 @@ import pvpoke_tactical_history as tactical_history
 MATCH_RECORD_PATH = '/app-api/match-record'
 MATCH_RECORD_IMPORT_PATH = MATCH_RECORD_PATH + '/import'
 MATCH_RECORD_EXPORT_PATH = MATCH_RECORD_PATH + '/export'
-MATCH_RECORD_ROUTES = frozenset({MATCH_RECORD_PATH, MATCH_RECORD_IMPORT_PATH, MATCH_RECORD_EXPORT_PATH})
+MATCH_RECORD_REPORT_CSV_PATH = MATCH_RECORD_PATH + '/report-csv'
+MATCH_RECORD_REPORT_PRINT_PATH = MATCH_RECORD_PATH + '/report-print'
+MATCH_RECORD_ROUTES = frozenset({MATCH_RECORD_PATH, MATCH_RECORD_IMPORT_PATH, MATCH_RECORD_EXPORT_PATH, MATCH_RECORD_REPORT_CSV_PATH, MATCH_RECORD_REPORT_PRINT_PATH})
 
 APP_ACCESS = AppAccess()
 
@@ -850,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
             if type(args) is not dict:
                 raise MatchRecordError('Invalid JSON object')
-            if self.path == MATCH_RECORD_EXPORT_PATH:
+            if self.path in (MATCH_RECORD_EXPORT_PATH,MATCH_RECORD_REPORT_CSV_PATH,MATCH_RECORD_REPORT_PRINT_PATH):
                 if args.keys() - {'start_day', 'end_day'}:
                     raise MatchRecordError('Unexpected export field')
                 def day(name):
@@ -860,15 +862,30 @@ class Handler(BaseHTTPRequestHandler):
                     if type(value) is not str or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
                         raise MatchRecordError('Invalid date')
                     return date.fromisoformat(value)
-                csv_data = store.export_owned_csv(owner, start_day=day('start_day'), end_day=day('end_day'))
+                start, end = day('start_day'), day('end_day')
+                if self.path == MATCH_RECORD_EXPORT_PATH:
+                    body = store.export_owned_csv(owner,start_day=start,end_day=end)
+                    mime, filename = 'text/csv; charset=utf-8', 'match-records.csv'
+                else:
+                    from pvpoke_match_record_report import JST, summarize_owned_export, report_csv, report_html
+                    raw_csv = store.export_owned_csv(owner,start_day=start,end_day=end,local_zone=JST)
+                    summary = summarize_owned_export(raw_csv,start_day=start,end_day=end)
+                    if self.path == MATCH_RECORD_REPORT_CSV_PATH:
+                        body=report_csv(summary)
+                        mime,filename='text/csv; charset=utf-8','match-records-summary.csv'
+                    else:
+                        body=report_html(summary)
+                        mime,filename='text/html; charset=utf-8','match-records-print.html'
                 self.send_response(200)
-                self.send_header('Content-Type', 'text/csv; charset=utf-8')
-                self.send_header('Content-Disposition', 'attachment; filename="match-records.csv"')
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
                 self.send_header('Cache-Control', 'no-store')
-                self.send_header('Content-Length', str(len(csv_data)))
+                if self.path == MATCH_RECORD_REPORT_PRINT_PATH:
+                    self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+                self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 try:
-                    self.wfile.write(csv_data)
+                    self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 return
