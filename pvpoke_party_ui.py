@@ -296,6 +296,13 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 <p>自分6体と相手6体、技・個体値、詳細戦略の相手と条件をパーティごとに保存できます。保存済みは最大32件です。</p>
 <label for="partyName">パーティ名</label><input id="partyName" value="新しいパーティ" maxlength="60">
 <p id="partyState" role="status">新規パーティ（未保存）</p>
+<label><input type="checkbox" id="partyProtection" checked> 保存したパーティの保有個体を保護</label>
+<p class="note">保存済み保護対象のポケモンは、自動厳選後の整理候補から安全側に除外します。個別の博士送り操作は行いません。</p>
+<details id="partyOwnedBindingPanel"><summary>実際の保有個体を紐付ける</summary>
+ <p class="note">同じ個体値でも別個体があります。実際に使う個体を選んでから保存してください。</p>
+ <button type="button" id="partyOwnedBindingLoad">手持ちから選ぶ・再確認</button>
+ <div id="partyOwnedBindingSlots"></div><p role="status" id="partyOwnedBindingMessage"></p>
+</details>
 <div class="tools"><button id="save">保存・上書き</button><button id="saveAs">別パーティとして保存</button></div>
 <p id="partyBattleHandoff" hidden><a id="partyBattleLink">保存済みのこの6体で対戦へ</a><span id="partyBattleSaveHint" hidden>対戦へ進むには、変更した編成を先に保存してください。</span></p>
 <label for="saved">保存済みのパーティ</label><select id="saved"><option value="">読み込むパーティを選ぶ</option></select>
@@ -2721,9 +2728,132 @@ function updatePartyBattleLink(){
  return matches;
 }
 $('partyBattleLink').addEventListener('click',e=>{if(!updatePartyBattleLink())e.preventDefault();});
+// Identity selections are independent from combatant/candidate dedup keys.
+let partyOwnedDraft=null;
+function partyOwnedStamp(){
+ return JSON.stringify([inputRevision,getMon().map(m=>[m.species,m.atk,m.def,m.hp])]);
+}
+function partyOwnedReset(message=''){
+ partyOwnedDraft=null;
+ $('partyOwnedBindingSlots').replaceChildren();
+ $('partyOwnedBindingMessage').textContent=message;
+}
+function partyOwnedPayload(members){
+ if(!partyOwnedDraft)return {};
+ if(partyOwnedDraft.stamp!==partyOwnedStamp()){
+  if(partyOwnedDraft.explicit)throw Error('編成を変更したため、手持ちの紐付けを再確認してください。');
+  $('partyOwnedBindingMessage').textContent='編成変更後の紐付けは再確認してください。以前の保護記録は解除しません。';
+  return {};
+ }
+ if(partyOwnedDraft.slots.some(x=>x===undefined))throw Error('各枠の手持ち、または紐付け解除を選んでください。');
+ return {owned_bindings:{ledger_revision:partyOwnedDraft.ledger,slots:partyOwnedDraft.slots}};
+}
+function partyOwnedChoiceValue(value,records,prior){
+ if(value==='defer')return 'defer';
+ if(value==='')return null;
+ if(value==='prior'&&prior)return prior;
+ if(typeof value==='string'&&value.startsWith('record:')){
+  const record=records.get(value.slice('record:'.length));
+  if(record&&typeof record.instance_id==='string')return record;
+ }
+ throw Error('保有個体の選択を確認してください。');
+}
+$('partyOwnedBindingLoad').onclick=async()=>{
+ const target=partyId,rev=revision,stamp=partyOwnedStamp(),members=getMon();
+ const button=$('partyOwnedBindingLoad');button.disabled=true;
+ const current=()=>target===partyId&&rev===revision&&stamp===partyOwnedStamp();
+ const previous=partyOwnedDraft?.stamp===stamp?partyOwnedDraft.slots:[];
+ const valid=m=>m.species&&[m.atk,m.def,m.hp].every(Number.isSafeInteger);
+ try{
+  // A lookup only reads exact form and IV; one bounded page per populated slot.
+  // The owner ledger revision obtained by the first response fences every page.
+  const first=members.find(valid);
+  if(!first)throw Error('手持ちを確認するにはポケモンと個体値を入力してください。');
+  const query=(m,after,ledger)=>({species:m.species,atk:m.atk,def:m.def,hp:m.hp,...(after?{after}:{}),...(ledger===undefined?{}:{ledger_revision:ledger})});
+  const seed=await api('party/owned-candidates',{identity_lookup:query(first)});
+  if(!current())return;
+  if(!Number.isSafeInteger(seed.ledger_revision)||!Array.isArray(seed.items))throw Error('手持ち台帳を確認できませんでした。');
+  const draft={ledger:seed.ledger_revision,slots:members.map(m=>m.species?'defer':null),stamp,explicit:true};
+  const wrap=$('partyOwnedBindingSlots');wrap.replaceChildren();
+  partyOwnedDraft=draft;
+  const statusNames={confirmed_owned:'保有確認済み',confirmed_absent:'未所持確認済み',unknown:'保有不明'};
+  for(const [i,m] of members.entries()){
+   if(!m.species)continue;
+   const label=node('div',null,'party-owned-slot');label.append(node('strong',(i+1)+'枠目 '+partyDisplay(m.species)));
+   if(!valid(m)){label.append(node('p','個体値を入力すると検索できます。紐付けは保留します。','note'));wrap.append(label);continue;}
+   const select=node('select');select.setAttribute('aria-label',(i+1)+'枠目の実保有個体');
+   const note=node('p','未読み込み','note');
+   const more=node('button','続きの個体を確認');more.type='button';more.hidden=true;
+   const load=node('button','この枠の手持ちを確認');load.type='button';
+   select.append(new Option('紐付けの判断を保留（以前の保護を維持）','defer'),new Option('この枠の紐付けを解除',''));
+   const records=new Map();let cursor=null,loaded=false,pending=false;
+   // Preserve a previously verified explicit choice only if the server still
+   // accepts its revision; it was not inferred from a matching IV.
+   const old=previous[i];
+   if(old&&typeof old==='object'&&Number.isSafeInteger(old.revision)&&partyOwnedDraft===draft){
+    const opt=new Option('以前の確認済み個体（CP '+old.current_cp+'）','prior');
+    select.append(opt);select.value='prior';draft.slots[i]=old;
+   }
+   function choose(){
+    const val=select.value;
+    draft.slots[i]=partyOwnedChoiceValue(val,records,old);
+    partyMarkSaved(false);
+   }
+   select.onchange=choose;
+   const active=()=>current()&&partyOwnedDraft===draft;
+   async function page(initial=false,provided=null){
+    if(!active()||pending)return;
+    pending=true;load.disabled=true;more.disabled=true;
+    note.textContent=loaded?'続きの個体を取得中…':'手持ちを確認中…';
+    try{
+     const data=provided||await api('party/owned-candidates',{identity_lookup:query(m,initial?null:cursor,draft.ledger)});
+     if(!active())return;
+     if(data.ledger_revision!==draft.ledger||!Array.isArray(data.items)||typeof data.has_more!=='boolean'||
+       (data.has_more&&(typeof data.next_after!=='string'||data.next_after===cursor)))throw Error('保有個体が更新されました。読み込み直してください。');
+     for(const r of data.items){
+      if(typeof r.instance_id!=='string'||!Number.isSafeInteger(r.instance_revision)||records.has(r.instance_id))continue;
+      const bindable=r.state==='confirmed_owned'&&r.bindable===true&&Number.isSafeInteger(r.current_cp);
+      const statusText=statusNames[r.state]||'状態を確認できません';
+      const moveText=r.moves_status==='single_charged'?' ／ ゲージ技1つ':r.moves_status==='unobserved'?' ／ 技未確認':'';
+      const opt=new Option(statusText+' ／ CP '+(r.current_cp??'不明')+' ／ 個体 '+r.instance_id.slice(-8)+moveText,'record:'+r.instance_id);
+      opt.disabled=!bindable;
+      records.set(r.instance_id,bindable?{instance_id:r.instance_id,revision:r.instance_revision,current_cp:r.current_cp}:null);
+      select.append(opt);
+     }
+     loaded=true;cursor=data.next_after;more.hidden=!data.has_more;load.hidden=true;
+     const selectable=[...records.values()].filter(Boolean).length;
+     note.textContent=selectable+'件の選択可能な個体 ／ '+records.size+'件の記録'+
+       (data.has_more?'（未取得の続きがあります）':records.size===0?'（該当記録なし。未所持とは限りません）':selectable===0?'（保有不明・未所持・CP未確認のみ）':'（全件確認済み）');
+    }catch(e){if(active())note.textContent=e.message+' 紐付け判断を保留できます。';}
+    finally{pending=false;load.disabled=false;more.disabled=false;}
+   }
+   load.onclick=()=>page(true);
+   more.onclick=()=>page(false);
+   label.append(select,note,load,more);wrap.append(label);
+   if(m===first)await page(true,seed);
+  }
+  partyMarkSaved(false);
+  $('partyOwnedBindingMessage').textContent='必要な枠の手持ちを確認してください。保留した枠の保護は解除しません。';
+ }catch(e){$('partyOwnedBindingMessage').textContent=e.message;}
+ finally{button.disabled=false;}
+};
+function restorePartyOwnedStatus(response){
+ const status=response.owned_binding_status;
+ $('partyProtection').checked=status?.protection_enabled!==false;
+ $('partyProtection').disabled=!status;
+ partyOwnedReset(status?'保存した紐付け：'+status.slots.filter(x=>x.status==='verified').length+
+  '件確認済み'+(status.unresolved_count?'／'+status.unresolved_count+'件は再確認が必要':''):'保有個体の紐付けは未確認です。');
+ // Do not send a null unlink for stale/ambiguous evidence automatically.
+ if(status&&Number.isSafeInteger(status.ledger_revision)&&!status.unresolved_count&&
+   status.slots.some(x=>x.status==='verified')&&status.slots.every(x=>x.status!=='stale')){
+  partyOwnedDraft={ledger:status.ledger_revision,stamp:partyOwnedStamp(),explicit:false,
+    slots:getMon().map((_,i)=>{const x=status.slots[i];return x?.status==='verified'?{instance_id:x.instance_id,revision:x.revision,current_cp:x.current_cp}:null;})};
+ }
+}
+$('partyProtection').onchange=()=>partyMarkSaved(false);
 function partySavePayload(asNew){
  const members=getMon();
- return {id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members,locked_slots:locks(),quality_locks:qualityLocks(),
+ return {...partyOwnedPayload(members),...($('partyProtection').disabled?{}:{protection_enabled:$('partyProtection').checked}),id:asNew?null:partyId,revision:asNew?0:revision,name:$('partyName').value,members,locked_slots:locks(),quality_locks:qualityLocks(),
   manual_iv_candidates:partyManualIvSnapshot(members),
   meta_preset_id:$('meta').value,meta_sha256:metaItems.find(x=>x.id===$('meta').value)?.sha256,group_weights:getWeights(),
   ...partyRulePayload(),
@@ -2732,7 +2862,7 @@ function partySavePayload(asNew){
 }
 // Compare raw draft fields too: pending edits may be partial/invalid and cannot be parsed.
 function partyLoadDraftStamp(){
- return JSON.stringify([inputRevision,$('partyName').value,
+ return JSON.stringify([inputRevision,$('partyName').value,$('partyProtection').checked, JSON.stringify(partyOwnedDraft?.slots||[]),
   [...$('members').querySelectorAll('input,select,textarea')].map(x=>[x.value,x.checked,x.dataset.species])]);
 }
 async function saveParty(asNew=false,feedback=null){
@@ -2801,7 +2931,7 @@ $('load').onclick=async()=>{
  try{
  if(!id)throw Error('読み込むパーティを選んでください');
  pendingPartyLoad=attempt;messageBox.textContent=loading;
- const p=await api('party/get',{id});
+ const p=await api('party/get',{id,include_owned_bindings:true}).catch(()=>api('party/get',{id}));
  if(!current()||id===savingPartyTarget)return;
  committing=true;++appliedPartyLoad;
  partyId=p.id;revision=p.revision;$('partyName').value=p.name;
@@ -2820,7 +2950,7 @@ $('load').onclick=async()=>{
  $('hypotheses').value=csv(p.opponent_hypotheses);rosterEditors.hypotheses.refresh(p.opponent_hypotheses||[]);
  latest=null;lastReportRevision=-1;$('swapAdvice').replaceChildren();$('weakResult').replaceChildren();$('selectionResult').replaceChildren();
  $('strategyResult').replaceChildren();delete $('strategyResult').dataset.calculated;
- inputRevision++;savedBattleSnapshot={id:partyId,revision,state:partyBattleState()};updatePartyBattleLink();$('partyState').textContent='保存中のパーティ: '+p.name+'（revision '+revision+'）';
+ inputRevision++;restorePartyOwnedStatus(p);savedBattleSnapshot={id:partyId,revision,state:partyBattleState()};updatePartyBattleLink();$('partyState').textContent='保存中のパーティ: '+p.name+'（revision '+revision+'）';
  const message='読み込みました。自分・相手・詳細戦略を復元しました';
  status(message);$('partyLibraryMessage').textContent=message;
  // Apply the whole saved snapshot in one turn. Metadata may finish later but never writes the draft.

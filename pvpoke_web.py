@@ -266,8 +266,14 @@ def _selection_party_hint(payload):
         return {'status': 'evidence_unavailable'}
     if value['status'] != 'overlap_only':
         return {'status': value['status']}
-    return {'status': 'overlap_only', 'affected_count': len(value['affected_parties']),
+    result={'status': 'overlap_only', 'affected_count': len(value['affected_parties']),
             'confirmed_candidates': value['confirmed_candidates'], 'revision': value['selection_revision']}
+    same_count=sum(len(hit.get('same_verified_slots',[])) for hit in value['affected_parties'])
+    if same_count:
+        result['same_verified_slot_count']=same_count
+        result['binding_evidence_scope']='snapshot'
+        result['binding_ledger_revision']=value['ledger_revision']
+    return result
 
 
 def _active_selection_context():
@@ -1432,16 +1438,51 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         store = BattleStore.from_volume()
                         ownership = Ownership(store, species_ids=CATALOG['species'])
+                        if 'identity_lookup' in payload:
+                            from pvpoke_party_instance_binding import identity_page
+                            if set(payload)!={'identity_lookup'}:
+                                raise ValueError('保有個体の検索条件が不正です')
+                            return self.respond(200, identity_page(ownership,payload['identity_lookup']))
                         return self.respond(200, owned_candidates_for_party(ownership, CATALOG['species']))
-                    except (BattleStoreError, OwnershipUnavailable):
+                    except (BattleStoreError, OwnershipUnavailable, OSError, sqlite3.Error):
                         return self.respond(503, {'error': '手持ち台帳を読み込めませんでした'})
+                    except RuntimeError:
+                        return self.respond(409, {'error':'保有個体が更新されました。読み込み直してください'})
                 if action == 'list':
+                    if payload.get('include_cleanup_protection') is True:
+                        try:
+                            ownership = Ownership(BattleStore.from_volume(), species_ids=CATALOG['species'])
+                            protection = PARTY.protection_projection(inventory=ownership)
+                            # Private selection workspace only; no IDs in reader handoff.
+                            return self.respond(200, {k:protection[k] for k in ('ledger_revision','party_revisions','protected_groups','cleanup_authorized')})
+                        except (BattleStoreError, OwnershipUnavailable, OSError, RuntimeError, sqlite3.Error):
+                            return self.respond(503, {'error':'保護対象を確認できませんでした'})
                     return self.respond(200, PARTY.list_parties())
                 if action == 'get':
-                    return self.respond(200, PARTY.get_party(payload.get('id')))
+                    try:
+                        result = PARTY.get_party(payload.get('id'))
+                    except (sqlite3.Error,OSError):
+                        return self.respond(503, {'error':'保存したパーティを読み込めませんでした'})
+                    if payload.get('include_owned_bindings') is True:
+                        try:
+                            ownership = Ownership(BattleStore.from_volume(), species_ids=CATALOG['species'])
+                            binding_status = PARTY.party_instance_status(result['id'], inventory=ownership)
+                            if binding_status['party_revision'] != result['revision']:
+                                return self.respond(409, {'error': '保存したパーティが更新されました'})
+                            result['owned_binding_status'] = binding_status
+                        except (BattleStoreError, OwnershipUnavailable, OSError, RuntimeError, sqlite3.Error):
+                            return self.respond(503, {'error': '保有個体の紐付けを確認できませんでした'})
+                    return self.respond(200, result)
                 if action == 'save':
                     try:
-                        return self.respond(200, PARTY.save_party(payload))
+                        ownership = None
+                        if 'owned_bindings' in payload:
+                            if not CATALOG.get('ready'):
+                                return self.respond(503, {'error': 'ゲームデータを読み込み中です'})
+                            ownership = Ownership(BattleStore.from_volume(), species_ids=CATALOG['species'])
+                        return self.respond(200, PARTY.save_party(payload, inventory=ownership))
+                    except (BattleStoreError, OwnershipUnavailable, OSError, sqlite3.Error) as exc:
+                        return self.respond(503, {'error': '保有個体の紐付けを確認できませんでした'})
                     except RuntimeError as exc:
                         return self.respond(409, {'error': str(exc)})
                 if action == 'status':
