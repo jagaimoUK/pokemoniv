@@ -296,6 +296,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 <section id="fieldSection" tabindex="-1"><h2>後続対策と6体の補完</h2>
 <p>通常スーパーリーグ用の試算です。空き枠があれば補完し、6体そろっていればそのまま選出を比較します。相手の後続2体に対策役を1体ずつ当て、共通の弱点を先発で補う形をACCと呼びます。</p>
 <div id="fieldSource" class="tools"><span id="fieldSourceNote"></span><button type="button" id="fieldSettings" class="secondary">候補を設定</button></div>
+<p>枠ごとの種族・保有個体値の候補欄があっても、この試算では入力済みの枠の個体と技を固定します。</p>
 <details id="fieldWatchBox"><summary>警戒する後続2体を指定（任意）</summary>
 <p>「相手・選出」に6体を入力し、警戒する相手の枠を2つ選択してください。後続を仮定してACCを作り、先発に出る場合や選ばれない場合も検証します。空欄なら自動で予想します。</p>
 <div id="fieldWatch" class="tools"></div><button id="fieldEnemy" type="button" class="secondary">相手の6体を編集</button></details>

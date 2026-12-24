@@ -126,8 +126,8 @@ def plan(ours, theirs, public_ours, public_theirs, matrix, *, focus=None):
     enemy = templates(theirs, public_ours, matrix)
     own = templates(ours, public_theirs, matrix)
     # Predict the opponent's likely backline using public replicas only.
-    expected = templates(public_theirs, ours, matrix)
-    anticipated = templates(public_ours, theirs, matrix)
+    expected = templates(public_theirs, public_ours, matrix)
+    anticipated = templates(public_ours, public_theirs, matrix)
     def reply(team, preview, forecast, specified=None):
         role, lead, backs = prediction(forecast,preview,specified)
         acc = counters(team, backs, preview, matrix, expected_lead=lead)

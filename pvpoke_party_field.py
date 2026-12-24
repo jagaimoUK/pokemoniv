@@ -62,8 +62,7 @@ def delta(before, after):
                 unresolved=sum(a in "T?" or b in "T?" for a,b in pairs))
 
 
-def practice_alternative(panel, lines):
-    """One fixed standard-policy trio across every preview, never a per-row oracle."""
+def _practice_groups(panel, lines):
     if len(panel) != 60 or len(set(panel)) != 60 or not lines:
         return None
     groups = {}
@@ -71,24 +70,60 @@ def practice_alternative(panel, lines):
         groups.setdefault(order[0], []).append(i)
     if len(groups) != 6 or any(len(v) != 10 for v in groups.values()):
         return None
+    return groups
+
+
+def _practice_profile(groups, line):
+    return [sum(line[i] == "W" for i in indices) for indices in groups.values()]
+
+
+def _practice_improves(base, candidate, before, after):
+    return (sum(after) > sum(before) and candidate.count("L") <= base.count("L")
+            and min(after) >= min(before) and all(not a or b for a,b in zip(before,after)))
+
+
+def practice_alternative(panel, lines):
+    """One fixed standard-policy trio across every preview, never a per-row oracle."""
+    groups = _practice_groups(panel, lines)
+    if not groups:
+        return None
     # Missing outcomes can mask reversals. Only describe complete comparisons.
     if any(len(line) != len(panel) or set(line) - set("WLD") for line in lines):
         return None
-    def profile(line):
-        return [sum(line[i]=="W" for i in group) for group in groups.values()]
-    base = profile(lines[0])
-    def improves(line, wins):
-        # Prefer more wins without worsening the weakest lead or leaving a
-        # previously answerable lead with no winning continuations at all.
-        return (sum(wins) > sum(base) and line.count("L") <= lines[0].count("L")
-                and min(wins) >= min(base) and all(not a or b for a,b in zip(base,wins)))
+    base = _practice_profile(groups, lines[0])
     options = [(sorted(wins), sum(wins), -line.count("L"), -i)
-               for i,line in enumerate(lines[1:], 1) if improves(line, wins := profile(line))]
+               for i,line in enumerate(lines[1:], 1)
+               if _practice_improves(lines[0], line, base, wins := _practice_profile(groups, line))]
     if not options:
         return None
     i = -max(options)[-1]
     return dict(index=i, difference=delta(lines[0],lines[i]), floor_before=min(base),
-                floor_after=min(profile(lines[i])))
+                floor_after=min(_practice_profile(groups, lines[i])))
+
+
+def practice_references(panel, lines):
+    """Report extra wins outside the guard, without treating a clock as a loss."""
+    groups = _practice_groups(panel, lines)
+    if not groups or len(lines[0]) != len(panel) or set(lines[0]) - set("WLDT"):
+        return []
+    base = lines[0]
+    before = _practice_profile(groups, base)
+    complete = all(len(line) == len(panel) and set(line) <= set("WLD") for line in lines)
+    references = []
+    for i, line in enumerate(lines[1:], 1):
+        if len(line) != len(panel) or set(line) - set("WLDT"):
+            continue
+        after = _practice_profile(groups, line)
+        # Even granting all clock finishes to the baseline, this line wins more.
+        if sum(after) <= sum(before) + base.count("T"):
+            continue
+        if complete and _practice_improves(base, line, before, after):
+            continue
+        references.append(dict(index=i, difference=delta(base,line),
+            clocks=[base.count("T"),line.count("T")],
+            lead_drops=[dict(lead=k,before=a,after=b) for k,a,b in zip(groups,before,after)
+                        if b < a]))
+    return references
 
 
 def fixed_order(before, after, order, cards):
@@ -111,19 +146,28 @@ def fixed_order(before, after, order, cards):
     return tuple(mapped[k] for k in order) if all(k in mapped for k in order) else None
 
 
-def lost_answers(before, after, opponents, matrix):
-    """Detect a known loss of the last answer at equal shields, from public data."""
-    lost = {}
-    for foe in opponents:
+def answer_changes(before, after, opponents, matrix):
+    """Find verified losses and new sole answers at equal shields."""
+    lost, sole = {}, {}
+    for foe in dict.fromkeys(opponents):
         for n in range(3):
             def rating(card):
                 return core.lookup(matrix, card, foe, (n, n))
             if any(rating(card) is None for card in set(before) | set(after)):
                 continue
             winners = tuple(card for card in before if rating(card) > 500)
-            if winners and not any(rating(card) > 500 for card in after):
+            remaining = tuple(card for card in after if rating(card) > 500)
+            if winners and not remaining:
                 lost.setdefault((foe, winners), []).append(n)
-    return [dict(target=q, members=list(keys), shields=shields) for (q,keys),shields in lost.items()]
+            elif len(winners) >= 2 and len(remaining) == 1:
+                sole.setdefault((foe, winners, remaining[0]), []).append(n)
+    return ([dict(target=q, members=list(keys), shields=s) for (q,keys),s in lost.items()],
+            [dict(target=q, members=list(keys), sole=k, shields=s)
+             for (q,keys,k),s in sole.items()])
+
+
+def lost_answers(before, after, opponents, matrix):
+    return answer_changes(before, after, opponents, matrix)[0]
 
 
 def _schedule(teams, foe, public, matrix, cards, focus):
@@ -151,16 +195,16 @@ def _schedule(teams, foe, public, matrix, cards, focus):
     lines = [(p["choices"][index][1], policy) for policy in ("standard", "save_shield")
              for index in range(2) for p in plans]
     lines.extend((p["reserve"], "standard") for p in plans if p["reserve"])
-    lost = []
+    lost, sole = [], []
     if len(teams) == 2:
         order = fixed_order(teams[0], teams[1], plans[0]["choices"][0][1], cards)
         plans[1]["fixed_order"] = order
         if order:
             lines.append((order, "standard"))
-        lost = lost_answers(*teams, preview, matrix)
+        lost, sole = answer_changes(*teams, preview, matrix)
     lines = list(dict.fromkeys(lines))
     trials = [(ours, o, policy, "standard") for o in panel for ours, policy in lines]
-    return dict(foe=foe, panel=panel, plans=plans, lost_answers=lost), trials
+    return dict(foe=foe, panel=panel, plans=plans, lost_answers=lost, sole_answers=sole), trials
 
 
 def _summarize(match, cells):
@@ -189,7 +233,9 @@ def _summarize(match, cells):
             p["fixed"] = dict(outcomes=text,**dynamic.tally(fixed),
                 difference=delta(plans[0]["results"][0]["outcomes"],text))
         standard = results[:2] + ([p["extra"]] if "extra" in p else [])
-        p["practice"] = practice_alternative(panel, [r["outcomes"] for r in standard])
+        lines = [r["outcomes"] for r in standard]
+        p["practice"] = practice_alternative(panel, lines)
+        p["practice_references"] = practice_references(panel, lines)
 
 
 def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadline, focus=None):
@@ -284,12 +330,14 @@ def aggregate(fields):
                     fixed_lost += len(diff["worse"])+len(diff["draws_lost"])
                     if diff["unresolved"]:
                         full = False
-    lost = sum(len(m.get("lost_answers", [])) for field in fields for m in field["matches"])
-    status = ("single" if not compared else "incomplete" if not full else
-              "lost_answer" if lost else "regressed" if regressions or fixed_lost else "unmapped" if unavailable else
+    def answer_count(key):
+        return sum(len(scope.get(key, [])) for field in fields for scope in (field,*field["matches"]))
+    lost, sole = answer_count("lost_answers"), answer_count("sole_answers")
+    status = ("single" if not compared else "lost_answer" if lost else "incomplete" if not full else
+              "regressed" if regressions or fixed_lost else "unmapped" if unavailable else
               "candidate" if resolved else "no_gain")
     return dict(environments=values, complete=full,
-                comparison=dict(status=status,lost_answers=lost,resolved=resolved,remaining=remaining,
+                comparison=dict(status=status,lost_answers=lost,sole_answers=sole,resolved=resolved,remaining=remaining,
                                 regressions=regressions,fixed_lost=fixed_lost,unmapped=unavailable),
                 worst=max(v["low"] for v in values) if full else None)
 
@@ -419,8 +467,9 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
             if focus:
                 pub = reveal(focus)
                 calculate(ids,pub)
-                calculate(pub,teams[0])
-                forecast = counters.templates(pub,teams[0],matrix)
+                public_ours = reveal(teams[0])
+                calculate(pub,public_ours)
+                forecast = counters.templates(pub,public_ours,matrix)
                 against,lead,back = counters.prediction(forecast,pub,watched)
                 acc = counters.counters(ids,back,pub,matrix,clause=clause,fixed=locked,expected_lead=lead)
                 if acc:
@@ -460,17 +509,23 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
         left = list(dict.fromkeys(k for team in teams for k in team))
         right = list(dict.fromkeys(k for foe,_ in panels for k in foe))
         view_left, view_right = reveal(left), reveal(right)
-        calculate(left,view_right)
+        calculate(left,[*targets,*view_right])
         calculate(right,view_left)
-        calculate(view_left,right)
-        calculate(view_right,left)
+        calculate(view_left,view_right)
+        calculate(view_right,view_left)
+        lost, sole = [], []
+        if len(teams) == 2:
+            # The panel checks cover their replicas. Check the remaining meta variants once.
+            extra_targets = [k for k in targets if k not in set(view_right)]
+            lost, sole = answer_changes(*teams, extra_targets, matrix)
         # Apply a wall limit to each environment; unstarted trials stay unknown.
         deadline = time.monotonic()+dynamic.CONSTRUCTION_SECONDS
         builder._record(jid,"running",dict(progress=96,message="先発・後続と盾温存を検証中"))
         matches, counts = evaluate_panels(builder, teams, panels, public, matrix, cards, master,
                                           deadline, watched)
         fields.append(dict(id=env["id"] if env else "selected",revision=env["revision"] if env else None,
-            matches=matches, trials=counts,meta_total=len(meta),meta_used=len(targets),eligible=len(active),
+            matches=matches, trials=counts,lost_answers=lost,sole_answers=sole,
+            meta_total=len(meta),meta_used=len(targets),eligible=len(active),
             shadow_meta=sum(p["species"].endswith("_shadow") for p in meta)))
     if builder._cancel:
         raise ValueError("cancelled")

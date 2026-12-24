@@ -1,4 +1,5 @@
 """Regression cases for paired budgets in the optional party field view."""
+import json
 import time
 import unittest
 from itertools import product
@@ -106,6 +107,49 @@ class FieldComparison(unittest.TestCase):
                          [dict(target="A", members=["e"], shields=[1]),
                           dict(target="A", members=["e","f"], shields=[2])])
 
+    def test_analyze_checks_meta_outside_the_opponent_panels_with_nine_shield_cells(self):
+        def card(key):
+            return dict(id=key, species=key, roster_clause_id=key, charged1="c", charged2="")
+
+        pool, other, enemy, meta = [[card(k) for k in keys] for keys in
+                                    ("abcdef", "abcdeg", "ABCDEF", "uvwxyz")]
+        batches = []
+        def matrix(jid, left, right, *args, full_conditions, known, **kwargs):
+            self.assertTrue(full_conditions)
+            batches.append((set(p["id"] for p in left), set(p["id"] for p in right), bool(known)))
+            cells = dict(known)
+            for a,b,s in product(left,right,core.ALL_SHIELDS):
+                key = a["id"], b["id"], s
+                winner = (a["id"]=="f" and b["id"] in "uv") or (a["id"]=="a" and b["id"]=="v")
+                cells.setdefault(key, 600 if winner else 450)
+            return cells, {}
+        self.builder._matrix = matrix
+        self.builder._record = lambda *args: None
+        self.builder._normalize = lambda rows,*args: rows
+        self.builder._default_member_row = lambda key,*args: card(key)
+        self.builder._labels_for = lambda items: {}
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(field.dynamic.battle, "enabled", return_value=True),
+            patch.object(field.dynamic, "_supported", return_value=True),
+            patch.object(field.dynamic, "_native", self.native),
+            patch.object(field, "calculation_version", return_value="v"),
+            patch("pvpoke_party_pair_build.propose", return_value=[]),
+        ):
+            root = Path(tmp)
+            (root/"gamemaster.json").write_text('{"moves":[]}')
+            result = field.run(self.builder, dict(mode="analyze", comparison_members=other), None,
+                pool=pool, locked=[], indices=[], meta=meta, weights=core.weight_rows(meta),
+                enemy=enemy, version="v", engine=SimpleNamespace(DATA=root), catalog={}, species={},
+                cpms={}, work=root, inventory=None)
+        report = result["fields"][0]
+        self.assertEqual(report["matches"][0]["lost_answers"], [])
+        self.assertEqual(report["lost_answers"], [dict(target="u", members=["f"], shields=[0,1,2])])
+        self.assertEqual(report["sole_answers"], [dict(target="v", members=["a","f"], sole="a", shields=[0,1,2])])
+        self.assertIn((set("abcdefg"), set("uvwxyzABCDEF"), True), batches)
+        self.assertEqual(result["aggregate"]["comparison"]["status"], "lost_answer")
+        self.assertFalse(result["aggregate"]["complete"])
+
     def test_full_three_environment_cache_is_bounded(self):
         from pvpoke_party_backend import PartyBuilder, QUALITY_CACHE_LIMIT
         with TemporaryDirectory() as tmp:
@@ -135,3 +179,26 @@ class FieldComparison(unittest.TestCase):
         self.assertEqual(len(advice["difference"]["improved"]), 3)
         for missing in "T?":
             self.assertIsNone(field.practice_alternative(panel, [base, missing+robust[1:]]))
+
+    def test_frozen_practice_regressions_821501_to_821508(self):
+        path = Path(__file__).parent/"fixtures"/"party_practice_821501.json"
+        rows = json.loads(path.read_text(encoding="utf8"))
+        self.assertEqual([r["case"] for r in rows], list(range(821501,821509)))
+        for row in rows:
+            panel = [tuple(order) for order in row["panel"]]
+            for side in ("old","new"):
+                replay = row[side]
+                with self.subTest(case=row["case"], side=side):
+                    pick = field.practice_alternative(panel, replay["training"])
+                    self.assertEqual(pick["index"] if pick else 0, replay["practice"])
+                    refs = field.practice_references(panel,replay["training"])
+                    self.assertNotIn(replay["practice"], [r["index"] for r in refs])
+                    if row["case"]==821505:
+                        self.assertEqual(refs[0]["index"],2)
+                        self.assertEqual(refs[0]["clocks"],[1,0])
+                    if row["case"]==821506:
+                        self.assertEqual(refs[0]["index"],2)
+                        self.assertIn((5,0), [(r["before"],r["after"]) for r in refs[0]["lead_drops"]])
+                    if refs:
+                        self.assertEqual(field.practice_references(panel, ["?"+replay["training"][0][1:],
+                                                                           *replay["training"][1:]]), [])

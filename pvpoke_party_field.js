@@ -57,7 +57,7 @@ function attachTrainingEstimate(card){
 function setupField(catalogue){
  partyCpms=catalogue.cpms||[];
  if(!partyScenariosApi)partyScenariosApi=initPartyScenarios({root:$('partyScenarios'),api,catalog,
-  meta:()=>{const m=metaItems.find(x=>x.id===$('meta').value);return {id:m?.id,sha256:m?.sha256}},label:partyDisplay});
+  meta:()=>{const m=metaItems.find(x=>x.id===$('meta').value);return {id:m?.id,sha256:m?.sha256}},label:partyDisplay,moveLabel:partyMoveLabel});
 }
 function fieldRequest(mode){
  refreshFieldInputs();
@@ -98,6 +98,14 @@ function fieldResult(result,still){
   addLine(parent,(c.against==='specified'?'指定した後続へのACC候補':c.against==='ABB'?'ABBに対するACC候補':'強い後続2体への対策候補（ABB未確認）')+'　先発 '+show(a)+' ／ '+show(x)+' で '+show(b)+'、'+show(y)+' で '+show(d)+' に対応。');
   addLine(parent,'相手の盾配分6通りのうち、味方の盾を合計2枚以内にして両方に勝てる配分あり '+c.covered+'通り。'+(c.lead_rescue?'先発は控え共通の苦手に対応。':'先発の補完は未確認。'));
  }
+ function answerWarnings(parent,scope){
+  for(const a of scope.lost_answers||[]){
+   parent.append(node('p','相手 '+show(a.target)+' に対し、盾が双方 '+a.shields.join('・')+'枚の1対1で①の勝てる担当は '+line(a.members)+'。②では勝てる担当がいません。','field-alert'));
+  }
+  for(const a of scope.sole_answers||[]){
+   parent.append(node('p','相手 '+show(a.target)+' に対し、盾が双方 '+a.shields.join('・')+'枚の1対1で①の複数の対策（'+line(a.members)+'）が②では '+show(a.sole)+' だけになります。','field-alert'));
+  }
+ }
  pane.append(node('h3',result.source?'最初の6体と補完案':'選出と後続対策'));
  const summary=result.aggregate,check=summary.comparison;
  const total=k=>result.fields.reduce((n,f)=>n+(f.trials?.[k]||0),0);
@@ -120,7 +128,8 @@ function fieldResult(result,still){
  if(check&&check.status!=='single'){
   const message=({unmapped:'複数の交換で担当の対応が決まらないため、変更は保留します。',incomplete:'未計算・未決着があるため変更の判断を保留します。',lost_answer:'②では対策をすべて失う相手がいます。変更は保留します。',regressed:'個別に悪化する相手がいるため、一律の変更は勧めません。',candidate:'今回残った弱点に対する変更候補は②です。試算範囲外は未確認です。',no_gain:'残った弱点に対する改善は確認できません。'})[check.status];
   pane.append(node('p',message,check.status==='candidate'?'field-summary':'field-alert'));
-  if(check.lost_answers)addLine(pane,'同数の盾で勝てる担当を失う例が延べ '+check.lost_answers+'件あります。該当する相手と盾の枚数は下の対戦ごとに表示します。');
+  if(check.lost_answers)addLine(pane,'同数の盾で勝てる担当をすべて失う例が延べ '+check.lost_answers+'件あります。');
+  if(check.sole_answers)addLine(pane,'同数の盾で勝てる担当が1体だけになる例が延べ '+check.sole_answers+'件あります。');
  }
  addLine(pane,'試算中の方式です。相手の実際の選出を伏せ、見せ合いでは相手の技・個体値を標準と仮定。各60通りの件数は実戦勝率や選出頻度を示しません。');
  if(result.source){
@@ -168,13 +177,16 @@ function fieldResult(result,still){
   const compared=summary.environments[fi].compared;
   if(compared)addLine(pane,'基本選出で①→②　共通完走 '+compared.common+'件 ／ 勝ちに改善 '+compared.improved+'件 ／ 勝ちを喪失 '+compared.worse+'件 ／ 引分から負け '+compared.draws_lost+'件 ／ 未判定 '+compared.unresolved+'件');
   addLine(pane,'相手メタ '+f.meta_total+'件（シャドウ '+f.shadow_meta+'件）から静的評価 '+f.meta_used+'件。動的対応 '+f.eligible+'件。');
+  if(f.lost_answers?.length||f.sole_answers?.length){
+   const coverage=details(pane,'相手6体の各組に含まれないメタ候補への対策の変化');
+   coverage.open=!!f.lost_answers?.length;
+   answerWarnings(coverage,f);
+  }
   for(const [j,m] of f.matches.entries()){
    const title=({specified:'指定した相手',meta:'メタ補完',pressure:'こちらへの対策'})[m.source];
    const group=details(pane,title+' '+(j+1)+(m.lost_answers?.length?'　対策喪失あり':'')+'　'+line(m.foe));
    if(j===0)group.open=true;
-   for(const a of m.lost_answers||[]){
-    group.append(node('p','相手 '+show(a.target)+' に対し、盾が双方 '+a.shields.join('・')+'枚の1対1で①の勝ち筋は '+line(a.members)+' だけです。②では勝てる担当がいません（相手は標準の技・個体値を仮定）。','field-alert'));
-   }
+   answerWarnings(group,m);
    if(!result.source){
     const b=node('button','この相手6体で選出練習');b.type='button';
     b.onclick=()=>{if(!still()||activeJob){status('条件が変更されました。再計算してください。');return}
@@ -199,6 +211,7 @@ function fieldResult(result,still){
     if(p.extra)addLine(el,'別の先発・標準　'+line(p.extra.order)+'　'+score(p.extra));
     const options=[p.results[0],p.results[1],p.extra].filter(Boolean);
     const practice=p.practice,changes=practice?.difference;
+    const references=p.practice_references||[],referenceButtons=[];
     if(practice){
      const candidate=options[practice.index];
      const tip=node('div',null,'field-line');el.append(tip);
@@ -211,6 +224,18 @@ function fieldResult(result,still){
       for(const k of lost)addLine(risks,line(m.panel[k])+'　'+(changes.worse.includes(k)?'勝ちを喪失':'引分から負け'));
      }
     }
+    if(references.length){
+     const box=details(el,'参考（相手が標準戦術の場合）');
+     addLine(box,'総勝数が増えた別選出です。相手の戦術は標準のみで、特定の相手先発への勝数が低下する場合があります。');
+     for(const ref of references){
+      const candidate=options[ref.index];
+      addLine(box,line(candidate.order)+'　基本 '+p.results[0].wins+'勝 → '+candidate.wins+'勝');
+      for(const drop of ref.lead_drops)addLine(box,'相手先発 '+show(drop.lead)+'　'+drop.before+'勝 → '+drop.after+'勝');
+      if(ref.clocks.some(Boolean))addLine(box,'試合時計で未決着　基本 '+ref.clocks[0]+'件 ／ 参考 '+ref.clocks[1]+'件');
+      const button=node('button','この参考選出で試す');button.type='button';
+      referenceButtons.push({button,ref,box});
+     }
+    }
     const alternatives=Object.entries(p.structures).filter(([k])=>['ABX','XAB','ABB'].includes(k));
     if(alternatives.length){
      const box=details(el,'ほかの選出仮説（対戦は上に表示された案のみ）');
@@ -219,17 +244,18 @@ function fieldResult(result,still){
     const causes=Object.entries(cause).filter(([k,v])=>v&&p.remedies.includes(k)).map(([k,v])=>v+' '+p.remedies.filter(t=>t===k).length+'件');
     if(causes.length)addLine(el,causes.join(' ／ '));
     if(selectionPracticeTarget()){
+     const comparisons=[changes,...references.map(ref=>ref.difference)].filter(Boolean);
      const trouble=m.panel.map((order,k)=>({order,k,remaining:p.remedies[k]==='remaining',
-       draw:p.results[0].outcomes[k]==='D'&&changes?.improved.includes(k),
-       worse:changes?.worse.includes(k)||changes?.draws_lost.includes(k)}))
+       draw:p.results[0].outcomes[k]==='D'&&comparisons.some(d=>d.improved.includes(k)),
+       worse:comparisons.some(d=>d.worse.includes(k)||d.draws_lost.includes(k))}))
       .filter(x=>p.results[0].outcomes[x.k]==='L'||x.worse||x.draw).sort((a,b)=>Number(b.remaining)-Number(a.remaining));
      if(trouble.length){
       const training=details(el,'苦手な相手の3体を指定して練習');
       addLine(training,'先発と後続、技・個体値を指定して最初から練習します。試算での盾の使い方や結果は再現されません。'+(result.source||i?'仮の編成として渡します。パーティは保存されません。':'相手を伏せる練習は「この相手6体で選出練習」を使います。'));
       const pick=node('select'),foe=node('select');
       pick.setAttribute('aria-label','練習する自分の選出');foe.setAttribute('aria-label','練習する相手の選出');
-      for(const [n,r] of options.entries())pick.append(new Option((practice?.index===n?'練習候補・':'')+(role[r.role]||'別の先発')+'　'+line(r.order),n));
-      for(const t of trouble)foe.append(new Option((t.worse?'練習候補で悪化':t.draw?'基本で引分':t.remaining?'5条件で負け':'基本で負け')+'　'+line(t.order),t.k));
+      for(const [n,r] of options.entries())pick.append(new Option((practice?.index===n?'練習候補・':references.some(ref=>ref.index===n)?'参考・':'')+(role[r.role]||'別の先発')+'　'+line(r.order),n));
+      for(const t of trouble)foe.append(new Option((t.worse?'別選出で悪化':t.draw?'基本で引分':t.remaining?'5条件で負け':'基本で負け')+'　'+line(t.order),t.k));
       const ownLabel=node('label','自分の3体'),foeLabel=node('label','相手の3体');
       ownLabel.append(pick);foeLabel.append(foe);training.append(ownLabel,foeLabel);
       const advice=node('p');training.append(advice);
@@ -237,9 +263,10 @@ function fieldResult(result,still){
        const k=Number(foe.value),n=Number(pick.value),r=options[n];
        const label={W:'勝ち',D:'引分',L:'負け',T:'時計終了','?':'未計算'};
        const shield=n<2?' ／ 盾温存で'+label[p.results[n+2].outcomes[k]]:'';
+       const diff=practice?.index===n?changes:references.find(ref=>ref.index===n)?.difference;
        advice.textContent='この選出は標準で'+label[r.outcomes[k]]+shield+'。'+
-        (changes?.worse.includes(k)||changes?.draws_lost.includes(k)?'練習候補に変えると悪化する相手です。基本選出と比べましょう。':
-         p.results[0].outcomes[k]==='D'?'基本選出では引分、練習候補では勝った相手です。':
+        (diff?.worse.includes(k)||diff?.draws_lost.includes(k)?'この選出だと悪化する相手です。基本選出と比べましょう。':
+         p.results[0].outcomes[k]==='D'?'基本選出では引分です。':
          p.remedies[k]==='remaining'?'5条件で負けています。編成の入れ替えも比較してください。':
          '基本選出からの改善方法　'+(cause[p.remedies[k]]||'未判定'));
       };
@@ -252,6 +279,15 @@ function fieldResult(result,still){
         return {quick_three:true,own_members:own,opponent_members:other};
        });
       if(launch)training.append(launch);
+      if(launch)for(const {button,ref,box} of referenceButtons){
+       button.onclick=()=>{
+        pick.value=String(ref.index);
+        const worse=[...ref.difference.worse,...ref.difference.draws_lost][0];
+        if(worse!==undefined)foe.value=String(worse);
+        refreshAdvice();training.open=true;pick.focus();
+       };
+       box.append(button);
+      }
      }
     }
     const log=details(el,'相手の全選出と個別の悪化を確認');

@@ -42,6 +42,7 @@ class CounterTests(unittest.TestCase):
         m.update(table(foes,ours))
         m.update({(k,q,s):700 for k,q,s in product(other,ours,core.ALL_SHIELDS)})
         m.update(table(ours,other))
+        m.update(table(other,ours))
         p=plan(ours,foes,ours,foes,m)
         hidden=plan(ours,other,ours,foes,m)
         self.assertEqual(p["choices"],hidden["choices"])
@@ -51,6 +52,15 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(len(set(p["enemy"])),60)
         self.assertEqual(sum(set(o[1:])=={"A","B"} for o in p["enemy"]),4)
         self.assertEqual(sum({"A","B"}<=set(o) for o in p["enemy"]),12)
+
+    def test_forecast_cannot_read_actual_own_ivs_or_moves(self):
+        own, foe, preview = "abcdef", "ABCDEF", "uvwxyz"
+        m = table(own,foe,dict(bB=640,cC=640))
+        m.update(table(foe,preview,dict(Bu=600,Cv=600)))
+        m.update(table(preview,foe))
+        self.assertNotIn(("A","a",(0,0)),m)
+        p = plan(own,foe,preview,foe,m)
+        self.assertEqual(len(p["enemy"]),60)
 
     def test_abb_is_countered_by_both_sides(self):
         ours,foes="abcdef","ABCDEF"
