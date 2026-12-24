@@ -31,6 +31,8 @@ on:
       - "pvpoke_tournament_cp_*.py"
       - "tests/test_tournament_cp_evidence.py"
       - "tests/test_tactical_history.py"
+      - "tests/browser_saved_practice_favorite.cjs"
+      - "tests/browser_saved_practice_recovery.cjs"
       - "pvpoke_tactical_history.py"
       - "pvpoke_tactical_checkpoint_capture.py"
       - "pvpoke_tactical_replay_eligibility.py"
@@ -187,6 +189,17 @@ jobs:
       - name: Linked Quick save, private reconnect and exact replay
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --linked-practice
+
+      - name: Saved practice favorite persistence and failure recovery
+        run: |
+          # The browser-check image runs as root. Keep Chrome sandboxed and use
+          # the unprivileged hosted runner for these loopback-only fixtures.
+          test "$(id -u)" -ne 0
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$STRATEGY_CHROMIUM_PATH"
+          "$STRATEGY_CHROMIUM_PATH" --version
+          node tests/browser_saved_practice_favorite.cjs
+          node tests/browser_saved_practice_recovery.cjs
 
       - name: CP-constrained tournament analysis and anonymous copy
         run: |
