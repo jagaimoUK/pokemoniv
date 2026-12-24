@@ -223,7 +223,7 @@ function initPartyScenarios({root, api, catalog, meta, label = value => value, m
    const same = draft.rows.find(r=>r.species===sid);
    const duplicate = draft.rows.some(r => r.species===sid && r.fast===fast &&
     movesKey(r.charged1,r.charged2)===movesKey(charged1,charged2));
-   if (!catalog[sid]?.fastMoves.includes(fast) || !pool.includes(charged1) || !validSecond || duplicate) {
+   if (!catalog[sid]?.fastMoves?.includes(fast) || !pool.includes(charged1) || !validSecond || duplicate) {
     status.textContent = 'フォームIDと未登録の技構成を指定してください。';
     return;
    }
