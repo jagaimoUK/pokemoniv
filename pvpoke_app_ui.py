@@ -1272,7 +1272,7 @@ async function showSavedHistory(parent,instance){
     if(notice)node('p',notice,rows,'note');
     const ownedSid=row.owned_species_id||item.owned_species_id;
     if(ownedSid&&ownedSid!==item.species_id)node('p','所持形態 '+(catalog[ownedSid]?.name_ja||ownedSid)+' → 評価対象 '+name+'（形態を区別）',rows,'note');
-    node('p',row.moves.join(' / '),rows,'note');
+    node('p',row.moves.filter(Boolean).join(' / '),rows,'note');
     for(const evidence of row.evidence)node('p',evidence,rows,'note');
    }
    before=data.next_before;more.hidden=before===null;
@@ -1405,7 +1405,7 @@ function savedSelectionReport(saved,name){
  const notice=freshnessNoticeText(saved);if(notice)lines.push(notice);
  for(const row of saved.candidates){
   lines.push('',savedBuildText(row,false),
-   '技：'+row.moves.join(' / '));
+   '技：'+row.moves.filter(Boolean).join(' / '));
   if(row.nickname)lines.push('保存した名前：'+row.nickname);
   if(row.goal)lines.push('育成目標：'+row.goal);
   for(const evidence of row.evidence)lines.push(evidence);
@@ -1463,7 +1463,7 @@ function openSavedSelections(){
    recopy.onclick=()=>copy(savedSelectionReport(saved,name),recopy);
    node('p','保存時点の記録です。検索式やAndroidの自動操作には使いません。',output,'note');
    for(const row of saved.candidates){
-    node('p',savedBuildText(row,false)+'｜'+row.moves.join(' / '),output);
+    node('p',savedBuildText(row,false)+'｜'+row.moves.filter(Boolean).join(' / '),output);
     if(row.nickname)node('p','保存した名前：'+row.nickname,output,'note');
     if(row.instance_id)node('p','登録個体ID '+row.instance_id+'｜育成目標 '+(row.goal||'未設定'),output,'note');
     for(const evidence of row.evidence)node('p',evidence,output,'note');
@@ -3077,7 +3077,7 @@ function planMovesets(jobs,mode='smart'){
 }
 function moveLabel(c){
  const label=id=>moveCatalog[id]?.name||id;
- const moves=[c.fast,c.charged1,c.charged2].map(label);
+ const moves=[c.fast,c.charged1,c.charged2].filter(Boolean).map(label);
  if(c.charged3||extraChargedMoves(c).length)moves.push(extraChargedLabel+'：'+(c.charged3?extraChargedName(c.charged3):'なし'));
  return moves.join(' / ');
 }

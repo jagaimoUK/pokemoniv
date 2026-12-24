@@ -2,6 +2,7 @@
 import json
 import re
 
+from pvpoke_app_catalog import legal_moves
 from pvpoke_battle_service import _canonical_json, _integer, _items, _object
 from pvpoke_ownership import Ownership, OwnershipConflict, _id, _now
 
@@ -83,18 +84,24 @@ def _candidate(value):
     return row
 
 
-def _validate_single_charged(rows, species_entry):
+def _validate_new_moves(rows, species, species_catalog):
+    if not rows:
+        return
+    entry = species_catalog.get(species) if isinstance(species_catalog, dict) else None
+    fast_pool = entry.get('fastMoves') if isinstance(entry, dict) else None
+    charged_pool = entry.get('chargedMoves') if isinstance(entry, dict) else None
+    verified_pool = (isinstance(fast_pool, list) and isinstance(charged_pool, list)
+                     and all(type(m) is str and re.fullmatch(r'[A-Z0-9_]{1,100}', m)
+                             for m in fast_pool + charged_pool))
     for row in rows:
-        fast, charged, second = row['moves']
-        if second != '':
-            continue
-        fast_pool = species_entry.get('fastMoves') if type(species_entry) is dict else None
-        charged_pool = species_entry.get('chargedMoves') if type(species_entry) is dict else None
-        if (type(fast_pool) is not list or type(charged_pool) is not list
-                or not all(type(m) is str and re.fullmatch(r'[A-Z0-9_]{1,100}', m)
-                           for m in fast_pool + charged_pool)
-                or fast not in fast_pool or charged_pool != [charged]):
+        moves = row['moves']
+        _, charged, second = moves
+        if charged == second:
+            raise ValueError('Invalid duplicate selection moves')
+        if second == '' and (not verified_pool or charged_pool != [charged]):
             raise ValueError('Invalid single charged selection moves')
+        if species_catalog is not None and (not verified_pool or not legal_moves(moves, entry)):
+            raise ValueError('Invalid selection moves for the evaluated form')
 
 
 def _save(store, payload, species_ids, *, species_catalog=None):
@@ -151,8 +158,7 @@ def _save(store, payload, species_ids, *, species_catalog=None):
         # Exact retries are reads of an already accepted snapshot, not new
         # approvals. A later catalog update must not break those retries.
         # Validate against the evaluated form, not the owned base form.
-        species_entry = species_catalog.get(species) if type(species_catalog) is dict else None
-        _validate_single_charged(rows, species_entry)
+        _validate_new_moves(rows, species, species_catalog)
         for row in linked:
             record = inventory._instance(db, row['instance_id']) if inventory._exists(db) else None
             if record is None or record['state'] != 'confirmed_owned':

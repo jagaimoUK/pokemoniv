@@ -28,4 +28,23 @@ class TestRoute(unittest.TestCase):
   self.assertTrue(valid_charged_pair('MIRROR_COAT','',['MIRROR_COAT']))
   self.assertFalse(valid_charged_pair('MIRROR_COAT','MIRROR_COAT',['MIRROR_COAT']))
   self.assertFalse(valid_charged_pair('AQUA_TAIL','',['AQUA_TAIL','STONE_EDGE']))
+
+
+class CatalogRecommendationsTests(unittest.TestCase):
+    def test_current_single_charged_recommendation_precedes_legacy_default(self):
+        from unittest.mock import patch
+        from pvpoke_app_catalog import enrich_catalog
+
+        species = {'pyukumuku': {'dex': 771}}
+        entry = {'name': 'Pyukumuku', 'fastMoves': ['COUNTER', 'SOAK'],
+                 'chargedMoves': ['MIRROR_COAT']}
+        with (patch('pvpoke_app_catalog.load_pvpoke_gl_updates',
+                    return_value=({'pyukumuku': ['SOAK', 'MIRROR_COAT']}, 'update-384')),
+              patch('pvpoke_app_catalog.GL_MOVES', {'pyukumuku': ('COUNTER', 'MIRROR_COAT')})):
+            enrich_catalog({'pyukumuku': entry}, species)
+
+        self.assertEqual(entry['default_moves'],
+                         {'fast': 'SOAK', 'charged1': 'MIRROR_COAT', 'charged2': ''})
+        self.assertEqual(entry['default_moves_source'], 'PvPoke GL overall / update-384')
+
 if __name__=='__main__':unittest.main()

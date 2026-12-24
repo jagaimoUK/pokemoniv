@@ -76,6 +76,12 @@ def legal_moves(moves, entry):
                  or (moves[2] in entry.get('chargedMoves', []) and moves[1] != moves[2])))
 
 
+def _recommendation_slots(moves):
+    if isinstance(moves, (list, tuple)) and len(moves) == 2:
+        return (*moves, '')
+    return moves
+
+
 def enrich_catalog(payload: dict, species: dict) -> None:
     updated, updated_commit = load_pvpoke_gl_updates()
     by_dex = defaultdict(list)
@@ -155,19 +161,19 @@ def enrich_catalog(payload: dict, species: dict) -> None:
             entry['name_ja'] = pumpkin_name
             aliases.extend(pumpkin_aliases(sid))
         entry['aliases'] = list(dict.fromkeys(aliases))
-        moves = updated.get(sid)
+        moves = _recommendation_slots(updated.get(sid))
         move_source = 'PvPoke GL overall / ' + updated_commit
         if not legal_moves(moves, entry):
             # A delayed or partial ranking must not erase the last valid default.
-            moves = GL_MOVES.get(sid)
+            moves = _recommendation_slots(GL_MOVES.get(sid))
             move_source = 'PvPoke GL overall / ' + SOURCES['retrieved']
             if not moves and ('mega' in sid or 'primal' in sid):
-                base_moves = updated.get(base_species_id(sid))
+                base_moves = _recommendation_slots(updated.get(base_species_id(sid)))
                 if legal_moves(base_moves, entry):
                     moves = base_moves
                     move_source = '通常形態の推奨技を継承'
                 else:
-                    base_moves = GL_MOVES.get(base_species_id(sid))
+                    base_moves = _recommendation_slots(GL_MOVES.get(base_species_id(sid)))
                     if base_moves:
                         moves = base_moves
                         move_source = '通常形態の推奨技を継承'
@@ -176,8 +182,6 @@ def enrich_catalog(payload: dict, species: dict) -> None:
             # curated PvPoke GL recommendation becomes available.
             moves = ('ROLLOUT', 'POWER_GEM', 'ACROBATICS')
             move_source = 'メテノ暫定技（最適技を保証しない）'
-        if isinstance(moves, (list, tuple)) and len(moves) == 2:
-            moves = (*moves, '')
         if legal_moves(moves, entry):
             entry['default_moves'] = dict(zip(('fast', 'charged1', 'charged2'), moves))
             entry['default_moves_source'] = move_source

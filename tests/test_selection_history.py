@@ -181,7 +181,8 @@ class SelectionHistoryTests(unittest.TestCase):
             return handler.respond.call_args.args
 
         with (patch.dict('os.environ', {'PVP_MISSING_ANALYSIS_ENABLED': '1'}),
-              patch.object(web, 'CATALOG', {'species': {'quagsire': {}}}),
+              patch.object(web, 'CATALOG', {'species': {'quagsire': {
+                  'fastMoves': ['MUD_SHOT'], 'chargedMoves': ['STONE_EDGE', 'MUD_BOMB']}}}),
               patch.object(web.BattleStore, 'from_volume', return_value=self.store),
               patch.object(web, 'try_reserve_compute') as reserve):
             self.assertEqual(post(self.payload(), 'invalid-token')[0], 403)
@@ -254,6 +255,25 @@ class SelectionHistoryTests(unittest.TestCase):
                               species_catalog={'quagsire': cat})
         self.assertEqual(backup.sqlite_inventory(self.store.path), before)
         self.assertEqual(self.latest('quagsire')['revision'], old['revision'])
+
+    def test_new_snapshot_rejects_duplicate_or_unknown_moves_without_changing_history(self):
+        valid = self.payload()
+        original = self.operation(valid)
+        catalog = {'quagsire': {'fastMoves': ['MUD_SHOT'],
+                               'chargedMoves': ['STONE_EDGE', 'MUD_BOMB']}}
+        before = backup.sqlite_inventory(self.store.path)
+        invalid_builds = (['MUD_SHOT', 'STONE_EDGE', 'STONE_EDGE'],
+                          ['OTHER', 'STONE_EDGE', 'MUD_BOMB'],
+                          ['MUD_SHOT', 'OTHER', 'MUD_BOMB'],
+                          ['MUD_SHOT', 'STONE_EDGE', 'OTHER'])
+        for i, moves in enumerate(invalid_builds):
+            payload = self.payload(f'invalid-moves-{i}')
+            payload['candidates'][0]['moves'] = moves
+            with self.subTest(moves=moves), self.assertRaises(ValueError):
+                app_operation(self.store, payload, self.species, species_catalog=catalog)
+        self.assertEqual(backup.sqlite_inventory(self.store.path), before)
+        self.assertEqual(self.latest('quagsire')['revision'], original['revision'])
+        self.assertEqual(app_operation(self.store, valid, self.species, species_catalog={}), original)
 
     def test_single_charged_http_entry_and_conflicting_replay(self):
         from http.client import HTTPConnection
