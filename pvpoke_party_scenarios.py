@@ -181,11 +181,19 @@ def statistics(payload, catalog):
                 continue
             if len(line) != len(headings) or len(rows) == MAX_ROWS:
                 raise ValueError('統計CSVは7列、最大500行を指定してください')
-            build = dict(zip(BUILD, line[:4]))
-            counts = [int(value) if value else None for value in line[4:6]]
-            rows.append(dict(build, adoption=counts[0], selection=counts[1],
-                             proposal=float(line[6]) if line[6] else None))
-    except (csv.Error, OverflowError) as exc:
+            species, fast, charged1, charged2, adoption, selection, proposal = line
+            try:
+                counts = [int(value) if value else None for value in (adoption, selection)]
+            except ValueError as exc:
+                raise ValueError('統計CSVの採用件数と選出件数には整数を入力してください') from exc
+            try:
+                weight = float(proposal) if proposal else None
+            except ValueError as exc:
+                raise ValueError('統計CSVの手動候補には0〜20の数値を入力してください') from exc
+            rows.append(dict(species=species, fast=fast.upper(), charged1=charged1.upper(),
+                             charged2=charged2.upper(), adoption=counts[0], selection=counts[1],
+                             proposal=weight))
+    except csv.Error as exc:
         raise ValueError('統計CSVの入力を確認してください') from exc
     observed = _stats({key: value for key, value in payload.items() if key != 'csv'} | {'rows': rows}, catalog)
     proposals = []

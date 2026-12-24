@@ -66,6 +66,31 @@ class ScenarioTests(unittest.TestCase):
         self.assertRaises(ValueError, statistics, dict(data, adoption_denominator=None), CATALOG)
         self.assertRaises(ValueError, statistics, dict(data, csv='lead,WRONG,CHARGE,,1,1,'), CATALOG)
 
+    def test_statistics_normalizes_move_ids_and_accepts_empty_second_for_one_move(self):
+        catalog = CATALOG | {'single': {'fastMoves': ['FAST'], 'chargedMoves': ['CHARGE']}}
+        data = {'source': 'Synthetic', 'period': 'Dec 10–12', 'league': 'Open GL',
+                'adoption_denominator': 20, 'selection_denominator': 60,
+                'csv': 'single,fast,Charge,,1,2,\nlead,Fast,cHaRgE,other,3,4,'}
+        rows = statistics(data, catalog)['statistics']['rows']
+        self.assertEqual([(row['fast'], row['charged1'], row['charged2']) for row in rows],
+                         [('FAST', 'CHARGE', ''), ('FAST', 'CHARGE', 'OTHER')])
+        for line in ('lead,fast,charge,,3,4,', 'lead,fast,charge,Charge,3,4,'):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, '技構成'):
+                statistics(dict(data, csv=line), catalog)
+        with self.assertRaisesRegex(ValueError, '重複'):
+            statistics(dict(data, csv='lead,fast,charge,other,3,4,\nlead,FAST,OTHER,CHARGE,1,2,'), catalog)
+
+    def test_statistics_localizes_number_conversion_errors(self):
+        data = {'source': 'Synthetic', 'period': 'Dec 10–12', 'league': 'Open GL',
+                'adoption_denominator': 20, 'selection_denominator': 60}
+        for line, message in (
+            ('lead,,,,1.5,2,', '採用件数と選出件数には整数'),
+            ('lead,,,,1,不明,', '採用件数と選出件数には整数'),
+            ('lead,,,,1,2,高', '手動候補には0〜20の数値'),
+        ):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, message):
+                statistics(dict(data, csv=line), CATALOG)
+
     def test_fixed_inheritance_protection_and_version_independence(self):
         current = self.seed()
         self.assertIn('lead_shadow', rows_by_species(current))

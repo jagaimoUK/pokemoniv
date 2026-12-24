@@ -1,5 +1,5 @@
 /* Controller for observed and hypothetical environments in the party editor. */
-function initPartyScenarios({root, api, catalog, meta, label = value => value, onSaved = () => {}}) {
+function initPartyScenarios({root, api, catalog, meta, label = value => value, moveLabel = value => value, onSaved = () => {}}) {
  if (!root) return null;
  const ids = ['current', 'first', 'second'];
  const titles = ['現行メタ', '第1段階', '第2段階'];
@@ -13,6 +13,7 @@ function initPartyScenarios({root, api, catalog, meta, label = value => value, o
  };
  const button = (value, onclick, disabled = false) => Object.assign(make('button', value),
   {type:'button', onclick, disabled});
+ const moveText = row => [row.fast,row.charged1,row.charged2].filter(Boolean).map(id => moveLabel(id)).join('・');
  const labelField = (name, field) => {
   const el = make('label', name);
   el.append(field);
@@ -172,7 +173,7 @@ function initPartyScenarios({root, api, catalog, meta, label = value => value, o
     (100*n/denominator).toFixed(1) + '%（' + n + '/' + denominator + '）';
    const list = make('ul');
    for (const r of observed.rows) list.append(make('li', label(r.species) +
-    (r.fast ? ' ／ ' + [r.fast,r.charged1,r.charged2].filter(Boolean).join('・') : ' ／ フォーム全体') +
+    (r.fast ? ' ／ ' + moveText(r) : ' ／ フォーム全体') +
     ' ／ 採用率 ' + percent(r.adoption, observed.adoption_denominator) +
     ' ／ 選出率 ' + percent(r.selection, observed.selection_denominator)));
    panel.append(note([observed.source,observed.league,observed.period].join(' ／ ')),list);
@@ -184,28 +185,45 @@ function initPartyScenarios({root, api, catalog, meta, label = value => value, o
  function addPanel(draft) {
   const section = details('ポケモン・技構成を追加');
   const fields = grid(), species = make('input'), speciesName = note('');
-  const moves = ['通常技','ゲージ技1','ゲージ技2'].map(() => make('select'));
+  const names = ['通常技','ゲージ技1','ゲージ技2'];
+  const moves = names.map(() => make('select'));
+  const [fastMove, firstCharged, secondCharged] = moves;
   const selected = () => species.value.trim().toLowerCase();
+  const chargedPool = () => [...new Set(catalog[selected()]?.chargedMoves || [])];
+  function selectMoves(select, options, emptyLabel = '技を選択') {
+   const previous = select.value;
+   select.replaceChildren(...options.map(id => Object.assign(make('option',moveLabel(id)),{value:id})));
+   select.disabled = busy || !options.length;
+   if (!options.length) select.append(Object.assign(make('option',emptyLabel),{value:'',disabled:true,selected:true}));
+   if (options.includes(previous)) select.value = previous;
+  }
+  function updateSecondCharged() {
+   const pool = chargedPool();
+   selectMoves(secondCharged,pool.filter(id => id !== firstCharged.value),pool.length === 1 ? 'なし' : '技を選択');
+  }
   species.disabled = busy;
   species.autocomplete = 'off';
   species.oninput = () => {
    const entry = catalog[selected()];
    speciesName.textContent = entry ? label(selected()) : '';
-   for (const [i, select] of moves.entries()) {
-    const options = i ? entry?.chargedMoves : entry?.fastMoves;
-    select.replaceChildren(Object.assign(make('option', i === 2 ? '技なし' : '技を選択'), {value:''}));
-    for (const option of options || []) select.append(Object.assign(make('option',option),{value:option}));
-   }
+   selectMoves(fastMove,entry?.fastMoves || []);
+   selectMoves(firstCharged,chargedPool());
+   updateSecondCharged();
   };
+  firstCharged.onchange = updateSecondCharged;
+  species.oninput();
   fields.append(labelField('フォームID',species),
-   ...moves.map((el,i) => labelField(['通常技','ゲージ技1','ゲージ技2'][i],el)));
+   ...moves.map((el,i) => labelField(names[i],el)));
   const add = button('技構成を追加', () => {
    const sid=selected(), [fast,charged1,charged2]=moves.map(el=>el.value);
+   const pool = chargedPool();
+   const validSecond = pool.length === 1 ? charged2 === '' :
+    pool.includes(charged2) && charged1 !== charged2;
    const movesKey = (a,b) => [a,b].sort().join('/');
    const same = draft.rows.find(r=>r.species===sid);
    const duplicate = draft.rows.some(r => r.species===sid && r.fast===fast &&
     movesKey(r.charged1,r.charged2)===movesKey(charged1,charged2));
-   if (!catalog[sid] || !fast || !charged1 || charged1===charged2 || duplicate) {
+   if (!catalog[sid]?.fastMoves.includes(fast) || !pool.includes(charged1) || !validSecond || duplicate) {
     status.textContent = 'フォームIDと未登録の技構成を指定してください。';
     return;
    }
@@ -262,7 +280,7 @@ function initPartyScenarios({root, api, catalog, meta, label = value => value, o
    const moves=details('技構成 '+rows.length+'件');
    for (const r of rows) {
     const line=tools();
-    line.append(note([r.fast,r.charged1,r.charged2].filter(Boolean).join('・')),
+    line.append(note(moveText(r)),
      button('この技構成を外す',()=>{
       draft.rows.splice(draft.rows.indexOf(r),1);
       confirm='';
