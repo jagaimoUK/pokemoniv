@@ -58,6 +58,16 @@ class MatchRecordHTTPTests(unittest.TestCase):
             sock.sendall(prefix+extra+b'\r\n'+body);sock.shutdown(socket.SHUT_WR)
             res=http.client.HTTPResponse(sock);res.begin();return res.status,res.read()
         finally:sock.close()
+    def test_private_record_ui_fail_closed_and_flag(self):
+        code,h,body=self.req('/app/match-record',method='GET')
+        self.assertEqual(code,200);self.assertEqual(h['Cache-Control'],'no-store')
+        self.assertIn('sha256-',h['Content-Security-Policy']);self.assertIn(b'const OWNER_TRANSPORT = null;',body)
+        self.assertIn('本人確認済みの接続がない'.encode(),body);self.assertNotIn(b'type="password"',body)
+        self.assertNotIn(b'Bearer ',body);self.assertFalse(self.db.exists())
+        self.assertIn(b'/app/match-record',self.req('/app/party',method='GET')[2])
+        with patch.dict(os.environ,{'PVP_MATCH_RECORD_ENABLED':'0'}):
+            self.assertEqual(self.req('/app/match-record',method='GET')[0],404)
+            self.assertNotIn(b'/app/match-record',self.req('/app/party',method='GET')[2])
     def test_auth_rejected_no_storage(self):
         for tok in [None,'Bearer '+remote.API_KEY,self.token('B'),self.token(key=self.badkey),self.token(exp=int(time.time())-60),self.token(scope='wrong')]:
             self.assertEqual(self.req(BASE+'/export',token=tok)[0],401)

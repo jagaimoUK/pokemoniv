@@ -32,8 +32,8 @@ jobs:
         run: |
           set -eu
           git rev-parse HEAD
-          python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_mcp_remote.py
-          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:9 test_gateway_auth_order:7 test_match_record_report:4; do
+          python -m py_compile pvpoke_match_record_csv.py pvpoke_match_record_store.py pvpoke_match_record_ui.py pvpoke_mcp_remote.py
+          for spec in test_match_record_owner_export:4 test_owner_boundary_extra:6 test_match_record_import_transaction:9 test_match_record_http:10 test_gateway_auth_order:7 test_match_record_report:4; do
             PYTHONPATH=.:tests python - "$spec" <<'PY'
           import sys
           import unittest
@@ -60,7 +60,7 @@ jobs:
       - name: Verify synthetic print report and browser PDF
         env:
           MATCH_REPORT_ARTIFACTS: qa-match-report
-        run: node --test tests/browser_match_record_report.cjs
+        run: node --test tests/browser_match_record_report.cjs tests/browser_match_record_entry.cjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

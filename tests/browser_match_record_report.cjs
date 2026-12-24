@@ -16,7 +16,7 @@ test('print-ready aggregate at 320/390px and real browser PDF; no external reque
        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
        const text=await page.locator('body').innerText();assert(text.includes(empty?'勝率 不明':'勝率 50.0%'));assert(text.includes('確定分母'));assert(text.includes('GM版'));assert(text.includes('未計算'));
        assert.equal(await page.locator('meter').count(),5);
-       const pdf=await page.pdf({format:'A4',preferCSSPageSize:true,printBackground:true});assert(pdf.length>1000);assert.equal(pdf.subarray(0,4).toString(),'%PDF');assert.equal(network,0);
+       const pdf=await page.pdf({format:'A4',preferCSSPageSize:true,printBackground:true});assert(pdf.length>1000);assert.equal(pdf.subarray(0,4).toString(),'%PDF');assert.equal(network,0);assert.equal((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)||[]).length,1,'small report should fit one A4 page');
        if(process.env.MATCH_REPORT_ARTIFACTS){const dir=process.env.MATCH_REPORT_ARTIFACTS;fs.mkdirSync(dir,{recursive:true});const stem=(empty?'empty':'dated')+'-'+width;fs.writeFileSync(path.join(dir,stem+'.pdf'),pdf);await page.screenshot({path:path.join(dir,stem+'.png'),fullPage:true});}
    }finally{await page.close();}
  }}finally{await browser.close();}

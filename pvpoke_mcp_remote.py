@@ -703,6 +703,11 @@ class Handler(BaseHTTPRequestHandler):
             page = browser_migration.page()
         elif self.path == '/flashcards':
             page = flashcards.page()
+        elif self.path == '/app/match-record':
+            if os.environ.get('PVP_MATCH_RECORD_ENABLED') != '1':
+                return self.respond(404, {'error':'Not found'})
+            from pvpoke_match_record_ui import HTML as match_record_html
+            page = match_record_html
         elif self.path == team_battle.PAGE_PATH:
             if not team_battle.enabled():
                 return self.respond(404, {'error': 'Not found'})
@@ -717,6 +722,8 @@ class Handler(BaseHTTPRequestHandler):
                                     '<button id="generated-shield-start" type="button"></button></details>')
         elif self.path == '/app/party':
             link = '<a href="/app/team-battle">練習対戦</a>' if team_battle.enabled() else ''
+            if os.environ.get('PVP_MATCH_RECORD_ENABLED') == '1':
+                link += '<a href="/app/match-record">対戦記録</a>' 
             page = PARTY_HTML.replace('<!--TEAM_BATTLE_NAV-->', link)
         else:
             tools = ('<a href="/app/missing">不足分析</a>' if missing_enabled() else '')
@@ -1162,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != '/health':
             is_app_shell = (
-                self.path in ('/', '/app', '/app/party', '/app/migration',
+                self.path in ('/', '/app', '/app/party', '/app/migration', '/app/match-record',
                               MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH, SANDBOX_PAGE_PATH + '?observed=1')
                 or self.path.startswith('/app?')
             )
@@ -1198,7 +1205,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path in ('/flashcards', '/app/party', '/app/migration', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
+        if self.path in ('/flashcards', '/app/party', '/app/migration', '/app/match-record', MISSING_PAGE_PATH, team_battle.PAGE_PATH, SANDBOX_PAGE_PATH,
                          SANDBOX_PAGE_PATH + '?observed=1'):
             return self.app_page()
         # This one read-only route contains only global, fixed PvP rankings
