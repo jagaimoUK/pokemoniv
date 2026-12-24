@@ -29,4 +29,5 @@ jobs:
             test_flashcard_catalog_builder \
             test_flashcard_publisher_coverage \
             test_flashcard_review_stage \
-            test_flashcard_builder_review
+            test_flashcard_builder_review \
+            test_flashcard_publish_boundary
