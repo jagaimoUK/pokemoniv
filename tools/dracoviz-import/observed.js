@@ -42,8 +42,11 @@ function captureDracovizVisible(root = document, href = location.href) {
     const slots = q(block,'h5');
     if (slots.length !== 0 && slots.length !== 6) throw Error('roster boundary');
     return {snapshotParticipantIndex:index, name, slots:slots.map(slot=>{
-      const p = slot.parentElement.querySelector(':scope > p');
-      if (!p || !visible(p)) throw Error('move container');
+      const detail = slot.parentElement, card = detail?.parentElement;
+      const moveContainers = detail ? q(detail, ':scope > p') : [];
+      if (!detail || !card || q(detail,'h5').length !== 1 || q(card,'h5').length !== 1 || moveContainers.length !== 1)
+        throw Error('slot boundary');
+      const p = moveContainers[0];
       const divs = q(p, ':scope > div');
       const cpRows = divs.filter(n => /^CP:\s*\d+$/.test(txt(n)));
       if (cpRows.length > 1) throw Error('cp conflict');
@@ -72,6 +75,6 @@ function captureDracovizVisible(root = document, href = location.href) {
       rows:[...s.children].filter(e=>visible(e)&&e.tagName!=='H3')
         .map(e=>txt(e).split('\n').map(x=>x.trim()).filter(Boolean))}));
   return {provider:'dracoviz',nativeTournamentId:route[1],title:txt(title[0]),
-    declaredPlayers,players,rounds};
+    declaredPlayers,players,rounds,bracketCoverage:rounds.some(r=>r.rows.length)?'visible_rows':'not_observed'};
 }
 if (typeof module !== 'undefined') module.exports={captureDracovizVisible};

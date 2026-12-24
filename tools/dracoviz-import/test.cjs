@@ -50,3 +50,20 @@ test('wrong id rejected',()=>fixture({url:'https://www.dracoviz.gg/en/tournament
 test('incomplete participant load rejected',()=>fixture({declared:3},async read=>assert.rejects(read,/count incomplete/)));
 test('partial roster rejected rather than silently paired',()=>fixture({badSlots:true},async read=>assert.rejects(read,/roster boundary/)));
 test('type label retains Weather Ball distinction',()=>fixture({},async read=>{const x=(await read()).players[0].slots[0];assert.deepEqual(x.moves[1],{raw:'Weather Ball',label:'Weather Ball',type:'fire'})}));
+test('two headings in one card rejected',()=>fixture({n:1},async (read,page)=>{
+  await page.evaluate(()=>{const [a,b]=document.querySelectorAll('h5');const h=document.createElement('h5');h.textContent='Other species';b.parentElement.parentElement.remove();a.parentElement.append(h)});
+  await assert.rejects(read,/slot boundary/)
+}));
+test('two details in one card rejected even with form marker',()=>fixture({n:1,purified:true},async (read,page)=>{
+  await page.evaluate(()=>{const [a,b]=document.querySelectorAll('h5');const d=b.parentElement,c=d.parentElement;c.remove();a.parentElement.parentElement.append(d)});
+  await assert.rejects(read,/slot boundary/)
+}));
+test('two move containers rejected',()=>fixture({n:1},async (read,page)=>{
+  await page.evaluate(()=>{const p=document.createElement('p');p.textContent='CP: 1300';document.querySelector('h5').parentElement.append(p)});
+  await assert.rejects(read,/slot boundary/)
+}));
+test('round header and unavailable bracket do not imply known zero matches',()=>fixture({n:3,rounds:true},async (read,page)=>{
+  assert.equal((await read()).bracketCoverage,'visible_rows');
+  await page.evaluate(()=>{for(const child of [...document.querySelector('section').children])if(child.tagName!=='H3')child.remove()});
+  assert.equal((await read()).bracketCoverage,'not_observed');
+}));
