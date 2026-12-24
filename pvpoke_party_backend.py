@@ -268,8 +268,10 @@ class PartyBuilder:
             p = catalog.get(sid)
             if p is None:
                 raise ValueError(label + ": 未登録ポケモン " + sid)
-            moves = [str(raw.get(k) or "").strip().upper() for k in
-                     ("fast", "charged1", "charged2")]
+            moves = [raw.get(k, "") for k in ("fast", "charged1", "charged2")]
+            if any(not isinstance(move, str) for move in moves):
+                raise ValueError(label + ": 技の形式が不正です " + sid)
+            moves = [move.strip().upper() for move in moves]
             if (moves[0] not in p["fastMoves"] or
                 not valid_charged_pair(moves[1], moves[2], p["chargedMoves"])):
                 raise ValueError(label + ": 技構成が不正です " + sid)
@@ -1151,16 +1153,19 @@ class PartyBuilder:
             f = src.get("fast")
             c1 = src.get("charged1")
             c2 = src.get("charged2")
-            if f in fast_pool and c1 in charged_pool and c2 in charged_pool and c1 != c2:
+            if (all(isinstance(move, str) for move in (f, c1, c2))
+                    and f in fast_pool and valid_charged_pair(c1, c2, charged_pool)):
                 return f, c1, c2
             return None
 
         dm = entry.get("default_moves")
         defaults = list(entry.get("defaultMoves") or ())
-        if isinstance(dm, dict) and dm.get("fast") in fast_pool and dm.get("charged1") in charged_pool and dm.get("charged2") in charged_pool and dm.get("charged1") != dm.get("charged2"):
-            fast, c1, c2 = dm["fast"], dm["charged1"], dm["charged2"]
+        catalog_moves = _valid_moveset(dm)
+        if catalog_moves:
+            fast, c1, c2 = catalog_moves
             move_source = "catalog_default"
-        elif len(defaults) >= 3 and defaults[0] in fast_pool and defaults[1] in charged_pool and defaults[2] in charged_pool and defaults[1] != defaults[2]:
+        elif (len(defaults) >= 3 and all(isinstance(m, str) for m in defaults[:3])
+              and defaults[0] in fast_pool and valid_charged_pair(defaults[1], defaults[2], charged_pool)):
             fast, c1, c2 = defaults[0], defaults[1], defaults[2]
             move_source = "catalog_default"
         else:
@@ -1168,7 +1173,7 @@ class PartyBuilder:
             c1 = defaults[1] if len(defaults) > 1 and defaults[1] in charged_pool else (charged_pool[0] if charged_pool else "")
             c2 = defaults[2] if len(defaults) > 2 and defaults[2] in charged_pool and defaults[2] != c1 else ""
             if not c2:
-                c2 = next((m for m in charged_pool if m != c1), c1)
+                c2 = next((m for m in charged_pool if m != c1), "")
             move_source = "fallback"
 
         tpl_moves = _valid_moveset(template)
@@ -1494,7 +1499,7 @@ def owned_candidates_for_party(ownership_store, catalog: dict, *, limit: int = 1
             continue
         fast_pool = list(entry.get("fastMoves") or ())
         charged_pool = list(entry.get("chargedMoves") or ())
-        if not fast_pool or len(charged_pool) < 2:
+        if not fast_pool or not charged_pool:
             skipped += 1
             continue
         default_moves = entry.get("default_moves") if isinstance(entry.get("default_moves"), dict) else {}
@@ -1512,7 +1517,12 @@ def owned_candidates_for_party(ownership_store, catalog: dict, *, limit: int = 1
         if not c2:
             def_c2 = default_moves.get("charged2")
             c2 = def_c2 if def_c2 in charged_pool and def_c2 != c1 else next((m for m in charged_pool if m != c1), None)
-        if not c1 or not c2 or c1 == c2:
+        if len(set(charged_pool)) == 1:
+            if obs_fast not in fast_pool or obs_charged != [c1]:
+                skipped += 1
+                continue
+            c2 = ""
+        if not valid_charged_pair(c1, c2, charged_pool):
             skipped += 1
             continue
 

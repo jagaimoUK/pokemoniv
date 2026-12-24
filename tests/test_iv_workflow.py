@@ -5,7 +5,7 @@ import json
 import unittest
 from zipfile import ZipFile
 
-from pvpoke_iv_workflow import IVWorkflow
+from pvpoke_iv_workflow import IVWorkflow, _verify_zip
 
 CANDIDATE = {
     "species": "quagsire", "fast": "MUD_SHOT",
@@ -61,6 +61,23 @@ def fixture_zip(*, batch_mode="simple", bad_species=False, bad_ivs=False):
         archive.writestr("ranking_summary.csv", summary.getvalue())
     output.seek(0)
     return output
+
+
+class SingleChargeArchiveTest(unittest.TestCase):
+    def test_missing_column_is_not_an_empty_second_move(self):
+        ticket = dict(batch_mode="simple", iv_rows=[(1, 2, 3)], expected_meta_sha256=None,
+                      candidate=dict(species="solo", fast="FAST", charged1="ONLY", charged2=""))
+        for header, entry in ((",charged2", ","), ("", ""), (",charged2", "")):
+            with self.subTest(header=header, entry=entry), ZipFile(io.BytesIO(), "w") as archive:
+                archive.writestr("manifest.json", json.dumps({"batch_mode": "simple", "candidates": 1}))
+                archive.writestr("ranking_summary.csv",
+                                 "species,fast,charged1,atk,def,hp,opponent_iv_mode" + header +
+                                 "\nsolo,FAST,ONLY,1,2,3,default" + entry + "\n")
+                if entry:
+                    self.assertEqual(_verify_zip(archive, ticket)["candidates"], 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        _verify_zip(archive, ticket)
 
 
 class FakeBackend:
