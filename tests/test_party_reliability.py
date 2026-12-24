@@ -342,7 +342,7 @@ class ReliabilityTests(TestCase):
 
     def test_common_completed_bounds_and_clock_and_worker_are_separate(self):
         w, l = complete(dynamic.WIN), complete(dynamic.LOSS)
-        clock = missing("timeout", elapsed_ms=240000)
+        clock = missing("timeout", elapsed_ms=270000)
         worker = missing("worker_timeout")
         shared = missing("time_budget")
         diff = dynamic._paired([l, w, clock, shared, clock, clock],

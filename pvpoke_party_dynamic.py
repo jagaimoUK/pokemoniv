@@ -18,6 +18,7 @@ MAX_TRIALS = 192
 # caps *unique* cells, reuses screening cells and shares one elapsed deadline.
 CONSTRUCTION_LIMIT = 1320
 CONSTRUCTION_SECONDS = 30
+BATTLE_CLOCK_MS = 270_000  # Construction clock in pvpoke_party_native.js
 SCREEN_LIMIT = 144
 STAGE_TRIALS = 48
 WALL_SECONDS = 12
@@ -408,25 +409,52 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
     screening winners on the independent mixed orders in the main pass."""
     if len(frontier) <= len(plans):
         return plans, {}
-    order, *_ = settings(options)
+    order, tendency, evidence, _ = settings(options)
     if len(set(opponents)) < 3 or max(order) >= len(opponents):
         return plans, {}
     axes = _axes(plans[0]["roster"], cards)[:2]
     groups = _opposing(opponents, order)
-    # On larger frontiers first cover all possible candidate axes. Use
-    # additional opposing leads symmetrically whenever a full round fits.
-    trios = {tuple(p["roster"][j] for j in slots) for p in frontier for slots in axes}
-    # For an incomplete preview only the first two orders are training.
-    # Leave every other order outside candidate screening.
-    width = 2 if len(groups)<6 else max(2, SCREEN_LIMIT//len(trios))
+    # A known lost answer vetoes promotion in the full comparison. Only
+    # skip it here when *all* six alternatives are measured for that shield
+    # pair. A missing rating is not evidence of a hole.
+    protected = [(q, sh) for q in opponents for sh in core.ALL_SHIELDS
+                 if matrix and any((core.lookup(matrix, x, q, sh) or 0) > 500
+                                   for x in plans[0]["roster"])]
+
+    def loses_answer(candidate):
+        return any(all((v := core.lookup(matrix, x, q, sh)) is not None and v <= 500
+                       for x in candidate["roster"]) for q, sh in protected)
+
+    # The planner puts the reference first and alternates changed slots.
+    # Charge the budget only for viable trios. Opposing leads alternate
+    # between the first and second three, so add them in whole pairs.
+    candidates = [p for p in frontier if not loses_answer(p)]
+    trios = len({tuple(p["roster"][j] for j in slots) for p in candidates for slots in axes})
+    # For a short preview, later orders belong to validation.
+    width = 2 if len(groups) < 6 else 2 * max(1, SCREEN_LIMIT // (2 * trios))
     groups = groups[:width]
+    # Only deepen a complete six-lead screen. Spend the released space
+    # on whole rounds of the same fixed policy pairs for every contender.
+    # Mixed trios, rotations, and lineup validation stay in the main pass.
+    full = bool(matrix) and len(groups) == 6
+    probes = [(group, "standard", "standard") for group in groups]
+    if full and len(candidates) > len(plans):
+        rounds = [(groups[2:4], "stay", tendency), (groups[:2], "hold", "standard"),
+                  (groups[:2], "farm", tendency)]
+        rounds.extend((groups[:2], "standard", foe) for foe in dict.fromkeys((tendency, "catch"))
+                      if foe != "standard")
+        for cases, policy, foe in rounds:
+            if (len(probes) + len(cases)) * trios > SCREEN_LIMIT:
+                break
+            probes.extend((group, policy, foe) for group in cases)
     keys, indexed = {}, []
-    for candidate in frontier:
+    for candidate in candidates:
         roster = candidate["roster"]
-        block = [(tuple(roster[j] for j in slots), group, "standard", "standard")
-                 for slots in axes for group in groups]
+        block = [(tuple(roster[j] for j in slots), group, policy, foe)
+                 for slots in axes for group, policy, foe in probes]
         if len(set(keys).union(block)) > SCREEN_LIMIT:
-            continue
+            # Do not skip a two-trio exchange to admit a cheaper later one.
+            break
         keys.update(dict.fromkeys(block))
         indexed.append((candidate, block))
     if not indexed:
@@ -435,38 +463,39 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
         deadline=deadline, cancelled=cancelled)
     counts = tally(list(results.values()))
     stats = dict(teams=len(indexed), opposing_orders=len(groups), unique=len(keys), counts=counts, executed=executed,
-                 cached=cached, omitted=len(frontier)-len(indexed), limit=SCREEN_LIMIT)
+                 cached=cached, omitted=len(frontier)-len(indexed), limit=SCREEN_LIMIT,
+                 known_answer_losses=len(frontier)-len(candidates), fixed_per_team=len(axes)*len(probes))
     stats["retryable"] = sum(row.get("reason") in RETRYABLE for row in results.values())
     stats.update(_dispatch_counts(results.values()))
     if stats["retryable"]:
         # A partial stage must not favour an early candidate.
         return plans, stats
     baseline = [results[k] for k in indexed[0][1]]
-    # Avoid spending every verification slot on rosters which are already
-    # known to lose a sole answer. This reads the existing full matrix only.
-    protected = []
-    if matrix:
-        for foe in opponents:
-            for shield in core.ALL_SHIELDS:
-                if any((core.lookup(matrix,x,foe,shield) or 0)>500 for x in plans[0]["roster"]):
-                    protected.append((foe,shield))
+    guarded = [i for i, (_, group, policy, _) in enumerate(indexed[0][1])
+               if policy == "stay" or (evidence == "observed" and group == groups[0])]
+    guarded_base = [baseline[i] for i in guarded]
 
     def merit(pair):
         candidate, block = pair
-        holes = sum(not any((core.lookup(matrix,x,q,sh) or 0)>500 for x in candidate["roster"])
-                    for q,sh in protected)
+        adverse = _paired(guarded_base, [results[block[i]] for i in guarded])["regressed"] if guarded else 0
         diff = _paired(baseline, [results[k] for k in block])
-        return (holes, diff["dropped"], -diff["lower"], diff["regressed"], diff["loss_gain"],
+        return (bool(adverse), diff["dropped"],
+                -diff["lower"], diff["regressed"], diff["loss_gain"],
                 -diff["common"], tuple(sorted(search.stable_card(cards.get(x,{}),x) for x in candidate["roster"])))
-    # Reserve seats for confirmed alternatives and damage boundaries. All
-    # other candidates compete on the same paired block, including the
-    # highest static candidates. Always show one complementary exchange.
+
+    ranked = sorted(((merit(pair), pair[0]) for pair in indexed[1:]), key=lambda x: x[0])
+    regressed = {frozenset(p["roster"]) for (adverse, *_), p in ranked if adverse}
+    viable_seeds = [p for p in plans[1:] if not loses_answer(p) and frozenset(p["roster"]) not in regressed]
+    # A full screen can replace the static seed. Keep reserved inventory
+    # and damage boundary seats, even if they only serve as comparisons.
     chosen = [plans[0],*(p for p in plans[1:3] if p["reason"] in ("owned_combo","boundary"))]
-    if len(chosen)==1 and len(plans)>2:
-        chosen.append(plans[1])
-    ranked = sorted(indexed[1:], key=merit)
+    if not full and len(chosen)==1 and len(plans)>2 and viable_seeds:
+        chosen.append(viable_seeds[0])
+
     def take(size=None):
-        for candidate, block in ranked:
+        for (adverse, *_), candidate in ranked:
+            if adverse:
+                break  # Remaining candidates all lost a protected comparison.
             if size and sum(x != y for x,y in zip(plans[0]["roster"],candidate["roster"])) != size:
                 continue
             if any(set(p["roster"]) == set(candidate["roster"]) for p in chosen):
@@ -474,8 +503,10 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
             if len(chosen) < len(plans):
                 chosen.append(dict(candidate, reason="screened"))
             break
-    take()
-    take()
+    # A history comparison may already occupy one of the six seats.
+    # Leave room for both a single and a double swap if available.
+    for _ in range(min(2, len(plans) - len(chosen) - 2)):
+        take()
     take(1)
     take(2)
     while len(chosen)<len(plans):
@@ -483,7 +514,9 @@ def screen(plans, frontier, cards, opponents, master, options, *, cache, deadlin
         take()
         if len(chosen)==previous:
             break
-    for p in plans:
+    # Refill from viable original plans first. Known adverse seeds can
+    # still be displayed for comparison if there are too few alternatives.
+    for p in [*viable_seeds, *plans[1:]]:
         if len(chosen) < len(plans) and not any(set(p["roster"]) == set(x["roster"]) for x in chosen):
             chosen.append(p)
     stats["introduced"] = sum(p["reason"] == "screened" and
@@ -521,6 +554,28 @@ def _best(runs, cells, *, separate=False):
                              wins=[k for k,v in check.items() if v.get("outcome")==WIN],
                              losses=[k for k,v in check.items() if v.get("outcome")==LOSS])
     return best[1] if best else None
+
+
+def _reuse_baseline_selection(rows, cells, *, separate):
+    """Keep the incumbent line in contention when all three exact cards remain."""
+    base = rows[0]
+    best = _best(base["runs"], cells, separate=separate)
+    if not best:
+        return
+    trio = [base["roster"][i] for i in best["slots"]]
+    source = [r for r in base["runs"] if r["kind"] == "explore"
+              and r["slots"] == best["slots"] and r["self"] == best["policy"]]
+    for row in rows[1:]:
+        roster = row["roster"]
+        if not all(key in roster for key in trio):
+            continue
+        slots = [roster.index(key) for key in trio]
+        if any(r["kind"] == "explore" and r["slots"] == slots and r["self"] == best["policy"]
+               for r in row["runs"]):
+            continue
+        # Every line has the same exploration cases and opposing policies.
+        # Alias those cells only, preserving native order and existing tie breaks.
+        row["runs"].extend(dict(r, slots=slots) for r in source)
 
 
 def _followup(a, b):
@@ -738,7 +793,8 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
             hypotheses_used=min(len(alternatives), 2), hypotheses_omitted=max(len(alternatives)-2, 0),
             ruleset=battle.RULESET, game_data=digest, engine=engine, requested=requested,
             reused=requested-len(refs)+cached, cached=cached, executed=executed, limit=CONSTRUCTION_LIMIT,
-            fixed_unique=fixed_unique, policy_version="party-public-v1", budget_seconds=CONSTRUCTION_SECONDS, variant_controls=variants,
+            fixed_unique=fixed_unique, policy_version="party-public-v2", battle_clock_ms=BATTLE_CLOCK_MS,
+            budget_seconds=CONSTRUCTION_SECONDS, variant_controls=variants,
             seconds=round(time.monotonic()-started, 3))
 
     def progress(*args):
@@ -783,11 +839,12 @@ def evaluate(plans, cards, opponents, matrix, master, options, *, extra_cases=()
     # second pass only runs those lines (and explicitly requested practice
     # branches), so validation cannot leak back into training or screening.
     results, executed, cached, digest, engine = outcome
+    training = [results[k] for k in refs]
+    _reuse_baseline_selection(rows, training, separate=separate)
     if separate:
         a,b = groups[:2]
         fresh = [(a[0],b[0],b[2]), (a[1],a[0],b[1]), (a[2],b[0],b[1]),
                  (b[0],a[1],a[2]), (b[1],b[2],a[2]), (b[2],a[0],a[1])]
-        training = [results[k] for k in refs]
         for row in rows:
             chosen = _best(row["runs"],training,separate=True)
             if not chosen:

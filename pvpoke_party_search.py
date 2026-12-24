@@ -32,7 +32,7 @@ def align(base, roster, clauses, *, stable=None):
 
 def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), seeds=(),
               allowed=None, limit=MAX_TEAMS, origins=None, prioritize_seeds=False,
-              frontier=None, boundary_ids=(), cards=None):
+              frontier=None, boundary_ids=(), cards=None, history_ids=()):
     """Bounded one/two-slot restarts from the actual static winner or editor six.
 
     Score the same targets for every team. The old beam/local results are seeds,
@@ -98,6 +98,20 @@ def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), see
             if item:
                 singles[i].append((new, item))
 
+    # A history-only IV can be compared but cannot win in owned mode.
+    # Keep its measured single swap for display, without consuming the
+    # pair starts or the screening queue of usable alternatives. If there
+    # are no legal alternatives, retain the full history comparison.
+    history = set(history_ids)
+    references = []
+    if history and limit >= 3 and any(x and x["changes"] and history.isdisjoint(x["roster"])
+                                      for x in seen.values()):
+        references = [item for group in singles.values() for key, item in group if key in history]
+    if references:
+        old = [x for x in old if history.isdisjoint(x["roster"])]
+        singles = {i: [(key, item) for key, item in group if key not in history]
+                   for i, group in singles.items()}
+
     # Take different specialists per slot, including candidates that individually
     # worsen the rank. A/C and B/D can cover complementary holes only together.
     starts = {}
@@ -126,7 +140,8 @@ def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), see
                 attempts += 1
                 assess(trial)
 
-    eligible = [s for s in seen.values() if s and s["changes"]]
+    eligible = [s for s in seen.values() if s and s["changes"]
+                and (not references or history.isdisjoint(s["roster"]))]
     plans = []
     picked = set()
 
@@ -170,6 +185,13 @@ def shortlist(base, pool, opponents, matrix, weights, clauses, *, locked=(), see
         used = {x for team in plans for x in team["roster"]}
         next_item = min(remaining, key=lambda x: (-len(set(x["roster"]) - used), robustness(x)))
         add(next_item, "alternative")
+    if references:
+        # Reserve one comparison, using spare seats only when the main
+        # search could not fill them. Keep the original and reserved seats.
+        if len(plans) == limit:
+            plans.pop()
+        for item in sorted(references, key=robustness)[:limit - len(plans)]:
+            add(item, "history_hypothesis")
     if frontier is not None:
         # When there are only eight species, all 28 legal sets fit in
         # the two-slot neighbourhood. For larger inputs stratify by changed
