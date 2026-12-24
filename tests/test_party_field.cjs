@@ -4,7 +4,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(require.resolve('../pvpoke_party_field.js'),'utf8'),context);
-const {trainingEstimate,fieldRisk} = context;
+const {trainingEstimate,fieldRisk,referenceOpponent} = context;
+
+test('reference practice first uses an opponent whose lead warning is shown',()=>{
+ const panel=[['a','b','c'],['b','a','c'],['c','a','b']];
+ const ref={lead_drops:[{lead:'b',before:5,after:0}],
+  difference:{worse:[0,1],draws_lost:[],improved:[2]}};
+ assert.equal(referenceOpponent(ref,panel),1);
+ assert.equal(referenceOpponent({...ref,lead_drops:[]},panel),0);
+ assert.equal(referenceOpponent({...ref,difference:{...ref.difference,worse:[]}},panel),2);
+});
 
 test('IV preview checks next step, actual level, floors and unknown values',()=>{
  const cpms = Array.from({length:101},(_,i)=>.01*(i+1));

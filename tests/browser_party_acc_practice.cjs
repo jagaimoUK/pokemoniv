@@ -107,11 +107,14 @@ async function verifyWidth(browser, conf, width) {
         alt.results[0].outcomes = ["L", "D", "W"];
         alt.results[0].draws = 1;
         alt.results[0].losses = 1;
+        alt.extra.outcomes = ["W", "W", "L"];
+        alt.extra.wins = 2;
+        alt.extra.losses = 1;
         alt.practice_references = [
           { index: 1, clocks: [1, 0], lead_drops: [],
             difference: { improved: [1], worse: [], draws_lost: [] } },
-          { index: 2, clocks: [0, 0], lead_drops: [{ lead: match.foe[1], before: 5, after: 0 }],
-            difference: { improved: [1], worse: [2], draws_lost: [] } },
+          { index: 2, clocks: [0, 0], lead_drops: [{ lead: match.panel[2][0], before: 5, after: 0 }],
+            difference: { improved: [0, 1], worse: [2], draws_lost: [] } },
         ];
         match.plans.push(alt);
         const field = result.fields[0];
@@ -176,9 +179,8 @@ async function verifyWidth(browser, conf, width) {
     if (useReference) assert.match(await enemyChoice.locator("option").nth(1).innerText(), /基本で引分/);
     assert.equal(await ownChoice.inputValue(), useReference ? "2" : "0");
     assert.equal(await enemyChoice.inputValue(), useReference ? "2" : "0");
-    await enemyChoice.selectOption(useReference ? "1" : "0");
     const ownOrder = useReference ? fixture.reference : fixture.basic;
-    const foeOrder = fixture.enemyOrders[useReference ? 1 : 0];
+    const foeOrder = fixture.enemyOrders[useReference ? 2 : 0];
     const payload = {
       quick_three: true,
       own_members: ownOrder.map(i => fixture.own[i]),

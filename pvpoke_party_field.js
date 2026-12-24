@@ -80,6 +80,11 @@ function fieldRequest(mode){
  request.strategic_preview=true;
  return request;
 }
+function referenceOpponent(ref,panel){
+ const worse=[...ref.difference.worse,...ref.difference.draws_lost];
+ return worse.find(k=>ref.lead_drops.some(drop=>drop.lead===panel[k][0]))
+  ?? worse[0] ?? ref.difference.improved[0];
+}
 function fieldResult(result,still){
  const pane=$('partyFieldResult');pane.replaceChildren();pane.hidden=false;pane.dataset.future=String(result.fields.length===3);tab('compose');
  const show=(id)=>partyDisplay(result.labels[id].species);
@@ -284,8 +289,8 @@ function fieldResult(result,still){
       if(launch)for(const {button,ref,item} of referenceButtons){
        button.onclick=()=>{
         pick.value=String(ref.index);
-        const worse=[...ref.difference.worse,...ref.difference.draws_lost][0];
-        if(worse!==undefined)foe.value=String(worse);
+        const opponent=referenceOpponent(ref,m.panel);
+        if(opponent!==undefined)foe.value=String(opponent);
         refreshAdvice();training.open=true;pick.focus();
        };
        item.append(button);
