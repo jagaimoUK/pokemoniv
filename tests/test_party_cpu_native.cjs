@@ -428,3 +428,35 @@ test("the first charge is measured before an opponent's same-step reply", () => 
     }
   }
 });
+
+test("only construction creates the construction CPU for both sides", t => {
+  const cpu = require("../pvpoke_party_cpu.js");
+  const factory = t.mock.method(cpu, "createPartyCpu");
+  const {evaluateConstruction, evaluatePartyContinuity} = require("../pvpoke_party_continuity.js");
+  const cards = wrap(rows);
+  const setup = {
+    gamemasterPath: master,
+    expectedSha256: require("node:crypto").createHash("sha256").update(fs.readFileSync(master)).digest("hex"),
+    seed: 31,
+    rulesetId: "cp1500-lv50-v1",
+  };
+  const [own, opponent] = [[0, 1, 2], [3, 4, 5]];
+  const quick = evaluatePartyContinuity({
+    ...setup,
+    candidates: [{id: "self", roster: own.map(index => cards[index])}],
+    cases: [{id: "opponent", roster: opponent.map(index => cards[index])}],
+  }).rows[0];
+  assert.ok(quick.status === "completed" || quick.reason === "timeout", JSON.stringify(quick));
+  assert.equal(factory.mock.callCount(), 0, "Quick");
+
+  function simulate(policy) {
+    const [row] = evaluateConstruction({...setup, cards, trials: [[own, opponent, policy, "standard"]]});
+    assert.ok(row.status === "completed" || row.reason === "timeout", JSON.stringify(row));
+  }
+  for (const mode of ["standard", "pivot", "reserve", "both"]) {
+    simulate([mode, cards[1].combatant_id, cards[2].combatant_id]);
+    assert.equal(factory.mock.callCount(), 0, mode);
+  }
+  simulate("standard");
+  assert.equal(factory.mock.callCount(), 2, "construction");
+});

@@ -35,6 +35,45 @@ def winning_option(key):
 
 
 class FixedPolicyScreenTests(TestCase):
+    def test_screen_budget_adds_opposing_orders_in_complete_pairs(self):
+        for trios, orders in ((25, 4), (36, 4), (37, 2)):
+            with self.subTest(trios=trios):
+                candidates = [exchange(f"option{i:02}") for i in range(trios - 2)]
+                plans = [REFERENCE, candidates[-1]]
+                _, stats, requests = screen(plans, [REFERENCE, *candidates], winning_option)
+                self.assertEqual(len({own for own, *_ in requests}), trios)
+                self.assertEqual((stats["omitted"], stats["opposing_orders"], len(requests)),
+                                 (0, orders, trios * orders))
+                self.assertEqual({(policy, response) for _, _, policy, response in requests},
+                                 {("standard", "standard")})
+
+    def test_known_answer_loss_is_removed_before_sizing_opposing_orders(self):
+        candidates = [exchange(f"option{i:02}") for i in range(22)]
+        lost_answer = exchange("known_loss")
+        plans = [REFERENCE, candidates[-1]]
+        frontier = [REFERENCE, *candidates, lost_answer]
+        pool = {p for team in frontier for p in team["roster"]}
+        matrix = ratings(pool, FOES, lambda *_: 550, core.ALL_SHIELDS)
+        for member in (*BASE[1:], "known_loss"):
+            matrix[member, FOES[0], (0, 2)] = 450
+        _, stats, requests = screen(plans, frontier, winning_option, matrix=matrix)
+        self.assertEqual(stats["known_answer_losses"], 1)
+        self.assertEqual((len({own for own, *_ in requests}), len(requests)), (24, 144))
+        self.assertEqual({foe[0] for _, foe, _, _ in requests}, set(FOES))
+        self.assertFalse(any("known_loss" in own for own, *_ in requests))
+
+    def test_screen_stops_when_next_two_trios_do_not_fit(self):
+        candidates = [exchange(f"option{i:02}") for i in range(69)]
+        two_new_trios = dict(roster=("first_new", "b", "c", "second_new", "e", "f"), reason="static")
+        one_new_trio = exchange("later")
+        plans = [REFERENCE, candidates[0]]
+        frontier = [REFERENCE, *candidates, two_new_trios, one_new_trio]
+        _, stats, requests = screen(plans, frontier, winning_option)
+        self.assertEqual((stats["teams"], stats["omitted"], stats["opposing_orders"], len(requests)),
+                         (70, 2, 2, 142))
+        self.assertTrue(all({"first_new", "second_new", "later"}.isdisjoint(own)
+                            for own, *_ in requests))
+
     def test_whole_identical_rounds_use_at_most_144_trials_and_try_all_six_leads(self):
         candidates = [exchange(f"option{i:02}") for i in range(10)]
         plans = [REFERENCE, *candidates[-2:]]
@@ -115,6 +154,46 @@ class FixedPolicyScreenTests(TestCase):
 
                 selected, _, _ = screen(plans, frontier, classify, options={"evidence": evidence})
                 self.assertEqual(selected[1]["roster"], mild["roster"])
+
+    def test_observed_loss_cannot_claim_a_static_or_change_size_seat_in_a_short_screen(self):
+        risky = exchange("risky")
+        clean = [dict(roster=(f"clean{i:02}", "b", "c", "changed", "e", "f"), reason="static")
+                 for i in range(21)]
+        plans = [REFERENCE, risky, *clean[:2]]
+
+        def classify(key):
+            own, foe, _, _ = key
+            is_observed = foe == FOES[:3]
+            if "risky" in own:
+                return complete(dynamic.LOSS if is_observed else dynamic.WIN)
+            return complete(dynamic.WIN if is_observed else dynamic.LOSS)
+
+        for opponents, orders in ((FOES[:4], 2), (FOES, 4)):
+            with self.subTest(orders=orders):
+                selected, stats, _ = screen(plans, [*plans, *clean[2:]], classify,
+                                            opponents=opponents, options={"evidence": "observed"})
+                self.assertEqual([p["roster"] for p in selected],
+                                 [p["roster"] for p in [REFERENCE, *clean[:3]]])
+                self.assertEqual(stats["opposing_orders"], orders)
+
+    def test_reserved_comparisons_leave_seats_for_one_and_two_changes(self):
+        owned = exchange("owned", "owned_combo")
+        boundary = exchange("boundary", "boundary")
+        singles = [exchange(f"single{i}") for i in range(3)]
+        double = dict(roster=("double_first", "b", "c", "double_second", "e", "f"), reason="static")
+        plans = [REFERENCE, owned, boundary, *singles]
+        frontier = [*plans, double]
+
+        def classify(key):
+            own, _, policy, _ = key
+            wins = own[0].startswith("single") or (own[0].startswith("double") and policy == "stay")
+            return complete(dynamic.WIN if wins else dynamic.LOSS)
+
+        selected, stats, _ = screen(plans, frontier, classify)
+        self.assertEqual(stats["opposing_orders"], 6)
+        self.assertEqual(selected[:3], plans[:3])
+        self.assertCountEqual([p["roster"] for p in selected[3:]],
+                              [singles[0]["roster"], singles[1]["roster"], double["roster"]])
 
     def test_short_previews_do_not_expand_beyond_the_two_standard_orders_with_a_matrix(self):
         plans = [REFERENCE, exchange("static_seed")]

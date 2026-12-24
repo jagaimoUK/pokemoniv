@@ -124,6 +124,15 @@ class PartyReviewReplayTest(unittest.TestCase):
                          {"baseline": [0, 2, 2], "alternative": [1, 2, 2]})
         self.assertEqual(set(report["clock_end_ms"]) - {240000 if LEGACY else 270000}, set())
         self.assertEqual(report["changed_tinkaton_iv"]["requested"], 36)
+        for contrast in ("own_shield_vs_standard", "own_shield_vs_hold"):
+            pair = report[contrast]
+            self.assertEqual(pair["requested"], 36)
+            self.assertEqual(sum(pair["transitions"].values()), 36)
+            if not LEGACY:
+                self.assertEqual(pair["common"], 36)
+        if not LEGACY:
+            self.assertEqual(report["own_shield_vs_standard"]["before_wins"], report["alternative"]["W"])
+            self.assertEqual(report["own_shield_vs_hold"]["before_wins"], report["saved_first_shield"]["after_wins"])
         self.assertEqual(len(report["branches"]), 12)
         for group in report["branches"]:
             immediate, first_charge, second_charge, stay = group["branches"]

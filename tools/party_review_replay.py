@@ -286,14 +286,18 @@ class Replay:
         alternative = (0, 3, 2)
         opposing = (6, 4, 5)
 
-        def evaluate(roster, selection, foe_policy="standard"):
-            return self.native(roster, [(own, foe, "standard", foe_policy)
+        def evaluate(roster, selection, foe_policy="standard", own_policy="standard"):
+            return self.native(roster, [(own, foe, own_policy, foe_policy)
                                        for own, foe in product(permutations(selection), permutations(opposing))])
 
         before = evaluate(low, baseline)
         after = evaluate(low, alternative)
         changed = evaluate(high, alternative)
         shield_hold = evaluate(low, alternative, "save_shield")
+        # Hold back the first shield that either CPU would actually spend.
+        # Keep the old saved_first_shield field as the opposing-side control.
+        own_hold = evaluate(low, alternative, own_policy="save_shield")
+        both_hold = evaluate(low, alternative, "save_shield", "save_shield")
         matrix = self.matrix(low[:4], low[4:6])
         targets = [row["id"] for row in low[4:6]]
 
@@ -322,6 +326,8 @@ class Replay:
                                         "alternative": assignments(alternative)},
             baseline=counts(before), alternative=counts(after), paired=paired(before, after),
             changed_tinkaton_iv=paired(after, changed), saved_first_shield=paired(after, shield_hold),
+            own_shield_vs_standard=paired(after, own_hold),
+            own_shield_vs_hold=paired(shield_hold, both_hold),
             clock_end_ms=sorted({row.get("elapsed_ms") for row in [*before, *after, *changed, *shield_hold]
                                  if outcome(row) == "clock"}),
             branch_outcomes=branch_outcomes, branches=branches,
