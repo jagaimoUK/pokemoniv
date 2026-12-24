@@ -83,6 +83,8 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    async function choose(){
     await page.locator('#tourPracticeRegistered').tap();
     await page.waitForSelector('#practicePick:not([hidden])');
+    assert.equal(await page.locator('#practicePick > button').count(),1,'Only the explicit selection submission is the primary practice action');
+    assert.equal(await page.locator('#practicePick > button').textContent(),'選出を確定して振り返る');
     for(let i=0;i<3;i++)await pick().nth(i).tap();
    }
    await use('r-unknown');

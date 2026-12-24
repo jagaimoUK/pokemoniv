@@ -1858,7 +1858,10 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
     void wrap('spectator',false,false,null,drawn?opponents:null,registeredSource,null,false,{selectionUnchanged:()=>pane.contains(watch)});
    }catch(error){inline.textContent=error.message;}
   });
-  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline,watch);
+  // Keep the primary practice submission independent from the optional replay action.
+  const watchActions=node('div',null,'think-spectator-actions');
+  watchActions.append(watch);
+  pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline,watchActions);
   if(requestedMode==='hard'){
    void api('tournament-analysis',{operation:'list-selection-reflections',
     ...selectionReflectionContext(members,$('partyRuleset').value)}).then(({counts})=>{
