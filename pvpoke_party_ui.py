@@ -2966,7 +2966,7 @@ $('load').onclick=async()=>{
  let megaFormOverrides={},manualSwapEditedRow=null;
  $('workspace').addEventListener('input',e=>{
   if(e.target?.closest?.('#partyOverview,#partyLineup,#partyPages,#partyCup,#ownedOnly,#partyReviewNumbers'))return;
-  if(e.target&&e.target.closest&&e.target.closest('#partyScenarios,#partyFieldResult,#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#tournamentVertexReview,#tournamentRegistry'))return;
+  if(e.target&&e.target.closest&&e.target.closest('#partyScenarios,#partyFieldResult,#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#partyOwnedBindingPanel,#partyProtection,#tournamentVertexReview,#tournamentRegistry'))return;
   clearQualityResult();$('partyFieldResult').replaceChildren();inputRevision++;partyResetView();$('partyCurrentTable').hidden=true;
   $('ownedBuildResult').replaceChildren();
   megaFormOverrides={};

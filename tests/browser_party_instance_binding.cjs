@@ -27,8 +27,10 @@ const assert=require('node:assert/strict'),{spawn}=require('node:child_process')
    assert.equal(await selects.nth(2).locator('option[value="record:defer"]').count(),1);
    assert.equal(await selects.nth(2).locator('option[value="record:prior"]').count(),1);
    const chosenId=width===320?'defer':'prior';
+   const stamp=await p.evaluate(()=>partyOwnedStamp());
    await selects.nth(2).selectOption('record:'+chosenId);
    await p.locator('#partyName').fill('Synthetic binding '+width);
+   assert.equal(await p.evaluate(()=>partyOwnedStamp()),stamp,'identity picker/name must not invalidate its own stamp');
    const got=p.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));
    await tap('saveAs');const reply=await got;assert.equal(reply.status(),200);
    const wire=reply.request().postDataJSON();assert(wire.owned_bindings.slots[2].instance_id===chosenId);assert.equal(wire.owned_bindings.slots[1],'defer');
@@ -37,7 +39,9 @@ const assert=require('node:assert/strict'),{spawn}=require('node:child_process')
    await cx.clearCookies();await p.reload();await signIn();await load(receipt.id);
    assert((await p.locator('#partyOwnedBindingMessage').textContent()).includes('1件確認済み'));
    assert(await p.locator('#partyProtection').isChecked());
+   const beforeProtection=await p.evaluate(()=>partyOwnedStamp());
    await p.locator('#partyProtection').uncheck();
+   assert.equal(await p.evaluate(()=>partyOwnedStamp()),beforeProtection,'protection checkbox must not invalidate identity stamp');
    const update=p.waitForResponse(r=>r.url().endsWith('/app-api/party/save'));await tap('save');const off=await update;
    assert.equal(off.status(),200);assert.equal(off.request().postDataJSON().protection_enabled,false);
    assert.equal(off.request().postDataJSON().owned_bindings.slots[2].instance_id,chosenId);
