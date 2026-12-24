@@ -32,7 +32,7 @@ jobs:
       - name: Validate observation and storage without provider access
         run: |
           node --test tools/dracoviz-import/test-unit.cjs
-          python -m unittest discover -s tools/dracoviz-import -p test_snapshot_store.py
+          python -m unittest discover -s tools/dracoviz-import -p 'test_*.py'
       - name: Install pinned browser test dependency
         run: |
           npm install --no-save --no-package-lock --ignore-scripts playwright@1.57.0

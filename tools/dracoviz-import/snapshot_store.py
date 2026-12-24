@@ -235,23 +235,27 @@ class SnapshotStore:
     def read_snapshot(self,owner,snapshot_id):
         with closing(self._db()) as db, db:
             db.execute("BEGIN")
-            raw,imported_at=self._load(db,owner,snapshot_id)
-            overrides=db.execute("SELECT source_index,target_index FROM dracoviz_attribution_v1 WHERE owner=? AND snapshot_id=? ORDER BY source_index",
-                                 (owner,snapshot_id)).fetchall()
-            derived=json.loads(_json(raw["players"]))
-            for player in derived:
-                player["participantToken"]=_row_token(owner,snapshot_id,player)
-            for source,target in overrides:
-                derived[target]["slots"]=derived[source]["slots"]
-                derived[target]["rosterSourceIndex"]=source
-                derived[source]["slots"]=[]
-            for player in derived:
-                source=player.get("rosterSourceIndex",player["snapshotParticipantIndex"]) if player["slots"] else None
-                player["reviewedRosterToken"]=hashlib.sha256(_json(dict(
-                    row=player["participantToken"],source=source,slots=player["slots"])).encode("utf-8")).hexdigest()
-            return dict(snapshot_id=snapshot_id,raw=raw,imported_at=imported_at,observed_at=None,participants=derived,
-                        attribution=[dict(source=s,target=t) for s,t in overrides])
+            return self._read_snapshot_in_transaction(db,owner,snapshot_id)
 
+    def _read_snapshot_in_transaction(self,db,owner,snapshot_id):
+        if not db.in_transaction:
+            raise Invalid("snapshot read requires a transaction")
+        raw,imported_at=self._load(db,owner,snapshot_id)
+        overrides=db.execute("SELECT source_index,target_index FROM dracoviz_attribution_v1 WHERE owner=? AND snapshot_id=? ORDER BY source_index",
+                             (owner,snapshot_id)).fetchall()
+        derived=json.loads(_json(raw["players"]))
+        for player in derived:
+            player["participantToken"]=_row_token(owner,snapshot_id,player)
+        for source,target in overrides:
+            derived[target]["slots"]=derived[source]["slots"]
+            derived[target]["rosterSourceIndex"]=source
+            derived[source]["slots"]=[]
+        for player in derived:
+            source=player.get("rosterSourceIndex",player["snapshotParticipantIndex"]) if player["slots"] else None
+            player["reviewedRosterToken"]=hashlib.sha256(_json(dict(
+                row=player["participantToken"],source=source,slots=player["slots"])).encode("utf-8")).hexdigest()
+        return dict(snapshot_id=snapshot_id,raw=raw,imported_at=imported_at,observed_at=None,participants=derived,
+                    attribution=[dict(source=s,target=t) for s,t in overrides])
 
 def catalog_slot_input(slot):
     """Keep Dracoviz's raw label; map only explicit, verified label variants."""
