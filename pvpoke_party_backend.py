@@ -936,6 +936,26 @@ class PartyBuilder:
                     raise ValueError("cancelled") from exc
                 logging.warning("Optional party comparison unavailable: %s", type(exc).__name__)
                 report["quality"] = {"status": "unavailable"}
+        # The regular report remains usable when the additional GL panel is
+        # unavailable. Run on its original six, never on the search pool.
+        if (args.get("workspace_analysis") is True and args["mode"] == "analyze"
+                and not seek_swaps and args.get("quality", {}).get("intent") == "current"
+                and not args.get("comparison_members") and not args.get("scenario_refs")):
+            from pvpoke_party_field import run as field_run
+            self._record(jid, "running", {"progress": 99, "message": "相手6体ごとに選出と盾の使い方を比較中",
+                "static_result": report})
+            try:
+                by_id = {p["id"]: p for p in pool}
+                report["workspace"] = field_run(self, args, jid,
+                    pool=[by_id[k] for k in ids], locked=[], indices=[],
+                    meta=meta, weights=weights, enemy=enemy, version=version,
+                    engine=engine, catalog=catalog, species=species, cpms=cpms,
+                    work=work, inventory=None)
+            except Exception as exc:
+                if self._cancel:
+                    raise ValueError("cancelled") from exc
+                logging.warning("Party selection panel unavailable: %s", type(exc).__name__)
+                report["workspace_unavailable"] = True
         return report
 
     def _strategy(self, jid, args, catalog, species, cpms, engine, work):

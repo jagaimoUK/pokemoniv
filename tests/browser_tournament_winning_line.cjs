@@ -37,7 +37,7 @@ const kind='owner_fixture_fixed_event';
    assert.equal(own.length,6);
    const saved=await request('party/save',{name:'Native exact fixture A/B',members:own,ruleset:'cp1500-lv50'});
    await page.evaluate(async()=>populateSaved((await api('party/list')).items));
-   await page.getByRole('button',{name:'パーティ',exact:true}).tap();
+   await page.getByRole('button',{name:'切り替え・保存',exact:true}).tap();
    await page.locator('#saved option').filter({hasText:'Native exact fixture A/B'}).waitFor({state:'attached'});
    await page.locator('#saved').selectOption(saved.id);await page.locator('#load').tap();
    await page.waitForFunction(()=>document.getElementById('partyLibraryMessage').textContent.includes('読み込みました'));

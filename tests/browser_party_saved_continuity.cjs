@@ -38,7 +38,7 @@ const route=path=>"/app-api/"+path;
   },cfg.saved.foreign);
   assert.equal(scoped.found,false);assert.match(scoped.error,/見つかりません/);
   assert(!JSON.stringify(scoped).includes("Foreign owner"));
-  await p.getByRole("button",{name:"パーティ",exact:true}).click();
+  await p.getByRole("button",{name:"切り替え・保存",exact:true}).click();
   await p.locator("#saved").selectOption({label:"Browser fixture"});
   await p.locator("#load").click();
   const lib=p.getByRole("dialog",{name:"パーティを保存・切り替え"});

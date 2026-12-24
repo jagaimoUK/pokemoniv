@@ -74,7 +74,7 @@ async function checkAlternativeDraw(page, own, width){
   await page.waitForSelector('#workspace:not([hidden])');
   const own=rows.map(project);
   const saved=await page.evaluate(async members=>{const party=await api('party/save',{name:'Native exact fixture A/B',members,ruleset:'cp1500-lv50'});populateSaved((await api('party/list')).items);return party;},own);
-  await page.getByRole('button',{name:'パーティ',exact:true}).tap();await page.locator('#saved').selectOption(saved.id);await page.locator('#load').tap();
+  await page.getByRole('button',{name:'切り替え・保存',exact:true}).tap();await page.locator('#saved').selectOption(saved.id);await page.locator('#load').tap();
   await page.waitForFunction(()=>document.getElementById('partyLibraryMessage').textContent.includes('読み込みました'));
   await page.getByRole('dialog',{name:'パーティを保存・切り替え'}).getByRole('button',{name:'閉じる',exact:true}).tap();
   await page.locator('[data-tab=selection]').tap();await checkAlternativeDraw(page,own,width);await page.locator('#selection details').filter({has:page.locator('#enemy')}).locator('summary').tap();

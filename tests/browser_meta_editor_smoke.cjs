@@ -330,7 +330,7 @@ async function verifyMetaEditorFlow(page, prefix, width, entryKind){
    // Verify Party meta weights refreshed to include Clefable & existing saved party still loads cleanly!
    await partyPage.waitForFunction(()=>document.getElementById('metaWeights').textContent.includes('ピクシー'));
    assert.equal(await partyPage.locator('#analyze').isDisabled(),false,`party ${width}px: #analyze must stay enabled after editor save`);
-   await partyPage.getByRole('button',{name:'パーティ',exact:true}).click();
+   await partyPage.getByRole('button',{name:'切り替え・保存',exact:true}).click();
    const partyLibrary=partyPage.getByRole('dialog',{name:'パーティを保存・切り替え'});
    await partyLibrary.locator('#saved').selectOption('party:existing');
    await partyLibrary.locator('#load').click();

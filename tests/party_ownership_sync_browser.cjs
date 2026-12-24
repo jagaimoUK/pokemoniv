@@ -54,6 +54,14 @@ const assert=require('node:assert/strict');
   assert.equal(sabPool.atk,15);
   assert.equal(sabPool.level_override,27);
 
+  // An invalid draft must never be discarded by a subsequent inventory read.
+  const draft=page.locator('#compose .mon:not(#members .mon) [data-field=atk]').first();
+  await draft.fill('17');
+  await page.click('#loadOwnedPool');
+  await page.waitForFunction(()=>!document.getElementById('loadOwnedPool').disabled);
+  assert.equal(await draft.inputValue(),'17');
+  assert.equal(await page.locator('#compose .mon:not(#members .mon)').count(),2);
+
   // 2. Simulate one-tap handoff from /app/missing via localStorage
   await page.evaluate(()=>{
    localStorage.setItem('pvpoke_party_handoff_v1',JSON.stringify([{

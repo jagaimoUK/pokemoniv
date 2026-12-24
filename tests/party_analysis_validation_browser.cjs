@@ -39,7 +39,7 @@ const assert=require('node:assert/strict');
   await page.waitForSelector('#workspace:not([hidden])');
 
   // Save/switch is out of the document flow and keyboard-operable.
-  const libraryButton=page.getByRole('button',{name:'パーティ',exact:true});
+  const libraryButton=page.getByRole('button',{name:'切り替え・保存',exact:true});
   const library=page.getByRole('dialog',{name:'パーティを保存・切り替え'});
   for(const width of [320,390,1200]){
    await page.setViewportSize({width,height:844});
@@ -50,14 +50,14 @@ const assert=require('node:assert/strict');
     const rect=id=>$(id).getBoundingClientRect();
     const first=$('members').querySelector('details.mon').getBoundingClientRect();
     const title=document.querySelector('.party-page-heading h1').getBoundingClientRect();
-    const trigger=rect('partyLibraryOpen');
-    return {firstY:Math.round(first.top),buttonRight:Math.round(trigger.right),buttonWidth:Math.round(trigger.width),
+    const trigger=rect('partyLibraryOpen'),env=rect('partyEnvironment'),banner=rect('partyBanner');
+    return {firstY:Math.round(first.top),fitsBanner:trigger.right<=env.left&&trigger.left>=banner.left&&trigger.bottom<=banner.bottom,buttonWidth:Math.round(trigger.width),
      titleY:Math.round(title.top),buttonY:Math.round(trigger.top),headingRight:Math.round(document.querySelector('.party-page-heading').getBoundingClientRect().right),
      fits:document.documentElement.scrollWidth<=innerWidth,touchHeight:trigger.height};
    });
-   assert(position.fits&&position.touchHeight>=44&&position.buttonWidth<=100);
-   assert.equal(position.buttonRight,position.headingRight);
-   assert(Math.abs(position.titleY-position.buttonY)<=40);
+   assert(position.fits&&position.touchHeight>=44&&position.buttonWidth<=135);
+   assert(position.fitsBanner);
+   assert(position.buttonY>position.titleY&&position.buttonY<position.firstY);
    assert(position.firstY>=0&&position.firstY<844);
    console.log('Compact party entry',width,JSON.stringify(position));
    await libraryButton.focus();

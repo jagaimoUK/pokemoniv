@@ -123,7 +123,19 @@ function previewStaticParty(result){
 function qualityCard(c){
  return {species:c.species,fast:c.moves[0],charged1:c.moves[1],charged2:c.moves[2]||'',atk:c.ivs[0],def:c.ivs[1],hp:c.ivs[2],level_override:c.level};
 }
+function canApplyPartyChanges(result,plan){
+ const q=result.quality;
+ if(!['individuals','replacements'].includes(q.intent))return true;
+ return plan.roster.every((k,i)=>k===result.roster[i]||
+  (['manual_owned','confirmed_inventory'].includes(q.provenance?.[k])&&!q.variants?.[k]?.requires_training));
+}
 function qualityApply(pane,result,plan,still){
+ if(!canApplyPartyChanges(result,plan)){
+  addLine(pane,'変更先の手持ち・育成を確認できないため、比較のみです。');return;
+ }
+ if(plan.roster.some((k,i)=>k!==result.roster[i]&&result.quality.provenance?.[k]==='manual_owned'))
+  addLine(pane,'手入力した個体値の技とレベルは仮定です。');
+
  const filled=result.search?.filled_slots||[],q=result.quality;
  if(!filled.length&&plan===q.plans[0])return;
  const button=node('button',result.kind==='strategic_preview'&&result.source==='theory'?'理想案を入力に反映（未保存・保有未確認）':'この6体を入力に反映（未保存）'),msg=node('p');button.type='button';button.dataset.qualityApply='true';

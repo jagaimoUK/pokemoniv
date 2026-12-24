@@ -173,10 +173,10 @@ function partyRosterEditor(textareaId,max){
  const advanced=node('details');advanced.append(node('summary','まとめて入力・CSV（任意）'));text.before(advanced);advanced.append(text);text.placeholder='サニーゴ\nガラルサニーゴ\nAzumarill';
  function rows(){if(importError)throw importError;return [...cards.children].map(readPartyCard).filter(x=>x.species);}
  function write(){let selected;try{selected=rows();}catch(_){return;}const rowsToWrite=selected;text.value=rowsToWrite.map(r=>[r.species,r.fast,r.charged1,r.charged2,...(['atk','def','hp'].every(k=>k in r)?[r.atk,r.def,r.hp]:[])].join(',')).join('\n');add.disabled=cards.children.length>=max;if(textareaId==='strategyEnemy'){try{strategyTargets();}catch(_){}}}
- function append(row={}){const card=createMon(row);card.open=true;const remove=node('button','この枠を外す');remove.type='button';remove.onclick=()=>{card.remove();write();inputRevision++;};card.append(remove);card.addEventListener('input',write);card.addEventListener('change',write);card.addEventListener('click',e=>{if(e.target.closest('.suggestions button'))write();});cards.append(card);add.disabled=cards.children.length>=max;}
+ function append(row={}){const card=createMon(row);card.open=true;const remove=node('button','この枠を外す');remove.type='button';remove.onclick=()=>{card.remove();write();text.dispatchEvent(new Event('input',{bubbles:true}));};card.append(remove);card.addEventListener('input',write);card.addEventListener('change',write);card.addEventListener('click',e=>{if(e.target.closest('.suggestions button'))write();});cards.append(card);add.disabled=cards.children.length>=max;}
  add.onclick=()=>{append();inputRevision++;};
  function refresh(provided){cards.replaceChildren();importError=null;try{for(const r of Array.isArray(provided)?provided:parseCsv(text.value))append(r);}catch(err){importError=err;status(err.message);}add.disabled=cards.children.length>=max;}
- text.addEventListener('change',refresh);refresh();return {refresh,rows};
+ text.addEventListener('change',refresh);refresh();return {refresh,rows,size:()=>cards.children.length,appendRows(items){for(const item of items)append(item);write()}};
 }
 // Analysis requires six explicitly selected species; draft saves and auto-build remain permissive.
 function validatePartyAnalysisMembers(rows,cat=catalog){
