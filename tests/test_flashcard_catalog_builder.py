@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import build_flashcard_catalog as builder
+from pvpoke_app_catalog import enrich_catalog
 
 
 class CatalogBuilderDuplicateTests(unittest.TestCase):
@@ -73,6 +74,45 @@ class CatalogBuilderDuplicateTests(unittest.TestCase):
         result = self.build([dict(self.normal, tags=None), dict(self.shadow, tags=[]), self.clefable])
         self.assertIn('swalot', result['species'])
         self.assertIn('swalot_shadow', result['species'])
+
+
+class AliasBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        species = [
+            ('meganium',154,'Meganium',[]),
+            ('meganium_shadow',154,'Meganium (Shadow)',['shadow']),
+            ('yanmega',469,'Yanmega',[]),
+            ('charizard',6,'Charizard',[]),
+            ('charizard_mega_x',6,'Charizard (Mega X)',['mega']),
+            ('charizard_mega_y',6,'Charizard (Mega Y)',['mega']),
+            ('kyogre',382,'Kyogre',[]),
+            ('kyogre_primal',382,'Kyogre (Primal)',['mega']),
+        ]
+        self.raw={sid:dict(dex=dex,tags=tags) for sid,dex,_,tags in species}
+        self.entries={sid:dict(name=name,fastMoves=['F'],chargedMoves=['C1','C2'])
+                      for sid,_,name,_ in species}
+        with patch('pvpoke_app_catalog.load_pvpoke_gl_updates',
+                   return_value=({}, 'fixture')):
+            enrich_catalog(self.entries,self.raw)
+    def test_ordinary_species_not_mega(self):
+        for sid in ('meganium','meganium_shadow','yanmega'):
+            aliases=self.entries[sid]['aliases']
+            self.assertFalse(any(a.startswith(('Mega','メガ メガニウム','メガメガニウム','メガ メガヤンマ','メガメガヤンマ')) for a in aliases), (sid,aliases))
+            self.assertNotIn('default_mega_level',self.entries[sid])
+        self.assertIn('メガニウム', self.entries['meganium']['aliases'])
+        self.assertIn('シャドウメガニウム', self.entries['meganium_shadow']['aliases'])
+        self.assertIn('メガヤンマ', self.entries['yanmega']['aliases'])
+    def test_real_mega_x_y_unchanged(self):
+        for suffix in ('x','y'):
+            entry=self.entries['charizard_mega_'+suffix]
+            self.assertIn('メガリザードン'+suffix.upper(),entry['aliases'])
+            self.assertIn('Mega Charizard '+suffix.upper(),entry['aliases'])
+            self.assertEqual(entry['default_mega_level'],3)
+    def test_primal_unchanged(self):
+        entry=self.entries['kyogre_primal']
+        self.assertIn('ゲンシカイオーガ',entry['aliases'])
+        self.assertIn('Primal Kyogre',entry['aliases'])
+        self.assertEqual(entry['default_mega_level'],3)
 
 
 if __name__ == '__main__':

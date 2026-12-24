@@ -123,7 +123,7 @@ def enrich_catalog(payload: dict, species: dict) -> None:
                 aliases.extend(['メガ' + ja + 'Y', 'メガ' + ja + ' Y', 'メガ' + ja + '(Y)', ja + '(Y)', ja + ' (Y)'])
             elif 'primal' in sid:
                 aliases.extend(['ゲンシ' + ja, 'ゲンシ ' + ja])
-            elif 'mega' in sid:
+            elif is_mega_form(sid):
                 aliases.extend(['メガ' + ja, 'メガ ' + ja])
             eng_base = english[:english.find('(')].strip() if '(' in english else english
             if eng_base:
@@ -133,7 +133,7 @@ def enrich_catalog(payload: dict, species: dict) -> None:
                     aliases.extend(['Mega ' + eng_base + ' Y', 'Mega ' + eng_base + 'Y'])
                 elif 'primal' in sid:
                     aliases.extend(['Primal ' + eng_base, 'Primal' + eng_base])
-                elif 'mega' in sid:
+                elif is_mega_form(sid):
                     aliases.extend(['Mega ' + eng_base, 'Mega' + eng_base])
             entry['name_ja'] = ja + localized if suffix else ja + ((' (' + region + ')') if region else '')
             if sid == 'oinkologne' and 'oinkologne_male' not in species:
