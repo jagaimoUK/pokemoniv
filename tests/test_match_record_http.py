@@ -1,0 +1,126 @@
+import hashlib, http.client, json, os, socket, tempfile, threading, time, unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from cryptography.hazmat.primitives.asymmetric import rsa
+os.environ.setdefault('PVP_API_KEY','test-'+'x'*32)
+import pvpoke_mcp_remote as remote
+from pvpoke_http_security import BoundedHTTPServer, RateBudget
+from pvpoke_match_record_csv import export_csv, import_csv, MAX_BYTES
+from pvpoke_match_record_store import MatchRecordStore
+from pvpoke_app_access import AppAccess, BrowserLogin
+from pvpoke_auth_store import CredentialStore
+
+BASE='/app-api/match-record'
+ISS='https://synthetic.invalid/'
+AUD='https://synthetic.invalid/mcp'
+SUB='synthetic-A'
+
+def record(id, outcome='win'):
+    return {'battle_id':id,'source':'manual','outcome':outcome,'played_at':'2026-12-24'}
+def owner(sub):
+    return 'oauth:'+hashlib.sha256(json.dumps([ISS,sub]).encode()).hexdigest()
+
+class MatchRecordHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        cls.badkey=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)/'pvpoke_archives'; self.root.mkdir()
+        self.db=self.root/'match_records.sqlite3'
+        authdb=CredentialStore(Path(tmp.name)/'auth.sqlite3')
+        self.access=AppAccess(); self.login=BrowserLogin(remote.API_KEY,store=authdb)
+        patches=[patch.dict(os.environ,{'PVP_MATCH_RECORD_ENABLED':'1','PVP_ARCHIVE_DIR':tmp.name}),
+                 patch.object(remote,'AUTH0_ENABLED',True),patch.object(remote,'AUTH0_ISSUER',ISS),patch.object(remote,'JWT_AUDIENCE',AUD),patch.object(remote,'AUTH0_ALLOWED_SUB',SUB),patch.object(remote,'OAUTH_SCOPE','openid'),
+                 patch.object(remote,'RATE_BUDGET',RateBudget()),patch.object(remote,'APP_ACCESS',self.access),patch.object(remote,'BROWSER_LOGIN',self.login),patch.object(remote,'APP_REQUEST_SLOTS',threading.BoundedSemaphore(4)),
+                 patch.object(remote,'_JWKS_KEY_CACHE',{'fixture-kid':(SimpleNamespace(key=self.key.public_key()),time.monotonic()+120)}),patch.object(remote,'_JWKS_NEG_CACHE',{}),patch.object(remote,'_JWT_BAD_SIG_CACHE',{}),patch.object(remote,'_JWT_GOOD_SIG_CACHE',{})]
+        for p in patches: p.start(); self.addCleanup(p.stop)
+        self.server=BoundedHTTPServer(('127.0.0.1',0),remote.Handler,socket_timeout=2,request_timeout=3,max_workers=4)
+        self.thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':.02},daemon=True); self.thread.start()
+        def stop(): self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=2)
+        self.addCleanup(stop)
+    def token(self, sub=SUB, key=None, **override):
+        claims={'iss':ISS,'aud':AUD,'sub':sub,'exp':int(time.time())+120,'scope':'openid'};claims.update(override)
+        return 'Bearer '+remote.jwt.encode(claims,key or self.key,algorithm='RS256',headers={'kid':'fixture-kid'})
+    def req(self,path,body=b'{}',token=None,ct='application/json',headers=None,method='POST'):
+        conn=http.client.HTTPConnection(*self.server.server_address,timeout=4)
+        h={'Content-Type':ct}; h.update(headers or {})
+        if token: h['Authorization']=token
+        try:
+            conn.request(method,path,body=body,headers=h);res=conn.getresponse();return res.status,dict(res.getheaders()),res.read()
+        finally: conn.close()
+    def raw(self,path,body,extra):
+        sock=socket.create_connection(self.server.server_address,timeout=4)
+        try:
+            prefix=f'POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: {self.token()}\r\nContent-Type: text/csv\r\n'.encode()
+            sock.sendall(prefix+extra+b'\r\n'+body);sock.shutdown(socket.SHUT_WR)
+            res=http.client.HTTPResponse(sock);res.begin();return res.status,res.read()
+        finally:sock.close()
+    def test_auth_rejected_no_storage(self):
+        for tok in [None,'Bearer '+remote.API_KEY,self.token('B'),self.token(key=self.badkey),self.token(exp=int(time.time())-60),self.token(scope='wrong')]:
+            self.assertEqual(self.req(BASE+'/export',token=tok)[0],401)
+        cookie=self.login.issue().split(';',1)[0]
+        self.assertEqual(self.req(BASE+'/import',export_csv([record('x')]),ct='text/csv',headers={'Cookie':cookie})[0],401)
+        session='Bearer '+self.access.issue(remote.APP_ORIGIN)['url'].split('#access=',1)[1]
+        self.assertEqual(self.req(BASE+'/export',token=session)[0],401)
+        self.assertFalse(self.db.exists())
+    def test_roundtrip_ownership_and_legacy_root(self):
+        s=MatchRecordStore(self.db);s.save('instance',record('root-secret'));s.save(owner('B'),record('other-secret'))
+        tok=self.token();data=export_csv([record('x'),record('y')]);
+        a=self.req(BASE+'/import',data,tok,'text/csv');self.assertEqual((a[0],json.loads(a[2])),(200,{'inserted':2,'unchanged':0}))
+        b=self.req(BASE+'/import',data,tok,'text/csv');self.assertEqual((b[0],json.loads(b[2])),(200,{'inserted':0,'unchanged':2}))
+        code,h,body=self.req(BASE+'/export',token=tok);self.assertEqual(code,200);self.assertEqual(import_csv(body),import_csv(data))
+        self.assertEqual(h['Cache-Control'],'no-store');self.assertEqual(h['X-Content-Type-Options'],'nosniff');self.assertTrue(h['Content-Disposition'].startswith('attachment;'));self.assertNotIn('Access-Control-Allow-Origin',h)
+        self.assertEqual(self.req(BASE,json.dumps({'battle_id':'root-secret'}).encode(),tok)[0],404)
+        self.assertEqual(self.req(BASE,json.dumps({'battle_id':'other-secret'}).encode(),tok)[0],404)
+        self.assertEqual(self.req(BASE+'/export',b'{"start_day":"2026-12-24","end_day":"2026-12-25"}',tok)[2],body)
+        self.assertEqual(import_csv(self.req(BASE+'/export',b'{"end_day":"2026-12-24"}',tok)[2]),[])
+        self.assertTrue(s.get('instance','root-secret'));self.assertTrue(s.get(owner('B'),'other-secret'))
+    def test_csrf_and_invalid_fields(self):
+        tok=self.token();data=export_csv([record('x')]);
+        self.assertEqual(self.req(BASE+'/import',data,tok,'text/csv',{'Origin':'https://evil.invalid'})[0],403)
+        self.assertEqual(self.req(BASE+'/export',token=tok,method='GET')[0],405)
+        self.assertNotIn('Access-Control-Allow-Origin',self.req(BASE+'/import',method='OPTIONS',headers={'Origin':'https://evil.invalid'})[1])
+        for body in [b'{"owner":"instance"}',b'{"start_day":null,"start_day":null}',b'{"start_day":"2026-W01-1"}',b'{"start_day":NaN}']:
+            self.assertEqual(self.req(BASE+'/export',body,tok)[0],400)
+        self.assertEqual(self.req(BASE+'/import',data,tok)[0],415)
+        self.assertEqual(self.req(BASE+'/import',data,tok,'text/csv',{'Content-Encoding':'gzip'})[0],400)
+        self.assertFalse(self.db.exists())
+    def test_framing_and_truncated_prefix(self):
+        data=export_csv([record('prefix')]);
+        self.assertEqual(self.raw(BASE+'/import',data,f'Content-Length: {len(data)+10}\r\n'.encode())[0],400)
+        self.assertEqual(self.raw(BASE+'/import',b'',f'Content-Length: {MAX_BYTES+1}\r\n'.encode())[0],413)
+        self.assertEqual(self.raw(BASE+'/import',data,f'Content-Length: {len(data)}\r\nContent-Length: {len(data)}\r\n'.encode())[0],400)
+        self.assertFalse(self.db.exists())
+    def test_conflict_and_disabled(self):
+        s=MatchRecordStore(self.db);s.save(owner(SUB),record('x'));tok=self.token()
+        self.assertEqual(self.req(BASE+'/import',export_csv([record('z'),record('x','loss')]),tok,'text/csv')[0],409)
+        self.assertIsNone(s.get(owner(SUB),'z'));self.assertEqual(s.get(owner(SUB),'x')['outcome'],'win')
+        with patch.dict(os.environ,{'PVP_MATCH_RECORD_ENABLED':'0'}):self.assertEqual(self.req(BASE+'/export',token=tok)[0],404)
+    def test_explicit_save_and_get_same_origin(self):
+        tok=self.token()
+        body=json.dumps({"record":record("manual")}).encode()
+        self.assertEqual(self.req(BASE,body,tok,headers={"Origin":remote.APP_ORIGIN})[0],201)
+        self.assertEqual(self.req(BASE,body,tok)[0],200)
+        data=self.req(BASE,b'{"battle_id":"manual"}',tok)
+        self.assertEqual(data[0],200)
+        self.assertEqual(json.loads(data[2])["record"]["battle_id"],"manual")
+        self.assertEqual(self.req(BASE,b'{"battle_id":"manual","owner":"instance"}',tok)[0],400)
+    def test_persistence_unavailable_and_unknown_paths(self):
+        tok=self.token()
+        for url in (BASE+"/unknown",BASE+"?owner=instance",BASE+"/import?owner=instance"):
+            self.assertEqual(self.req(url,token=tok)[0],404)
+        with patch.dict(os.environ,{"PVP_ARCHIVE_DIR":str(self.root/"absent"),"RAILWAY_VOLUME_MOUNT_PATH":""}):
+            self.assertEqual(self.req(BASE+"/import",export_csv([record("x")]),tok,"text/csv")[0],503)
+        with patch.object(remote,"AUTH0_ALLOWED_SUB",""):
+            self.assertEqual(self.req(BASE+"/export",token=tok)[0],401)
+        self.assertFalse(self.db.exists())
+    def test_duplicate_auth_origin_and_transfer_rejected(self):
+        data=export_csv([record("prefix")]); length=f"Content-Length: {len(data)}\r\n".encode()
+        self.assertEqual(self.raw(BASE+"/import",data,length+f"Authorization: {self.token()}\r\n".encode())[0],401)
+        self.assertEqual(self.raw(BASE+"/import",data,length+f"Origin: {remote.APP_ORIGIN}\r\nOrigin: {remote.APP_ORIGIN}\r\n".encode())[0],403)
+        self.assertEqual(self.raw(BASE+"/import",data,length+b"Transfer-Encoding: chunked\r\n")[0],400)
+        self.assertFalse(self.db.exists())
+if __name__=="__main__":unittest.main()

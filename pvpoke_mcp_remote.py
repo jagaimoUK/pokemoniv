@@ -56,6 +56,11 @@ import pvpoke_team_battle as team_battle
 import pvpoke_tactical_generated_shield as generated_shield
 import pvpoke_tactical_history as tactical_history
 
+MATCH_RECORD_PATH = '/app-api/match-record'
+MATCH_RECORD_IMPORT_PATH = MATCH_RECORD_PATH + '/import'
+MATCH_RECORD_EXPORT_PATH = MATCH_RECORD_PATH + '/export'
+MATCH_RECORD_ROUTES = frozenset({MATCH_RECORD_PATH, MATCH_RECORD_IMPORT_PATH, MATCH_RECORD_EXPORT_PATH})
+
 APP_ACCESS = AppAccess()
 
 IV_RUNNER = IVWorkflow(backend)
@@ -783,6 +788,106 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(status, {'error': diagnostic or messages[status]})
         return self.respond(200, result)
 
+    def match_record_http_request(self):
+        """Optional, verified-owner manual observations; separate from tactical history."""
+        from datetime import date
+        from pvpoke_match_record_csv import MAX_BYTES, MatchRecordError
+        from pvpoke_match_record_store import MatchRecordConflict, MatchRecordStore
+
+        if os.environ.get('PVP_MATCH_RECORD_ENABLED') != '1':
+            return self.respond(404, {'error': 'Not found'})
+        if (self.headers.get_all('Transfer-Encoding') or self.headers.get_all('Content-Encoding')
+                or len(self.headers.get_all('Content-Length', [])) != 1):
+            return self.respond(400, {'error': 'Invalid request framing'})
+        origins = self.headers.get_all('Origin', [])
+        if len(origins) > 1 or (origins and origins[0] not in (APP_ORIGIN, f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}', *EXTRA_ORIGINS)):
+            return self.respond(403, {'error': 'Origin not allowed'})
+        auth = self.headers.get_all('Authorization', [])
+        token = auth[0] if len(auth) == 1 else ''
+        okay = False
+        if (AUTH0_ENABLED and AUTH0_ISSUER and AUTH0_ALLOWED_SUB and token.startswith('Bearer ')
+                and len(token) <= 4096 and token.isascii() and not safe_equal(token, 'Bearer ' + API_KEY)):
+            _OAUTH_LAST_OUTCOME.status = None
+            okay = oauth_token_valid(token, rate_checker=RATE_BUDGET.allow)
+            if not okay:
+                outcome = getattr(_OAUTH_LAST_OUTCOME, 'status', None)
+                if outcome == 'rate_limited':
+                    return self.send_rate_limited()
+                if outcome == 'unavailable':
+                    return self.respond(503, {'error': '認証サービスに一時的に接続できません'})
+        if not okay:
+            if not self.rate_allowed('unauth-entry', 180, 60):
+                return
+            return self.unauthorized()
+        if not self.rate_allowed('owner-entry', 300, 60):
+            return
+        if not self.rate_allowed('match-record-owner', 12, 60):
+            return
+        owner = tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
+        is_import = self.path == MATCH_RECORD_IMPORT_PATH
+        content_types = self.headers.get_all('Content-Type', [])
+        expected = 'text/csv' if is_import else 'application/json'
+        if len(content_types) != 1 or content_types[0].split(';')[0].strip().lower() != expected:
+            return self.respond(415, {'error': 'Unsupported Content-Type'})
+        size_text = self.headers['Content-Length']
+        if not re.fullmatch(r'[0-9]{1,10}', size_text) or not 0 < int(size_text) <= (MAX_BYTES if is_import else MAX_APP_REQUEST_BYTES):
+            return self.respond(413, {'error': 'Invalid body size'})
+        if not (os.environ.get('PVP_ARCHIVE_DIR') or os.environ.get('RAILWAY_VOLUME_MOUNT_PATH')):
+            return self.respond(503, {'error': '対戦記録の保存先がありません'})
+        if not APP_REQUEST_SLOTS.acquire(blocking=False):
+            return self.respond(503, {'error': '処理中です。少し待って再試行してください'})
+        try:
+            root = archive_dir(Path('.'))
+            if not root.is_dir():
+                return self.respond(503, {'error': '対戦記録の保存先がありません'})
+            store = MatchRecordStore(root / 'match_records.sqlite3')
+            raw = self.read_body(int(size_text))
+            if len(raw) != int(size_text):
+                raise MatchRecordError('Incomplete request body')
+            if is_import:
+                result = store.import_owned_csv(owner, raw)
+                return self.respond(200, result)
+            args = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            if type(args) is not dict:
+                raise MatchRecordError('Invalid JSON object')
+            if self.path == MATCH_RECORD_EXPORT_PATH:
+                if args.keys() - {'start_day', 'end_day'}:
+                    raise MatchRecordError('Unexpected export field')
+                def day(name):
+                    value = args.get(name)
+                    if value is None:
+                        return None
+                    if type(value) is not str or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+                        raise MatchRecordError('Invalid date')
+                    return date.fromisoformat(value)
+                csv_data = store.export_owned_csv(owner, start_day=day('start_day'), end_day=day('end_day'))
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/csv; charset=utf-8')
+                self.send_header('Content-Disposition', 'attachment; filename="match-records.csv"')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(csv_data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(csv_data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            if args.keys() == {'record'}:
+                inserted = store.save(owner, args['record'])
+                return self.respond(201 if inserted else 200, {'created': inserted})
+            if args.keys() == {'battle_id'}:
+                record = store.get(owner, args['battle_id'])
+                return self.respond(404, {'error': '対戦記録が見つかりません'}) if record is None else self.respond(200, {'record': record})
+            raise MatchRecordError('Unexpected record field')
+        except MatchRecordConflict:
+            return self.respond(409, {'error': '同じIDに異なる対戦記録があります'})
+        except (MatchRecordError, ValueError, UnicodeError, RecursionError):
+            return self.respond(400, {'error': '対戦記録の入力を確認してください'})
+        except (OSError, sqlite3.Error):
+            return self.respond(503, {'error': '対戦記録の保存先を利用できません'})
+        finally:
+            APP_REQUEST_SLOTS.release()
+
     def app_request(self, reader_instance=None, *, battle_scope=None, record_owner=None):
         """Only explicit app operations; never proxy arbitrary backend paths."""
         if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
@@ -1121,6 +1226,12 @@ class Handler(BaseHTTPRequestHandler):
         # Framing check first with zero budget cost
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
             return self.respond(400, {'error': 'Invalid request framing'})
+
+        match_base = self.path.split('?', 1)[0]
+        if match_base == MATCH_RECORD_PATH or match_base.startswith(MATCH_RECORD_PATH + '/'):
+            if self.path not in MATCH_RECORD_ROUTES:
+                return self.respond(404, {'error': 'Not found'})
+            return self.match_record_http_request()
 
         # Reject unknown POST paths before checking JWTs, cookies, or owner budgets.
         # In particular, POST /health must never become a costly auth entry point.
