@@ -33,6 +33,10 @@ MAX_POOL = 48
 MAX_META = meta_live.MAX_ROWS
 SHIELDS_META = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 MAX_PARTIES = 32
+# A saved-scenario comparison can use three environments, each with up to five
+# opposing rosters, 60 orders and 2 x 5 policy lines + one fixed exchange.
+# Keep the whole latest comparison so resuming does not evict its first rows.
+QUALITY_CACHE_LIMIT = 3 * 5 * 60 * 11
 
 
 def _json(obj):
@@ -81,6 +85,7 @@ class PartyBuilder:
         self.path = archives.archive_dir(work) / "team_builder.sqlite3"
         self._lock = threading.RLock()
         self._active = None
+        self._active_run_owner = None
         self._cancel = False
         self._previous_global = None
 
@@ -100,6 +105,8 @@ class PartyBuilder:
             db.execute("""CREATE TABLE IF NOT EXISTS runs(
                        id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
                        updated INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS party_run_owners(
+                       job_id TEXT PRIMARY KEY, principal TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS cells(
                        key TEXT PRIMARY KEY, rating INTEGER NOT NULL,
                        created INTEGER NOT NULL)""")
@@ -122,7 +129,8 @@ class PartyBuilder:
             db.executemany("INSERT OR REPLACE INTO quality_cells VALUES(?,?)",
                            ((key, _json(value)) for key, value in results.items()))
             db.execute("""DELETE FROM quality_cells WHERE rowid IN
-                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET 2048)""")
+                       (SELECT rowid FROM quality_cells ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+                       (QUALITY_CACHE_LIMIT,))
 
     def meta_weights(self, changes=None):
         """Owner-wide defaults; atomic per-species patches preserve unrelated edits."""
@@ -226,12 +234,16 @@ class PartyBuilder:
                 rev += 1
         return {"id": pid, "revision": rev, "saved": True}
 
-    def run_status(self, job_id):
+    def run_status(self, job_id, *, run_owner=None):
         if not isinstance(job_id, str) or len(job_id) > 64:
             raise ValueError("ジョブIDが不正です")
         with self._db() as db:
             scope = self._legacy_scope(db, "runs")
-            row = db.execute(f"SELECT status,details FROM runs WHERE id=? AND {scope}", (job_id,)).fetchone()
+            row = db.execute(f"""SELECT status,details FROM runs
+                LEFT JOIN party_run_owners ON party_run_owners.job_id=runs.id
+                WHERE runs.id=? AND {scope} AND
+                (principal=? OR (principal IS NULL AND ?))""",
+                (job_id, run_owner, run_owner in (None, "instance"))).fetchone()
         if row is None:
             raise ValueError("ジョブIDが見つかりません")
         return {"job_id": job_id, "status": row[0], **json.loads(row[1])}
@@ -245,10 +257,18 @@ class PartyBuilder:
                        ON CONFLICT(id) DO UPDATE SET status=excluded.status,
                        details=excluded.details,updated=excluded.updated WHERE {scope}""",
                        (jid, status, _json(data), int(time.time())))
-            # Keep stored results bounded, without touching IV jobs/ZIPs.
-            stale = db.execute(f"SELECT id FROM runs WHERE {scope} ORDER BY updated DESC LIMIT -1 OFFSET 32").fetchall()
+            if status == "queued" and self._active == jid and self._active_run_owner is not None:
+                db.execute("INSERT INTO party_run_owners VALUES (?,?)",
+                           (jid, self._active_run_owner))
+            # Retention is independent for each principal and legacy jobs.
+            principal = self._active_run_owner if self._active == jid else None
+            stale = db.execute(f"""SELECT runs.id FROM runs LEFT JOIN party_run_owners
+                       ON party_run_owners.job_id=runs.id
+                       WHERE {scope} AND principal IS ?
+                       ORDER BY updated DESC,runs.rowid DESC LIMIT -1 OFFSET 32""", (principal,)).fetchall()
             if stale:
                 db.executemany(f"DELETE FROM runs WHERE id=? AND {scope}", stale)
+                db.executemany("DELETE FROM party_run_owners WHERE job_id=?", stale)
 
     @staticmethod
     def _normalize(rows, catalog, species, cpms, engine, label):
@@ -325,9 +345,15 @@ class PartyBuilder:
     def _unique(rows):
         return list({r["id"]: r for r in reversed(rows)}.values())[::-1]
 
-    def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status, release_owner=None):
+    def start(self, args, *, catalog, species, cpms, engine, work, global_lock, global_status,
+              release_owner=None, run_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
+        if run_owner is not None and (type(run_owner) is not str or
+                not re.fullmatch(r"instance|oauth:[a-f0-9]{64}", run_owner)):
+            raise ValueError("計算の所有者を確認してください")
+        if args.get("_resolved_scenarios") and run_owner is None:
+            raise ValueError("シナリオの保存先を確認してください")
         if "quality" in args:
             from pvpoke_party_quality import dynamic, locks_for, owned_options_for
             dynamic.settings(args["quality"])
@@ -352,6 +378,7 @@ class PartyBuilder:
             jid = uuid.uuid4().hex
             prev_global = (global_status, global_lock, dict(global_status))
             self._active = jid
+            self._active_run_owner = run_owner
             self._cancel = False
             self._previous_global = prev_global
             try:
@@ -367,6 +394,7 @@ class PartyBuilder:
                 task.start()
             except Exception:
                 self._active = None
+                self._active_run_owner = None
                 self._active_started = None
                 self._previous_global = None
                 global_status["state"] = prev_global[2].get("state", "idle")
@@ -374,9 +402,11 @@ class PartyBuilder:
                 raise
         return {"job_id": jid, "status": "queued"}
 
-    def cancel(self, jid):
+    def cancel(self, jid, *, run_owner=None):
         with self._lock:
-            if jid != self._active:
+            allowed = (run_owner in (None, "instance") if self._active_run_owner is None
+                       else run_owner == self._active_run_owner)
+            if not jid or jid != self._active or not allowed:
                 return {"cancel_requested": False}
             self._cancel = True
             return {"cancel_requested": True}
@@ -409,6 +439,7 @@ class PartyBuilder:
             with global_lock, self._lock:
                 if self._active == jid:
                     self._active = None
+                    self._active_run_owner = None
                     if self._previous_global:
                         status, _, previous = self._previous_global
                         status.clear()
@@ -450,6 +481,11 @@ class PartyBuilder:
     def _compute(self, jid, args, catalog, species, cpms, engine, work):
         mega_policy = self._mega_policy_from_args(args, engine_cp_cap=getattr(engine, "CP_CAP", 1500))
         effective_six_mega_cap = self._effective_six_mega_cap(mega_policy)
+        strategic = args.get("strategic_preview",False)
+        if type(strategic) is not bool or strategic and (
+                args["mode"] not in ("build","analyze") or args.get("auto_complete")
+                or args.get("auto_replacements") or args.get("mode")=="build" and not args.get("complete_partial")):
+            raise ValueError("補完と選出の比較条件が不正です")
         if args["mode"] == "strategy":
             return self._strategy(jid, args, catalog, species, cpms, engine, work)
         own_raw = args.get("members")
@@ -516,7 +552,8 @@ class PartyBuilder:
                 # access or discover previously entered rows as owned.
                 carried, owned_build = (
                     owned_build_candidates(catalog=catalog,species=species,cpms=cpms,engine=engine,fixed=fixed,
-                        capacity=MAX_POOL-len(fixed),pages=4 if "quality" in args else 1,
+                        capacity=MAX_POOL-len(fixed),pages=4 if "quality" in args or strategic else 1,
+                        diversify_forms=strategic,
                         normalize=lambda rows:self._normalize(
                             rows,catalog,species,cpms,engine,"手持ち個体"))
                     if needed else ([], {"source":OWNED,"status":"ok","ledger_revision":None,
@@ -566,18 +603,29 @@ class PartyBuilder:
                 raise ValueError("相手の自動抽選はスーパーリーグ標準のみです。他のルールでは相手を指定してください")
             return self._practice_draw(jid, args["opponent_mode"], pool, catalog, species, cpms, engine, work)
         preset_id = args.get("meta_preset_id") or "legacy"
-        meta_file, preset = presets.snapshot(work, preset_id, catalog,
-                                              args.get("meta_sha256"))
-        with meta_file.open(encoding="utf-8-sig", newline="") as stream:
-            meta_raw = [dict(zip(engine.HEADER[:4], row))
-                        for row in csv.reader(stream) if row]
-        if len(meta_raw) > MAX_META:
-            raise ValueError(f"メタは最大{MAX_META}技構成です。プリセットを絞ってください")
-        meta = self._unique(self._normalize(meta_raw, catalog, species, cpms, engine, "メタ"))
-        weights = core.weight_rows(meta, args.get("group_weights"))
-        # Excluded groups need neither simulation nor search evaluation.
-        meta = [row for row in meta if weights[row["id"]] > 0]
-        if build_from_meta:
+        if strategic and args.get("_resolved_scenarios"):
+            # Immutable saved scenarios are independent of the live preset and its draft.
+            meta, weights = [], {}
+        else:
+            meta_file, preset = presets.snapshot(work, preset_id, catalog,
+                                                  args.get("meta_sha256"))
+            with meta_file.open(encoding="utf-8-sig", newline="") as stream:
+                meta_raw = [dict(zip(engine.HEADER[:4], row))
+                            for row in csv.reader(stream) if row]
+            if len(meta_raw) > MAX_META:
+                raise ValueError(f"メタは最大{MAX_META}技構成です。プリセットを絞ってください")
+            meta = self._unique(self._normalize(meta_raw, catalog, species, cpms, engine, "メタ"))
+            weights = core.weight_rows(meta, args.get("group_weights"))
+            # Excluded groups need neither simulation nor search evaluation.
+            meta = [row for row in meta if weights[row["id"]] > 0]
+        if strategic and build_from_meta:
+            from pvpoke_party_field import sample
+            pinned = {p["roster_clause_id"] for p in pool}
+            pool.extend(sample([p for p in meta if p["roster_clause_id"] not in pinned],
+                               weights, MAX_POOL-len(pool)))
+            if len({p["roster_clause_id"] for p in pool})<6:
+                raise ValueError("補完候補が6種に足りません")
+        elif build_from_meta:
             used = {row["roster_clause_id"] for row in pool}
             if len(used) < 6:
                 for row in meta:
@@ -630,6 +678,14 @@ class PartyBuilder:
         version = calculation_version(engine.DATA)
         if version is None:
             raise ValueError("エンジンの計算版を検証できません。キャッシュを使わず中止しました")
+        if strategic:
+            from pvpoke_party_field import run
+            fixed_slots = list(dict.fromkeys(indices)) if args["mode"]=="build" else []
+            fixed_cards = self._normalize(locked_raw,catalog,species,cpms,engine,"固定枠") if locked_raw else []
+            return run(self,args,jid,pool=pool,locked=[p["id"] for p in fixed_cards],
+                       indices=fixed_slots,meta=meta,weights=weights,enemy=enemy,version=version,
+                       engine=engine,catalog=catalog,species=species,cpms=cpms,work=work,
+                       inventory=owned_build)
         recommendation_ids = {p["id"] for p in replacement_pool} - set(base_roster)
         matrix, stats = self._matrix(
             jid, pool, self._unique(meta + enemy), version, engine, work,

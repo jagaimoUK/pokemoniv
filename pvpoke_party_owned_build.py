@@ -55,7 +55,7 @@ def _prepare(record, catalog, species, cpms, engine):
 
 
 def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normalize, inventory=None, pages=1,
-                    only_species=None):
+                    only_species=None, diversify_forms=False):
     """Use one bounded existing SQLite snapshot. Never return instance IDs."""
     evidence = dict(source=OWNED, status="ok", ledger_revision=None, observed_records=0,
                     eligible_records=0, compared_configurations=0, unique_additional_species=0,
@@ -131,8 +131,17 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
             moves = {}
             for row in sorted(rows,key=lambda p:(-p["cp"],p["id"])):
                 moves.setdefault((row["fast"],*sorted((row["charged1"],row["charged2"]))),row)
-            ordered = [*extremes,*moves.values(),*rows]
+            # Keep one observed exemplar of every form before spending the
+            # remaining same-dex slots on alternate IVs of the leading form.
+            forms = {}
+            if diversify_forms:
+                for p in sorted(rows,key=lambda x:(-x["cp"],x["id"])):
+                    forms.setdefault(p["species"],p)
+            ordered = [*forms.values(),*extremes,*moves.values(),*rows]
             groups[clause]=list({p["id"]:p for p in ordered}.values())
+    if diversify_forms:
+        evidence["eligible_shadows"] = sum(p["species"].endswith("_shadow")
+                                          for rows in groups.values() for p in rows)
     admitted=[]
     while len(admitted)<capacity and any(groups.values()):
         # A large number of same-species alternatives must not crowd out
@@ -142,6 +151,8 @@ def load_candidates(*, catalog, species, cpms, engine, fixed, capacity, normaliz
                 admitted.append(rows.pop(0))
                 if len(admitted)>=capacity:
                     break
+    if diversify_forms:
+        evidence["compared_shadows"] = sum(p["species"].endswith("_shadow") for p in admitted)
     evidence.update(compared_configurations=len(admitted), unique_additional_species=len(groups),
                     compared_subset=len(admitted)<len(seen), skipped=dict(skips))
     return admitted,evidence
