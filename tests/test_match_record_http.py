@@ -44,9 +44,13 @@ class MatchRecordHTTPTests(unittest.TestCase):
     def token(self, sub=SUB, key=None, **override):
         claims={'iss':ISS,'aud':AUD,'sub':sub,'exp':int(time.time())+120,'scope':'openid'};claims.update(override)
         return 'Bearer '+remote.jwt.encode(claims,key or self.key,algorithm='RS256',headers={'kid':'fixture-kid'})
-    def req(self,path,body=b'{}',token=None,ct='application/json',headers=None,method='POST'):
+    def req(self,path,body=None,token=None,ct='application/json',headers=None,method='POST'):
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=4)
-        h={'Content-Type':ct}; h.update(headers or {})
+        # Browsers issue bodyless GET/OPTIONS. Sending the previous default '{}'
+        # after the request headers could leave unread bytes when the HTTP/1.0
+        # server closes, resetting a large response before the client reads it.
+        if body is None and method=='POST':body=b'{}'
+        h={'Content-Type':ct} if body is not None else {}; h.update(headers or {})
         if token: h['Authorization']=token
         try:
             conn.request(method,path,body=body,headers=h);res=conn.getresponse();return res.status,dict(res.getheaders()),res.read()
@@ -60,7 +64,7 @@ class MatchRecordHTTPTests(unittest.TestCase):
         finally:sock.close()
     def test_private_record_ui_fail_closed_and_flag(self):
         code,h,body=self.req('/app/match-record',method='GET')
-        self.assertEqual(code,200);self.assertEqual(h['Cache-Control'],'no-store')
+        self.assertEqual(code,200);self.assertEqual(h['Cache-Control'],'no-store');self.assertEqual(int(h['Content-Length']),len(body))
         self.assertIn('sha256-',h['Content-Security-Policy']);self.assertIn(b'const OWNER_TRANSPORT = null;',body);self.assertIn(b'\"bulbasaur\"',body);self.assertNotIn(b'const OBSERVED_CATALOG = null;',body)
         self.assertIn('本人確認済みの接続がない'.encode(),body);self.assertNotIn(b'type="password"',body)
         self.assertNotIn(b'Bearer ',body);self.assertFalse(self.db.exists())
