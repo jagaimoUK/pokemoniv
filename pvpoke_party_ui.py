@@ -302,7 +302,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 <button id="load">選んだパーティを読み込む</button>
 <p id="partyLibraryMessage" role="status"></p>
 </dialog>
-<div class="tabs"><button data-tab="compose" aria-pressed="true">構築</button><button data-tab="weakness">分析</button><button data-tab="selection">相手・選出</button><button data-tab="settings">共通設定</button></div>
+<div class="tabs"><button data-tab="compose" aria-pressed="true">構築</button><button data-tab="weakness">分析</button><button data-tab="selection">相手・選出</button><button data-tab="settings" aria-label="共通設定">共通設定</button></div>
 <div id="compose"><section id="partyBuilder" class="party-work-panel">
 <div class="party-work-row"><strong>自分のパーティ</strong><button type="button" class="party-text" id="gestureOpen">操作方法</button><small id="partyCount"></small></div>
 <div class="grid" id="members"></div>

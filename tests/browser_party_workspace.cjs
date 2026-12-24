@@ -42,6 +42,15 @@ const readline=require('node:readline');
   await click('[data-tab=settings]');await click('#partyReviewNumbers');await click('[data-tab=compose]');
   assert.ok(await p.evaluate(()=>document.body.classList.contains('party-numbered')));
   await click('[data-tab=settings]');await click('#partyReviewNumbers');await click('[data-tab=compose]');
+  const cards=loc('#members>details');
+  for(let i=0;i<6;i++){
+   const card=cards.nth(i),header=card.locator(':scope > summary');
+   await header.click();
+   await p.waitForFunction(i=>document.querySelectorAll('#members>details')[i].classList.contains('party-editing'),i);
+   assert.ok(await card.evaluate(el=>Math.abs(el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top)<2&&el.scrollHeight<=el.clientHeight+1));
+   await header.click();assert.equal(await card.evaluate(el=>el.open),false);
+  }
+  assert.equal(await atk.inputValue(),originalAtk);
   const summary=loc('#members>details>summary').first();
   async function drag(dx){
    const box=await summary.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;

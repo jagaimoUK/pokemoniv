@@ -281,6 +281,13 @@ function partyNumberScreens(){
 }
 function partyEditor(card,slot){
  const fields=card.querySelector('.fields'),summary=card.querySelector('summary');
+ card.addEventListener('toggle',()=>{
+  card.classList.toggle('party-editing',card.open);
+  if(!card.open||!card.isConnected)return;
+  for(const other of $('members').children)if(other!==card)other.classList.remove('party-editing');
+  if(summary===document.activeElement&&card.getBoundingClientRect().top<0)
+   card.scrollIntoView({block:'start'});
+ });
  partyReference(summary,11+slot);
  const field=id=>fields.querySelector('[data-field='+id+']');
  for(const [id,ref] of Object.entries({species:'25a',fast:'25b',charged1:'25c',charged2:'25d',

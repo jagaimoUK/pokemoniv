@@ -52,7 +52,10 @@ button,nav a{border-radius:5px;min-height:42px;padding:7px 10px}
 #members .mon>summary::-webkit-details-marker{display:none}
 #members .mon>summary::before{content:attr(data-slot);position:absolute;top:3px;left:5px;font:11px system-ui;color:#50584b}
 #members [data-fixed]>summary::after{content:"固定";position:absolute;bottom:3px;right:6px;font-size:11px}
-#members .mon[open]{grid-column:1/-1;background:#f8f6ec;padding:8px}
+/* Anchor the active editor at the top of the grid. Keep other editors
+   in the page flow so switching slots never discards unfinished input. */
+#members .mon[open]{grid-column:1/-1;background:#f8f6ec;padding:8px;order:-1}
+#members .mon[open].party-editing{order:-2;box-shadow:0 4px 16px #303c3040;border-color:#64745b}
 #members .mon[open]>summary{min-height:40px}
 #members .fields{grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
 #members .fields>*{grid-column:1/-1;min-width:0}
