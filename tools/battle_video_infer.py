@@ -198,13 +198,196 @@ def setup(observations, scenario):
     return frames, roster, windows, exclusions
 
 
-def native_profiles(gm_file, scenario, roster, windows, engine):
+def reconstruction_input(scenario, frames, exclusions, spec):
+    """Build a single connected timeline, using only annotated battle turns.
+
+    Each window end is a stable checkpoint. Missing video between endpoints
+    does not supply a duration. Windows with ambiguous clocks remain v1-only.
+    """
+    obj(spec, "reconstruction")
+    rules = spec.get("rules", "unknown")
+    if rules not in ("current", "legacy", "unknown"):
+        fail("Unknown recording rules")
+    all_windows = scenario["windows"]
+    a = integer(spec.get("first_window", 0), 0, len(all_windows)-1, "first window")
+    b = integer(spec.get("last_window", len(all_windows)-1), a, len(all_windows)-1, "last window")
+    windows = all_windows[a:b+1]
+    first = windows[0]
+    members = {}
+    initial = {}
+    restart = obj(spec.get("initial", {}), "starting conditions")
+    for side in SIDES:
+        members[side] = [first[side]] + [k for k in scenario["roster"][side] if k != first[side]]
+        if len(members[side]) > 3 or not first.get("stages", {}).get(side):
+            fail("Reconstruction needs initial stages and at most three members per side")
+        assigned = obj(restart.get(side, {}), "restart team")
+        if not set(assigned) <= set(members[side]):
+            fail("Unknown restart member")
+        initial[side] = {}
+        for member in members[side]:
+            # A disconnected restart may not inherit the original lead's
+            # full HP or energy. Only explicitly re-anchored evidence applies.
+            base = scenario["roster"][side][member] if a == 0 else {}
+            current = obj(assigned.get(member, {}), "restart member")
+            if set(current) - {"energy", "hp"}:
+                fail("Unknown restart assumption")
+            hp = current.get("hp", base.get("initial_hp_points"))
+            energy = current.get("energy", base.get("initial_energy", [0,100]))
+            if hp is not None and hp != "full":
+                bracket(hp,0,10000,"restart HP")
+            initial[side][member] = {"hp":hp, "energy":bracket(energy,0,100,"restart energy")}
+    start = integer(spec.get("start_turn"), 0, 4095, "first anchored turn")
+    observations = []
+    anchors = []
+    turns = 0
+    if spec.get("hp_calibrated") is True and "hp_tolerance" not in scenario:
+        fail("A calibrated HP tolerance is required")
+    if scenario.get("radial_energy_calibrated") and "charge_tolerance" not in scenario:
+        fail("A calibrated gauge tolerance is required")
+
+    def checkpoint(t, window, beginning=False):
+        point = frames[t]
+        anchors.append([t, start + turns])
+        packet = {"turn":turns}
+        for side in SIDES:
+            values = {"slot":members[side].index(window[side])}
+            field = side + "_hp"
+            raw = point["raw"][field]
+            if spec.get("hp_calibrated") is True and field in point["valid_fields"] and raw is not None:
+                err = scenario["hp_tolerance"]
+                values["hpRatio"] = [max(0, raw-err), min(1, raw+err)]
+            if not beginning and window.get("fainted") == side:
+                values["alive"] = False
+            if side == "self" and scenario.get("radial_energy_calibrated"):
+                gauges = []
+                for i, key in enumerate(FIELDS[2:]):
+                    value = point["raw"][key]
+                    if value is not None and key in point["valid_fields"]:
+                        err = scenario["charge_tolerance"]
+                        gauges.append([i, 1 if value == 1 else max(0, value-err), min(1, value+err)])
+                values["gauges"] = gauges
+            packet[side] = values
+        observations.append(packet)
+
+    checkpoint(first["from_ms"], first, True)
+    previous = first["from_ms"]
+    charges = []
+    for window in windows:
+        a, b = window["from_ms"], window["to_ms"]
+        lower, upper = bracket(window["turn_budget"], 0, MAX_TURNS, "anchored turns")
+        if (a != previous or window["kind"] != "steady" or lower != upper or lower < 1
+                or lower > math.ceil((b-a+scenario.get("clock_slack_ms", 500))/500)
+                or any(a < end and lo < b for lo, end in exclusions)):
+            fail("Reconstruction requires contiguous, explicitly anchored steady windows")
+        if turns:
+            for side in SIDES:
+                old = observations[-1][side]
+                old["ready"] = window.get("phase", {}).get(side) == "ready"
+                if window.get("stages", {}).get(side) is not None:
+                    old["stages"] = window["stages"][side]
+        turns = integer(turns + lower, 1, MAX_TURNS, "connected turns")
+        checkpoint(b, window)
+        previous = b
+        if window.get("after_charge"):
+            charges.append((turns, window["after_charge"]))
+    if any(first["from_ms"] <= t <= previous and any(
+            flag.startswith("excluded_phase:") or flag == "gap_across_excluded_phase"
+            for flag in point["quality_flags"]) for t, point in frames.items()):
+        fail("Cannot attach battle turns across an excluded phase")
+    actions = spec.get("actions", [])
+    if not isinstance(actions, list) or len(actions) > 120:
+        fail("Invalid action annotations")
+    for action in actions:
+        obj(action, "action")
+        if set(action) - {"turn", "side", "type", "move", "shielded", "effectApplied",
+                         "chargeFraction", "slot", "cooldown"}:
+            fail("Unknown action annotation")
+        integer(action.get("turn"), 1, turns, "input turn")
+        if action.get("side") not in SIDES or action.get("type") not in (
+                "charge", "fast", "wait", "switch", "replace", "post_switch"):
+            fail("Invalid action type")
+        if action["type"] != "charge" and set(action) & {"shielded", "effectApplied", "chargeFraction"}:
+            fail("Charge evidence on a different action")
+        if action["type"] not in ("charge", "fast") and "move" in action:
+            fail("Unexpected move annotation")
+        if action["type"] in ("switch", "replace", "post_switch"):
+            integer(action.get("slot"), 0, len(members[action["side"]])-1, "switch slot")
+            if action["type"] != "replace":
+                integer(action.get("cooldown"), 1, 360, "remaining switch lock")
+        if action["type"] == "charge" or "move" in action:
+            if not re.fullmatch("[A-Z0-9_]{1,60}", action.get("move", "")):
+                fail("Invalid move name")
+        for flag in ("shielded", "effectApplied"):
+            if flag in action and type(action[flag]) is not bool:
+                fail("Invalid charge evidence")
+        if "chargeFraction" in action:
+            lo, hi = action["chargeFraction"]
+            if fraction(lo, "charge") > fraction(hi, "charge"):
+                fail("Invalid charge fraction")
+    for t, hit in charges:
+        if not any(x["type"] == "charge" and x["turn"] == t-1 and x["side"] == hit["side"]
+                   and x["move"] == hit["move_id"] and (hit.get("shielded") is None or
+                   hit["shielded"] == x.get("shielded")) and ("charge_fraction" not in hit or
+                   hit["charge_fraction"] == x.get("chargeFraction")) for x in actions):
+            fail("End charge needs matching input at the preceding turn")
+    # Window IDs describe the start of the interval. The camera at its end
+    # sees the incoming slot after a switch, including a zero-turn replacement.
+    # Never feed that HP/gauge sample to the outgoing combatant.
+    actions = [dict(action) for action in actions]
+    for side in SIDES:
+        changes = sorted((a for a in actions if a["side"] == side and
+                          a["type"] in ("switch","replace","post_switch")), key=lambda a:a["turn"])
+        present = sorted({0, *(a["slot"] for a in changes)})
+        slot = 0
+        for before, after in zip(observations, observations[1:]):
+            target = after[side]
+            if target["slot"] != slot:
+                fail("A change in active member needs a matching switch annotation")
+            for action in changes:
+                if before["turn"] < action["turn"] <= after["turn"]:
+                    slot = action["slot"]
+                    if action["type"] == "replace" and action["turn"] == after["turn"]:
+                        target.pop("alive", None)
+            target["slot"] = present.index(slot)
+        # An unobserved reserve cannot affect any branch when all switches
+        # are annotated. Its unreadable CP must not exhaust the search.
+        members[side] = [members[side][i] for i in present]
+        for action in changes:
+            action["slot"] = present.index(action["slot"])
+    integer(start + turns, 1, 4096, "last anchored turn")
+    return {"rules":rules, "turns":turns, "members":members, "initial":initial, "anchors":anchors,
+            "actions":actions, "observations":observations, "stages":first["stages"],
+            "phase":first.get("phase", {}), "shields":obj(spec.get("shields", {}), "shields"),
+            "switchLock":obj(spec.get("switch_lock", {}), "switch lock"),
+            "limit":integer(spec.get("limit", 100000), 1, 250000, "search limit")}
+
+
+def reconstruction_segments(scenario, frames, exclusions):
+    config = obj(scenario["reconstruction"], "reconstruction")
+    specs = config.get("segments", [config])
+    if not isinstance(specs, list) or not 1 <= len(specs) <= MAX_WINDOWS:
+        fail("Invalid reconstruction segments")
+    segments = []
+    for spec in specs:
+        section = reconstruction_input(scenario, frames, exclusions, spec)
+        if segments:
+            prev = segments[-1]["anchors"][-1]
+            start = section["anchors"][0]
+            if prev != start and (prev[0] >= start[0] or prev[1] >= start[1]):
+                fail("Reconstruction segments need ordered, non-overlapping anchors")
+        segments.append(section)
+    return segments
+
+
+def native_profiles(gm_file, scenario, roster, windows, engine, reconstruction=None):
     env = {**os.environ, "PVP_PVPOKE_SOURCE": str(engine)}
     req = {"gamemaster": str(gm_file),
            "gamemaster_sha256": scenario.get("gamemaster_sha256"),
            "cp_cap": scenario.get("cp_cap", 1500),
            "max_level": scenario.get("max_level", 51),
            "roster": roster, "windows": windows}
+    if reconstruction is not None:
+        req["reconstruction"] = reconstruction
     try:
         proc = subprocess.run(
             ["node", str(ROOT / "tools/battle_video_gm.cjs")], env=env, text=True,
@@ -246,7 +429,7 @@ def energy_bounds(frame, side, row, profile, tolerance, calibrated):
             continue
         cost = profile["charged"][name]["energy_cost"]
         # The circumference saturates at displayed readiness, not 100 energy.
-        lo = max(0, math.ceil((f - tolerance) * cost - 1e-9))
+        lo = cost if f == 1 else max(0, math.ceil((f - tolerance) * cost - 1e-9))
         hi = 100 if f + tolerance >= 1 else min(100, math.floor((f + tolerance) * cost + 1e-9))
         result.intersection_update(range(lo, hi + 1))
         found.append({"field":key,"range":[lo,hi],
@@ -265,7 +448,8 @@ def infer(observations, scenario, gm_file, engine):
         flag.startswith("excluded_phase:") or flag == "gap_across_excluded_phase"
         for flag in frame["quality_flags"]))
     marked_gap = sorted(t for t,frame in frames.items() if GAP_FLAGS.intersection(frame["quality_flags"]))
-    gm = native_profiles(gm_file, scenario, roster, windows, engine)
+    connected = reconstruction_segments(scenario, frames, exclusions) if "reconstruction" in scenario else None
+    gm = native_profiles(gm_file, scenario, roster, windows, engine, connected)
     profiles = gm["profiles"]
     hp_tol = scenario.get("hp_tolerance", .025)
     e_tol = scenario.get("charge_tolerance", .06)
@@ -440,7 +624,18 @@ def infer(observations, scenario, gm_file, engine):
                         "elapsed_ms":dt,"turn_budget_after_wall_time_bound":[turn_min,turn_max] if not clock_conflict else None,
                         "inference":by_side,"after_charge_annotation":charge,
                         "fainted_annotation":w.get("fainted"),"diagnostics":sorted(set(diagnostics))})
-    return {"schema":RESULT_SCHEMA,"gamemaster_sha256":gm["version"],
+    extra = {}
+    if connected is not None:
+        segments = [{**output, "anchors":request["anchors"], "actions":request["actions"]}
+                    for output, request in zip(gm["reconstruction"], connected, strict=True)]
+        extra["reconstruction"] = segments[0] if len(segments) == 1 else {"segments":segments}
+        # The interval baseline ignores ordering and correlated stats. Never
+        # promote its singleton alongside an opted-in connected search.
+        for report in reports:
+            for item in report["inference"].values():
+                if item["status"] == "conditional_unique":
+                    item["status"] = "unresolved"
+    return {**extra,"schema":RESULT_SCHEMA,"gamemaster_sha256":gm["version"],
             "source_identity":observations.get("source_identity"),
             "gamemaster_timestamp":gm["gm_timestamp"],"engine_sources":gm["engine_sources"],
             "declared_gamemaster_verified":scenario.get("gamemaster_sha256") is not None,

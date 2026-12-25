@@ -509,6 +509,7 @@ function setupTournamentRegistry(){
   destination.value=wanted||'';paintButtons();
  }
  function clearRecordScope(){
+  showVideo.reset?.();
   showVideo(null);
   recordVersion++;recordWorking=false;savedRecords=[];selectedRefs.clear();recordRosters.clear();
   recordOffset=0;recordMore=false;recordEvents.clear();knownRecordPeople.clear();
@@ -667,7 +668,13 @@ function setupTournamentRegistry(){
      reviewButton.type='button';
      reviewButton.setAttribute('aria-label',position+'の振り返りを開く');
      reviewButton.onclick=()=>openMatchReview(row.ref,reviewButton);
-     line.append(reviewButton);
+     const videoButton=node('button',row.video_saved?'保存済みの録画分析を開く':'録画を分析する');
+     videoButton.type='button';videoButton.dataset.videoRef=row.ref;
+     videoButton.onclick=()=>{
+      if(recordWorking||eventWorking||cpWorking)return;
+      selectedRefs.clear();toggle(row,true);changed();paintRecords();showVideo.open?.();
+     };
+     line.append(reviewButton,videoButton);
      box.disabled=recordWorking||eventWorking||cpWorking;box.onchange=()=>{toggle(row,box.checked);changed();};
     }
    }
@@ -683,7 +690,7 @@ function setupTournamentRegistry(){
   const current=()=>scopeValid(credential)&&recordVersion===version;
   recordWorking=true;recordStatus.textContent='保存した試合を読み込み中…';paintButtons();
   try{
-   const data=await request('list-records',{...listScope(),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything?256:48},entered||credential);
+   const data=await request('list-records',{video_status:true,...listScope(),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything?256:48},entered||credential);
    if(!current())return;
    if(!Array.isArray(data.records)||!Array.isArray(data.rosters))throw Error();
    if(entered){

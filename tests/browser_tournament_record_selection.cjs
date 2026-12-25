@@ -824,6 +824,87 @@ async function scenario(width){
    };
    const allowed=async()=>{await fill('#tourVideoUrl',source);await tap('#tourVideoStreamPermission');};
    await choose();await has('#tourVideoMessage','まだ振り返りはありません');
+   if(process.env.TEST_VIDEO_ANDROID){
+    // Synthetic output of the Android instrumentation fixture only.
+    const file=path.resolve(process.env.TEST_VIDEO_ANDROID);
+    const doc=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.deepEqual(doc.clock,[1,1000000,0,1105000]);
+    assert.equal(doc.stream.end_us,2800000);
+    assert.equal(doc.points[0][1],1200000);
+    await attach('#tourVideoImport',file);await has('#tourVideoMessage','未保存');
+    await has('#tourVideoR01','観測時刻');
+    await select('#tourVideoTimeline',doc.points.length-1);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    const saved=videoRequests.at(-1);
+    assert.deepEqual(saved.review,doc);assert.equal(saved.viewer.position,doc.points.at(-1)[1]);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');
+    assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),doc.points.length-1);
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS Android synthetic export, source PTS, private save and reload');return;
+   }
+   if(process.env.TEST_VIDEO_TURNS){
+    // A display contract, not an inference accuracy test. Extra observations
+    // make the payload exercise the large review-specific route.
+    const doc={schema:'battle_video_review_v2',asset:'b'.repeat(64),clock:[1,1000,0,32000000],
+     method:'portrait',sampled:true,engine:['a'.repeat(64),'c'.repeat(64),true],
+     points:Array.from({length:761},(_,i)=>[i,32000+i*100,i*100000,980-i,990-i,null,null,'partial']),
+     events:[[200,'opponent','switch'],[320,'self','switch']],windows:[],
+     reconstruction:{anchors:Array.from({length:153},(_,i)=>[i*5,i+1]),spans:[]}};
+    for(const [from,to] of [[1,40],[40,64],[64,110],[110,153]]){
+     const a=(from-1)*5,b=(to-1)*5,n=to-from;
+     const s=['unresolved',[0,1],[70,80],[['BUBBLE',3,11,[3,5]]]];
+     doc.windows.push([a,b,[n,n],s,s]);
+     const side={count:[0,1],energy:[70,80],fast:['BUBBLE',3],startTurns:[],hitTurns:[],cancelTurns:[]};
+     doc.reconstruction.spans.push({a,b,result:{status:'ok',rules:'current',turns:n,self:side,opponent:side},actions:[]});
+    }
+    const file=path.join(folder,'synthetic-turns.json');
+    fs.writeFileSync(file,JSON.stringify(doc));await attach('#tourVideoImport',file);
+    await has('#tourVideoMessage','未保存');
+    const turns='#tourVideoR01 .vr-time-button';
+    const readTurns=()=>js('[...document.querySelectorAll('+JSON.stringify(turns)+')].map(b=>b.innerText)');
+    const rows=await readTurns();
+    assert.equal(rows.length,153);assert.match(rows[0],/T1.*00:32.0/s);assert.match(rows.at(-1),/T153.*01:48.0/s);
+    assert.equal(await js('document.querySelectorAll("#tourVideoR01 .vr-match").length'),3);
+    await has('#tourVideoR01','70〜80');await layout();
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    assert.deepEqual(videoRequests.at(-1).review,doc);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');assert.deepEqual(await readTurns(),rows);
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS embedded 153 turns, three matchups, original timestamps, E range and 761 observations');return;
+   }
+   if(process.env.TEST_VIDEO_LOCAL){
+    const count=calls.length;
+    await tap('#tourVideoLocal > summary');
+    await attach('#tourVideoLocalFile',mp4);
+    await has('#tourVideoLocalStatus','試合候補');
+    await fill('#tourVideoLocalStart','1.25');await fill('#tourVideoLocalEnd','10');
+    await tap('#tourVideoLocalOpen');
+    await has('#tourVideoMessage','未保存');
+    await wait(find('#tourVideoPlayer')+'.readyState>0 && !'+find('#tourVideoPlayer')+'.seeking');
+    await layout();
+    const mark='#tourVideoR01 .vr-support button';
+    await tap(mark);await has(mark,'外す');
+    await tap('#tourVideoR01 .vr-attention button');
+    const edit='#tourVideoR01 dialog[open]';
+    await fill(edit+' input','0');await tap(edit+' .vr-primary');
+    await has('#tourVideoR01 .vr-correction','E 0');
+    assert.equal(calls.length,count);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.schema,'battle_video_review_v2');
+    assert.equal(saved.review.clock[3],1250000);
+    assert.equal(saved.review.stream.end_us,10000000);
+    assert.deepEqual(saved.viewer.marks,[1500000]);
+    assert.deepEqual(saved.viewer.edits,[[1500000,'self',0]]);
+    assert.doesNotMatch(JSON.stringify(videoRequests),/\.mp4|youtube|data:video|blob:|file:|source_identity/);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');await has(mark,'外す');
+    await has('#tourVideoR01 .vr-correction','E 0');
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS local MP4, original PTS, R01 bookmark, private save and reload');return;
+   }
    await tap('#tourVideoStream > summary');
    const count=calls.length;
    await fill('#tourVideoUrl','https://www.youtube.com.other.invalid/live/synthetic00');

@@ -13,7 +13,7 @@ const speciesId = /^[a-z0-9_]{1,100}$/;
 const safeInt = (x, lo, hi) => Number.isSafeInteger(x) && x >= lo && x <= hi;
 const specialSpecies = /^(aegislash|cramorant|minior|mimikyu|ditto)(?:_|$)/;
 
-function prepare(gm, row, side, cpCap, maxLevel) {
+function prepare(gm, row, side, cpCap, maxLevel, collect) {
   if (typeof row.species !== "string" || !speciesId.test(row.species) ||
       !gm.getPokemonById(row.species)) throw Error("Unknown species or form");
   const data = gm.getPokemonById(row.species);
@@ -47,6 +47,11 @@ function prepare(gm, row, side, cpCap, maxLevel) {
   const floor = Math.max(1, p.baseLevelFloor);
   const ceiling = Math.min(maxLevel, p.baseLevelCap + (row.buddy_boost_possible === false ? 0 : 1));
   if (row.cp != null && !safeInt(row.cp, 10, cpCap)) throw Error("Invalid observed CP");
+  const cpChoices = row.cp_candidates;
+  if (cpChoices != null && (row.cp != null || !Array.isArray(cpChoices) ||
+      !cpChoices.length || cpChoices.length > 12 || cpChoices.some(x => !safeInt(x,10,cpCap))))
+    throw Error("Invalid observed CP candidates");
+  const candidates = [];
   const knownLevel = row.level != null;
   if (knownLevel && !safeInt(row.level * 2, floor * 2, ceiling * 2)) throw Error("Invalid level");
   const iv = row.ivs ?? {};
@@ -61,9 +66,10 @@ function prepare(gm, row, side, cpCap, maxLevel) {
         for (let si=iv.hp ?? 0; si <= (iv.hp ?? 15); si++) {
           const a = data.baseStats.atk + ai, d = data.baseStats.def + di, s = data.baseStats.hp + si;
           const cp = Math.max(10, p.calculateCP(cpm, ai, di, si));
-          if (cp > cpCap || (row.cp != null && row.cp !== cp)) continue;
+          if (cp > cpCap || (row.cp != null && row.cp !== cp) || (cpChoices && !cpChoices.includes(cp))) continue;
           compatible++;
           const v = {attack:a*cpm, defense:d*cpm, hp:data.dex === 292 ? 10 : Math.max(10,Math.floor(s*cpm))};
+          if (collect && candidates.length < 1024) candidates.push({...v,cp,level:lv,ivs:[ai,di,si]});
           for (const k of Object.keys(bounds)) {
             bounds[k][0] = Math.min(bounds[k][0], v[k]);
             bounds[k][1] = Math.max(bounds[k][1], v[k]);
@@ -75,7 +81,7 @@ function prepare(gm, row, side, cpCap, maxLevel) {
   if (!compatible) throw Error("No CP/IV/level candidate in declared league limits");
   const special = !!(specialSpecies.test(row.species) || data.formChange ||
       (data.tags || []).some(tag => ["mega", "supermega"].includes(tag)));
-  return {p, bounds, fastMoves, chargedMoves, compatible, special, data, charged};
+  return {p, bounds, fastMoves, chargedMoves, compatible, special, data, charged, candidates};
 }
 
 function statMultiplier(p, index) {
@@ -107,6 +113,87 @@ function damageRange(gm, from, to, id, aStages, bStages, charge) {
   return [low,high];
 }
 
+// Stream a complete correlated roster at a time. Never transfer the native
+// objects, CP hypotheses or private integer HPs to a browser review.
+function rebuild(gm,roster,req,version) {
+  const {reconstruct} = require("../pvpoke_battle_video_reconstruction.js");
+  const input = req.reconstruction;
+  const privateHp = {};
+  const positions = [];
+  for (const side of ["self","opponent"]) {
+    for (const [slot,id] of input.members[side].entries()) {
+      const profile = roster[side][id];
+      positions.push({side,slot,profile,initial:input.initial[side][id]});
+    }
+  }
+  const stop = status => { throw Error(status); };
+  function* variants(index=0,team={self:[],opponent:[]}) {
+    if (index === positions.length) {
+      const withBench = arr => ({...arr[0],bench:arr.slice(1)});
+      yield {self:withBench(team.self),opponent:withBench(team.opponent)};
+      return;
+    }
+    const {side,slot,profile,initial} = positions[index];
+    if (profile.special) stop("unsupported");
+    if (profile.candidates.length < profile.compatible) stop("truncated");
+    const charged = Object.create(null);
+    for (const id of profile.charged) {
+      const m = gm.getMoveById(id);
+      if (!input.actions.some(a => a.type === "charge" && a.side === side && a.move === id)) continue;
+      if (m.formChange || m.hasTag?.("ignoresFaint")) stop("unsupported");
+      let effect;
+      if (m.buffs) {
+        if (!["self","opponent","both"].includes(m.buffTarget)) stop("unsupported");
+        effect = m.buffTarget === "both" ? {self:m.buffsSelf,opponent:m.buffsOpponent} : {[m.buffTarget]:m.buffs};
+      }
+      charged[id] = {id,cost:m.energy,effect,chance:Number(m.buffApplyChance ?? 1)};
+    }
+    for (const [id,fast] of Object.entries(profile.fastMoves)) {
+      const move = gm.getMoveById(id);
+      if (move.formChange || move.buffs) stop("unsupported");
+      for (const stats of profile.candidates) {
+        team[side][slot] = {profile,stats,attack:stats.attack,maxHp:stats.hp,
+          hp:initial.hp === "full" ? stats.hp : initial.hp,
+          energy:initial.energy,phase:slot ? "ready" : input.phase[side],
+          stages:slot ? [0,0] : input.stages[side],shields:input.shields[side],
+          switchLock:input.switchLock[side],fast:{id,turns:fast.turns,gain:fast.energy_gain},charged};
+        yield* variants(index+1,team);
+      }
+    }
+  }
+  const damageCache = new Map();
+  function damage(from,to,move,a,b,action) {
+    const charge = action ? action.chargeFraction ?? [0,1] : [1,1];
+    const key = JSON.stringify([from.profile.data.speciesId,to.profile.data.speciesId,
+      from.stats.attack,to.stats.defense,to.maxHp,move.id,a[0],b[1],charge]);
+    if (!damageCache.has(key)) {
+      const fixed = d => ({...d.profile,bounds:{
+        attack:[d.stats.attack,d.stats.attack],defense:[d.stats.defense,d.stats.defense],hp:[d.maxHp,d.maxHp]}});
+      const bounds = damageRange(gm,fixed(from),fixed(to),move.id,a,b,charge);
+      if (!bounds) stop("unsupported");
+      damageCache.set(key,bounds);
+    }
+    return damageCache.get(key);
+  }
+  for (const frame of input.observations) {
+    if (!frame.self.gauges) continue;
+    const profile = roster.self[input.members.self[frame.self.slot]];
+    let lo = 0, hi = 100;
+    for (const [index,a,b] of frame.self.gauges) {
+      const id = profile.charged[index];
+      if (!id) continue;
+      const cost = profile.chargedMoves[id].energy_cost;
+      lo = Math.max(lo,Math.ceil(cost*a-1e-9));
+      if (b < 1) hi = Math.min(hi,Math.floor(cost*b+1e-9));
+    }
+    if (lo > hi) return {result:{status:"conflict",rules:input.rules,turns:input.turns},privateHp};
+    frame.self.energy = [lo,hi];
+  }
+  const result = reconstruct({...input,gmVersion:version,verified:!!req.gamemaster_sha256},
+    {variants:variants(),damage,privateHp});
+  return {result,privateHp};
+}
+
 function main(req) {
   const version = loadMaster(req.gamemaster);
   if (req.gamemaster_sha256 != null && req.gamemaster_sha256 !== version)
@@ -115,7 +202,7 @@ function main(req) {
   const roster = {self:Object.create(null), opponent:Object.create(null)};
   const profiles = {self:Object.create(null), opponent:Object.create(null)};
   for (const side of ["self","opponent"]) for (const [id, row] of Object.entries(req.roster[side])) {
-    const p = prepare(gm, row, side, req.cp_cap, req.max_level);
+    const p = prepare(gm, row, side, req.cp_cap, req.max_level, !!req.reconstruction);
     // Use the same engine defaults solely as a basis for its stat modifiers;
     // no default IV/level can become an observation or a damage bound.
     p.p.setLevel(p.p.baseLevelFloor, false);
@@ -134,8 +221,8 @@ function main(req) {
       if (!hit || hit.side !== side) return {fast, charged:null};
       if (!Object.hasOwn(attacker.chargedMoves,hit.move_id)) throw Error("Observed charged move outside declared pool");
       const move = gm.getMoveById(hit.move_id);
-      const charged = hit.shielded === true ? [1,1] :
-        hit.shielded == null || attacker.special || defender.special ? null :
+      const charged = attacker.special || defender.special || move.formChange ? null :
+        hit.shielded === true ? [1,1] : hit.shielded == null ? null :
           damageRange(gm,attacker,defender,hit.move_id,stages[side],stages[enemy],hit.charge_fraction ?? [0,1]);
       return {fast,charged,buffs_after_charge:!!move.buffs};
     }
@@ -144,7 +231,9 @@ function main(req) {
   const inputs = ["js/pokemon/Pokemon.js","js/battle/DamageCalculator.js","js/battle/Battle.js"];
   return {version, engine_sources:Object.fromEntries(inputs.map(p =>
     [p,sha(fs.readFileSync(path.join(process.env.PVP_PVPOKE_SOURCE,"src",p)))])),
-    gm_timestamp:gm.data.timestamp ?? null, profiles, windows};
+    gm_timestamp:gm.data.timestamp ?? null, profiles, windows,
+    ...(req.reconstruction ? {reconstruction:req.reconstruction.map(reconstruction =>
+      rebuild(gm,roster,{...req,reconstruction},version))} : {})};
 }
 
 try {

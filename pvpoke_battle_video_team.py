@@ -154,9 +154,10 @@ def selected(db, owner, ref, expected):
         WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
     if not row or row[0] != expected:
         raise Denied("stale_input",409)
-    snapshot = json.loads(row[1])
+    from pvpoke_battle_video_archive import history_scope, unpacked
+    snapshot = unpacked(db, identity, *row)
     doc = snapshot["review"]
-    scope = digest([*identity,record.raw,record.slots,doc])
+    scope = history_scope(identity, record, doc)
     return record, doc, scope, snapshot.get("visual", [])
 
 

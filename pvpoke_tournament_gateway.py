@@ -18,6 +18,7 @@ from pvpoke_tournament_snapshots import TournamentSnapshots
 
 PATH = "/app-api/tournament-analysis"
 BODY_LIMIT = 24000
+VIDEO_BODY_LIMIT = 288_000
 SETTINGS = "pokemoniv-tournament-ai-settings-v1"
 VERTEX_GRANT = "PVP_TOURNAMENT_AI_VERTEX_SMOKE"
 VERTEX_REVIEW_GRANT = "PVP_TOURNAMENT_AI_VERTEX_REVIEW"
@@ -98,8 +99,8 @@ def _bad(_):
     raise ValueError("non-finite")
 
 
-def decode(raw):
-    if type(raw) is not bytes or not 0<len(raw)<=BODY_LIMIT:
+def decode(raw, *, video=False):
+    if type(raw) is not bytes or not 0<len(raw)<=(VIDEO_BODY_LIMIT if video else BODY_LIMIT):
         raise Denied("invalid_input",413)
     try:
         args=json.loads(raw,object_pairs_hook=_record,parse_constant=_bad)
@@ -107,6 +108,10 @@ def decode(raw):
         raise Denied("invalid_input",400) from None
     if type(args) is not dict:
         raise Denied("invalid_input",400)
+    if len(raw) > BODY_LIMIT and not (
+            args.get("operation") == "save-video-review" and type(args.get("review")) is dict and
+            args["review"].get("schema") == "battle_video_review_v2"):
+        raise Denied("invalid_input", 413)
     return args
 
 

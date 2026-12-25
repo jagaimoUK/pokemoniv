@@ -425,8 +425,8 @@ def _list_slots(raw):
 
 
 def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
-                 opponent=None, page_size=MAX_GAMES):
-    if (type(offset) is not int or not 0 <= offset <= 1_000_000
+                 opponent=None, page_size=MAX_GAMES, video_status=False):
+    if (type(video_status) is not bool or type(offset) is not int or not 0 <= offset <= 1_000_000
             or type(page_size) is not int or not 1 <= page_size <= MAX_GAMES
             or (event is not None and not _atom(event, EVENT_ID))
             or (opponent is not None and not _atom(opponent, ID))
@@ -437,6 +437,13 @@ def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
             return dict(records=[], events=[], rosters=[], materials=[], more=False)
         rows = list(_records(db, owner, event=event, opponent=opponent, offset=offset,
                              limit=page_size+1, unassigned_only=unassigned_only))
+        video = set()
+        if video_status and db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_video_reviews_v1'").fetchone():
+            for item in rows[:page_size]:
+                if db.execute("""SELECT 1 FROM tournament_video_reviews_v1
+                        WHERE owner=? AND roster=? AND source_key=? LIMIT 1""",
+                        (owner, item.roster, item.source)).fetchone():
+                    video.add((item.roster, item.source))
         materials = _materials(db, owner)
         events = [dict(event_id=k, name=n, date=d) for k,n,d in db.execute(
             "SELECT event_id,name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? ORDER BY rowid DESC",
@@ -457,6 +464,8 @@ def list_records(registry, owner, offset, *, event=None, unassigned_only=False,
                             outcome=game and game["outcome"], lead=game and game["lead"],
                             picks=(game.get("observed_picks") or game["bench"]) if game else [],
                             unverified=game is None, materials=json.loads(row.materials)))
+        if video_status:
+            records[-1]["video_saved"] = (row.roster, row.source) in video
     return dict(records=records, rosters=list(rosters.values()), events=events, materials=materials, more=len(rows)>page_size)
 
 

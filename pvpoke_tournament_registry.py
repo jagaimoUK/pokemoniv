@@ -715,6 +715,9 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_video_reviews_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,source_key,version));
+              CREATE TABLE IF NOT EXISTS tournament_video_parts_v2(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,version TEXT NOT NULL,
+                part INTEGER NOT NULL,content TEXT NOT NULL,PRIMARY KEY(owner,roster,source_key,version,part));
               CREATE TABLE IF NOT EXISTS tournament_video_exercises_v1(
                 owner TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,scope,kind,id));
@@ -944,11 +947,11 @@ class TournamentRegistry:
             if op in ("list-records", "prepare-record-analysis", "link-records", "link-record-material"):
                 from pvpoke_tournament_event_analysis import list_records, prepare_records, link_records, link_material
                 if op == "list-records":
-                    _keys(args, optional=("offset", "event_id", "opponent_id", "page_size"))
+                    _keys(args, optional=("offset", "event_id", "opponent_id", "page_size", "video_status"))
                     return list_records(self, owner, args.get("offset", 0),
                                         event=args.get("event_id"), opponent=args.get("opponent_id"),
                                         unassigned_only="event_id" in args and args["event_id"] is None,
-                                        page_size=args.get("page_size", 256))
+                                        video_status=args.get("video_status", False), page_size=args.get("page_size", 256))
                 if op == "prepare-record-analysis":
                     _keys(args, ("refs", "own"))
                     return prepare_records(self, owner, args["refs"], args["own"])

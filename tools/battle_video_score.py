@@ -262,6 +262,37 @@ def score_hud(measurement, annotation):
 
 
 
+def score_reconstruction(inference, labeled_counts, unknown_windows=()):
+    """Audit annotated spans separately; never add these to automatic accuracy."""
+    data = inference["reconstruction"]
+    windows = []
+    previous = -1
+    for part in data.get("segments", [data]):
+        anchors, result = part["anchors"], part["result"]
+        if len(anchors) < 2:
+            raise ValueError("insufficient reconstruction anchors")
+        a, b = integer(anchors[0][0]), integer(anchors[-1][0])
+        length = integer(result["turns"])
+        if not (previous <= a < b and 1 <= length <= 60 and
+                integer(anchors[-1][1])-integer(anchors[0][1]) == length):
+            raise ValueError("invalid or overlapping reconstruction spans")
+        previous = b
+        if (result["status"] != "ok" or result["rules"] != "current" or
+                inference.get("declared_gamemaster_verified") is not True):
+            continue
+        estimates = {}
+        for side in ("self", "opponent"):
+            lo, hi = span(result[side]["count"])
+            if hi > length:
+                raise ValueError("count exceeds reconstruction length")
+            # A min/max interval is diagnostic. A start is never a hit.
+            estimates[side] = {"status":"conditional_unique" if lo == hi else "unresolved",
+                               "candidate_counts":list(range(lo,hi+1))}
+        windows.append({"from_ms":a, "to_ms":b, "inference":estimates})
+    report = score_counts({"windows":windows}, labeled_counts, unknown_windows)
+    return {**report, "eligible_for_automatic_accuracy":False, "scope":"annotated_full_spans"}
+
+
 def score_counts(inference, labeled_counts, unknown_windows=()):
     from battle_video_review_context import UNKNOWN_STATES
     sides = ("self", "opponent")
@@ -459,6 +490,8 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
             if not coverage_window[0] <= a * 1000 < b * 1000 <= coverage_window[1]:
                 raise ValueError("count window outside feature span")
         result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
+        if inference and "reconstruction" in inference:
+            result["conditional_reconstruction"] = score_reconstruction(inference, countable, hidden)
     if "event_labels" in labels:
         source = features.get("source_identity")
         if (source and "video_origin_source_pts_us" in features and

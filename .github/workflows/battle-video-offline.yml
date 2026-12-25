@@ -2,6 +2,9 @@ name: Offline battle video
 on:
   pull_request:
     paths:
+      - "pvpoke_battle_video_*"
+      - "tests/battle_video_*"
+      - "tests/browser_battle_video_*"
       - "tools/battle_video_*"
       - "tests/test_battle_video_*"
       - ".github/workflows/battle-video-offline.yml"
@@ -32,4 +35,8 @@ jobs:
         run: |
           command -v ffmpeg
           command -v ffprobe
+          node tests/battle_video_reconstruction.cjs
+          node tests/battle_video_visual_contract.cjs
+          node tests/battle_video_visual_integration.cjs
+          node tests/battle_video_stream_gauge.cjs
           python -m unittest discover -s tests -p 'test_battle_video_*.py' -v

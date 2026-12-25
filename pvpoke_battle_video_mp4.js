@@ -256,7 +256,7 @@ async function measureLocalStream(file,position,active,progress,knownAsset=null)
       decoder.decode(new EncodedVideoChunk({type:s.key?'key':'delta',timestamp:s.time,
         data:new Uint8Array(buffer,s.pos,s.size)}));
       if(++sent%30===0){
-        progress(Math.floor(100*sent/samples.length));
+        await progress(Math.floor(100*sent/samples.length));
         while(decoder.decodeQueueSize>16&&active()&&!issue)await new Promise(resolve=>setTimeout(resolve,8));
         await new Promise(resolve=>setTimeout(resolve,0));
       }

@@ -36,7 +36,7 @@ module.exports = async function visualReview({
  const countRows = () => js('document.querySelectorAll("' + host + ' ol li").length');
  const openRecord = async game => {
   if (!await js(find(first) + '.open')) await tap(first + ' summary');
-  await tap(first + ' label:nth-of-type(' + game + ') input');
+  await tap(first + ' .tour-record-review-entry:nth-of-type(' + game + ') label input');
   await tap('#tourVideoOpen');
  };
  const caption = await text('#tourVideoGame');

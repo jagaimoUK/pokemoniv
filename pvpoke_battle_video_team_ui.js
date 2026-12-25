@@ -132,7 +132,7 @@ function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
     if(option.first_cmp)card.append(node('p','同時発動時に'+(option.first_cmp==='self'?'自分':'相手')+'が先に発動したと仮定'));
     for(const [i,side] of option.sides.entries()) {
       const [species,hp,max,energy]=side.team[side.active];
-      const line=labels[i]+'　'+species+'　HP '+hp+'/'+max+'、エネルギー '+energy+'、盾 '+side.shields+
+      const line=labels[i]+'　'+species+'　HP '+(Math.round(1000*hp/max)/10)+'%、エネルギー '+energy+'、盾 '+side.shields+
         '枚、交代まで '+side.switch_ms/1000+'秒';
       card.append(node('p',line));
     }
@@ -146,7 +146,7 @@ function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
     for(const [i,side] of option.sides.entries()) {
       for(const [slot,[name,hp,max,energy,delay,atk,def]] of side.team.entries()) {
         const row=review.team.teams[i][slot];
-        more.append(node('p',labels[i]+' '+name+'　HP '+hp+'/'+max+'、エネルギー '+energy+
+        more.append(node('p',labels[i]+' '+name+'　HP '+(Math.round(1000*hp/max)/10)+'%、エネルギー '+energy+
           '、待ち '+delay/1000+'秒、攻防 '+atk+'/'+def+'。'+row.slice(1,4).join('・')+
           '、個体値 '+row.slice(4,7).join('/')+'、Lv '+row[7]/2+'、CP '+row[8]));
       }
@@ -197,7 +197,7 @@ function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
     } else if(state) {
       const own=state.own[state.active];
       board.append(node('strong',state.turn+'ターン目　'+({turn:'次の行動',shield:'盾の判断',replace:'交代先'})[state.phase]));
-      board.append(node('p','自分 '+own.species+'　HP '+own.hp+'/'+own.max_hp+'、エネルギー '+own.energy+
+      board.append(node('p','自分 '+own.species+'　HP '+(Math.round(1000*own.hp/own.max_hp)/10)+'%、エネルギー '+own.energy+
         '、盾 '+state.shields+'枚、交代まで '+state.switch_ms/1000+'秒'));
       board.append(node('p','相手 '+state.opponent+'　HP 約'+state.opponent_hp_bucket*5+'%、盾 '+state.opponent_shields+'枚'));
       for(const q of state.queued) board.append(node('p',(q.actor==='self'?'自分':'相手')+'の通常技が進行中　残り'+q.left+'ターン'));

@@ -90,6 +90,10 @@ class VisualConsultations(SavedGame, TestCase):
         restored = self.call("read-video-review", ref=self.refs[0])
         self.assertEqual(restored["consultations"], [original])
         self.assertEqual(restored["saved"]["visual"], edited_marks)
+        upgraded = dict(save_args, review=dict(save_args["review"], schema="battle_video_review_v2"))
+        self.call("save-video-review", **upgraded, previous=updated["version"],
+                  viewer=dict(marks=[edited_marks[0][0]], edits=[], position=edited_marks[0][0]))
+        self.assertEqual(self.call("read-video-review", ref=self.refs[0])["consultations"], [original])
         self.assertEqual(self.call("list-records"), self.records)
 
     def test_editing_a_mark_outside_the_report_invalidates_confirmation(self):

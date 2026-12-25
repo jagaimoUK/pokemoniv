@@ -5,6 +5,7 @@ import json
 import re
 
 from pvpoke_tournament_ai import digest
+import pvpoke_battle_video_archive as archive
 from pvpoke_tournament_budget import Denied
 
 SCHEMA = "battle_video_review_v1"
@@ -30,9 +31,13 @@ def pair(x, limit):
 
 def validate(doc):
     """Strict positive schema. All imported hypotheses remain untrusted, conditional notes."""
-    check(type(doc) is dict and set(doc) - {"practice","team","stream"} == {"schema", "asset", "clock", "points", "events",
+    v2 = type(doc) is dict and doc.get("schema") == archive.V2
+    optional = {"practice","team","stream"}
+    if v2:
+        optional.add("reconstruction")
+    check(type(doc) is dict and set(doc) - optional == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
-    check(doc["schema"] == SCHEMA and doc["method"] in ("portrait", "profile"))
+    check(doc["schema"] in (SCHEMA, archive.V2) and doc["method"] in ("portrait", "profile"))
     check(type(doc["asset"]) is str and re.fullmatch("[a-f0-9]{64}", doc["asset"]))
     check(type(doc["sampled"]) is bool)
     clock = doc["clock"]
@@ -42,7 +47,7 @@ def validate(doc):
     number(origin, minimum=-10**14)
     number(clip, 86_400_000_000)
     pts = doc["points"]
-    check(type(pts) is list and 1 <= len(pts) <= 260)
+    check(type(pts) is list and 1 <= len(pts) <= (archive.MAX_POINTS if v2 else 260))
     prev = (-1, -1)
     for point in pts:
         check(type(point) is list and len(point) == 8)
@@ -89,7 +94,7 @@ def validate(doc):
             if kind in ("fast_hit", "fast_cancel"):
                 check(not {(i, who, "fast_hit"), (i, who, "fast_cancel")} <= seen)
     windows = doc["windows"]
-    check(type(windows) is list and len(windows) <= 60)
+    check(type(windows) is list and len(windows) <= (240 if v2 else 60))
     engine = doc["engine"]
     if windows:
         check(type(engine) is list and len(engine) == 3 and type(engine[2]) is bool)
@@ -141,7 +146,9 @@ def validate(doc):
     if "team" in doc:
         from pvpoke_battle_video_team import validate_team
         validate_team(doc)
-    check(len(json.dumps(doc, separators=(",", ":"))) <= 22000)
+    if "reconstruction" in doc:
+        archive.validate_reconstruction(doc)
+    check(len(json.dumps(doc, separators=(",", ":"))) <= (archive.MAX_DOCUMENT if v2 else 22000))
     return result
 
 
@@ -221,7 +228,7 @@ def request_review(registry, owner, args):
     from pvpoke_tournament_registry import _keys, Invalid
     save = args["operation"] == "save-video-review"
     _keys(args, ("ref", "previous", "review", "focus", "topic") if save else ("ref",),
-          ("visual",) if save else ())
+          ("visual", "viewer") if save else ())
     with closing(registry._db()) as db, db:
         db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
         record, = _selected(db, owner, [args["ref"]])
@@ -229,11 +236,11 @@ def request_review(registry, owner, args):
         identity = (owner, record.roster, record.source)
         row = db.execute("""SELECT version,content FROM tournament_video_reviews_v1
                 WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
-        version, current = (row[0], json.loads(row[1])) if row else (None, None)
+        version, current = (row[0], archive.unpacked(db, identity, *row)) if row else (None, None)
         def response(version, saved):
             output = {"version": version, "saved": saved}
             if saved:
-                scope = digest([*identity, record.raw, record.slots, saved["review"]])
+                scope = archive.history_scope(identity, record, saved["review"])
                 output["history"] = history(db,owner,scope,"team")
                 output["consultations"] = history(db,owner,scope,"consult")
             return output
@@ -247,9 +254,23 @@ def request_review(registry, owner, args):
             if "visual" not in args and current and _visual_interval(current["review"]) == _visual_interval(review):
                 visual = current.get("visual", [])
             validate_visual(review, visual)
+            viewer = args.get("viewer")
+            if "viewer" in args:
+                archive.validate_viewer(review, viewer)
+            if current:
+                prior = current["review"]
+                if prior["schema"] == archive.V2 and review["schema"] == SCHEMA:
+                    raise Denied("stale_input", 409)
+                if _visual_interval(prior) == _visual_interval(review) and "viewer" in current:
+                    if viewer is None:
+                        viewer = current["viewer"]
+                    elif viewer["edits"][:len(current["viewer"]["edits"])] != current["viewer"]["edits"]:
+                        raise Denied("stale_input", 409)
             focus = number(args["focus"], len(review["points"])-1)
             check(topic in ("selection", "timing", "fast", "wait") or
                   (topic in ("shield", "hold") and "practice" in review and review["practice"][0] == focus))
+        except Denied:
+            raise
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
             raise Invalid("解析ファイルの形式・時刻・局面を確認してください。") from None
         game = _read_game(record)
@@ -260,11 +281,13 @@ def request_review(registry, owner, args):
         snapshot = dict(review=review, topic=topic, focus=focus)
         if visual:
             snapshot["visual"] = visual
+        if viewer is not None:
+            snapshot["viewer"] = viewer
         if current == snapshot:
             return response(version, current)
         if args["previous"] != version:
             raise Denied("stale_input", 409)
         value = digest([*identity, version, snapshot])
         db.execute("INSERT INTO tournament_video_reviews_v1 VALUES(?,?,?,?,?)",
-                   (*identity, value, json.dumps(snapshot, separators=(",", ":"))))
+                   (*identity, value, json.dumps(archive.packed(db, identity, value, snapshot), separators=(",", ":"))))
         return response(value, snapshot)

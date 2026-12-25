@@ -48,6 +48,7 @@ COPY pvpoke_b05_step_worker.js pvpoke_rl_step_worker.js pvpoke_rl_stateful_nativ
 COPY pvpoke_party_continuity.js pvpoke_party_cpu.js pvpoke_party_native.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs pvpoke_party_spectator.js /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
+COPY pvpoke_battle_video_projection.js pvpoke_battle_video_timeline.js pvpoke_battle_video_local.js /app/
 COPY pvpoke_battle_video_visual.js pvpoke_battle_video_review_ui.js /app/
 COPY pvpoke_battle_video_team.cjs pvpoke_battle_video_team_ui.js /app/
 COPY pvpoke_battle_video_consult.cjs pvpoke_battle_video_consult_ui.js /app/

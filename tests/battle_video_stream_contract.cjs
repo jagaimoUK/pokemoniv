@@ -56,8 +56,9 @@ for(const edit of [
 const sample=(i,broken)=>[i*500000,800,900,broken,i,i*500];
 const frames=Array.from({length:541},(_,i)=>sample(i,i===1));
 const review=videoStreamReview({frames,denom:1000,asset:'e'.repeat(64)},0,271e6,123000,'manual');
-assert.equal(review.points.length,250);
+assert.equal(review.schema,'battle_video_review_v2');
+assert.equal(review.points.length,541);
 assert.ok(review.points.some(r=>r[7]==='gap'));
-assert.equal(videoSourceUs(review,249),270123000);
+assert.equal(videoSourceUs(review,540),270123000);
 assert.throws(()=>detectVideoSegments([sample(0,false),sample(0,false)],0,1000));
 console.log('PASS original PTS, edited MP4 rejection, link allowlist, mixed-source rejection and sampling');

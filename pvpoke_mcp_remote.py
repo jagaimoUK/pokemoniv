@@ -1384,9 +1384,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size=int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= tournament_gateway.BODY_LIMIT:
+            if not 0 < size <= tournament_gateway.VIDEO_BODY_LIMIT:
                 return self.respond(413, {"error":"invalid_input","manual_available":True})
-            args=tournament_gateway.decode(self.read_body(size))
+            args=tournament_gateway.decode(self.read_body(size), video=True)
             operation=args.get("operation")
             private_alias=validate_alias(args.pop("private_opponent_alias","")) if operation==tournament_gateway.REVIEW_OP else ""
             private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None

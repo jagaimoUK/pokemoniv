@@ -189,6 +189,7 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 - 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
 
 ### 進行中の開発指示書
+- **録画分析（#336・R01）**：[操作と受入](docs/battle-video-review.md)・[残HPと通常技の復元](docs/battle-video-reconstruction.md)。作業版 `feat/recording-336-1225`。実機・独立30試合の判定前は未受入。
 - **AI対AI観戦（タスク210）**：[最小仕様・受入](docs/party-ai-spectator.md)。対象 `release/ce-ai-spectator-1225`。既存6→3選出・Native対戦を使用し、通常練習の非公開情報を保護。
 - パーティ5画面と通し操作の受入（feat/party-workspace-1224）。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-workspace-1224/docs/party-workspace-1224.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-workspace-1224.md)。
 - 2026-12-24 パーティの補完構築・ABBへのACC・3環境の対戦比較と受入条件。対象 `feat/party-acc-1224`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-acc-1224/docs/party-counter-scenarios-1224.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-counter-scenarios-1224.md)。従来推薦の置換は検証待ち。

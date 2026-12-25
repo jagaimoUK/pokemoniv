@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from battle_video_review import build, check, validate
+from battle_video_review import build, check, check_export_size, ReviewCapacityError, validate
 from battle_video_infer import read_json, fraction, GAP_FLAGS, ROOT, SCHEMA
 from pvpoke_child_env import child_environment
 
@@ -29,7 +29,7 @@ def automatic(data, end_us):
     return json.loads(child.stdout)
 
 
-def split(data, plan, *, auto=False, gm=None):
+def split(data, plan, *, auto=False, gm=None, v2=False):
     check(plan["schema"] == "battle_video_segments_v1" and plan["local_processing_permitted"] is True)
     check(plan["source_identity"] == data["source_identity"] and data["schema"]==SCHEMA)
     shift = plan.get("source_offset_ms",0)
@@ -90,14 +90,18 @@ def split(data, plan, *, auto=False, gm=None):
                         check(type(value) is dict and value.get("source_identity")==data["source_identity"])
                 if any(k in inputs for k in ("scenario","team","practice")):
                     check(gm is not None)
-            review = build(part,gm=gm,clip_us=a,**{k:v for k,v in inputs.items() if k!=window})
+            review = build(part,gm=gm,clip_us=a,v2=v2,**{k:v for k,v in inputs.items() if k!=window})
             # One export uses one salted binding. Equal time bases alone do
             # not establish that two clips originated in the same file.
             if games:
                 review["asset"] = games[0][1]["asset"]
             review["stream"] = dict(schema="battle_video_stream_position_v1", boundary=boundary,
                                     offset_us=shift, end_us=b)
-            validate(review)
+            try:
+                validate(review)
+            except ValueError:
+                check_export_size(review)
+                raise
             name = f"game-{len(games)+1:02d}.json"
             games.append((name, review))
             summary.update(review=name, first_pts=rows[start]["pts"], last_pts=rows[offset-1]["pts"],
@@ -122,15 +126,18 @@ def main():
     parser.add_argument("plan", type=Path)
     parser.add_argument("--auto", action="store_true", help="suggest ranges from visible HP changes")
     parser.add_argument("--gm", type=Path, help="pinned local game data for optional per-game hypotheses")
+    parser.add_argument("--v2", action="store_true", help="keep every measured point in each v2 review")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     try:
         index, games = split(read_json(args.observations, 128_000_000), read_json(args.plan, 2_000_000),
-                             auto=args.auto,gm=args.gm)
+                             auto=args.auto,gm=args.gm,v2=args.v2)
         args.output_dir.mkdir(mode=0o700)
         for filename, report in [*games, ("index.json",index), ("playlist.json",playlist(index,games))]:
             with (args.output_dir/filename).open("x") as f:
                 json.dump(report,f,allow_nan=False,separators=(",",":"))
+    except ReviewCapacityError as exc:
+        parser.error(str(exc))
     except (OSError, ValueError, KeyError, IndexError, TypeError, ArithmeticError, subprocess.SubprocessError) as exc:
         parser.error("Check permission, source, ranges and new output folder: "+type(exc).__name__)
 

@@ -29,17 +29,13 @@ function validateVideoPlaylist(value) {
 function videoStreamReview(measured,start,end,offset,boundary) {
   const selected=measured.frames.filter(([t])=>t>=start&&t<end);
   if(!selected.length)throw Error('empty');
-  const count=Math.min(250,selected.length);
-  let prior=-1;
-  const points=Array.from({length:count},(_,i)=>{
-    const j=count<=1?0:Math.round(i*(selected.length-1)/(count-1));
-    const [time,own,foe,,index,pts,left=null,right=null]=selected[j];
-    const gap=selected.slice(prior+1,j+1).some(row=>row[3]);
-    prior=j;
+  const count=selected.length;
+  if(count>4096)throw Error('too_long');
+  const points=selected.map(([time,own,foe,gap,index,pts,left=null,right=null])=>{
     const quality=gap?'gap':[own,foe,left,right].includes(null)?'partial':'ok';
     return [index,pts,time-start,own,foe,left,right,quality];
   });
-  const doc={schema:'battle_video_review_v1',asset:measured.asset,method:'portrait',sampled:true,
+  const doc={schema:count>260?'battle_video_review_v2':'battle_video_review_v1',asset:measured.asset,method:'portrait',sampled:true,
     points,clock:[1,measured.denom,0,start],events:[],windows:[],engine:null,
     stream:{schema:'battle_video_stream_position_v1',boundary,offset_us:offset,end_us:end}};
   validateLocalBattleReview(doc);
@@ -132,7 +128,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
   function mark(doc,index,fileUs=null){
     selected.textContent='';
     route(current,null,0);
-    if(!doc?.stream){shownUs=null;return;}
+    if(!doc?.stream||(!doc.stream.offset_us&&!url.value&&doc.schema==='battle_video_review_v2')){shownUs=null;return;}
     const s=doc.stream,t=fileUs===null?videoSourceUs(doc,index):s.offset_us+fileUs;
     // Restore the exact source time even before a URL is supplied. Repainting
     // the same scene must not overwrite a manually entered viewing position.
@@ -203,7 +199,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
         '試合を自動判定できません。時刻リンクか手動区間を使用してください。';
     }catch(e){
       if(!active())return;
-      const messages={large:'MP4の上限は128 MiBです。',decoder:'端末がこのデコーダーに対応していません。',
+      const messages={too_long:'試合ごとに区間を短くしてください。',large:'MP4の上限は128 MiBです。',decoder:'端末がこのデコーダーに対応していません。',
         layout:'配信の時刻か画面位置を確認してください。',clock:'元の時刻を照合できません。',playlist:'試合一覧と各区間の形式を確認してください。'};
       status.textContent=(messages[e.message]||'このファイルを解析できません。')+' 時刻リンクか、手元のFFmpegで作った試合一覧を使えます。';
     }finally{if(ticket===nonce){pending=false;drawLink();}}

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"tools"))
 from battle_video_stream import split, playlist
 from battle_video_measure import observations
+from pvpoke_battle_video_archive import MAX_POINTS, V2
 from pvpoke_battle_video_consult import moment
 from pvpoke_battle_video_review import validate
 
@@ -39,6 +40,39 @@ def source():
 
 @skipUnless(shutil.which("node"),"uses shared JS detector")
 class StreamTests(TestCase):
+    def test_v2_export_keeps_all_match_points_with_the_shared_stream_clock(self):
+        data, plan = source()
+        raw = data["frames"][4]["raw"]
+        data["frames"] = [dict(frame_index=i, t_ms=t, t_us=t*1000, pts=55+t, raw=raw, quality_flags=[])
+                          for i, t in enumerate(range(0, 20000, 10))]
+        plan["segments"] = [["match", 0, 5000], ["unknown", 5000, 15000], ["match", 15000, 20000]]
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"obs.json").write_text(json.dumps(data))
+            (folder/"plan.json").write_text(json.dumps(plan))
+            command = [sys.executable, str(ROOT/"tools/battle_video_stream.py"), "obs.json", "plan.json", "--v2"]
+            proc = subprocess.run([*command, "--output-dir", "result"], cwd=folder, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads((folder/"result/playlist.json").read_text())
+            first, second = report["reviews"]
+            self.assertEqual(first["asset"], second["asset"])
+            for review, start in ((first, 0), (second, 15000)):
+                validate(review)
+                self.assertEqual(review["schema"], V2)
+                self.assertFalse(review["sampled"])
+                self.assertEqual([point[1] for point in review["points"]], list(range(55+start, 5055+start, 10)))
+                self.assertEqual(review["clock"][3], start*1000)
+                self.assertEqual(review["stream"]["offset_us"], 60_000_000)
+
+            first_frame = data["frames"][0]
+            data["frames"] = [dict(first_frame, frame_index=i, t_ms=i, t_us=i*1000, pts=55+i)
+                              for i in range(MAX_POINTS+1)]
+            (folder/"obs.json").write_text(json.dumps(data))
+            proc = subprocess.run([*command, "--output-dir", "too-long"], cwd=folder, capture_output=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b"4,096 points. Split the clip", proc.stderr)
+            self.assertFalse((folder/"too-long").exists())
+
     @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"requires FFmpeg")
     def test_right_hand_picture_vfr_and_interleaved_audio(self):
         # Independent picture made from FFmpeg shapes. Active on the right

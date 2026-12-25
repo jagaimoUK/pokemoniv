@@ -12,6 +12,16 @@ import battle_video_infer as solver
 
 sys.path.insert(0, str(solver.ROOT))
 from pvpoke_battle_video_review import SCHEMA, validate, check
+from pvpoke_battle_video_archive import MAX_DOCUMENT, MAX_POINTS, V2
+
+
+class ReviewCapacityError(ValueError):
+    """The complete v2 review needs a shorter clip."""
+
+
+def check_export_size(doc):
+    if doc["schema"] == V2 and len(json.dumps(doc, separators=(",", ":"))) > MAX_DOCUMENT:
+        raise ReviewCapacityError(f"v2 review exceeds {MAX_DOCUMENT:,} characters. Split the clip into shorter sections.")
 
 
 def automatic_steps(rows, team, by_pts):
@@ -31,7 +41,7 @@ def automatic_steps(rows, team, by_pts):
     return dict(team,steps=steps)
 
 
-def build(data, scenario=None, gm=None, annotations=None, practice=None, team=None, *, clip_us=None):
+def build(data, scenario=None, gm=None, annotations=None, practice=None, team=None, *, clip_us=None, v2=False):
     check(data["schema"] == solver.SCHEMA)
     ref, video = data["source_identity"], data["video"]
     base = Fraction(video["time_base"])
@@ -41,6 +51,9 @@ def build(data, scenario=None, gm=None, annotations=None, practice=None, team=No
     check(ref["first_video_pts_us"] == round(origin * base * 1_000_000))
     check(solver.HASH.fullmatch(ref["sha256"]))
     rows = data["frames"]
+    v2 = v2 or (scenario is not None and "reconstruction" in scenario)
+    if v2 and len(rows) > MAX_POINTS:
+        raise ReviewCapacityError(f"v2 review exceeds {MAX_POINTS:,} points. Split the clip into shorter sections.")
     index = {}
     previous = -1
     for i, row in enumerate(rows):
@@ -75,14 +88,18 @@ def build(data, scenario=None, gm=None, annotations=None, practice=None, team=No
                   result["declared_gamemaster_verified"]]
         for window in result["windows"]:
             required.update(index[window[s]] for s in ("from_ms", "to_ms"))
-    check(len(required) <= 260)
-    keep = set(required)
-    # Uniformly sample the rest for the phone. Never drop engine endpoints or labelled events.
-    budget = 260-len(keep)
-    for j in range(budget):
-        keep.add(j*len(rows)//budget)
-    if len(rows) <= 260:
-        keep.update(range(len(rows)))
+    connected = result.get("reconstruction") if result else None
+    if v2:
+        keep = range(len(rows))
+    else:
+        check(len(required) <= 260)
+        keep = set(required)
+        # Keep the original v1 sampling and retain engine endpoints and labelled events.
+        budget = 260-len(keep)
+        for j in range(budget):
+            keep.add(j*len(rows)//budget)
+        if len(rows) <= 260:
+            keep.update(range(len(rows)))
     points = []
     mapping = {}
     prior = -1
@@ -109,18 +126,36 @@ def build(data, scenario=None, gm=None, annotations=None, practice=None, team=No
                         window["turn_budget_after_wall_time_bound"], side("self"), side("opponent")])
     salt = secrets.token_hex(16)
     asset = salt + sha256((salt + ref["sha256"]).encode("ascii")).hexdigest()[:32]
-    doc = dict(schema=SCHEMA, asset=asset, clock=[base.numerator, base.denominator, origin, clip],
+    doc = dict(schema=V2 if v2 else SCHEMA, asset=asset, clock=[base.numerator, base.denominator, origin, clip],
                method="portrait" if data["methods"]["raw"] == "portrait_v1" else "profile",
                points=points, windows=windows, events=[[mapping[i], s, k] for i, s, k in events],
                engine=engine, sampled=len(keep) < len(rows) or data["options"].get("sample_fps") is not None)
+    if connected:
+        # The solver's private HP sets, IVs and stage assumptions stay in
+        # the offline report. Only source-bound anchors enter this document.
+        visible = ("turn", "side", "type", "move", "shielded")
+        anchors = []
+        spans = []
+        for part in connected.get("segments", [connected]):
+            times = [[mapping[index[stamp]], turn] for stamp, turn in part["anchors"]]
+            if anchors and times[0] == anchors[-1]:
+                anchors.pop()
+            anchors.extend(times)
+            actions = [{k: row[k] for k in visible if k in row} for row in part["actions"]]
+            spans.append({"a":times[0][0], "b":times[-1][0], "result":part["result"], "actions":actions})
+        doc["reconstruction"] = {"anchors":anchors, "spans":spans}
     if team is not None:
         from pvpoke_battle_video_team import pack_team
         doc["team"] = pack_team(team,data,{rows[i]["pts"]:mapping[i] for i in keep},gm)
-    validate(doc)
-    if practice is not None:
-        from battle_video_practice import simulate
-        check(result is not None)
-        simulate({**practice, "scenario":scenario}, result, gm, doc)
+    try:
+        validate(doc)
+        if practice is not None:
+            from battle_video_practice import simulate
+            check(result is not None)
+            simulate({**practice, "scenario":scenario}, result, gm, doc)
+    except ValueError:
+        check_export_size(doc)
+        raise
     return doc
 
 
@@ -132,6 +167,7 @@ def main():
     parser.add_argument("--annotations", type=Path)
     parser.add_argument("--practice", type=Path, help="explicit 1v1 HP, energy and shields at a window end")
     parser.add_argument("--team", type=Path, help="3v3 assumptions and decision points at original PTS")
+    parser.add_argument("--v2", action="store_true", help="keep every measured point in a v2 review")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if bool(args.scenario or args.team) != bool(args.gm):
@@ -141,9 +177,11 @@ def main():
                     solver.read_json(args.scenario, 1_000_000) if args.scenario else None, args.gm,
                     solver.read_json(args.annotations, 100_000) if args.annotations else None,
                     solver.read_json(args.practice, 100_000) if args.practice else None,
-                    solver.read_json(args.team, 100_000) if args.team else None)
+                    solver.read_json(args.team, 100_000) if args.team else None, v2=args.v2)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(doc, stream, separators=(",", ":"), allow_nan=False)
+    except ReviewCapacityError as exc:
+        parser.error(str(exc))
     except (ValueError, OSError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
         parser.error(f"Check source, timestamps, engine and clip size ({type(exc).__name__})")
 
