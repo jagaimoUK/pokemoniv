@@ -143,6 +143,44 @@ class CohortTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "event label outside jointly reviewed windows"):
             lock(self.folder)
 
+    def test_manual_interval_match_cannot_raise_automatic_accuracy(self):
+        root = self.folder / "a"
+        source = json.loads((root/"features.json").read_text())["source_identity"]
+        prediction = dict(schema="battle_video_inference_v1", source_identity=source,
+                          analysis_type="offline_conditional_intervals_not_replay",
+                          windows=[dict(from_ms=0, to_ms=1500, inference=dict(
+                              self=dict(status="conditional_unique", candidate_counts=[1])))])
+        seal = lock(self.folder)[0]
+        for kind in ("offline_conditional_intervals_not_replay", None):
+            if kind is None:
+                prediction.pop("analysis_type")
+            (root/"inference.json").write_text(json.dumps(prediction))
+            data = summarize(self.folder, seal, "development", "e"*40)
+            fast = data["metrics"]["self_fast"]
+            self.assertEqual((fast["hits"], fast["n"], fast["fraction"]), (0, 1, 0))
+            game = data["games"]["a"]
+            self.assertEqual(game["metrics"]["self_fast"]["outcomes"]["unresolved"], 1)
+            audit = game["conditional_fast_counts"]
+            self.assertFalse(audit["eligible_for_automatic_accuracy"])
+            self.assertEqual(audit["by_side"]["self"]["counts"]["matched_exact"], 1)
+
+    def test_automatic_counts_require_exact_window_side_and_video_only_input(self):
+        path = self.folder / "a" / "features.json"
+        data = json.loads(path.read_text())
+        seal = lock(self.folder)[0]
+        detector = dict(method="synthetic", input="video_only")
+        data["automatic_fast_counts"] = detector
+        for side, end, hits, expected in (("self",1500,1,1), ("opponent",1500,1,0),
+                                          ("self",1499,1,0), ("self",1500,0,0)):
+            detector["intervals"] = [dict(side=side, window_ms=[0,end], hits=hits)]
+            path.write_text(json.dumps(data))
+            row = summarize(self.folder, seal, "development", "e"*40)["metrics"]["self_fast"]
+            self.assertEqual((row["hits"], row["n"]), (expected, 1))
+        detector["input"] = "scenario"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "video-only"):
+            summarize(self.folder, seal, "development", "e"*40)
+
     def test_missing_is_failure_unlabelled_is_separate_and_no_auto_pass(self):
         seal = lock(self.folder)[0]
         data = summarize(self.folder, seal, "development", "e"*40)

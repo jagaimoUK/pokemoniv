@@ -198,7 +198,7 @@ python tools/battle_video_stream.py observations.json plan.json --auto --output-
 1. 出力を見る前に子フォルダ内の labels.json を確定する。採点器の独立ラベル形式に source_identity を含める。手動HUDは measurement_ref と採点区間を必須とし HP 3pp、ゲージ6ppに固定。言語、画質、機種群、勝敗、演出、音声有無などを strata で記録する。
 2. development、calibration、frozen をセッション別に分ける。frozen は real、human_blind、adjudicated のすべてが true かつ used_for_tuning が false の場合だけ。これらは申告なので第三者が検証する。調整に使った素材は以後 development に移す。
 3. `python tools/battle_video_benchmark.py private` の出力を予測前に別の変更履歴へ保管する。後で再生成した値は事前固定の証拠にならない。
-4. 各子フォルダに同じ録画・時間範囲の features.json と、必要に応じて observations.json、inference.json を置く。該当区間に予測がない通常技は不一致扱い。
+4. 各子フォルダに同じ録画・時間範囲の features.json と、必要に応じて observations.json、inference.json を置く。該当区間に予測がない通常技は不一致扱い。人が指定したシナリオによる inference.json の完全一致は、試合ごとの `conditional_fast_counts` と `conditional_reconstruction` で別に確認する。自動集計は features.json の `automatic_fast_counts`（input が video_only、手法名 method と intervals 内の side、window_ms、hits）だけを使う。左右・開始・終了が一致した区間で回数を比較する。候補のピークを命中に置き換えない。現行の抽出器はこの欄を出力しないため、正解のある区間は自動評価で全件が未出力。手入力や注記付き出力の転記は禁止。独立レビューでは凍結した抽出器からの再現を確認する。
 5. `python tools/battle_video_benchmark.py private --seal "$SEAL" --revision "$(git rev-parse HEAD)" --split frozen --output cohort.json` で各試合、項目別の分母と一致数、未知点の断定、イベント誤差、層別件数を確認する。Wilson区間は各点を独立と仮定した参考値で、同一試合の観測間の相関を補正しない。30件や点推定だけで自動合格にしない。
 
 ### 合成試験を再現する

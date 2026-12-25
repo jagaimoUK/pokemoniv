@@ -293,7 +293,28 @@ def score_reconstruction(inference, labeled_counts, unknown_windows=()):
     return {**report, "eligible_for_automatic_accuracy":False, "scope":"annotated_full_spans"}
 
 
-def score_counts(inference, labeled_counts, unknown_windows=()):
+def automatic_counts(features):
+    """Read only detector-produced intervals, never infer hits from candidate peaks or label boundaries."""
+    output = features.get("automatic_fast_counts")
+    if output is None:
+        return {"windows":[]}
+    if (not isinstance(output, dict) or output.get("input") != "video_only" or
+            not isinstance(output.get("method"), str) or not output["method"].strip() or
+            not isinstance(output.get("intervals"), list)):
+        raise ValueError("expected a video-only count detector")
+    lo, hi = span(features["window_ms"])
+    windows = []
+    for row in output["intervals"]:
+        a, b = span(row["window_ms"])
+        if not lo <= a < b <= hi or row["side"] not in ("self", "opponent"):
+            raise ValueError("invalid automatic count span or side")
+        count = integer(row["hits"])
+        windows.append(dict(from_ms=a, to_ms=b, inference={
+            row["side"]: dict(status="automatic_exact", candidate_counts=[count])}))
+    return {"windows":windows}
+
+
+def score_counts(inference, labeled_counts, unknown_windows=(), *, exact_status="conditional_unique"):
     from battle_video_review_context import UNKNOWN_STATES
     sides = ("self", "opponent")
     estimates = {}
@@ -306,7 +327,7 @@ def score_counts(inference, labeled_counts, unknown_windows=()):
             values = data.get("candidate_counts", [])
             if not isinstance(values, list) or len({integer(v) for v in values}) != len(values):
                 raise ValueError("invalid or duplicate candidate count")
-            if data.get("status") == "conditional_unique" and len(values) != 1:
+            if data.get("status") == exact_status and len(values) != 1:
                 raise ValueError("unique count requires one value")
             estimates[key] = data
 
@@ -327,7 +348,7 @@ def score_counts(inference, labeled_counts, unknown_windows=()):
             scopes[side].append((a, b))
             estimate = estimates.get((a, b, side), {})
             values = estimate.get("candidate_counts", [])
-            unique = estimate.get("status") == "conditional_unique"
+            unique = estimate.get("status") == exact_status
             part = by_side[side]
             if hidden:
                 reason = row.get("reason")
@@ -430,7 +451,7 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
     declared = [v for v in sources if v is not None]
     if declared and any(v != declared[0] for v in declared):
         raise ValueError("source identity mismatch between inputs")
-    if inference is not None and any(labels.get(key) for key in (
+    if (inference is not None or "automatic_fast_counts" in features) and any(labels.get(key) for key in (
             "fast_counts", "fast_episode_windows", "fast_unknown_windows")):
         if len(declared) != len(sources) or not re.fullmatch("[0-9a-f]{64}", declared[0].get("sha256", "")):
             raise ValueError("count scoring requires source identity on all inputs")
@@ -490,6 +511,11 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
             if not coverage_window[0] <= a * 1000 < b * 1000 <= coverage_window[1]:
                 raise ValueError("count window outside feature span")
         result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
+        # The offline scenario supplies human-selected windows, combatants and moves.
+        # Keep the legacy diagnostic, including its assertions on unobservable spans.
+        result["fast_counts"]["eligible_for_automatic_accuracy"] = False
+        result["automatic_fast_counts"] = score_counts(
+            automatic_counts(features), countable, hidden, exact_status="automatic_exact")
         if inference and "reconstruction" in inference:
             result["conditional_reconstruction"] = score_reconstruction(inference, countable, hidden)
     if "event_labels" in labels:

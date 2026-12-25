@@ -141,7 +141,7 @@ def summarize(folder, expected, split, revision):
                 counts = row.get("sample_outcomes", {})
                 n, hits = row.get("eligible_known_labels",0), counts.get("within_tolerance",0)
             else:
-                row = report.get("fast_counts",{}).get("by_side",{}).get(name[:-5],{})
+                row = report.get("automatic_fast_counts",{}).get("by_side",{}).get(name[:-5],{})
                 counts = row.get("counts",{})
                 n, hits = row.get("windows",0), counts.get("matched_exact",0)
             unsafe = row.get("assertions_on_unknown",0)
@@ -153,6 +153,8 @@ def summarize(folder, expected, split, revision):
             events[event][stats["status"]] += 1
         coverage.update(set(g["strata"]))
         results[key] = dict(metrics=metrics, events=report.get("event_classes",{}),
+                            conditional_fast_counts=report.get("fast_counts") if inference else None,
+                            conditional_reconstruction=report.get("conditional_reconstruction"),
                             count_unknown=report.get("fast_counts",{}).get("not_scored_unknown",{}),
                             label_version=g["label_version"], strata=g["strata"])
     require(results, "no games in requested split")
