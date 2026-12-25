@@ -460,3 +460,29 @@ test("only construction creates the construction CPU for both sides", t => {
   simulate("standard");
   assert.equal(factory.mock.callCount(), 2, "construction");
 });
+
+test("spectator probes require a visible difference and a reachable, matching decision", () => {
+  const {simulate} = require("../pvpoke_party_spectator.js");
+  const input = {gamemasterPath:master, seed:1225, handoff:{
+    schema:"rl-private-3v3-handoff-v1", ruleset_id:"cp1500-lv50-v1",
+    own_team:wrap([0,1,4]), opponent_team:wrap([2,3,5])}};
+  const standard = {intents:["standard","standard"], edits:[]};
+  const original = simulate(input, standard, true, 1);
+  const edit = original.options[0];
+  const branch = change => simulate(input, {...standard, edits:[change]}, false);
+  assert.ok(branch(edit));
+  assert.equal(branch({...edit, before:edit.action}), null);
+  assert.equal(branch({...edit, turn:edit.turn+1}), null);
+  assert.equal(branch({...edit, step:original.frames.length}), null);
+  // Identical public histories provide no signal, even when legal alternatives exist.
+  const reply = prior => simulate(input, standard, false, 1, edit.step, prior).options;
+  assert.deepEqual(reply(original.observations), []);
+  assert.deepEqual(reply([]), []);
+  const visibleAt = original.options.find(e=>e.step>edit.step+3).step;
+  const prior = original.observations.slice();
+  const view = JSON.parse(prior[visibleAt]);
+  view.opponent.shields = view.opponent.shields === 2 ? 1 : 2;
+  prior[visibleAt] = JSON.stringify(view);
+  assert.deepEqual(reply(prior), original.options.filter(e=>e.step>=visibleAt));
+  assert.equal(simulate(input, standard, false).signature, original.signature);
+});

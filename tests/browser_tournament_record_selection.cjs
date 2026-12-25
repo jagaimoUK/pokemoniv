@@ -928,7 +928,9 @@ async function scenario(width){
    await has('#tourCpEvidenceRows','試算例 0/14/11');
    await tap('#tourCpEvidenceRows details summary');
    await wait('document.querySelectorAll("#tourCpEvidenceRows details[open] ol li").length===137');
-   assert.doesNotMatch(JSON.stringify(exportReport),/local_candidates|"builds"/);
+   await has("#tourCpEvidenceRows details[open]","本人用の候補一覧");
+   await has("#tourCpEvidenceRows details[open]","全候補は試しません");
+   assert.doesNotMatch(JSON.stringify(exportReport),/local_candidates|"builds"|"atk"|"def"|"hp"|"level"|"ivs"/);
    await layout();
    await js(`(()=>{
     window.recordVertexCount=0;

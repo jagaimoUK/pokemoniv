@@ -47,6 +47,15 @@ class SpectatorTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 spectator.validate(payload, engine)
 
+    def test_unsupported_cramorant_even_without_cp_or_with_complete_build(self):
+        for sid in ("cramorant_gulping", "cramorant_gorging", "cramorant_other"):
+            for fields in ({}, {"cp":1500, "atk":0, "def":14, "hp":11, "level_override":27}):
+                row = dict(card(sid), **fields)
+                with self.subTest(sid=sid, fields=fields), patch.object(PartyBuilder, "_normalize", return_value=[row]), \
+                     patch.object(spectator.battle, "_is_legal_cpu_species", return_value=True), \
+                     self.assertRaisesRegex(ValueError, "観戦では未対応"):
+                    spectator._normalize(PartyBuilder, [row], {}, {}, [], engine, "相手", {})
+
     def test_cancel_before_worker(self):
         with TemporaryDirectory() as folder:
             party = PartyBuilder(Path(folder))
@@ -122,6 +131,27 @@ class SpectatorTests(unittest.TestCase):
                         self.assertIn(change["action"], change["legal"])
                         self.assertNotEqual(change["before"], change["action"])
                         self.assertEqual(line["frames"][0], first["frames"][0])
+                    # With seed 1225 the original worker tried to counter a step-19
+                    # switch at step 1. Reorder the bench in the synthetic roster.
+                    late = dict(payload, members=[payload["members"][i] for i in (3,4,2,0,1,5)],
+                                opponents=[payload["opponents"][i] for i in (3,1,0,2,4,5)],
+                                fixed_slots=[[0,1,2],[0,1,2]])
+                    replay = spectator.compute(party, None, late, catalog, species, cpms, engine, work)
+                    comparison = replay["comparison"]
+                    self.assertEqual(replay["outcome"], "opponent_ko_win")
+                    self.assertEqual([p["tested"] for p in comparison["profile"]], [7]*7)
+                    self.assertEqual(comparison["total"]["tested"], 49)
+                    self.assertEqual(comparison["probes"][0]["kind"], "alternative")
+                    self.assertTrue(all(p["counts"]["tested"] <= 160 for p in comparison["probes"]))
+                    branches = comparison["branches"]
+                    self.assertEqual([b["kind"] for b in branches[:2]], ["alternative","counter"])
+                    self.assertEqual(branches[0]["change"]["step"], 19)
+                    previous, step = replay["frames"], 0
+                    for branch in branches:
+                        at = branch["change"]["step"]
+                        self.assertGreater(at, step)
+                        self.assertEqual(branch["frames"][:at], previous[:at])
+                        previous, step = branch["frames"], at
                     with patch.object(spectator,"calculation_version",side_effect=["1","2"]), \
                          patch.object(spectator,"_run_worker",return_value=first):
                         with self.assertRaisesRegex(ValueError, "ゲームデータが更新"):

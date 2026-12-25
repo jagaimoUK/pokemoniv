@@ -71,26 +71,27 @@ const httpOnly=process.argv.includes("--http-only");
   }
   const {chromium}=require("playwright");
   browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||"/usr/bin/chromium",args:["--no-sandbox","--disable-dev-shm-usage"]});
-  for(const width of [320,390]){
-   const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
+  for(const width of (fixed?[320,390,720,1280]:[320,390])){
+   const mobile=width<720,press=mobile?"tap":"click";
+   const context=await browser.newContext({isMobile:mobile,hasTouch:mobile,viewport:{width,height:844}});
    const page=await context.newPage(),starts=[],errors=[];
    page.on("pageerror",e=>errors.push(e.message));
    page.on("request",r=>{if(r.url().endsWith("/app-api/team-battle/start"))starts.push(r.postDataJSON())});
    await page.addInitScript(key=>{if(location.pathname==="/app/team-battle")window.__spectatorEntry={hash:location.hash,packet:sessionStorage.getItem(key)}},KEY);
-   await page.goto(conf.url+"/app/party");await page.locator("#key").fill(conf.key);await page.locator("#login").tap();
+   await page.goto(conf.url+"/app/party");await page.locator("#key").fill(conf.key);await page.locator("#login")[press]();
    await page.waitForSelector("#workspace:not([hidden])");
-   await page.getByRole("button",{name:"切り替え・保存",exact:true}).tap();
+   await page.getByRole("button",{name:"切り替え・保存",exact:true})[press]();
    await page.selectOption("#saved",await page.locator("#saved option").nth(1).getAttribute("value"));
-   await page.locator("#load").tap();
+   await page.locator("#load")[press]();
    await page.waitForFunction(()=>document.getElementById("partyLibraryMessage").textContent.includes("読み込みました"));
-   await page.locator("#partyLibraryClose").tap();
-   await page.locator("[data-tab=selection]").tap();
-   await page.locator("#tourLoad").tap();
+   await page.locator("#partyLibraryClose")[press]();
+   await page.locator("[data-tab=selection]")[press]();
+   await page.locator("#tourLoad")[press]();
    await page.locator("#tourOpponent option").filter({hasText:"合成観戦相手"}).waitFor({state:"attached"});
    await page.locator("#tourOpponent").selectOption(conf.spectator.opponent_id);
    await page.waitForFunction(()=>!document.getElementById("tourUseAnalysis").disabled);
-   await page.locator("#tourUseAnalysis").tap();
-   await page.locator("#tourPracticeRegistered").tap();
+   await page.locator("#tourUseAnalysis")[press]();
+   await page.locator("#tourPracticeRegistered")[press]();
    await page.waitForSelector("#practicePick:not([hidden])");
    const completed=page.waitForResponse(async r=>r.url().endsWith("/app-api/party/status")&&r.ok()&&["done","error","cancelled"].includes((await r.json()).status),{timeout:90000});
    const started=page.waitForResponse(r=>r.url().endsWith("/app-api/party/start")&&r.request().postDataJSON().spectator===true);
@@ -99,13 +100,17 @@ const httpOnly=process.argv.includes("--http-only");
     assert.equal((await call("/app-api/party/portraits",{ids:[845]},false)).status,401);
     for(const ids of [[false],[-1],["../secret"],Array(13).fill(845)])
      assert.equal((await call("/app-api/party/portraits",{ids})).status,400);
-    await page.getByRole("button",{name:"この6体で勝ち筋を比較",exact:true}).tap();
+    await page.getByRole("button",{name:"この6体で勝ち筋を比較",exact:true})[press]();
     const area=page.locator("#winningLines");
     const grids=area.locator(".line-grid");
-    for(const [i,ids] of [[0,[1,4,0]],[1,[2,5,3]]]){
-     for(const index of ids)await grids.nth(i).locator("button").nth(index).tap();
+    for(const grid of await grids.all()){
+     assert.equal(await grid.locator("button").count(),6);
+     assert.equal(await grid.evaluate(e=>new Set([...e.children].map(b=>b.offsetLeft)).size),mobile?3:6);
     }
-    await area.getByRole("button",{name:"この選出で勝ち筋を比べる"}).tap();
+    for(const [i,ids] of [[0,[1,4,0]],[1,[2,5,3]]]){
+     for(const index of ids)await grids.nth(i).locator("button").nth(index)[press]();
+    }
+    await area.getByRole("button",{name:"この選出で勝ち筋を比べる"})[press]();
     const response=await started;
     const payload=response.request().postDataJSON();
     assert.deepEqual(payload.fixed_slots,[[1,0,4],[2,3,5]]);
@@ -118,8 +123,20 @@ const httpOnly=process.argv.includes("--http-only");
     if(process.env.PARTY_TEST_PORTRAITS==="1"){
      await page.waitForFunction(()=>[...document.querySelectorAll(".line-card img")].filter(img=>img.naturalWidth>0).length===6);
     }
+    const tabs=area.locator(".line-tabs button");
+    assert.equal(await tabs.count(),r.comparison.branches.length+1);
+    assert.ok(r.comparison.branches.length);
+    const checkLayout=async index=>{
+     assert.equal(await tabs.nth(index).getAttribute("aria-pressed"),"true");
+     assert.equal(await area.locator('.line-tabs [aria-pressed=true]').count(),1);
+     assert.equal(await page.locator("#aiSpectator").getByRole("button",{name:/練習/}).count(),0);
+     assert(await area.evaluate(e=>[e,...e.querySelectorAll(".line-grid,.line-tabs,.line-tabs button,.line-card")].every(n=>n.scrollWidth<=n.clientWidth+1)));
+     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    };
+    await checkLayout(0);
     for(const [i,trial] of r.comparison.branches.entries()){
-     await area.locator(".line-tabs button").nth(i+1).tap();
+     await area.locator(".line-tabs button").nth(i+1)[press]();
+     await checkLayout(i+1);
      assert.equal(await page.locator("#aiSpectator .ai-spectator-seek").inputValue(),String(trial.change.step-1));
      const survivors=trial.frames.at(-1).state.sides.flatMap(s=>s.team.filter(m=>m.hp>0));
      assert.equal(await area.locator(".line-down").count(),6-survivors.length);
@@ -129,17 +146,18 @@ const httpOnly=process.argv.includes("--http-only");
     assert.equal(starts.length,0);
     const palette=await area.evaluate(e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).color]);
     assert.deepEqual(palette,["rgb(219, 217, 200)","rgb(48, 60, 48)"]);
+    await tabs.first()[press]();await checkLayout(0);
     if(width===320){
-     await grids.first().locator("button").nth(1).tap();
+     await grids.first().locator("button").nth(1)[press]();
      assert.equal(await area.locator(".line-card").count(),0);
      assert(await page.locator("#aiSpectator").isHidden());
      assert.deepEqual(errors,[]);
      console.log("PASS fixed selection, policy grid, branch seek and reset",width);
      await context.close();continue;
     }
-    await Promise.all([page.waitForURL("**/app/team-battle"),area.getByRole("button",{name:"この3体で最初から練習",exact:true}).tap()]);
+    await Promise.all([page.waitForURL("**/app/team-battle"),area.getByRole("button",{name:"この3体で最初から練習",exact:true})[press]()]);
    }else{
-    await page.getByRole("button",{name:"この6体でAI対AIを観戦",exact:true}).tap();
+    await page.getByRole("button",{name:"この6体でAI対AIを観戦",exact:true})[press]();
     const response=await started;
     assert.equal(response.status(),200,await response.text());
     assert.deepEqual(response.request().postDataJSON().opponents.map(r=>[r.species,r.cp]),slots.map(r=>[r.species,r.cp]));
@@ -148,11 +166,11 @@ const httpOnly=process.argv.includes("--http-only");
     const pane=page.locator("#aiSpectator");
     await pane.waitFor({state:"visible"});
     assert.equal(await pane.locator("progress").count(),12);
-    await pane.getByRole("button",{name:"次へ",exact:true}).tap();
-    await pane.getByRole("button",{name:"前へ",exact:true}).tap();
+    await pane.getByRole("button",{name:"次へ",exact:true})[press]();
+    await pane.getByRole("button",{name:"前へ",exact:true})[press]();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.equal(starts.length,0);
-    await Promise.all([page.waitForURL("**/app/team-battle"),pane.getByRole("button",{name:"この選出・個体条件で練習",exact:true}).tap()]);
+    await Promise.all([page.waitForURL("**/app/team-battle"),pane.getByRole("button",{name:"この選出・個体条件で練習",exact:true})[press]()]);
    }
    await page.waitForFunction(()=>document.getElementById("status").textContent.includes("仮の相手を設定しました"));
    const incoming=await page.evaluate(k=>({entry:window.__spectatorEntry,left:sessionStorage.getItem(k),hash:location.hash}),KEY);
@@ -163,7 +181,7 @@ const httpOnly=process.argv.includes("--http-only");
    assert.deepEqual(form.own,result.practice.own_members);assert.deepEqual(form.other,result.practice.opponent_members);
    assert.equal(starts.length,0,"Replay transfer must never auto-start");
    const reply=page.waitForResponse(r=>r.url().endsWith("/app-api/team-battle/start"));
-   await page.locator("#quick-start").tap();
+   await page.locator("#quick-start")[press]();
    const accepted=await reply,state=await accepted.json();
    assert.equal(accepted.status(),200,JSON.stringify(state));
    assert.deepEqual(accepted.request().postDataJSON(),result.practice);

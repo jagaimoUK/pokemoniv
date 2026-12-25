@@ -13,7 +13,7 @@ function tournamentCpPreview(host,row,local,reason){
  const format=([a,d,h,level])=>a+'/'+d+'/'+h+'　PL'+level;
  const list=node('details');
  list.append(node('summary','CP'+detail.cp+'　試算例 '+format(detail.builds[0])+'　全'+count+'件'));
- list.append(node('p','攻撃 / 防御 / HP。先頭は能力値の積が最大の例で、実際の個体値は不明です。','note'));
+ list.append(node('p','本人用の候補一覧です（攻撃 / 防御 / HP・レベル）。実際の個体値は不明です。勝ち筋の比較では、CPだけが分かる場合、先頭の代表個体（能力値の積が最大）1件を使い、全候補は試しません。','note'));
  const lines=node('ol');
  lines.style.cssText='max-height:16rem;overflow:auto;font-variant-numeric:tabular-nums';
  list.addEventListener('toggle',()=>{

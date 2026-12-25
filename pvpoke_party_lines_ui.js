@@ -281,10 +281,10 @@ function showWinningLines(r,handoff){
  for(const [i,side] of [r.selection.own,r.selection.opponent].entries()){
   details.append(node('h4',i?'相手':'自分'));
   for(const p of side)details.append(node('p',partyDisplay(p.species)+'　CP'+p.cp+'　'+p.atk+'/'+p.def+'/'+p.hp+'　PL'+p.level+
-    (p.cp_candidate_count?'（CP一致 '+p.cp_candidate_count+'候補の試算例）':p.iv_assumption==='default'?'（既定の個体値）':'')));
+    (p.cp_candidate_count?'（CP一致 '+p.cp_candidate_count+'候補のうち代表1件）':p.iv_assumption==='default'?'（既定の個体値）':'')));
  }
  details.append(node('p','盾各2枚、全快、ゲージ0。乱数 '+r.seed+'。比較 '+(data.elapsed_ms/1000).toFixed(2)+'秒。'));
- root.replaceChildren(node('h3','勝ち筋を比べる'),node('p','同じ6体で比較した試算です。実戦勝率や最善手の保証はありません。'),nav,panel,details);
+ root.replaceChildren(node('h3','勝ち筋を比べる'),node('p','同じ6体での試算です。CPだけが分かる場合は代表個体1件を使い、全候補は試しません。実戦勝率や最善手の保証はありません。'),nav,panel,details);
  function draw(index){
   if(!handoff.inputsStillMatch())return;
   const trial=records[index],split=trial.change;
@@ -301,7 +301,7 @@ function showWinningLines(r,handoff){
     item.append(winningPortrait(m.species),node('strong',lineName(m.species)),node('small',j?'後続':'先発'));
     if(m.hp===0){item.classList.add('line-down');item.append(node('b','ダウン'))}
     else for(const [label,v,max] of [['HP',m.hp,m.max_hp],['ゲージ',m.energy_points,100]]){
-     const meter=node('progress');meter.max=max;meter.value=v;meter.setAttribute('aria-label',label);
+     const meter=node('progress');meter.max=max;meter.value=v;meter.setAttribute('aria-label',(i?'相手':'自分')+'の'+partyDisplay(m.species)+' '+label);
      item.append(node('small',label+' '+v+'/'+max),meter);
     }
     grid.append(item);
@@ -318,17 +318,23 @@ function showWinningLines(r,handoff){
   const profile=data.profile.find(p=>p.intent===trial.intent);
   if(!split||trial.kind==='alternative'&&trial.intent!=='standard')
    panel.append(node('p','自分は「'+LINE_INTENTS[profile.intent]+'」で固定。相手の方針を変えると '+lineScore(profile)));
-  const next=trial.kind==='standard'?(data.probes.some(p=>p.kind==='alternative')?'alternative':records[1]?.kind==='counter'?'counter':null):
-   ({alternative:'counter',counter:'answer',answer:'recounter'})[trial.kind];
-  const probe=data.probes.find(p=>p.kind===next);
-  if(probe){
-   const mine=['answer','alternative'].includes(next);
-   panel.append(node('p',(mine?'自分':'相手')+'が一手を変えた場合　'+lineScore(probe.counts)));
-   if(!records.some(b=>b.kind===next)&&probe.counts.tested===probe.counts.expected&&!probe.counts.unresolved)panel.append(node('p',mine?'試した範囲に別の勝ち筋はありません。':'試した範囲で逆転は見つかりませんでした。'));
+  // A standard win can have both a failed alternative search and a counter.
+  const counterParent=records.some(b=>b.kind==='alternative')?'alternative':'standard';
+  const parents={alternative:'standard',counter:counterParent,answer:'counter',recounter:'answer'};
+  for(const {kind,counts} of data.probes){
+   if(parents[kind]!==trial.kind)continue;
+   const mine=kind==='answer'||kind==='alternative';
+   panel.append(node('p',(mine?'自分':'相手')+'が一手を変えた場合（自分の成績）　'+lineScore(counts)));
+   if(records.some(b=>b.kind===kind))continue;
+   if((mine?counts.wins:counts.losses)>0){
+    panel.append(node('p',labels[kind]+'は見つかりましたが、再生できません。'));
+   }else if(!counts.expected){
+    panel.append(node('p',(mine?'自分':'相手')+'が変更できる手はありませんでした。'));
+   }else if(counts.tested===counts.expected&&!counts.unresolved){
+    panel.append(node('p',mine?'試した範囲に別の勝ち筋はありません。':'試した範囲で逆転は見つかりませんでした。'));
+   }
   }
-  if(index===0&&!records.slice(1).some(b=>b.kind==='alternative')&&trial.outcome==='self_ko_win')
-   panel.append(node('p','標準以外の勝ち筋は今回の比較では見つかりませんでした。'));
-  if(data.limited)panel.append(node('p','計算上限に達したため、未検証の手があります。'));
+  if(data.limited)panel.append(node('p','計算や出力の上限により、一部の手を検証・再生できない場合があります。'));
   const replay={...r,frames:trial.frames,outcome:trial.outcome};
   const controls=node('div',null,'tools');
   controls.append(winningButton(split?'変更直前から見る':'最初から見る',()=>{

@@ -25,7 +25,7 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
   const used = [false,false], changes = [], options = [], path = [], frames = [];
   const observations = [];
   let visible = !priorViews;
-  let result = session.response(), cursor = 0, size = 0, step = 0;
+  let result = session.response(), cursor = 0, size = 0, step = 0, applied = 0;
   if (record) {
     const initial = session.privateReplay().initial;
     frames.push({turn:initial.turn, elapsed_ms:0, step:0, phase:"initial", state:initial, events:[]});
@@ -38,13 +38,18 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
       // Delay a reply until this player can distinguish the changed history.
       // An unobservable wait, hidden bench or opponent input is not a signal.
       observations[step] = JSON.stringify(views[exploreSide]);
-      if (priorViews && priorViews[step] !== observations[step]) visible = true;
+      if (priorViews?.[step] && priorViews[step] !== observations[step]) visible = true;
     }
-    const actions = views.map((view,i) => {
+    const actions = [];
+    for (const [i, view] of views.entries()) {
       const standard = cpus[i](view);
       const normal = intentAction(view, plan.intents[i], used[i], standard);
       const change = plan.edits.find(c => c.side === i && c.step === step);
-      if (change && (change.before !== normal || change.turn !== view.turn)) throw Error("Branch mismatch");
+      if (change) {
+        // An inapplicable edit invalidates only this hypothetical line.
+        if (change.before !== normal || change.turn !== view.turn || !view.legal_actions.includes(change.action)) return null;
+        applied++;
+      }
       const choice = change ? change.action : normal;
       if (!view.legal_actions.includes(choice)) throw Error("Illegal policy action");
       if (i === exploreSide && visible && step > after && view.opponent.active_species) {
@@ -58,8 +63,8 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
           hp:actor.hp, energy:actor.energy_points, shields:view.own.shields});
       }
       if (normal !== standard) used[i] = true;
-      return choice;
-    });
+      actions.push(choice);
+    }
     path.push(actions.join("/"));
     result = session.step(actions);
     if (!record) continue;
@@ -73,6 +78,8 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
     if (size > MAX_BYTES-4096) return {frames, outcome:"output_limit", changes, options:[]};
     frames.push(frame);
   }
+  // An earlier KO must not be credited to a decision that was never made.
+  if (applied !== plan.edits.length) return null;
   const outcome = result.observation ? "decision_limit" : result.info.outcome;
   verifyEnding(outcome, record ? frames.at(-1).state : session.privateReplay().state);
   const signature = crypto.createHash("sha256").update(path.join(",")).digest("hex");
@@ -124,18 +131,28 @@ function compare(input, base, started) {
   let bytes = Buffer.byteLength(JSON.stringify(base.frames));
   function keep(plan, kind, trial, split) {
     const replay = simulate(input, plan, true);
-    if (trial && replay.signature !== trial.signature && replay.outcome !== "output_limit") throw Error("Non-reproducible probe");
-    if (replay.outcome === "output_limit") { comparison.limited = true; return false; }
+    if (!replay || replay.outcome === "output_limit" || (trial && replay.signature !== trial.signature)) {
+      comparison.limited = true;
+      return false;
+    }
     const change = split ? replay.changes.find(c=>c.step===split.step && c.side===split.side) : replay.changes[0];
-    if (!change) throw Error("Missing change");
-    bytes += Buffer.byteLength(JSON.stringify(replay.frames));
-    if (bytes > MAX_BYTES - 65536) { comparison.limited = true; return false; }
+    if (!change) { comparison.limited = true; return false; }
+    const extra = Buffer.byteLength(JSON.stringify(replay.frames));
+    if (bytes + extra > MAX_BYTES - 65536) { comparison.limited = true; return false; }
+    bytes += extra;
     branches.push({kind, intent:plan.intents[0], change, outcome:replay.outcome, frames:replay.frames});
     return true;
   }
-  function probe(plan, side, after, kind) {
-    const prior = after ? simulate(input, {...plan,edits:plan.edits.slice(0,-1)}, false, side, after).observations : null;
-    const source = simulate(input, plan, false, side, after, prior);
+  function probe(plan, side, kind) {
+    // A grid win changes one decision via its intent, with no explicit edit.
+    // Compare that first reply to standard. Later replies remove only the last edit.
+    const last = plan.edits.at(-1);
+    const after = last?.step ?? branches.at(-1)?.change.step ?? 0;
+    const parent = last ? {...plan, edits:plan.edits.slice(0,-1)} : standard;
+    const prior = after ? simulate(input, parent, false, side, after) : null;
+    if (after && !prior) { comparison.limited = true; return null; }
+    const source = simulate(input, plan, false, side, after, prior?.observations);
+    if (!source) { comparison.limited = true; return null; }
     const group = tally(source.options.length);
     probes.push({kind, counts:group.counts});
     let picked = null;
@@ -143,7 +160,8 @@ function compare(input, base, started) {
       if (!available() || group.counts.tested >= 160) { comparison.limited = true; break; }
       const candidate = {...plan, edits:[...plan.edits,edit]};
       const trial = simulate(input, candidate, false);
-      group.add(trial);
+      group.add(trial ?? {outcome:"branch_mismatch"});
+      if (!trial) continue;
       // Prefer an explicit decision over changing a cooldown wait on the same turn.
       if (trial.outcome === (side ? LOSS : WIN) &&
           (!picked || picked.edit.before === "wait" && edit.before !== "wait")) picked = {candidate,trial,edit};
@@ -154,15 +172,15 @@ function compare(input, base, started) {
   if (winning && available()) {
     if (!keep(winning,"alternative")) winning = null;
   } else {
-    winning = available() ? probe(standard,0,0,"alternative") : null;
+    winning = available() ? probe(standard,0,"alternative") : null;
   }
   if (!winning && base.outcome === WIN) winning = standard;
   if (winning && available()) {
-    const counter = probe(winning,1,0,"counter");
+    const counter = probe(winning,1,"counter");
     if (counter && available()) {
       // A reply starts strictly after the opponent's changed decision.
-      const answer = probe(counter,0,counter.edits.at(-1).step,"answer");
-      if (answer && available()) probe(answer,1,answer.edits.at(-1).step,"recounter");
+      const answer = probe(counter,0,"answer");
+      if (answer && available()) probe(answer,1,"recounter");
     }
   }
   comparison.limited ||= !available();
@@ -191,4 +209,4 @@ if (require.main === module) {
     process.exitCode = 1; // no traces/rosters/internal paths in logs
   }
 }
-module.exports = {run};
+module.exports = {run, simulate};

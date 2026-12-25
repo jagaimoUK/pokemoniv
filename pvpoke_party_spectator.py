@@ -98,7 +98,8 @@ def _normalize(builder, rows, catalog, species, cpms, engine, label, moves):
     cards = builder._normalize(resolved, catalog, species, cpms, engine, label)
     for raw, card, assumptions_for_card in zip(rows, cards, assumptions):
         sid = card["species"]
-        if (is_mega_form(sid) or not battle._is_legal_cpu_species(sid, species.get(sid), allow_cramorant=True)
+        if (is_mega_form(sid) or sid.startswith("cramorant_")
+                or not battle._is_legal_cpu_species(sid, species.get(sid), allow_cramorant=True)
                 or battle._unsupported_move(card, moves)):
             raise ValueError("観戦では未対応のポケモン・技です: " + sid)
         battle.prepared(battle.prepared_card(card))

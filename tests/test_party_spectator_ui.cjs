@@ -50,7 +50,7 @@ console.log('PASS: existing app entry, same job, result handler, registered rost
 // semantics, paired active states, controls and practice transfer data.
 const vm=require('node:vm');
 class E{
- constructor(tag,txt='',cls=''){this.tagName=tag;this.textContent=txt??'';this.className=cls||'';this.children=[];this.attrs={};this.hidden=false;this.disabled=false;}
+ constructor(tag,txt='',cls=''){this.tagName=tag;this.textContent=txt??'';this.className=cls||'';this.children=[];this.attrs={};this.dataset={};this.classList={add(){}};this.hidden=false;this.disabled=false;}
  append(...xs){this.children.push(...xs)}
  replaceChildren(...xs){this.children=xs}
  setAttribute(k,v){this.attrs[k]=v}
@@ -106,3 +106,38 @@ for(const mutate of [x=>x.practice.own_members[0].atk++,x=>x.selection.opponent.
  const copy=clone(line);mutate(copy);assert.throws(()=>context.validateWinningLines(copy,fixed));
 }
 console.log('PASS fixed selections, practice identity, counts, draw and unresolved endings');
+
+// A failed or unrecordable alternative leaves both probes on the standard tab.
+inputCurrent=true;
+const report=new E('div');
+context.report=report;
+vm.runInContext('winningSession={result:report,pictures:{}}',context);
+const winCounts={...counts,wins:1,losses:0};
+const won={...line,seed:1225,outcome:'self_ko_win',frames:[frame(0,0),frame(1,500,3,0)],
+ comparison:{...line.comparison,elapsed_ms:1,total:winCounts,profile:[{intent:'standard',...winCounts}]}};
+const noWin={...counts,tested:2,expected:2,losses:2};
+const counter={...counts,tested:3,expected:3,wins:2};
+function displayProbes(alt,reply,limited=false){
+ const probes=[{kind:'alternative',counts:alt},{kind:'counter',counts:reply}];
+ context.showWinningLines({...won,comparison:{...won.comparison,probes,limited}},{request:fixed,inputsStillMatch:()=>true});
+ return descendants(report,e=>e.tagName==='p').map(e=>e.textContent).join('\n');
+}
+const text=displayProbes(noWin,counter);
+assert.match(text,/自分が一手.*0勝 2敗.*2\/2通り/);
+assert.match(text,/相手が一手.*自分の成績.*2勝 1敗.*3\/3通り/);
+assert.equal(text.match(/勝ち筋.*ありません/g)?.length,1);
+assert.doesNotMatch(text,/標準以外|逆転は見つかりません/);
+assert.equal(descendants(report,e=>e.tagName==='button'&&e.textContent.includes('練習')).length,1);
+assert.equal(descendants(root,e=>e.tagName==='button'&&e.textContent.includes('練習')).length,0);
+assert.deepEqual(descendants(report,e=>e.tagName==='progress').map(e=>e.attrs['aria-label']),
+ ['a','b','c'].flatMap(id=>['HP','ゲージ'].map(label=>'自分の名前-'+id+' '+label)));
+const limited=displayProbes({...noWin,wins:1,losses:1},{...counter,expected:8},true);
+assert.match(limited,/1勝 1敗.*2\/2通り/);
+assert.match(limited,/相手が一手.*3\/8通り/);
+assert.match(limited,/別の勝ち筋は見つかりましたが、再生できません/);
+assert.doesNotMatch(limited,/勝ち筋.*ありません|見つかりません/);
+const unresolved=displayProbes({...noWin,losses:1,unresolved:1},{...counter,wins:3,losses:0});
+assert.match(unresolved,/未決着 1/);
+assert.doesNotMatch(unresolved,/勝ち筋.*ありません/);
+assert.match(unresolved,/逆転は見つかりません/);
+console.log('PASS standard win, two probe summaries, self perspective, one practice action, named meters and limits');
