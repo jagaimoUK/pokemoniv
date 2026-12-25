@@ -231,6 +231,17 @@ function partyReportView(state){
   partyCards(box,names(m.foe),m.foe.map(k=>pair.includes(k)?'changed':''));
   if(pair.length)box.append(node('div','要注意　'+names(pair).join(' ＋ '),'party-work-warn'));
   box.append(partyButton('相手の6体を編集',partyEnemyEditor));
+  if(still()&&typeof aiSpectatorRequest==='function'){
+   const selectedField=state.field,selectedMatch=state.match;
+   const cards=ids=>ids.map(k=>qualityCard(data.labels[k]));
+   const watch=partyButton('この相手6体でAI対AIを観戦',()=>{
+    const current=()=>partyViews.report===state&&still()&&state.field===selectedField&&state.match===selectedMatch;
+    if(activeJob||startPending||!current())return;
+    void wrap('spectator',false,false,null,cards(m.foe),null,null,false,
+      {spectatorMembers:cards(team),selectionUnchanged:current});
+   });
+   box.append(watch);
+  }
   const choices=partyPanel(root,'こちらの選出');
   partyChoices.forEach((n,i)=>{
    const btn=partyButton(partyChoiceLabels[i]+'　'+partyScore(p.results[n].outcomes),()=>{state.choice=i;partyPaintReport()});

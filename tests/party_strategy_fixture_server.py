@@ -11,6 +11,7 @@ from http.server import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = os.environ.get("PARTY_TEST_NATIVE_BATTLE") == "1"
+SPECTATOR_E2E = os.environ.get("PARTY_TEST_SPECTATOR_E2E") == "1"
 sys.path.insert(0, str(ROOT))
 os.environ['PVP_ENGINE'] = 'direct'
 os.environ['PVP_API_KEY'] = 'fixture-' + 'x'*32
@@ -30,6 +31,8 @@ work = Path(workspace.name)
 gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
 approved = os.environ.get("TASK34_APPROVED_DATA_DIR") if NATIVE else None
 approved_bytes = (Path(approved)/"gamemaster.json").read_bytes() if approved else None
+if SPECTATOR_E2E and not approved_bytes:
+    raise ValueError("Spectator E2E requires pinned approved data and Native worker")
 if approved_bytes is not None:
     from pvpoke_data_snapshot import FILES
     if hashlib.sha256(approved_bytes).hexdigest()!=FILES["gamemaster.json"][1]:
@@ -87,6 +90,11 @@ if OWNED_BUILD:
     os.environ['PVP_ARCHIVE_DIR'] = str(work)
 battle_store = BattleStore.from_volume() if OWNED_BUILD else BattleStore(work / 'battle_analysis.sqlite3')
 ownership = Ownership(battle_store, species_ids=species)
+if os.environ.get('PARTY_TEST_INSTANCE_BINDING') == '1':
+    for ident in ('copy-a','copy-b','defer','prior'):
+        ownership.confirm('event-'+ident,ident,expected_revision=0,state='confirmed_owned',register_if_missing=True,
+            observation={'species_id':'azumarill','ivs':{'attack':0,'defense':15,'hp':15},'current_cp':1499,
+            'current_moves':{'fast':'BUBBLE','charged':['ICE_BEAM','PLAY_ROUGH']}})
 if os.environ.get('PARTY_TEST_OWNED_SYNC') == '1':
     ownership.confirm(
         'ev-fix-1', 'inst-fix-azu', expected_revision=0, state='confirmed_owned',
@@ -139,6 +147,28 @@ if NATIVE:
     own_fixture = deepcopy(fixture_rows)
     own_fixture[0]['species']='quagsire_shadow'
     own_fixture[2]['level_override']=44.5
+spectator_fixture = None
+if SPECTATOR_E2E:
+    # Registry stores only observed CP / moves; IVs below are used solely to
+    # generate legal synthetic CP values (never exposed to the spectator).
+    from pvpoke_tournament_ai import server_actor
+    from pvpoke_tournament_registry import TournamentRegistry
+    def legal_rows(ids):
+        return [dict(species=sid,fast=catalog[sid]["fastMoves"][0],
+                     charged1=engine.charged_move_pool(species[sid])[0],
+                     charged2=engine.charged_move_pool(species[sid])[1],
+                     atk=0,hp=15,**{"def":15}) for sid in ids]
+    own_fixture = legal_rows(["azumarill","lanturn","umbreon","skarmory","machamp","altaria"])
+    registered = legal_rows(["quagsire","clodsire","fearow","wigglytuff","lapras","noctowl"])
+    exact = party._normalize(registered,catalog,species,cpms,engine,"fixture")
+    slots = [{**{k:raw[k] for k in ("species","fast","charged1","charged2")},"cp":card["cp"]}
+             for raw,card in zip(registered,exact)]
+    registry = TournamentRegistry(Path(os.environ["PVP_TOURNAMENT_AI_STORAGE_DIR"]),
+                                  lambda:{"ready":True,"species":catalog})
+    saved_roster = registry.request(server_actor(private_root_key=True),
+                                   {"operation":"save-roster","name":"合成観戦相手","slots":slots})
+    assert not saved_roster.get("errors"), saved_roster
+    spectator_fixture = {"opponent_id":saved_roster["opponent_id"],"slots":slots}
 party.save_party({'name':'Browser fixture','members':own_fixture})
 meta_rows = fixture_rows + [{'species':'primeape','fast':'COUNTER',
     'charged1':'ICE_PUNCH','charged2':'CLOSE_COMBAT'}]
@@ -178,6 +208,8 @@ if NATIVE:
                                     for n,(src,_) in real_worker.SNAPSHOT_FILES.items()}
 
     real_worker.PARTY=party
+    if SPECTATOR_E2E:
+        real_worker.WORK=work
     real_worker.engine.game_data=lambda: (gm, cpms, species)
     genuine=ThreadingHTTPServer(('127.0.0.1',0),real_worker.Handler)
     threading.Thread(target=genuine.serve_forever,daemon=True).start()
@@ -185,7 +217,8 @@ if NATIVE:
     network_request=gateway.backend._request
 
 def request(path, payload=None, **kwargs):
-    if NATIVE and (path.startswith('/api/team-battle/') or path=='/api/tournament/cp-matchups'):
+    if NATIVE and (path.startswith('/api/team-battle/') or path=='/api/tournament/cp-matchups' or
+                   (SPECTATOR_E2E and path in ('/api/party/start','/api/party/status','/api/party/cancel'))):
         return network_request(path,payload,**kwargs)
     args = payload or {}
     if path == '/api/catalog':return {'ready':True,'species':catalog,'moves':{
@@ -193,10 +226,18 @@ def request(path, payload=None, **kwargs):
         for m in gm['moves']}}
     action = path.rsplit('/',1)[-1]
     if action == 'meta-weights':return party.meta_weights(args.get('changes'))
-    if action == 'owned-candidates':return owned_candidates_for_party(ownership, catalog)
+    if action == 'owned-candidates':
+        if 'identity_lookup' in args:
+            from pvpoke_party_instance_binding import identity_page
+            return identity_page(ownership,args['identity_lookup'])
+        return owned_candidates_for_party(ownership, catalog)
     if action == 'list':return party.list_parties()
-    if action == 'get':return party.get_party(args['id'])
-    if action == 'save':return party.save_party(args)
+    if action == 'get':
+        result=party.get_party(args['id'])
+        if args.get('include_owned_bindings') is True:
+            result['owned_binding_status']=party.party_instance_status(args['id'],inventory=ownership)
+        return result
+    if action == 'save':return party.save_party(args,inventory=ownership)
     if action == 'start':return party.start(args,catalog=catalog,species=species,cpms=cpms,
         engine=engine,work=work,global_lock=lock,global_status=state)
     if action == 'status':return party.run_status(args['job_id'])
@@ -211,7 +252,7 @@ gateway.backend.export_meta_preset = lambda id, sha: meta_presets.export_preset(
 server=ThreadingHTTPServer(('127.0.0.1',0),gateway.Handler)
 gateway.PORT=server.server_port
 gateway.APP_ORIGIN=f'http://127.0.0.1:{server.server_port}'
-print(json.dumps({'url':gateway.APP_ORIGIN,'key':gateway.API_KEY,'saved':saved_info}),flush=True)
+print(json.dumps({'url':gateway.APP_ORIGIN,'key':gateway.API_KEY,'saved':saved_info,**({'spectator':spectator_fixture} if SPECTATOR_E2E else {})}),flush=True)
 try:server.serve_forever()
 finally:
     server.server_close()

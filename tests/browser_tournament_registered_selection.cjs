@@ -34,19 +34,23 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
   const roster=gm.map((m,i)=>({species:m.speciesId,fast:m.fastMoves.at(-1),charged1:m.chargedMoves.at(-1),
    charged2:m.chargedMoves.length>1?m.chargedMoves[0]:null}));
   const saved={opponents:[
-   {id:'r-foe',name:'登録練習相手',rosters:[{id:'r-full',slots:roster}]},
+   {id:'r-foe',name:'登録練習相手',rosters:[{id:'r-full',slots:roster.map((r,i)=>({...r,cp:1400+i}))}]},
    {id:'r-unknown',name:'未確認相手',rosters:[{id:'r-unknown6',slots:roster.map((r,i)=>i?{...r}:{...r,fast:null})}]},
   ]};
   for(const width of [320,390]){
    browser=await chromium.launch({headless:true,executablePath:process.env.STRATEGY_CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
    const context=await browser.newContext({isMobile:true,hasTouch:true,viewport:{width,height:844}});
    const page=await context.newPage();
-   const starts=[],sends=[],errors=[];
+   const starts=[],spectatorStarts=[],sends=[],errors=[];
    page.on('pageerror',e=>errors.push(e.message));
    await page.route('**/*',async route=>{
     const req=route.request();
     if(!req.url().startsWith(conf.url+'/'))return route.abort();
-    if(req.url().endsWith('/app-api/party/start'))starts.push(req.postDataJSON());
+    if(req.url().endsWith('/app-api/party/start')){
+     const value=req.postDataJSON();
+     if(value.spectator){spectatorStarts.push(value);return route.fulfill({status:400,json:{error:'spectator CP request captured'}});}
+     starts.push(value);
+    }
     if(!req.url().endsWith('/app-api/tournament-analysis'))return route.continue();
     const data=req.postDataJSON();sends.push(data.operation);
     if(data.operation==='list-opponents')return route.fulfill({json:saved});
@@ -79,6 +83,8 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    async function choose(){
     await page.locator('#tourPracticeRegistered').tap();
     await page.waitForSelector('#practicePick:not([hidden])');
+    assert.equal(await page.locator('#practicePick > button').count(),1,'Only the explicit selection submission is the primary practice action');
+    assert.equal(await page.locator('#practicePick > button').textContent(),'選出を確定して振り返る');
     for(let i=0;i<3;i++)await pick().nth(i).tap();
    }
    await use('r-unknown');
@@ -86,6 +92,12 @@ runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
    await page.waitForFunction(()=>document.getElementById('tourNotice').textContent.includes('技構成が未確定'));
    assert.equal(starts.length,0);
    await use('r-foe');await choose();
+   const watchResponse=page.waitForResponse(r=>r.url().endsWith('/app-api/party/start')&&r.request().postDataJSON().spectator===true);
+   await page.getByRole('button',{name:'この6体でAI対AIを観戦',exact:true}).tap();
+   assert.equal((await watchResponse).status(),400);
+   await page.waitForFunction(()=>!document.getElementById('analyze').disabled);
+   assert.deepEqual(spectatorStarts[0].opponents.map(r=>r.cp),[1400,1401,1402,1403,1404,1405]);
+   assert.equal(starts.length,0);assert.equal(await enemy.inputValue(),unsaved);
    await page.locator('#tourClearAnalysis').tap();
    await submit.tap();
    await page.waitForFunction(()=>Array.from(document.querySelectorAll('[role=status],#status')).some(n=>n.textContent.includes('登録編成が変わりました')));

@@ -45,12 +45,12 @@ COPY pvpoke_iv_boundaries.js /app/pvpoke_iv_boundaries.js
 COPY pvpoke_sandbox_runner.js pvpoke_observed_native_runner.js /app/
 COPY pvpoke_b06_switch_worker.js pvpoke_b06_switch_comparison.js /app/
 COPY pvpoke_b05_step_worker.js pvpoke_rl_step_worker.js pvpoke_rl_stateful_native.js pvpoke_rl_team_native.js pvpoke_team_practice_review.js pvpoke_team_battle_scenario_plan.js /app/
-COPY pvpoke_party_continuity.js pvpoke_party_cpu.js pvpoke_party_native.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs /app/
+COPY pvpoke_party_continuity.js pvpoke_party_cpu.js pvpoke_party_native.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs pvpoke_party_spectator.js /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_field.js pvpoke_party_scenarios.js pvpoke_party_workspace.js pvpoke_party_workspace.css pvpoke_party_stock.js pvpoke_party_report.js pvpoke_party_changes.js /app/
-COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js /app/
+COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js pvpoke_party_spectator_ui.js /app/
 COPY pvpoke_tournament_winning_line_ui.js pvpoke_tournament_match_review_ui.js pvpoke_tournament_roles_ui.js /app/
 COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Node loads this module at startup for *every* matrix, not just Minior.

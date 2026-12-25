@@ -16,11 +16,25 @@ c.batchState={jobs:[]};assert.throws(()=>c.configureReaderAutomation(new URLSear
 console.log('Reader automation correlation and conservative discard classification: PASS');
 c.TextEncoder=TextEncoder;c.btoa=s=>Buffer.from(s,'binary').toString('base64');c.displayedResults=[];
 let navigated='',button=null;c.node=()=>button={};c.el=()=>({});c.message=()=>{};c.window={location:{assign:x=>navigated=x}};
-c.returnReaderAutomation([result()]);assert(navigated.startsWith('intent://automation?payload='));assert.equal(typeof button.onclick,'function');
+c.api=async()=>({ledger_revision:0,party_revisions:[],protected_groups:[],cleanup_authorized:false});
+(async()=>{await c.returnReaderAutomation([result()]);assert(navigated.startsWith('intent://automation?payload='));assert.equal(typeof button.onclick,'function');
 const encoded=navigated.split('payload=')[1].split('#Intent')[0];const payload=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8'));
 assert.equal(payload.nonce,'a'.repeat(64));assert.equal(payload.digest,'b'.repeat(64));assert.equal(payload.discard.length,1);assert.equal(payload.keep.items.length,0);
 assert.equal(vm.runInContext('readerAutomation',c),null,'Completed automation must not apply to a later manual run');
 console.log('Correlated return payload, manual return fallback and stale-session clearing: PASS');
+ c.catalog={stunky:{dex:434},other:{dex:435}};
+ const guarded=result();guarded.source_records[0].species='stunky';
+ const protectedGroup={protected_groups:[{species:'stunky'}],cleanup_authorized:false};
+ assert.equal(c.readerDiscardQueries([guarded],[],protectedGroup).length,0);
+ const safe=result();safe.source_records[0].species='other';
+ assert.equal(c.readerDiscardQueries([safe],[],protectedGroup).length,1);
+ assert.equal(c.readerDiscardQueries([result()],[],protectedGroup).length,0);
+ assert.equal(c.readerDiscardQueries([safe,guarded],[],protectedGroup).length,0, 'same query collision protected');
+ const oldButton=button;
+ c.batchState=null;c.configureReaderAutomation(new URLSearchParams('automation='+'a'.repeat(64)+'&digest='+'b'.repeat(64)));
+ c.api=async()=>{throw Error('unavailable')}; await c.returnReaderAutomation([result()]);
+ assert.equal(JSON.parse(Buffer.from(navigated.split('payload=')[1].split('#Intent')[0],'base64url').toString()).discard.length,0);
+ const latest=navigated;await oldButton.onclick();assert.equal(navigated,latest,'stale manual return is ignored');
 
 const keptFavorite=result();keptFavorite.source_records[0].search_string+='&favorite';keptFavorite.selection.recommendations=[{ivs:'0/15/15'}];
 assert.equal(c.readerDiscardQueries([result(),keptFavorite]).length,0,'favorite filters must be removed BEFORE classifying colliding source identities');
@@ -47,3 +61,5 @@ assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,ex
 assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,provisional:true}})]).length,0);
 assert.equal(c.readerDiscardQueries([result({selection:{...result().selection,unexplored:true}})]).length,0);
 console.log('Provisional/unexplored cleanup exclusion guards: PASS');
+
+})().catch(e=>{console.error(e);process.exitCode=1;});

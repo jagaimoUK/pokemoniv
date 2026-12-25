@@ -59,6 +59,17 @@ class PartyHTTPTests(unittest.TestCase):
                              origin="https://attacker.example")[0], 403)
             self.assertEqual(self.request("/app-api/party/delete", {})[0], 404)
 
+    def test_binding_errors_and_projection_are_not_public(self):
+        for action,args in (("save",{"owned_bindings":{}}),("list",{"include_cleanup_protection":True}),
+                            ("get",{"id":"x","include_owned_bindings":True}),("owned-candidates",{"identity_lookup":{}})):
+            self.assertEqual(self.request("/app-api/party/"+action,args,authorized=False)[0],401)
+            for status in (400,409,503):
+                with patch.object(gateway.backend,"_token",return_value="local"), patch.object(gateway.backend,
+                    "_request",side_effect=gateway.backend.BridgeError(f'ローカルアプリ HTTP {status}: {{"error":"synthetic"}}')):
+                    code,resp=self.request("/app-api/party/"+action,args)
+                    self.assertEqual(code,status)
+                    self.assertNotIn("synthetic",resp)
+
 
 if __name__ == "__main__":
     unittest.main()

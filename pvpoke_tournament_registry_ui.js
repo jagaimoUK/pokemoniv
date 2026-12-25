@@ -584,6 +584,8 @@ function setupTournamentRegistry(){
       ?[observation.lead,...observation.bench].map(i=>packet.slots[i].species):null;
      clearRegistered();
      registered={identity:packet.roster_id,privateAlias:packet.name,opponent:packet.slots.map(fields),
+      spectatorOpponent:aiSpectatorRosterSnapshot(packet.slots),
+      spectatorStillCurrent:()=>{const latest=recordRosters.get(packet.roster_id);return !latest||aiSpectatorRosterStamp(latest.slots)===aiSpectatorRosterStamp(packet.slots);},
       rehearsalStillCurrent:still,recordSnapshot:true,history:'',outcomes:[],
       reviewedMatch:{verify:()=>request('read-match-review',{ref:chosen.ref},credential),title:chosen.game?chosen.game+'戦目':'セット未確定の試合',observed,switching}};
      $('tourAnalysisSource').textContent=registered.reviewedMatch.title+'の相手で選出を練習します。';
@@ -932,6 +934,7 @@ function setupTournamentRegistry(){
       return [numbers.get(m.series)||'?',m.game||'?',m.lead||'?',...m.bench.map(x=>x||'?')].join(',');
      });
      registered={identity:group.roster_id,privateAlias:group.name,opponent:task.opponent_members,
+      spectatorOpponent:aiSpectatorRosterSnapshot(group.slots),
       rehearsalStillCurrent:current,recordSnapshot:true,history:history.join('\n'),outcomes:sample.map(m=>m.outcome)};
      $('tourAnalysisSource').textContent=title+'の登録6体と集計中の'+sample.length+'試合を使用します。';
      $('tourClearAnalysis').hidden=false;$('tourLegacyHistory').hidden=true;
@@ -1549,7 +1552,10 @@ function setupTournamentRegistry(){
   if(count<64)data.push(...unassigned.slice(-(64-count)).map(g=>({s:'?',g:{...g,game:'?'}})));
   const ids=r.slots.map(slotSpecies);
   const lookup=i=>i!=null&&Number.isInteger(i)?ids[i]||'?':'?';
+  const spectatorOpponent=aiSpectatorRosterSnapshot(r.slots),spectatorStamp=aiSpectatorRosterStamp(r.slots),credential=key;
   registered={
+   spectatorOpponent,
+   spectatorStillCurrent:()=>scopeValid(credential)&&roster()?.id===r.id&&aiSpectatorRosterStamp(roster().slots)===spectatorStamp,
    opponent:r.slots.map(s=>({species:s.species,fast:s.fast||null,charged1:s.charged1||null,charged2:s.charged2||null})),
    history:data.map(({s,g})=>[s,g.game,lookup(g.lead),lookup(g.bench?.[0]),lookup(g.bench?.[1])].join(',')).join('\n'),
    outcomes:data.map(({g})=>g.outcome||null),privateAlias:p.name,identity:r.id,
