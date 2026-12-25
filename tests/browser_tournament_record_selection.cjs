@@ -1019,11 +1019,6 @@ async function scenario(width){
   if(cpEvidence){
    await tap('#tourPrepareCpEvidence');
    await has('#tourCpEvidenceStatus','同意後のVertex分析に計算根拠が入ります');
-   const exportReport=JSON.parse(await js(find('#tourEventReport')+'.value'));
-   assert.equal(exportReport.analysis.static?.id,'C004');
-   assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
-   assert.ok(exportReport.analysis.static.rows.every(r=>r.sampled_count<=Math.min(5,r.candidate_count)));
-   assert.doesNotMatch(JSON.stringify(exportReport),/Synthetic|level_override|opponent_index|own_builds|"cp"/);
    const consultBox='#tourEventMethods .tour-consultation';
    await tap(consultBox+'>summary');await tap(consultBox+' [data-consult-item=cp]');
    await tap(consultBox+' [data-consultation=issue]');await has(consultBox+' [role=status]','コピーしました');
@@ -1032,6 +1027,11 @@ async function scenario(width){
    assert.ok(fixed.calculations.every(c=>c.kind==='cp'&&c.completed>0&&c.matches.every(m=>/^M[0-9]{3}$/.test(m))));
    assert.doesNotMatch(JSON.stringify(fixed),/Synthetic|level_override|cp_receipt|opponent_index|own_builds|"cp":/);
    await tap(consultBox+'>summary');
+   const exportReport=JSON.parse(await js(find('#tourEventReport')+'.value'));
+   assert.equal(exportReport.analysis.static?.id,'C004');
+   assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
+   assert.ok(exportReport.analysis.static.rows.every(r=>r.sampled_count<=Math.min(5,r.candidate_count)));
+   assert.doesNotMatch(JSON.stringify(exportReport),/Synthetic|level_override|opponent_index|own_builds|"cp"/);
    await tap('#tourCpEvidence details summary');await has('#tourCpEvidenceRows','実戦勝率ではありません');
    await layout();
    await js(`(()=>{
