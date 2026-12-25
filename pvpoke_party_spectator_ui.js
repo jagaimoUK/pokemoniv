@@ -130,7 +130,10 @@ function showAiSpectator(r,handoff){
  const btn=practice?selectionPracticeLaunchPayload(footer,'この選出・個体条件で練習',handoff,practice,()=>root.contains(footer)&&!stale()):null;
  if(btn)footer.append(btn);else footer.append(node('p','同じ個体条件への練習引き継ぎは未確認です。'));
  bar.append(play,prev,next,speed);
- root.append(title,intro,selection,reasoning,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert,footer);
+ if(handoff.fixed){
+  title.textContent='選んだ手順の再生';
+  root.append(title,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert,footer);
+ }else root.append(title,intro,selection,reasoning,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert,footer);
  function stale(){try{return !root.contains(when)||!handoff.inputsStillMatch()}catch(_){return true}}
  function valid(){return !stale()&&!root.hidden&&!$('selection').hidden}
  let current=0,playing=false;
@@ -169,6 +172,7 @@ function showAiSpectator(r,handoff){
  play.onclick=()=>playing?controller.pause():controller.play();
  prev.onclick=()=>controller.seek(current-1);next.onclick=()=>controller.seek(current+1);
  seek.oninput=()=>controller.seek(seek.value);speed.onchange=()=>controller.speed(Number(speed.value));
- controller.paint();root.scrollIntoView({block:'start'});
+ if(handoff.fixed)controller.seek(handoff.at);
+ else{controller.paint();root.scrollIntoView({block:'start'})}
 }
 if(typeof module!=='undefined')module.exports={aiSpectatorRosterSnapshot,aiSpectatorRosterStamp,aiSpectatorRegisteredRows,aiSpectatorRequest,validateAiSpectatorResult,aiSpectatorPractice,aiSpectatorEvent,createAiSpectatorPlayback};

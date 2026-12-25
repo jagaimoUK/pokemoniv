@@ -3,6 +3,7 @@ const assert=require("node:assert/strict"),{spawn}=require("node:child_process")
 const {mkdtempSync,rmSync}=require("node:fs"),{tmpdir}=require("node:os"),{join}=require("node:path");
 const KEY="pvpoke-select-practice-transfer-v1";
 const species=rows=>rows.map(row=>row.species);
+const fixed=process.argv.includes("--fixed");
 const httpOnly=process.argv.includes("--http-only");
 
 (async()=>{
@@ -93,20 +94,66 @@ const httpOnly=process.argv.includes("--http-only");
    await page.waitForSelector("#practicePick:not([hidden])");
    const completed=page.waitForResponse(async r=>r.url().endsWith("/app-api/party/status")&&r.ok()&&["done","error","cancelled"].includes((await r.json()).status),{timeout:90000});
    const started=page.waitForResponse(r=>r.url().endsWith("/app-api/party/start")&&r.request().postDataJSON().spectator===true);
-   await page.getByRole("button",{name:"この6体でAI対AIを観戦",exact:true}).tap();
-   const response=await started;
-   assert.equal(response.status(),200,await response.text());
-   assert.deepEqual(response.request().postDataJSON().opponents.map(r=>[r.species,r.cp]),slots.map(r=>[r.species,r.cp]));
-   const final=await (await completed).json();assert.equal(final.status,"done",JSON.stringify(final));
-   const result=final.result;verifyReplay(result);
-   const pane=page.locator("#aiSpectator");
-   await pane.waitFor({state:"visible"});
-   assert.equal(await pane.locator("progress").count(),12);
-   await pane.getByRole("button",{name:"次へ",exact:true}).tap();
-   await pane.getByRole("button",{name:"前へ",exact:true}).tap();
-   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-   assert.equal(starts.length,0);
-   await Promise.all([page.waitForURL("**/app/team-battle"),pane.getByRole("button",{name:"この選出・個体条件で練習",exact:true}).tap()]);
+   let result;
+   if(fixed){
+    assert.equal((await call("/app-api/party/portraits",{ids:[845]},false)).status,401);
+    for(const ids of [[false],[-1],["../secret"],Array(13).fill(845)])
+     assert.equal((await call("/app-api/party/portraits",{ids})).status,400);
+    await page.getByRole("button",{name:"この6体で勝ち筋を比較",exact:true}).tap();
+    const area=page.locator("#winningLines");
+    const grids=area.locator(".line-grid");
+    for(const [i,ids] of [[0,[1,4,0]],[1,[2,5,3]]]){
+     for(const index of ids)await grids.nth(i).locator("button").nth(index).tap();
+    }
+    await area.getByRole("button",{name:"この選出で勝ち筋を比べる"}).tap();
+    const response=await started;
+    const payload=response.request().postDataJSON();
+    assert.deepEqual(payload.fixed_slots,[[1,0,4],[2,3,5]]);
+    const final=await (await completed).json();assert.equal(final.status,"done",JSON.stringify(final).slice(0,256));
+    const r=final.result;result=r;verifyReplay(r);
+    assert.deepEqual(species(r.selection.opponent),[2,3,5].map(i=>slots[i].species));
+    assert.equal(r.comparison.total.tested,49);
+    await area.locator(".line-card").first().waitFor({timeout:5000});
+    assert.equal(await area.locator(".line-card").count(),6);
+    if(process.env.PARTY_TEST_PORTRAITS==="1"){
+     await page.waitForFunction(()=>[...document.querySelectorAll(".line-card img")].filter(img=>img.naturalWidth>0).length===6);
+    }
+    for(const [i,trial] of r.comparison.branches.entries()){
+     await area.locator(".line-tabs button").nth(i+1).tap();
+     assert.equal(await page.locator("#aiSpectator .ai-spectator-seek").inputValue(),String(trial.change.step-1));
+     const survivors=trial.frames.at(-1).state.sides.flatMap(s=>s.team.filter(m=>m.hp>0));
+     assert.equal(await area.locator(".line-down").count(),6-survivors.length);
+     assert.equal(await area.locator("progress").count(),survivors.length*2);
+    }
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(starts.length,0);
+    const palette=await area.evaluate(e=>[getComputedStyle(e).backgroundColor,getComputedStyle(e).color]);
+    assert.deepEqual(palette,["rgb(219, 217, 200)","rgb(48, 60, 48)"]);
+    if(width===320){
+     await grids.first().locator("button").nth(1).tap();
+     assert.equal(await area.locator(".line-card").count(),0);
+     assert(await page.locator("#aiSpectator").isHidden());
+     assert.deepEqual(errors,[]);
+     console.log("PASS fixed selection, policy grid, branch seek and reset",width);
+     await context.close();continue;
+    }
+    await Promise.all([page.waitForURL("**/app/team-battle"),area.getByRole("button",{name:"この3体で最初から練習",exact:true}).tap()]);
+   }else{
+    await page.getByRole("button",{name:"この6体でAI対AIを観戦",exact:true}).tap();
+    const response=await started;
+    assert.equal(response.status(),200,await response.text());
+    assert.deepEqual(response.request().postDataJSON().opponents.map(r=>[r.species,r.cp]),slots.map(r=>[r.species,r.cp]));
+    const final=await (await completed).json();assert.equal(final.status,"done",JSON.stringify(final));
+    result=final.result;verifyReplay(result);
+    const pane=page.locator("#aiSpectator");
+    await pane.waitFor({state:"visible"});
+    assert.equal(await pane.locator("progress").count(),12);
+    await pane.getByRole("button",{name:"次へ",exact:true}).tap();
+    await pane.getByRole("button",{name:"前へ",exact:true}).tap();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(starts.length,0);
+    await Promise.all([page.waitForURL("**/app/team-battle"),pane.getByRole("button",{name:"この選出・個体条件で練習",exact:true}).tap()]);
+   }
    await page.waitForFunction(()=>document.getElementById("status").textContent.includes("仮の相手を設定しました"));
    const incoming=await page.evaluate(k=>({entry:window.__spectatorEntry,left:sessionStorage.getItem(k),hash:location.hash}),KEY);
    assert.equal(incoming.left,null);assert.equal(incoming.hash,"");

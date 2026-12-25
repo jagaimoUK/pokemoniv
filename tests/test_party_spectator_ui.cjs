@@ -43,7 +43,7 @@ player.seek(-1);player.play();alive=false;tick();assert.equal(queue.size,0);asse
 console.log('PASS: exact request, unsupported rules, trace bounds/all events, terminal outcome, practice projection, 1/2× playback and end, pause/seek/stale');
 const main=fs.readFileSync(path.join(__dirname,'../pvpoke_party_ui.py'),'utf8');
 assert.ok(main.includes("if(mode==='spectator')"));assert.ok(main.includes("showAiSpectator(s.result,"));
-assert.ok(main.includes("return aiSpectatorRequest(members,opponents,partyRulePayload())"));assert.ok(main.includes('この6体でAI対AIを観戦'));
+assert.ok(main.includes("const payload=aiSpectatorRequest(members,opponents,partyRulePayload())"));assert.ok(main.includes('この6体でAI対AIを観戦'));
 assert.ok(main.includes("if(mode!=='spectator'&&!resuming"));assert.ok(main.includes('AI_SPECTATOR'));
 console.log('PASS: existing app entry, same job, result handler, registered roster path, existing display preservation markers');
 // Execute the actual renderer with a minimal DOM, not a browser. Verify exact user-visible
@@ -85,3 +85,24 @@ assert.ok(descendants(root,e=>e.textContent===AI_SPECTATOR_OUTCOME_TEXT()).lengt
 function AI_SPECTATOR_OUTCOME_TEXT(){return '相手側AIの勝ち（KO）'}
 inputCurrent=false;assert.equal(practiceCall.still(),false);
 console.log('PASS: renderer visible names, 2 active/12 bars, controls, actual event label, result, practice handoff and stale block (mock DOM)');
+
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../pvpoke_party_lines_ui.js'),'utf8'),context);
+const counts={tested:1,expected:1,unique:1,wins:0,losses:1,draws:0,unresolved:0};
+const fixed={...req,members:own,opponents:opp,fixed_slots:[[0,1,2],[0,1,2]]};
+const selected=side=>side.slice(0,3).map(p=>({...p,level:p.level_override}));
+const line={...clone(r),selection:{own:selected(own),opponent:selected(opp)},
+ comparison:{profile:[{intent:'standard',...counts}],total:counts,probes:[],branches:[]}};
+context.validateWinningLines(line,fixed);
+assert.equal(context.winningOutcome(line.outcome),'LOSE');
+for(const [code,left,right,label] of [['self_ko_win',1,0,'WIN'],['simultaneous_ko',0,0,'DRAW'],
+ ['timeout',1,1,null],['turn_limit',1,1,null],['decision_limit',1,1,null]]){
+ const replay={...r,outcome:code,frames:[frame(0,0),frame(1,500,left,right)]};
+ validateAiSpectatorResult(replay);
+ if(label)assert.equal(context.winningOutcome(code),label);
+ else assert.match(context.winningOutcome(code),/未確定/);
+}
+for(const mutate of [x=>x.practice.own_members[0].atk++,x=>x.selection.opponent.reverse(),
+ x=>x.comparison.total.tested++,x=>x.outcome='simultaneous_ko']){
+ const copy=clone(line);mutate(copy);assert.throws(()=>context.validateWinningLines(copy,fixed));
+}
+console.log('PASS fixed selections, practice identity, counts, draw and unresolved endings');

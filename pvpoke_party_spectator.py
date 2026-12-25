@@ -24,10 +24,17 @@ PRACTICE_KEYS = ("species", "fast", "charged1", "charged2", "atk", "def", "hp")
 
 
 def validate(args, engine):
-    if (type(args) is not dict or set(args) != KEYS or args["spectator"] is not True
+    if (type(args) is not dict or set(args) not in (KEYS, KEYS | {"fixed_slots"}) or args["spectator"] is not True
             or args["mode"] != "select" or args["ruleset"] != "cp1500-lv50"
             or engine.CP_CAP != 1500 or engine.MAX_LEVEL != 50):
         raise ValueError("観戦はCP1500・PL50の6対6選出専用です。他の計算条件と組み合わせられません")
+    if "fixed_slots" in args:
+        slots = args["fixed_slots"]
+        if (type(slots) is not list or len(slots) != 2
+                or any(type(team) is not list or len(team) != 3
+                       or any(type(i) is not int or not 0 <= i < 6 for i in team)
+                       or len(set(team)) != 3 for team in slots)):
+            raise ValueError("双方の先発1体と後続2体を重複なく選択してください")
     for roster in (args["members"], args["opponents"]):
         if type(roster) is not list or len(roster) != 6:
             raise ValueError("観戦には両者の6体ずつが必要です")
@@ -118,8 +125,8 @@ def _select(own, enemy, matrix):
         "interpretation": result["interpretation"]}
 
 
-def _run_worker(builder, jid, path, digest, own, enemy):
-    message = json.dumps({"gamemasterPath": str(path), "expectedSha256": digest, "seed": SEED,
+def _run_worker(builder, jid, path, digest, own, enemy, *, fixed=False):
+    message = json.dumps({"gamemasterPath": str(path), "expectedSha256": digest, "seed": SEED, "fixed": fixed,
         "handoff": {"schema": "rl-private-3v3-handoff-v1", "ruleset_id": battle.RULESET,
             "own_team": [battle.prepared_card(p) for p in own],
             "opponent_team": [battle.prepared_card(p) for p in enemy]}},
@@ -149,7 +156,10 @@ def _run_worker(builder, jid, path, digest, own, enemy):
                     result = json.loads(raw)
                 except (ValueError, UnicodeError):
                     return {"outcome": "worker_unavailable", "frames": [], "policy": None}
-                if (type(result) is not dict or set(result) != {"outcome", "frames", "policy"}
+                fields = {"outcome", "frames", "policy"}
+                if fixed:
+                    fields.add("comparison")
+                if (type(result) is not dict or set(result) != fields
                         or result["outcome"] not in ("self_ko_win", "opponent_ko_win", "simultaneous_ko",
                             "timeout", "turn_limit", "unsupported", "decision_limit", "output_limit")
                         or type(result["frames"]) is not list or len(result["frames"]) > 2001
@@ -190,17 +200,27 @@ def compute(builder, jid, args, catalog, species, cpms, engine, work):
     chosen, reasons = [], {}
     deadline = time.monotonic() + 45
     with battle.stage_fixed_gamemaster(content, prefix="pokemoniv-spectator-") as pinned:
-        for label, a, b in (("own", own, enemy), ("opponent", enemy, own)):
-            _cancelled(builder, jid)
-            matrix, _ = builder._matrix(jid, a, b, version, engine, pinned.parent,
-                                         enemy_ids={p["id"] for p in b}, full_conditions=True,
-                                         pinned_gamemaster=(pinned, digest), matrix_deadline=deadline,
-                                         matrix_progress=(2,47) if label=="own" else (47,95))
-            selection, reason = _select(a, b, matrix)
-            chosen.append(selection)
-            reasons[label] = reason
-        builder._record(jid, "running", {"progress": 97, "message": "AI同士の仮想対戦を計算中"})
-        result = _run_worker(builder, jid, pinned, digest, *chosen)
+        if "fixed_slots" in args:
+            # Validate all twelve as above. A lead is special, reserve order is not.
+            for team, slots in zip(rosters, args["fixed_slots"]):
+                chosen.append([team[i] for i in [slots[0], *sorted(slots[1:])]])
+            builder._record(jid, "running", {"progress": 15, "message": "選んだ3体で相手の応手を比較中"})
+            result = _run_worker(builder, jid, pinned, digest, *chosen, fixed=True)
+        else:
+            for label, a, b in (("own", own, enemy), ("opponent", enemy, own)):
+                _cancelled(builder, jid)
+                matrix, _ = builder._matrix(jid, a, b, version, engine, pinned.parent,
+                                             enemy_ids={p["id"] for p in b}, full_conditions=True,
+                                             pinned_gamemaster=(pinned, digest), matrix_deadline=deadline,
+                                             matrix_progress=(2,47) if label=="own" else (47,95))
+                selection, reason = _select(a, b, matrix)
+                chosen.append(selection)
+                reasons[label] = reason
+            builder._record(jid, "running", {"progress": 97, "message": "AI同士の仮想対戦を計算中"})
+            result = _run_worker(builder, jid, pinned, digest, *chosen)
+    if "fixed_slots" in args and (version != calculation_version(engine.DATA)
+            or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+        raise ValueError("ゲームデータが更新されました。再計算してください")
     if not result["frames"]:
         raise ValueError("観戦の対戦計算を完了できませんでした: " + result["outcome"])
     _cancelled(builder, jid)
@@ -216,6 +236,8 @@ def compute(builder, jid, args, catalog, species, cpms, engine, work):
             "対戦AIは各自の観測と合法手だけを使用します。実際の相手の意図や勝率を示すものではありません。"],
         "game_data_sha256": digest, "calculation_version": version,
         "practice": None}
+    if "fixed_slots" in args:
+        response["assumptions"][0] = "指定した両チームの先発と後続を固定。全快・ゲージ0・盾各2枚、同じ乱数で比較します。"
     if result["outcome"] in ("self_ko_win", "opponent_ko_win", "simultaneous_ko"):
         response["practice"] = {"quick_three": True, "own_members": _practice(chosen[0]),
                                 "opponent_members": _practice(chosen[1])}

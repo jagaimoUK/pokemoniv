@@ -25,6 +25,14 @@ def request():
 
 
 class SpectatorTests(unittest.TestCase):
+    def test_fixed_slots_are_two_distinct_triples(self):
+        good = [0, 1, 5]
+        spectator.validate(dict(request(), fixed_slots=[good, good]), engine)
+        for wrong in (None, [good], [good,good,good], [good,None], [good,[0,1]],
+                      [good,[False,1,2]], [[0,1,1],good], [good,[-1,0,2]], [good,[0,1,6]]):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                spectator.validate(dict(request(), fixed_slots=wrong), engine)
+
     def test_malformed_and_incompatible(self):
         for changes in ({"spectator": 1}, {"spectator": False}, {"mode": "build"},
                         {"ruleset": "ultra"}, {"practice_slots": [0, 1, 2]}, {"quality": {}},
@@ -93,6 +101,31 @@ class SpectatorTests(unittest.TestCase):
             work = Path(folder)
             party = PartyBuilder(work)
             with patch.dict(os.environ, {"PVP_ENGINE":"direct"}):
+                fixed = dict(payload, fixed_slots=[[1,4,0],[2,5,3]])
+                with patch.object(spectator, "_select", side_effect=AssertionError("no auto selection")), \
+                     patch.object(party, "_matrix", side_effect=AssertionError("no static matrix")):
+                    first = spectator.compute(party, None, fixed, catalog, species, cpms, engine, work)
+                    reverse = dict(payload, fixed_slots=[[1,0,4],[2,3,5]])
+                    second = spectator.compute(party, None, reverse, catalog, species, cpms, engine, work)
+                    self.assertEqual(first["frames"], second["frames"])
+                    self.assertEqual(first["practice"], second["practice"])
+                    self.assertEqual(first["selection"]["reason"], {})
+                    self.assertEqual([x["species"] for x in first["selection"]["own"]],
+                                     [payload["members"][i]["species"] for i in [1,0,4]])
+                    summary = first["comparison"]
+                    self.assertEqual(summary["total"]["tested"], 49)
+                    self.assertLessEqual(summary["total"]["unique"], 49)
+                    for group in [*summary["profile"], *(p["counts"] for p in summary["probes"])]:
+                        self.assertEqual(group["tested"], sum(group[k] for k in ("wins","losses","draws","unresolved")))
+                    for line in summary["branches"]:
+                        change = line["change"]
+                        self.assertIn(change["action"], change["legal"])
+                        self.assertNotEqual(change["before"], change["action"])
+                        self.assertEqual(line["frames"][0], first["frames"][0])
+                    with patch.object(spectator,"calculation_version",side_effect=["1","2"]), \
+                         patch.object(spectator,"_run_worker",return_value=first):
+                        with self.assertRaisesRegex(ValueError, "ゲームデータが更新"):
+                            spectator.compute(party, None, fixed, catalog, species, cpms, engine, work)
                 result = spectator.compute(party, None, payload, catalog, species, cpms, engine, work)
                 self.assertEqual(result["kind"], "ai_spectator")
                 self.assertIn(result["outcome"], {"self_ko_win","opponent_ko_win","simultaneous_ko"})

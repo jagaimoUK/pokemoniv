@@ -50,3 +50,11 @@ No license for this project's own code is selected by this notice.
 The Node.js 22 runtime is copied from the pinned official Node Docker image.
 Its complete license and third-party notices are retained in the deployed image
 at `/app/vendor/node/LICENSE`. The CI-only browser image is separate from production.
+
+## Party report illustrations
+
+Static species illustrations for the authenticated report are obtained from
+[PokéAPI official-artwork](https://github.com/PokeAPI/sprites/tree/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon/other/official-artwork).
+Form IDs use PokéAPI pokemon.csv (Git blob a425fe0fda9d4682cc016225a642518d789d1ab3).
+The source and project software licenses do not convey rights in the Pokémon
+artwork, names or trademarks. Those remain with their respective owners.

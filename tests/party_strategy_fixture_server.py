@@ -30,6 +30,8 @@ work = Path(workspace.name)
 # Keep test login cookies in a writable, disposable fixture database.
 gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
 approved = os.environ.get("TASK34_APPROVED_DATA_DIR") if NATIVE else None
+if SPECTATOR_E2E and approved and (Path(approved)/"portraits").is_dir():
+    gateway.PARTY_PORTRAITS = Path(approved)/"portraits"
 approved_bytes = (Path(approved)/"gamemaster.json").read_bytes() if approved else None
 if SPECTATOR_E2E and not approved_bytes:
     raise ValueError("Spectator E2E requires pinned approved data and Native worker")
@@ -82,7 +84,7 @@ if NATIVE and not approved and os.environ.get("PARTY_TEST_B05_SELECTED") == "1":
 engine.DATA = work
 cpms = [float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',js,re.S)[1].split(',') if x.strip()]
 species = {p['speciesId']:p for p in gm['pokemon']}
-catalog = {sid:{'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'types':p.get('types',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
+catalog = {sid:{'dex':p.get('dex'),'name':p['speciesName'],'fastMoves':p['fastMoves'],'chargedMoves':p['chargedMoves'],'tags':p.get('tags',[]),'types':p.get('types',[]),'extraChargedMoves':p.get('extraChargedMoves',[])} for sid,p in species.items()}
 from pvpoke_app_catalog import enrich_catalog
 from pvpoke_flashcards import public_catalog
 enrich_catalog(catalog, species)

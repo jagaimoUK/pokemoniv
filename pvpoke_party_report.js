@@ -241,6 +241,11 @@ function partyReportView(state){
       {spectatorMembers:cards(team),selectionUnchanged:current});
    });
    box.append(watch);
+   if(typeof openWinningLines==='function')box.append(partyButton('この相手と勝ち筋を比較',()=>{
+    const current=()=>partyViews.report===state&&still()&&state.field===selectedField&&state.match===selectedMatch;
+    if(!current())return;
+    tab('selection');openWinningLines({members:cards(team),opponents:cards(m.foe),current});
+   }));
   }
   const choices=partyPanel(root,'こちらの選出');
   partyChoices.forEach((n,i)=>{
