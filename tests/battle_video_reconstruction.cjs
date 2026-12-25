@@ -112,6 +112,54 @@ assert.deepEqual(shieldProof.opponent.energy,[0,0]);
 const post = run(spec(2,{sides:{self:unit({energy:35,bench:[unit({energy:41})]}),opponent:unit()},
   actions:[charge(1),wait("opponent",1),{turn:2,type:"post_switch",slot:1,cooldown:90,side:"self"}]}));
 assert.deepEqual(post.self.energy,[41,41]);
+const postSwap = (side,slot=1) => ({turn:2,type:"post_switch",slot,cooldown:1,side});
+function pendingAfterCharge({hp=10,reserve=8,observed=true,hit=false,swapAttacker=false}={}) {
+  const privateHp = {};
+  const result = run(spec(2,{
+    sides:{self:unit({hp,energy:35,bench:[unit({hp:reserve})]}),
+      opponent:unit({fast:mud,bench:[unit({fastDamage:1,energy:44})]})},
+    actions:[charge(1),...(hit?[fast("opponent",1)]:[]),postSwap("self"),
+      ...(swapAttacker?[postSwap("opponent")]:[])],
+    observations:observed?[{turn:2,self:{hp:3}}]:[]
+  }),{privateHp});
+  return {result,privateHp};
+}
+for (const swapAttacker of [false,true]) {
+  const {result,privateHp} = pendingAfterCharge({hit:true,observed:false,swapAttacker});
+  assert.equal(result.status,"ok");
+  assert.deepEqual(privateHp[2].self,[3]);
+  assert.deepEqual(result.opponent.hitTurns,[2]);
+  assert.deepEqual(result.opponent.energy,swapAttacker?[44,44]:[9,9]);
+}
+const inferred = pendingAfterCharge().result;
+assert.equal(inferred.status,"ok");
+assert.deepEqual(inferred.opponent.count,[1,1]);
+assert.deepEqual(inferred.opponent.hitTurns,[2]);
+const uncertain = pendingAfterCharge({hp:3,reserve:[3,8]}).result;
+assert.equal(uncertain.status,"ok");
+assert.deepEqual(uncertain.opponent.count,[0,1]);
+assert.deepEqual(uncertain.opponent.hitTurns,[]);
+// Both sides switch. Attack stages apply to the pending hit, then reset on
+// the bench. Switching the original attacker back reveals its banked energy.
+const returnedHp = {};
+const returned = run(spec(4,{
+  sides:{self:unit({energy:35,bench:[unit({hp:8})],
+    charged:{AQUA_TAIL:{cost:35,effect:{opponent:[-1,0]},chance:1}}}),
+    opponent:unit({fast:mud,bench:[unit({energy:44})]})},
+  actions:[charge(1),fast("opponent",1),postSwap("self"),postSwap("opponent"),
+    wait("self",3),wait("opponent",3),wait("self",4),
+    {turn:4,type:"switch",slot:0,cooldown:90,side:"opponent"}],
+  observations:[{turn:2,opponent:{energy:44}},{turn:4,opponent:{stages:[0,0]}}]
+}),{privateHp:returnedHp,damage:(from,to,move,attack)=>{
+  assert.equal(move.id,"MUD_SHOT");
+  assert.equal(attack[0],-1);
+  assert.equal(to.hp,8);
+  return 5;
+}});
+assert.equal(returned.status,"ok");
+assert.deepEqual(returned.opponent.energy,[9,9]);
+assert.deepEqual(returned.opponent.hitTurns,[2]);
+assert.deepEqual(returnedHp[2].self,[3]);
 const caught = {};
 const caughtCharge = run(spec(2,{sides:{self:unit({energy:35}),opponent:unit({bench:[unit({hp:8})]})},
   actions:[charge(1),wait("opponent",1),{turn:2,type:"switch",slot:1,cooldown:90,side:"opponent"}]}),
@@ -157,4 +205,14 @@ for (const change of [d=>d.engine[2]=false,d=>d.points[2][1]=2000,
   change(bad);
   assert.throws(()=>ui.validateLocalBattleReview(bad));
 }
+const incomingDoc = {...doc,points:[[0,0,0,1000,1000,null,null,"partial"],[2,1000,1000000,375,900,null,null,"partial"]],
+  windows:[[0,1,[2,2],...doc.windows[0].slice(3)]],
+  reconstruction:{anchors:[[0,0],[1,2]],spans:[{a:0,b:1,result:inferred,actions:[
+   {turn:1,side:"self",type:"charge",shielded:true},{turn:2,side:"self",type:"post_switch"}]}]}};
+ui.validateLocalBattleReview(incomingDoc);
+const afterSwitch=ui.battleReviewRows(incomingDoc,[],view);
+const owner=afterSwitch.actions.find(x=>x.kind==="switch"&&x.side==="self");
+assert.equal(owner.points[0].hpPercent,37.5);
+assert.deepEqual(Array.from(owner.points[0].energy),inferred.self.energy);
+assert.ok(afterSwitch.actions.filter(x=>x.kind==="charge").every(x=>!x.points.length));
 console.log("Battle video source-bound projection OK");

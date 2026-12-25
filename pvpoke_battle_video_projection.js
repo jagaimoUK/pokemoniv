@@ -216,7 +216,10 @@ function battleReviewRows(doc,manual,viewer){
     const e=corrected.has(key)?corrected.get(key):energy.get(t+':'+side);
     const hpChange=hp!=null&&(t===first||restarts.has(t)||cuts.get(t)?.has(side)||doc.points[i-1]?.[3+k]!==hp);
     if(!hpChange&&e==null)continue;
-    const act=actions.find(x=>x.side===side&&x.startTurn<=t&&x.endTurn>=t)||add(side,t,'','unknown');
+    // The endpoint belongs to the incoming slot, even when the outgoing
+    // Pokémon used a charged move or completed a fast move on the same T.
+    const incoming=cuts.get(t)?.has(side)&&actions.find(x=>x.side===side&&x.startTurn===t&&x.kind==='switch');
+    const act=incoming||actions.find(x=>x.side===side&&x.startTurn<=t&&x.endTurn>=t)||add(side,t,'','unknown');
     act.points.push({turn:t,hpPercent:hpChange?hp/10:null,energy:e,energyStatus:corrected.has(key)?'corrected':'estimated'});
    }
   }

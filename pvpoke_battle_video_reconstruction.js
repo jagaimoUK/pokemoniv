@@ -269,16 +269,27 @@
             const cancelled = after.map((s,i) => !!s.left &&
               (!alive(active(s)) || !alive(active(after[1-i]))));
             const hits = after.map((s,i) => !cancelled[i] && s.left > 0 && (resolving || s.left === 1));
-            // Read both fast attacks from the same post-charge snapshot.
-            const outcomes = after.map((s,i) => {
-              const j = 1-i, foe = after[j], def = d(s,i);
+            // Keep the post-effect attacker snapshot, as in party_native's
+            // pendingFast queue. A free switch changes the recipient before
+            // damage, without transferring the queued move or its energy.
+            const targets = after.map((s,i) => {
               const v = cloneSide(s);
               v.left = resolving || cancelled[i] ? 0 : Math.max(0,s.left-1);
               v.lock = Math.max(0,v.lock-1);
-              const m = active(v);
-              if (hits[i]) m.e = m.e.map(e => Math.min(100,e+def.fast.gain));
+              const change = swaps[i].get(t);
+              if (change?.type !== "post_switch") return v;
+              if (!resolving || !after.every(row => alive(active(row)))) return null;
+              return swap(v,change,defs[i],false);
+            });
+            if (!targets.every(Boolean)) continue;
+            const outcomes = targets.map((v,i) => {
+              const j = 1-i, foe = after[j], def = d(v,i);
+              if (hits[i]) {
+                const owner = v.members[after[i].slot], gain = d(after[i],i).fast.gain;
+                owner.e = owner.e.map(e => Math.min(100,e+gain));
+              }
               if (!hits[j]) return [v];
-              const attacker = d(foe,j);
+              const attacker = d(foe,j), m = active(v);
               const [lo,hi] = damage(deal,attacker,def,attacker.fast,active(foe),m,null);
               check(lo === hi);
               return takeDamage(m,lo).map(row => setActive(v,row));
@@ -292,9 +303,7 @@
                 const change = swaps[i].get(t);
                 let v = cloneSide(s);
                 if (endPhase) v.left=0;
-                if (!change) return v;
-                if (change.type === "post_switch" && !resolving) return null;
-                return swap(v,change,defs[i],change.type === "replace");
+                return change?.type === "replace" ? swap(v,change,defs[i],true) : v;
               });
               if (final.every(Boolean) && checkpoint(final,t)) record(next,final,trace);
             }
