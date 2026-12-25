@@ -224,7 +224,7 @@ class ConsultationTests(unittest.TestCase):
         own = [{k:SLOTS[0][k] for k in cp.MOVE_FIELDS}, *([None]*5)]
         builds = [{**own[0], "atk":0, "def":15, "hp":15, "level":5.0}, *([None]*5)]
         projected = self.reg("prepare-record-analysis", refs=refs, own=own)
-        data = dict(catalog="catalog-1", engine="engine-1")
+        data = dict(catalog="catalog-1", engine="engine-1", cp_revision="implementation-1", roles_revision="roles-1")
         self.consult.catalog_version = lambda: dict(data)
         clock = [300]
         cache = cp.EvidenceCache(now=lambda: clock[0])
@@ -248,7 +248,9 @@ class ConsultationTests(unittest.TestCase):
             self.denied("invalid_consultation_evidence", lambda: self.save(
                 verified, structure=[hyp | dict(matches=["M002"], evidence=[dict(match="M002", calc="C001")])]))
             self.save(verified, structure=[hyp])
-            data["engine"] = "engine-2"
+            data["roles_revision"] = "roles-2"
+            self.assertTrue(self.save(verified, structure=[hyp])["duplicate"])
+            data["cp_revision"] = "implementation-2"
             self.denied("stale_consultation", lambda: self.save(verified))
             self.assertEqual(self.call("read-consultation", id=verified["consultation_id"])["answer_version"], 1)
             expired = self.call("issue-consultation", **args)["packet"]
@@ -266,7 +268,7 @@ class ConsultationTests(unittest.TestCase):
                       dict(plan=[0,1,2], cells=[win,win]),
                       dict(plan=[1,0,2], kind="swap", mode="both", paired={"common":1}, cells=[win,timeout]),
                       dict(plan=[2,0,1], kind="swap", mode="both", paired={"common":0}, cells=[timeout,timeout])]}
-        self.consult.catalog_version=lambda: dict(catalog="catalog",engine="engine")
+        self.consult.catalog_version=lambda: dict(catalog="catalog",engine="engine",roles_revision="roles-1")
         self.consult.role_lookup=lambda payload: [review]
         args=dict(own=own, refs=[ref], items=["roles"], role_receipt=
                   dict(review_refs=[ref], own=own, enemy=own, plans=[{}], ruleset="cp1500-lv50-v1", shields=[2,2]))

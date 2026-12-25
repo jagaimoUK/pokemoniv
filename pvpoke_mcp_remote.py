@@ -66,7 +66,6 @@ from pvpoke_tournament_ai import (REPORT_SCHEMA_EVENT, MAX_REPORT_BYTES, _body a
 import pvpoke_tournament_cp_projection as tournament_cp
 import pvpoke_tournament_consultation as tournament_consultation
 import pvpoke_tournament_event_analysis as tournament_event_analysis
-from pvpoke_tournament_roles import VERSION as TOURNAMENT_ROLE_VERSION
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
 _TOURNAMENT_GATEWAY = None
@@ -1414,8 +1413,8 @@ class Handler(BaseHTTPRequestHandler):
                 def calculation_version():
                     try:
                         return dict(catalog=self.tournament_cp_catalog_stamp(catalog()),
-                                    engine=tactical_history.engine_revision(), roles=TOURNAMENT_ROLE_VERSION,
-                                    cp=tournament_cp.METHOD)
+                                    engine=tactical_history.engine_revision(),
+                                    **tournament_consultation.calculation_revisions())
                     except (backend.BridgeError, OSError, TimeoutError):
                         raise TournamentDenied("consultation_verification_unavailable", 503) from None
 

@@ -1,12 +1,15 @@
 """Owner-scoped, manually copied consultation packets and external answers."""
 from contextlib import closing
+from functools import lru_cache
 import json
+from pathlib import Path
 import re
 import secrets
 import time
 
 import pvpoke_tournament_cp_projection as cp
 import pvpoke_tournament_event_analysis as events
+from pvpoke_calculation_version import content_hash
 from pvpoke_tournament_ai import CALC_ID, MATCH_ID, REDACT_TOKEN, REQUEST_ID, _atom, _json, _owner, digest
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import EVENT_ID, PAGE_SIZE
@@ -48,6 +51,21 @@ CREATE TABLE IF NOT EXISTS tournament_external_answers_v1(
     PRIMARY KEY(owner,consultation,version), UNIQUE(owner,consultation,digest),
     FOREIGN KEY(owner,consultation) REFERENCES tournament_consultations_v1(owner,id));
 """
+
+
+@lru_cache(maxsize=1)
+def calculation_revisions():
+    root = Path(__file__).resolve().parent
+    cp_sources = ("pvpoke_tournament_cp_evidence.py", "pvpoke_tournament_cp_projection.py",
+                  "pvpoke_mega.py", "pvpoke_form_rules.py", "pvpoke_direct_backend.py")
+    role_sources = (*cp_sources, "pvpoke_tournament_roles.py", "pvpoke_party_dynamic.py",
+                    "pvpoke_dynamic_policy_pairing.py", "pvpoke_team_battle.py")
+    return {f"{kind}_revision": digest([(name, content_hash(root / name)) for name in sources])
+            for kind, sources in (("cp", cp_sources), ("roles", role_sources))}
+
+
+def _version_matches(stored, current):
+    return all(current.get(key) == version for key, version in stored.items())
 
 
 def _invalid():
@@ -299,7 +317,7 @@ class Consultations:
             raise Denied("consultation_revoked", 409)
         rows = self._current(db, owner, item["binding"])
         stamp = item["binding"]["calculation_version"]
-        if stamp is not None and stamp != self.catalog_version():
+        if stamp is not None and not _version_matches(stamp, self.catalog_version()):
             raise Denied("stale_consultation", 409)
         return rows
 
@@ -339,9 +357,12 @@ class Consultations:
         match_refs = {m["match_id"]: m["ref"] for m in projected["timeline"]}
         stamp = self.catalog_version() if args.keys() & {"cp_receipt", "role_receipt", "role_receipts"} else None
         facts, missing = self._calculations(owner, args, projected, match_refs, stamp)
-        calculation_version = stamp if facts else None
-        if facts and (calculation_version is None or calculation_version != self.catalog_version()):
-            raise Denied("stale_consultation", 409)
+        calculation_version = None
+        if facts:
+            relevant = {"catalog", "engine"} | {f'{fact["kind"]}_revision' for fact in facts}
+            calculation_version = {key: stamp[key] for key in relevant}
+            if not _version_matches(calculation_version, self.catalog_version()):
+                raise Denied("stale_consultation", 409)
         packet = _packet(projected, rows, match_refs, items, facts, missing, self.registry.load_catalog()["species"])
         binding = dict(scope=scope if "event_id" in scope else {"refs": refs}, refs=refs,
                        event_rosters=roster_versions, calculation_version=calculation_version)
@@ -406,7 +427,8 @@ class Consultations:
                         continue
                     for condition in row["conditions"]:
                         facts.append(dict(kind="cp", matches=applies, method=fact["method"], rules=fact["rules"],
-                                          data=stamp["catalog"], engine=stamp["engine"], roster=row["roster"],
+                                          data=stamp["catalog"], engine=stamp["engine"],
+                                          calculation_revision=stamp["cp_revision"], roster=row["roster"],
                                           own_slot=row["own_slot"], opponent_slot=row["opponent_slot"],
                                           candidates=row["candidate_count"], completed=row["sampled_count"],
                                           total_pairs=fact["total_pairs"], **condition))
@@ -437,7 +459,7 @@ class Consultations:
             for alias, ref in match_refs.items():
                 comparison = _role_fact(alias, reviews.get(ref))
                 if comparison:
-                    facts.append(comparison)
+                    facts.append(dict(comparison, calculation_revision=stamp["roles_revision"]))
                 if not comparison or comparison["completed_cells"] < comparison["attempted_cells"]:
                     missing.append(dict(kind="roles", match=alias, reason="comparison_incomplete" if comparison
                                         else "no_verified_comparison"))
