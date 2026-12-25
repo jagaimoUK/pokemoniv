@@ -35,12 +35,13 @@ permissions:
 
 jobs:
   deploy-preview:
-    # Keep review pushes on draft #398 from rebuilding the shared Cloud Run preview.
+    # A PR body containing <!-- skip-cloud-run-preview --> opts out of automatic preview deployment.
     if: >
       github.repository == 'jagaimoUK/pokemoniv' &&
       !startsWith(github.head_ref || github.ref_name, 'release/ce-') &&
-      !(github.event_name == 'pull_request' && github.event.pull_request.number == 398 && github.event.pull_request.draft) &&
-      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        !contains(github.event.pull_request.body, '<!-- skip-cloud-run-preview -->')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

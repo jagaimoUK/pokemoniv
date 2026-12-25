@@ -12,6 +12,7 @@ import pvpoke_party_search as search
 import pvpoke_team_battle as battle
 from pvpoke_mega import is_mega_form
 from pvpoke_tactical_history import engine_revision
+from pvpoke_tournament_versions import worker_digest
 
 MAX_TRIALS = 192
 # The role/practice API retains its 192-cell contract. Construction separately
@@ -108,11 +109,7 @@ def _native(trials, cards, master, *, deadline=None, cache=None, on_progress=Non
     staged = battle.quick_gamemaster_bytes(master)
     digest = sha256(staged).hexdigest()
     revision = engine_revision()
-    worker_digest = sha256(paired.WORKER.read_bytes() +
-        paired.WORKER.with_name("pvpoke_party_cpu.js").read_bytes() +
-        paired.WORKER.with_name("pvpoke_party_native.js").read_bytes() +
-        paired.WORKER.with_name("pvpoke_switch_catch_observer.js").read_bytes()).hexdigest()
-    scope = (digest, revision, worker_digest, battle.RULESET, paired.SEED)
+    scope = (digest, revision, worker_digest(paired.WORKER), battle.RULESET, paired.SEED)
     species = {p["speciesId"]: p for p in master["pokemon"]}
     moves = {m["moveId"]: m for m in master["moves"]}
     used = list(dict.fromkeys(k for own, foe, _, _ in trials for k in (*own, *foe)))
