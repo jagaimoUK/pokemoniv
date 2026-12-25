@@ -276,6 +276,26 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 #fieldSection .field-line p{margin:2px 0}
 #fieldSection .field-line .field-negative{color:#ffd0ac}
 /*PARTY_WORKSPACE_CSS*/
+#workspace #winningLines{background:#dbd9c8;color:#303c30;padding:10px;border-radius:12px;margin:10px 0;scroll-margin:12px}
+#workspace #winningLines :is(h3,h4,summary,strong,p,small){color:inherit;overflow-wrap:anywhere;margin:5px 0}
+#workspace #winningLines p,#workspace #winningLines summary{font-size:13px;line-height:1.55}
+#workspace #winningLines .line-grid,#workspace #winningLines .line-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+#workspace #winningLines .line-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+#workspace #winningLines button{transition:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent;margin:0;min-height:44px;width:100%;border:1px solid #a7b095;color:#303c30;background:#c9cebb;border-radius:7px;font-size:13px;padding:5px}
+#workspace #winningLines button:disabled{opacity:.65}
+#workspace #winningLines button[aria-pressed=true],#workspace #winningLines>button:not(:disabled):last-of-type{background:#3e5140;color:#fff}
+#workspace #winningLines>button{margin-top:6px}
+#workspace #winningLines .line-card,#workspace #winningLines .line-grid button{min-width:0;background:#ebe8da;display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:5px 2px;border-radius:7px;line-height:1.35}
+#workspace #winningLines .line-grid button[aria-pressed=true]{background:#3e5140;color:white}
+#workspace #winningLines .line-grid :is(strong,small){font-size:12px;max-width:100%;margin:1px 0}
+#workspace #winningLines img{max-width:100%;object-fit:contain;filter:saturate(.8) contrast(.91) sepia(.12)}
+#workspace #winningLines .line-down img{filter:saturate(.45) contrast(.91) sepia(.12) brightness(.65);opacity:.65}
+#workspace #winningLines .line-down b{font-size:12px;background:#566052;color:white;padding:2px 4px;border-radius:4px}
+#workspace #winningLines progress{width:96%;height:8px;accent-color:#3e5140;display:block}
+#workspace #winningLines progress:last-child{accent-color:#67546f}
+#workspace #winningLines details{background:#ebe8da;color:#303c30;padding:6px 9px;margin:5px 0;border-radius:8px}
+#workspace #winningLines details summary{cursor:pointer}
+@media(min-width:720px){#workspace #winningLines .line-grid button{padding:8px}#workspace #winningLines .line-grid:has(button){grid-template-columns:repeat(6,minmax(0,1fr))}#workspace #winningLines .line-tabs{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}}
 #aiSpectator{scroll-margin-top:12px;margin:8px 0}#aiSpectator .ai-spectator-board{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 #aiSpectator .ai-spectator-side{min-width:0;margin:0;padding:8px;border-radius:9px;background:#293f40;border:1px solid #597771}
 #aiSpectator .ai-spectator-side h4,#aiSpectator .ai-spectator-side p{margin:3px 0;font-size:13px;overflow-wrap:anywhere}
@@ -453,7 +473,7 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
   <div id="tourCsvError" class="tour-error" role="alert"></div><p id="tourCsvStatus" role="status"></p>
  </details>
 </section>
-<section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <button id="aiSpectatorOpen" type="button">AI対AIを観戦</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div><div id="aiSpectator" hidden></div>
+<section><h2>相手6体</h2><p>名前から選ぶと推奨技が入ります。技をタップして変更できます。</p><textarea id="enemy" placeholder="clodsire,POISON_STING,STONE_EDGE,EARTHQUAKE"></textarea><button id="select">相手6体への選出を比較</button> <button id="aiSpectatorOpen" type="button">AI対AIを観戦</button> <button type="button" id="winningOpen">双方の3体を選んで勝ち筋を比較</button> <div class="tools"><label for="practiceOpponentMode">選出練習の相手</label><select id="practiceOpponentMode"><option value="random">ランダム</option><option value="hard">自分が不利（苦手）</option><option value="even">拮抗</option><option value="easy">自分が有利</option><option value="manual">入力した相手6体</option></select><button id="practiceOpen" type="button">対戦なしで選出を練習</button></div><div id="practicePick" hidden></div><div id="practiceReview" aria-live="polite"></div><section id="winningLines" hidden></section><div id="aiSpectator" hidden></div>
 <p>双方ともチーム全体のシールドは2枚。静的な近似であり、実際の3対3勝率ではありません。</p><div id="selectionResult"></div>
 <!--SAVED_PRACTICE_NAV_START--><aside id="savedPracticeFromParty" class="note">
 <p><a id="savedPracticePartyLink" href="/app/team-battle#saved-practice-positions">保存した対戦局面から練習</a><br>この選出比較とは別です。以前の練習で保存した自分の局面を開けます。</p>
@@ -1553,7 +1573,9 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   if(mode==='spectator'){
    const members=practiceThinking?.spectatorMembers??getMon();validatePartyAnalysisMembers(members);
    const opponents=registeredSource?aiSpectatorRegisteredRows(registeredSource,registeredSelectionOpponents(registeredSource)):practiceOpponents??partyRosterRows('enemy');
-   return aiSpectatorRequest(members,opponents,partyRulePayload());
+   const payload=aiSpectatorRequest(members,opponents,partyRulePayload());
+   if(practiceThinking?.fixedSlots)payload.fixed_slots=practiceThinking.fixedSlots;
+   return payload;
   }
   if(mode==='practice_draw'){
    const members=getMon();validatePartyAnalysisMembers(members);
@@ -1572,6 +1594,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
   return request;
  }
  const request=getRequest(),submitted=JSON.stringify(request);
+ if(!request.fixed_slots)closeWinningLines();
  if(mode!=='spectator')$('partyFieldResult').replaceChildren();
  let qualityProgressKey;
  const submittedRevision=inputRevision;
@@ -1579,7 +1602,7 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  const actualMode=request.mode;
  if(mode!=='spectator'&&!resuming&&!practiceThinking?.change&&!practiceThinking?.stock)clearQualityResult();
  if(request.quality&&!practiceThinking?.change&&!practiceThinking?.stock)partyBegin(request);
- const modeTitle=request.spectator?'AI同士の選出・対戦を計算中':request.strategic_preview?'補完・先発・後続を検証中':actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
+ const modeTitle=request.fixed_slots?'指定した3体で勝ち筋を比較中':request.spectator?'AI同士の選出・対戦を計算中':request.strategic_preview?'補完・先発・後続を検証中':actualMode==='practice_draw'?'相手6体を抽選中':actualMode==='strategy'?'詳細戦略を計算中':actualMode==='build'?'候補から6体を構築中':actualMode==='select'?'選出を比較中':autoComplete?'自動補完を実行中':findSwaps?'入れ替え候補を探索中':'パーティを分析中';
  const {job_id:job}=await api('party/start',request);activeJob=job;$('cancel').disabled=false;$('analyze').disabled=true;status('計算中...');
  dockStart(modeTitle,'準備しています…',true);
  for(;;){await new Promise(resolve=>setTimeout(resolve,2000));const s=await partyReadStatus(job);
@@ -1595,7 +1618,9 @@ async function run(mode,findSwaps=false,autoComplete=false,practiceSlots=null,pr
  if(s.status==='done'){if(cancelRequestedJob===job){if(mode!=='spectator')clearQualityResult();const msg='計算結果は反映しません。';status(msg);dockFinish(false,'中止要求済み',msg);}else if(!inputsStillMatch()){if(mode!=='spectator')clearQualityResult();const msg='計算中に入力が変更されました。以前の入力の結果は表示しません。再計算してください。';status(msg);dockFinish(false,'入力変更のため破棄',msg);}else{
  if(request.spectator){
   if(s.result.kind!=='ai_spectator')throw Error('観戦の結果形式が不正です。');
-  showAiSpectator(s.result,{request,inputsStillMatch,detached:true,verifyReview:registeredSource?.reviewedMatch?.verify});
+  const replayContext={request,inputsStillMatch,detached:true,verifyReview:registeredSource?.reviewedMatch?.verify};
+  if(request.fixed_slots)showWinningLines(s.result,replayContext);
+  else showAiSpectator(s.result,replayContext);
   const msg='AI対AIの試算。実戦勝率ではありません。';status(msg);dockFinish(true,'観戦準備完了',msg);$('calcDock').hidden=true;break;
  }
  if(request.quality){
@@ -1654,6 +1679,7 @@ $('recommend').onclick=()=>wrap('analyze',true);
 $('autoComplete').onclick=()=>wrap('analyze',false,true);
 $('build').onclick=()=>wrap('build');$('select').onclick=()=>wrap('select');
 $('aiSpectatorOpen').onclick=()=>wrap('spectator');
+$('winningOpen').onclick=()=>openWinningLines();
 $('practiceOpponentMode').onchange=()=>{inputRevision++;$('practicePick').hidden=true;$('practiceReview').replaceChildren();};
 $('practiceOpen').onclick=()=>{
  if(activeJob||startPending)return;
@@ -1877,7 +1903,12 @@ function openSelectionPractice(opponents,band=null,drawn=false,registeredSource=
   });
   // Keep the primary practice submission independent from the optional replay action.
   const watchActions=node('div',null,'think-spectator-actions');
-  watchActions.append(watch);
+  watchActions.append(watch,winningButton('この6体で勝ち筋を比較',()=>{
+   const fixed=JSON.stringify(picked);
+   openWinningLines({source:registeredSource,opponents:drawn?opponents:null,picked,
+    current:()=>!pane.hidden&&pane.contains(watch)&&initialRevision===inputRevision&&
+     initial===JSON.stringify(selectionInputs())&&fixed===JSON.stringify(picked)});
+  }));
   pane.append(context,modeBar,stepBar,instruction,tip,enemyBlock,plans,ownBlock,summary,slots,nav,submit,inline,watchActions);
   if(requestedMode==='hard'){
    void api('tournament-analysis',{operation:'list-selection-reflections',
@@ -3010,7 +3041,7 @@ $('load').onclick=async()=>{
  $('workspace').addEventListener('input',e=>{
   if(e.target?.closest?.('#partyOverview,#partyLineup,#partyPages,#partyCup,#ownedOnly,#partyReviewNumbers'))return;
   if(e.target&&e.target.closest&&e.target.closest('#partyScenarios,#partyFieldResult,#megaImportanceSection,#manualSwapSection,#partyMetaEditor,#saveBuiltParty,#partyName,#partyOwnedBindingPanel,#partyProtection,#tournamentVertexReview,#tournamentRegistry'))return;
-  clearQualityResult();$('partyFieldResult').replaceChildren();inputRevision++;partyResetView();$('partyCurrentTable').hidden=true;
+  closeWinningLines();clearQualityResult();$('partyFieldResult').replaceChildren();inputRevision++;partyResetView();$('partyCurrentTable').hidden=true;
   $('ownedBuildResult').replaceChildren();
   megaFormOverrides={};
   manualSwapEditedRow=null;
@@ -4198,7 +4229,7 @@ HTML = HTML.replace('/*STRATEGY_UI*/', Path(__file__).with_name('pvpoke_party_st
 HTML = HTML.replace('/*PARTY_FIELD*/', '\n'.join(
     Path(__file__).with_name(file).read_text(encoding='utf-8')
     for file in ('pvpoke_party_field.js', 'pvpoke_party_scenarios.js')))
-HTML = HTML.replace('/*AI_SPECTATOR*/', Path(__file__).with_name('pvpoke_party_spectator_ui.js').read_text(encoding='utf-8'))
+HTML = HTML.replace('/*AI_SPECTATOR*/', '\n'.join(Path(__file__).with_name(name).read_text(encoding='utf-8') for name in ('pvpoke_party_spectator_ui.js', 'pvpoke_party_lines_ui.js')))
 HTML = HTML.replace('/*PARTY_WORKSPACE_CSS*/', Path(__file__).with_name('pvpoke_party_workspace.css').read_text(encoding='utf-8'))
 HTML = HTML.replace('/*PARTY_WORKSPACE*/', '\n'.join(
     Path(__file__).with_name(file).read_text(encoding='utf-8')

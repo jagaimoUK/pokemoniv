@@ -1,4 +1,9 @@
 FROM node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS node-runtime
+FROM python:3.12-slim-trixie@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159 AS party-portraits
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates webp
+COPY tools/build_party_portraits.py /tmp/
+RUN python /tmp/build_party_portraits.py
+
 FROM python:3.12-slim-trixie@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a72aeb34f30d159 AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PVP_ENGINE=direct PVP_ALLOW_BROWSER=0
 RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 libc-bin libc6 zlib1g libzstd1 libssl3t64 openssl openssl-provider-legacy login.defs passwd \
@@ -31,6 +36,7 @@ RUN case "$PVP_INSTALL_VERTEX_SDK" in \
       1) test "$(uname -m)" = x86_64 && pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock -r requirements-vertex-runtime.lock && pip check ;; \
       *) exit 1 ;; \
     esac
+COPY --from=party-portraits /portraits/ /app/data/pvpoke_runtime/portraits/
 COPY *.py /app/
 COPY pvpoke_browser_migration.js /app/
 COPY practice/fast-count/battle-count.mjs practice/fast-count/battle-sound.mjs practice/fast-count/fast-hit-visual.mjs /app/practice/fast-count/
@@ -55,7 +61,7 @@ COPY pvpoke_battle_video_consult.cjs pvpoke_battle_video_consult_ui.js /app/
 COPY pvpoke_battle_video_stream.js pvpoke_battle_video_stream_ui.js pvpoke_battle_video_mp4.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_field.js pvpoke_party_scenarios.js pvpoke_party_workspace.js pvpoke_party_workspace.css pvpoke_party_stock.js pvpoke_party_report.js pvpoke_party_changes.js /app/
-COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js pvpoke_party_spectator_ui.js /app/
+COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js pvpoke_party_spectator_ui.js pvpoke_party_lines_ui.js /app/
 COPY pvpoke_tournament_winning_line_ui.js pvpoke_tournament_match_review_ui.js pvpoke_tournament_roles_ui.js /app/
 COPY data/flashcard_catalog.json /app/data/flashcard_catalog.json
 # Node loads this module at startup for *every* matrix, not just Minior.

@@ -88,7 +88,7 @@ function createAiSpectatorPlayback(frames,paint,valid=()=>true,clock={setTimeout
 }
 let aiSpectatorController=null;
 function showAiSpectator(r,handoff){
- const teams=validateAiSpectatorResult(r),root=$('aiSpectator'),practice=aiSpectatorPractice(r,teams);
+ const teams=validateAiSpectatorResult(r),root=$('aiSpectator');
  aiSpectatorController?.dispose();
  root.replaceChildren();root.hidden=false;
  root.oninput=root.onchange=e=>e.stopPropagation();
@@ -126,11 +126,18 @@ function showAiSpectator(r,handoff){
  const speed=node('select');speed.setAttribute('aria-label','再生速度');for(const v of [1,1.5,2,4,8])speed.append(new Option(v+'倍',String(v)));
  const seek=node('input');seek.type='range';seek.min='0';seek.max=String(r.frames.length-1);seek.step='1';seek.value='0';seek.className='ai-spectator-seek';seek.setAttribute('aria-label','対戦の再生位置');
  const pos=node('small'),alert=node('p');alert.setAttribute('role','status');
- const footer=node('div',null,'tools');
- const btn=practice?selectionPracticeLaunchPayload(footer,'この選出・個体条件で練習',handoff,practice,()=>root.contains(footer)&&!stale()):null;
- if(btn)footer.append(btn);else footer.append(node('p','同じ個体条件への練習引き継ぎは未確認です。'));
+ let btn=null;
  bar.append(play,prev,next,speed);
- root.append(title,intro,selection,reasoning,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert,footer);
+ if(handoff.fixed){
+  title.textContent='選んだ手順の再生';
+  root.append(title,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert);
+ }else{
+  const practice=aiSpectatorPractice(r,teams);
+  const footer=node('div',null,'tools');
+  btn=practice?selectionPracticeLaunchPayload(footer,'この選出・個体条件で練習',handoff,practice,()=>root.contains(footer)&&!stale()):null;
+  if(btn)footer.append(btn);else footer.append(node('p','同じ個体条件への練習引き継ぎは未確認です。'));
+  root.append(title,intro,selection,reasoning,when,outcome,board,bar,seek,pos,node('h4','直近の実イベント'),events,alert,footer);
+ }
  function stale(){try{return !root.contains(when)||!handoff.inputsStillMatch()}catch(_){return true}}
  function valid(){return !stale()&&!root.hidden&&!$('selection').hidden}
  let current=0,playing=false;
@@ -148,7 +155,7 @@ function showAiSpectator(r,handoff){
     if(s.active_slot===j)card.setAttribute('data-active','');
     card.append(node('strong',(s.active_slot===j?'対面：':'')+partyDisplay(m.species)));
     for(const [label,value,max] of [['HP',m.hp,m.max_hp],['ゲージ',m.energy_points,100]]){
-     const p=node('progress');p.max=max;p.value=value;p.setAttribute('aria-label',partyDisplay(m.species)+' '+label);
+     const p=node('progress');p.max=max;p.value=value;p.setAttribute('aria-label',(i?'相手':'自分')+'の'+partyDisplay(m.species)+' '+label);
      card.append(node('small',label+' '+value+'/'+max),p);
     }
     col.append(card);
@@ -169,6 +176,7 @@ function showAiSpectator(r,handoff){
  play.onclick=()=>playing?controller.pause():controller.play();
  prev.onclick=()=>controller.seek(current-1);next.onclick=()=>controller.seek(current+1);
  seek.oninput=()=>controller.seek(seek.value);speed.onchange=()=>controller.speed(Number(speed.value));
- controller.paint();root.scrollIntoView({block:'start'});
+ if(handoff.fixed)controller.seek(handoff.at);
+ else{controller.paint();root.scrollIntoView({block:'start'})}
 }
 if(typeof module!=='undefined')module.exports={aiSpectatorRosterSnapshot,aiSpectatorRosterStamp,aiSpectatorRegisteredRows,aiSpectatorRequest,validateAiSpectatorResult,aiSpectatorPractice,aiSpectatorEvent,createAiSpectatorPlayback};

@@ -131,6 +131,7 @@ ALLOWED_ORIGINS = {'https://chatgpt.com', 'https://chat.openai.com', f'http://12
 VERSION = '2025-06-18'
 # OAuth is enabled only when the authenticated user's Auth0 tenant is configured.
 MCP_URL = os.environ.get('PVP_MCP_URL', 'https://pokemoniv-production.up.railway.app/mcp').rstrip('/')
+PARTY_PORTRAITS = Path(__file__).parent / 'data/pvpoke_runtime/portraits'
 APP_ORIGIN = '{0.scheme}://{0.netloc}'.format(urlparse(MCP_URL))
 ALLOWED_ORIGINS.add(APP_ORIGIN)
 try:
@@ -930,7 +931,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in team_battle.APP_ROUTES and self.path not in ('/app-api/catalog', '/app-api/import', '/app-api/run', '/app-api/result', '/app-api/cancel',
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
-                             '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
+                             '/app-api/party/portraits', '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
                              '/app-api/party/start', '/app-api/party/status', '/app-api/party/cancel',
                              '/app-api/party/meta-weights', '/app-api/party/owned-candidates', party_scenarios.APP_PATH,
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
@@ -1016,6 +1017,23 @@ class Handler(BaseHTTPRequestHandler):
                 if type(result) is not dict or result.get('status') != 'complete':
                     return self.respond(503, {'error': 'Battle result incomplete'})
                 return self.respond(200, result)
+            if self.path == '/app-api/party/portraits':
+                if record_owner is None:
+                    return self.unauthorized()
+                ids = args.get("ids")
+                if (set(args) != {"ids"} or type(ids) is not list or not 1 <= len(ids) <= 12
+                        or any(type(i) is not int or not 1 <= i < 20000 for i in ids)):
+                    return self.respond(400, {"error":"Invalid portrait IDs"})
+                pictures = {}
+                for i in set(ids):
+                    try:
+                        with (PARTY_PORTRAITS / f"{i}.webp").open("rb") as image:
+                            data = image.read(32769)
+                    except OSError:
+                        continue
+                    if len(data) <= 32768 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+                        pictures[i] = "data:image/webp;base64," + base64.b64encode(data).decode("ascii")
+                return self.respond(200, {"pictures":pictures})
             if self.path.startswith('/app-api/party/'):
                 scoped = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
                                        '/app-api/party/status', '/app-api/party/cancel')
@@ -1357,8 +1375,13 @@ class Handler(BaseHTTPRequestHandler):
             raise TournamentDenied("cp_evidence_unavailable", 503) from None
         if not safe_equal(packet["digest"], current_packet()["digest"]):
             raise TournamentDenied("stale_cp_evidence", 409)
+        if type(result) is not dict:
+            raise TournamentDenied("cp_evidence_unavailable", 503)
+        # Only the authenticated app response receives the local builds.
+        local = result.pop("local_candidates", [])
         version = result.pop("calculation_version", None)
         fact = tournament_cp.project_worker(result, refs, pairs, total_pairs)
+        candidates = tournament_cp.project_local_candidates(local, opponents, refs, fact)
         report = {**packet["report"], "analysis":{"static":fact,"dynamic":None}}
         allowed = tournament_cp.has_calculation(fact) and tournament_event_analysis.valid_report(report, catalog.get("species"))
         if allowed:
@@ -1370,7 +1393,8 @@ class Handler(BaseHTTPRequestHandler):
         if allowed:
             binding = tournament_cp.CACHE.binding(packet, own, self.tournament_cp_catalog_stamp(catalog))
             token = tournament_cp.CACHE.put(tournament_owner(actor), binding, fact, calculation_version=version)
-        return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None}
+        return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None,
+                **({"local_candidates":candidates} if candidates else {})}
 
     @staticmethod
     def tournament_cp_catalog_stamp(catalog):
@@ -1617,7 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
         is_app = self.path.startswith('/app-api/')
         record_request = self.path == team_battle.APP_PATH + tactical_history.OPERATION
         app_session = is_app and not record_request and APP_ACCESS.valid(token)
-        scoped_party = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
+        scoped_party = self.path in (party_scenarios.APP_PATH, '/app-api/party/portraits', '/app-api/party/start',
                                      '/app-api/party/status', '/app-api/party/cancel')
         cookie_ok = False
         # An explicit identity selects the scenario namespace. A remembered

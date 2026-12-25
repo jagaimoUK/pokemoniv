@@ -24,13 +24,14 @@ console.log('Physical identity picker: literal sentinel IDs and explicit deferre
 const inputBegin=source.indexOf("$('workspace').addEventListener('input',e=>{");
 const inputEnd=source.indexOf('function baseSpeciesForSwap(',inputBegin);
 assert(inputBegin>=0&&inputEnd>inputBegin);
-let inputHandler;
+let inputHandler,closedLines=0;
 const dummy={replaceChildren(){},dataset:{},hidden:false};
 const env=vm.createContext({inputRevision:7,megaFormOverrides:{},manualSwapEditedRow:null,
  $:id=>id==='workspace'?{addEventListener:(kind,fn)=>{assert.equal(kind,'input');inputHandler=fn;}}:dummy,
- clearQualityResult(){},partyResetView(){},updatePartyBattleLink(){},refreshManualSwapControls(){}});
+ closeWinningLines(){closedLines++},clearQualityResult(){},partyResetView(){},updatePartyBattleLink(){},refreshManualSwapControls(){}});
 vm.runInContext(source.slice(inputBegin,inputEnd),env);
 const fire=id=>inputHandler({target:{closest:list=>list.split(',').includes(id)}});
 for(const id of ['#partyOwnedBindingPanel','#partyProtection','#partyName']){fire(id);assert.equal(env.inputRevision,7,id);}
-fire('#members');assert.equal(env.inputRevision,8,'actual member edit must invalidate prior stamp');
+assert.equal(closedLines,0,'metadata edits preserve the comparison');
+fire('#members');assert.equal(closedLines,1,'a team edit closes the stale comparison');assert.equal(env.inputRevision,8,'actual member edit must invalidate prior stamp');
 console.log('Workspace input handler: only actual battle edits invalidate identity stamp');

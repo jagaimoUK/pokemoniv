@@ -156,6 +156,7 @@ jobs:
       - name: Registered CP spectator replay and exact Native practice handoff
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_party_spectator_native.cjs
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime -e PARTY_TEST_PORTRAITS=1 --entrypoint node pokemoniv-party-ci tests/browser_party_spectator_native.cjs --fixed
       - name: Party workspace, inventory and blind practice
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_party_workspace.cjs

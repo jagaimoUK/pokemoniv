@@ -4,6 +4,26 @@ let launchTournamentRehearsalRoster=async()=>false;
 let resolvePgtmRegisteredRoster=async()=>null;
 let preparePgtmNewRoster=()=>null;
 let guardPgtmNewRosterDraft=()=>false;
+// Candidate details live only on the authenticated response, outside the report.
+function tournamentCpPreview(host,row,local,reason){
+ const detail=local?.find(r=>r.roster===row.roster&&r.opponent_slot===row.opponent_slot);
+ const count=row.candidate_count;
+ host.append(node('p',(count?'相手のCP一致 '+count+'候補。':'')+'対面は未計算（'+reason+'）'));
+ if(!detail?.builds?.length)return;
+ const format=([a,d,h,level])=>a+'/'+d+'/'+h+'　PL'+level;
+ const list=node('details');
+ list.append(node('summary','CP'+detail.cp+'　試算例 '+format(detail.builds[0])+'　全'+count+'件'));
+ list.append(node('p','本人用の候補一覧です（攻撃 / 防御 / HP・レベル）。実際の個体値は不明です。勝ち筋の比較では、CPだけが分かる場合、先頭の代表個体（能力値の積が最大）1件を使い、全候補は試しません。','note'));
+ const lines=node('ol');
+ lines.style.cssText='max-height:16rem;overflow:auto;font-variant-numeric:tabular-nums';
+ list.addEventListener('toggle',()=>{
+  if(list.open&&!lines.childElementCount){
+   for(const build of detail.builds)lines.append(node('li',format(build)));
+  }
+ });
+ list.append(lines);
+ host.append(list);
+}
 function tournamentPriorityCards(host,cards,openMatch){
  const section=node('section');section.className='tour-priority-reviews';
  section.append(node('h4','優先して見返す試合'));
@@ -507,7 +527,7 @@ function setupTournamentRegistry(){
  const cpStart=makeButton('tourPrepareCpEvidence','CPに合う個体を使って対面を計算');
  const cpStatus=node('p');cpStatus.id='tourCpEvidenceStatus';cpStatus.setAttribute('role','status');
  const cpDetail=node('details');cpDetail.hidden=true;
- cpDetail.append(node('summary','対面の結果を見る'));
+ const cpSummary=node('summary');cpDetail.append(cpSummary);
  const cpRows=node('div');cpRows.id='tourCpEvidenceRows';cpDetail.append(cpRows);
  cpPanel.append(cpStart,cpStatus,cpDetail);
  const methodsInfo=node('p','コピーは、外部AIへの手動貼り付け用です。このボタンから外部への送信は行いません。','note');
@@ -655,21 +675,21 @@ function setupTournamentRegistry(){
   cpDetail.hidden=true;cpDetail.open=false;cpRows.replaceChildren();cpStatus.textContent=message;
   consent.checked=false;rawArea.value=prepared?JSON.stringify(prepared.payload.report,null,2):'';
  }
- function renderCp(fact,sendable){
+ function renderCp(fact,sendable,local){
   const evaluated=fact.rows.filter(r=>r.conditions.length).length;
-  cpStatus.textContent='自分の入力済み '+cpOwn().filter(Boolean).length+'/6枠。'+fact.total_pairs+'対面中 '+evaluated+'対面を計算。候補は各対面で最大5件。'+
+  cpStatus.textContent='自分の入力済み '+cpOwn().filter(Boolean).length+'/6枠。'+fact.total_pairs+'対面中 '+evaluated+'対面を計算。対面の検証は各組み合わせで最大5件。'+
     (sendable?(prepared.payload.vertex_eligible?'匿名コピーと、同意後のVertex分析に計算根拠が入ります。':'匿名コピーに計算根拠が入ります。'):
      '送信・匿名コピーには計算根拠を含めません。元の集計は引き続き使えます。');
   cpRows.replaceChildren(node('p','通常GL・PL50まで、相棒ブーストなし。技を固定した1対1です。評価500を基準に比較し、実戦勝率ではありません。'));
   const reason={missing_own_build:'自分の個体値・PLが未確認',missing_cp:'相手のCPが未記録',
-   cp_outside_league:'CPが対象外',unsupported_form:'形態が対象外',missing_moves:'技構成が未確認',
+   cp_outside_league:'CPが対象外',unsupported_form:'この形態の対面計算は未対応',missing_moves:'技構成が未確認',
    own_level_outside_rules:'自分のPLが対象外',no_cp_match:'条件内に一致する候補なし',compute_unavailable:'一部または全部の計算を確認できませんでした',unsupported_stats:'対面計算の条件が対象外'};
   for(const row of fact.rows){
    const me=prepared.payload.report.own[row.own_slot]?.species;
    const them=prepared.payload.report.opponents.find(r=>r.id===row.roster)?.slots[row.opponent_slot]?.species;
    if(!me||!them)continue;
    const box=node('article');box.append(node('h5',partyDisplay(me)+' 対 '+partyDisplay(them)));
-   if(!row.conditions.length)box.append(node('p',reason[row.reason]||'未計算'));
+   if(!row.conditions.length)tournamentCpPreview(box,row,local,reason[row.reason]||'条件外');
    else{
     box.append(node('p',row.candidate_count+'候補のうち '+row.sampled_count+'件を検証'+(row.status==='partial'?'（一部の盾条件のみ）':'')));
     for(const c of row.conditions)box.append(node('p','盾 '+c.own_shields+'対'+c.opponent_shields+'：有利側 '+c.above_500+'・同値 '+c.equal_500+'・不利側 '+c.below_500));
@@ -677,6 +697,7 @@ function setupTournamentRegistry(){
    }
    cpRows.append(box);
   }
+  cpSummary.textContent=local?.length?'個体値候補と対面の結果を見る':'対面の結果を見る';
   cpDetail.hidden=false;
  }
 
@@ -1474,7 +1495,7 @@ function setupTournamentRegistry(){
    snapshot.cp={stamp,token:value.sendable&&typeof value.token==='string'?value.token:null,
      report:value.sendable&&value.copy_report?.analysis?.static?.id==='C004'?value.copy_report:null};
    rawArea.value=JSON.stringify(cpCopy(),null,2);
-   renderCp(value.evidence,!!snapshot.cp.report);
+   renderCp(value.evidence,!!snapshot.cp.report,value.local_candidates);
   }catch(e){
    if(current())cpStatus.textContent=(e.status===429?rateNotice:e.status===409?'記録が変更されました。集計からやり直してください。':'対面を計算できませんでした。')+' 集計とAPIなし版はそのまま利用できます。';
   }finally{
