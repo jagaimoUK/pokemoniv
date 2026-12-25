@@ -20,8 +20,9 @@ const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
 const videoR01=process.env.TEST_VIDEO_R01;
-const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS;
-if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!process.env.TEST_VIDEO_WIDE,
+const videoWide=!!process.env.TEST_VIDEO_WIDE;
+const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS||videoWide;
+if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!videoWide,
  'TEST_VIDEO_VISUAL requires TEST_VIDEO_STREAM pointing to the synthetic two-game playlist');
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
  'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/chromium');
@@ -1248,7 +1249,7 @@ async function scenario(width){
     assert.deepEqual(errors,[]);
     console.log(width,'PASS 10s interruption without full HP; only 10 observations in game two saved');return;
    }
-   if(process.env.TEST_VIDEO_WIDE){
+   if(videoWide){
     await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
     await tap('#tourVideoStream > details > summary');
     await fill('#tourVideoStreamOffset','3600.123');
@@ -1260,26 +1261,59 @@ async function scenario(width){
     await js(find('#tourVideoStreamScan')+'.click();'+find('#tourVideoStreamCancel')+'.click()');
     await has('#tourVideoStreamStatus','解析を中止しました');
     await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
-    await has('#tourVideoStreamGame1','01:00:02.123 〜 01:00:05.123');
-    await has('#tourVideoStreamGame2','01:00:15.123 〜 01:00:17.123');
-    await has('#tourVideoStreamList','判定不能　01:00:05.123 〜 01:00:15.123');
+    // 33 ticks at 90 kHz add 367 µs. Stream labels retain that precision;
+    // the advice uses milliseconds and the player uses the local file clock.
+    assert.equal(await text('#tourVideoStreamGame1'),'第1試合候補　01:00:02.123367 〜 01:00:05.123367');
+    assert.equal(await text('#tourVideoStreamGame2'),'第2試合候補　01:00:15.123367 〜 01:00:17.123367');
+    await has('#tourVideoStreamList','判定不能　01:00:05.123367 〜 01:00:15.123367');
     await layout();await captureP1('stream-wide');
     await tap('#tourVideoStreamGame2');await has('#tourVideoPlayback','照合済み');
     await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 1350033 × 1/90000');
     await select('#tourVideoTimeline',2);await has('#tourVideoAdvice','3616.123秒');
-    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-16.000367)<0.006');
+    const player=find('#tourVideoPlayer'),mark='#tourVideoR01 .vr-support button';
+    await wait(player+'.paused && !'+player+'.seeking && Math.round('+player+'.currentTime*1e6)===16000367');
+    await has('#tourVideoStreamSelected','元配信 01:00:16.123367 ／ 試合内 00:00:01');
     assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=3616s")'));
     assert.equal(calls.length,count);
+    await tap(mark);await has(mark,'外す');
     await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
     const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.schema,'battle_video_review_v2');
     assert.equal(saved.review.stream.offset_us,3600123000);
-    assert.equal(saved.review.clock[3],15000367);assert.equal(saved.review.stream.end_us,17000367);
+    assert.deepEqual(saved.review.clock,[1,90000,0,15000367]);
+    assert.equal(saved.review.stream.end_us,17000367);
     assert.deepEqual(saved.review.points[0].slice(0,3),[180,1350033,0]);
+    assert.deepEqual(saved.review.points[saved.focus].slice(0,3),[192,1440033,1000000]);
+    assert.equal(saved.viewer.position,3616123367);
+    assert.deepEqual(saved.viewer.marks,[3616123367]);
     assert.ok(saved.review.points.every(p=>p[5]===null&&p[6]===null));
     assert.equal(saved.review.points.length,4);
     assert.doesNotMatch(JSON.stringify(videoRequests),/\.mp4|youtube|data:video|blob:|file:|source_identity/);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返りを開きました');
+    await has(mark,'外す');
+    assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),saved.focus);
+    assert.equal(await js(find('#tourVideoStreamSecond')+'.value'),'3616.123367');
+    await attach('#tourVideoOriginal',mp4);await has('#tourVideoPlayback','照合済み');
+    await wait(player+'.paused && !'+player+'.seeking && Math.round('+player+'.currentTime*1e6)===16000367');
+
+    // A fractional 90 kHz clip near midnight exercises display carry without
+    // creating a long MP4. A rounded observation must not advance the link.
+    const review=structuredClone(saved.review),a=86396999900,b=86398999900;
+    review.stream.offset_us=a-review.clock[3];
+    const playlist=path.join(folder,'late-stream.json');
+    fs.writeFileSync(playlist,JSON.stringify({schema:'battle_video_playlist_us_v1',segments:[['match',a,b]],reviews:[review]}));
+    if(!await js(find('#tourVideoStream')+'.open'))await tap('#tourVideoStream > summary');
+    await allowed();await attach('#tourVideoStreamFile',playlist);
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 1件');
+    assert.equal(await text('#tourVideoStreamGame1'),'第1試合候補　23:59:56.9999 〜 23:59:58.9999');
+    await tap('#tourVideoStreamGame1');await has('#tourVideoStreamSelected','元配信 23:59:56.9999');
+    await has('#tourVideoAdvice','86397.000秒');
+    assert.equal(await js(find('#tourVideoStreamSecond')+'.value'),'86396.9999');
+    assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=86396s")'));
+    assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
     await layout();assert.deepEqual(errors,[]);
-    console.log(width,'PASS right-aligned variable frame rate, 90 kHz, no crop match, cancel, ambiguous gap and saved PTS');return;
+    console.log(width,'PASS landscape 90 kHz VFR, exact labels, local seek, saved bookmark/PTS and late-stream display carry');return;
    }
    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',data);
    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
