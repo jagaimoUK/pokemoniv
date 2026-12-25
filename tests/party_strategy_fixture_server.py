@@ -207,7 +207,7 @@ genuine = None
 if NATIVE:
     import pvpoke_web as real_worker
     real_worker.CATALOG={'ready':True,'species':catalog,'presets':[]}
-    if os.environ.get("PARTY_TEST_CP_EVIDENCE")=="1" and not approved:
+    if not approved:
         # The browser smoke is intentionally network-free and synthetic. The
         # dedicated worker test verifies the production pinned-data guard.
         real_worker.SNAPSHOT_FILES={n: (src,hashlib.sha256((work/n).read_bytes()).hexdigest())
@@ -223,7 +223,7 @@ if NATIVE:
     network_request=gateway.backend._request
 
 def request(path, payload=None, **kwargs):
-    if NATIVE and (path.startswith('/api/team-battle/') or path=='/api/tournament/cp-matchups' or
+    if NATIVE and (path.startswith('/api/team-battle/') or path in ('/api/tournament/cp-matchups','/api/tournament/calculation-version') or
                    (SPECTATOR_E2E and path in ('/api/party/start','/api/party/status','/api/party/cancel'))):
         return network_request(path,payload,**kwargs)
     args = payload or {}

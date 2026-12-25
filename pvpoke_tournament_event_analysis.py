@@ -754,25 +754,29 @@ def prepare_records(registry, owner, refs, own):
 
 def prepare(registry, actor, *, event_id, own, opponent_id=None):
     owner = _owner(actor)
+    with _snapshot(registry) as db:
+        return prepare_event(registry, db, owner, event_id=event_id, own=own, opponent_id=opponent_id)
+
+
+def prepare_event(registry, db, owner, *, event_id, own, opponent_id=None):
     if not _atom(event_id, EVENT_ID) or (opponent_id is not None and not _atom(opponent_id,ID)):
         raise Denied("invalid_tournament_event",400)
     event_meta=None
     extra_rosters=[]
-    with _snapshot(registry) as db:
-        if db is None:
-            raise Denied("tournament_event_not_found",404)
-        rows = list(_records(db, owner, event=event_id, opponent=opponent_id))
-        materials = _materials(db,owner)
-        tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "tournament_workflow_events_v1" in tables:
-            event_meta=db.execute("SELECT name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",
-                                  (owner,event_id)).fetchone()
-        if "tournament_workflow_event_rosters_v1" in tables:
-            extra_rosters=db.execute("""SELECT r.opponent,o.name,r.id,r.slots
-                FROM tournament_workflow_event_rosters_v1 b JOIN tournament_rosters_v1 r ON r.owner=b.owner AND r.id=b.roster
-                JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
-                WHERE b.owner=? AND b.event_id=? AND (? IS NULL OR r.opponent=?) ORDER BY r.opponent,r.id LIMIT ?""",
-                (owner,event_id,opponent_id,opponent_id,MAX_GAMES+1)).fetchall()
+    if db is None:
+        raise Denied("tournament_event_not_found",404)
+    rows = list(_records(db, owner, event=event_id, opponent=opponent_id))
+    materials = _materials(db,owner)
+    tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tournament_workflow_events_v1" in tables:
+        event_meta=db.execute("SELECT name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",
+                              (owner,event_id)).fetchone()
+    if "tournament_workflow_event_rosters_v1" in tables:
+        extra_rosters=db.execute("""SELECT r.opponent,o.name,r.id,r.slots
+            FROM tournament_workflow_event_rosters_v1 b JOIN tournament_rosters_v1 r ON r.owner=b.owner AND r.id=b.roster
+            JOIN tournament_opponents_v1 o ON o.owner=r.owner AND o.id=r.opponent
+            WHERE b.owner=? AND b.event_id=? AND (? IS NULL OR r.opponent=?) ORDER BY r.opponent,r.id LIMIT ?""",
+            (owner,event_id,opponent_id,opponent_id,MAX_GAMES+1)).fetchall()
     if not rows:
         raise Denied("tournament_event_not_found",404)
     if len(rows) > MAX_GAMES:

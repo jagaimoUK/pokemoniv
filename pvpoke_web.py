@@ -55,6 +55,7 @@ import pvpoke_tactical_switch_catch as switch_catch
 import pvpoke_tactical_switch_clock as switch_clock
 import pvpoke_tactical_history as tactical_history
 import pvpoke_tournament_cp_evidence as tournament_cp
+import pvpoke_tournament_versions as tournament_versions
 from pvpoke_battle_service import BattleService, MAX_REQUEST_BYTES as MAX_BATTLE_REQUEST_BYTES, _unique_object, _reject_constant
 from pvpoke_battle_store import BattleStore, BattleStoreError
 from pvpoke_missing_analysis import AnalysisUnavailable
@@ -834,6 +835,16 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == '/':
             self.respond(200, HTML.replace('__TOKEN__', TOKEN), 'text/html; charset=utf-8')
+        elif path == tournament_versions.API_PATH:
+            if self.headers.get('X-PvPoke-Token') != TOKEN:
+                return self.respond(403, {'error': '認証が必要です'})
+            try:
+                master, cpms = self._tournament_calculation_data()
+                with LOCK:
+                    catalog = CATALOG.get("species") if CATALOG.get("ready") else None
+                return self.respond(200, self._tournament_calculation_version(master, cpms, catalog))
+            except (OSError, ValueError, TypeError, KeyError):
+                return self.respond(503, {'error': 'local_evidence_unavailable'})
         elif path == '/api/catalog':
             with LOCK:
                 cat = dict(CATALOG)
@@ -1058,6 +1069,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(409, {"error": "Another calculation is running"})
                     try:
                         result = roles.compare(scope, payload, game_master, game_data)
+                        if "review_refs" in payload and self.headers.get("X-PvPoke-Consultation") == "1":
+                            result["calculation_version"] = self._tournament_calculation_version(game_master, cpms, catalog)
                     finally:
                         release_compute(token)
                     return self.respond(200, result)
@@ -1122,27 +1135,47 @@ class Handler(BaseHTTPRequestHandler):
             release_compute(token)
         return self.respond(*response)
 
+    @staticmethod
+    def _tournament_calculation_version(master, cpms, catalog=None):
+        from pvpoke_party_continuity import SEED
+        revision = tactical_history.engine_revision()
+        result = dict(catalog=tournament_versions.dataset(master, cpms), engine=revision,
+                      **tournament_versions.revisions(revision, SEED, team_battle.RULESET))
+        if catalog is not None:
+            result["roles_catalog"] = tournament_versions.catalog_version(catalog)
+        return result
+
+    @staticmethod
+    def _tournament_calculation_data(*, include_bytes=False):
+        # Read the approved installed files without a download or fallback.
+        data = {}
+        for name, limit in (("gamemaster.json", 5*1024*1024), ("Pokemon.js", 1024*1024)):
+            with (engine.DATA / name).open("rb") as source:
+                body = source.read(limit + 1)
+            if len(body) > limit or sha256(body).hexdigest() != SNAPSHOT_FILES[name][1]:
+                raise tournament_versions.UnavailableData()
+            data[name] = body
+        match = re.search(rb'var\s+cpms\s*=\s*\[([^\]]+)\]', data["Pokemon.js"])
+        if not match:
+            raise tournament_versions.UnavailableData()
+        result = (json.loads(data["gamemaster.json"]), tuple(float(value) for value in match[1].split(b',')))
+        return (*result, data["gamemaster.json"]) if include_bytes else result
+
     def _calculate_tournament_cp_matchups(self, payload):
         client = None
         try:
-            # Read the approved installed files, with no download/fallback.
-            data = {}
-            for name, limit in (("gamemaster.json", 5*1024*1024), ("Pokemon.js", 1024*1024)):
-                with (engine.DATA / name).open("rb") as source:
-                    body = source.read(limit + 1)
-                if len(body) > limit or sha256(body).hexdigest() != SNAPSHOT_FILES[name][1]:
-                    return 503, {"error": "game_data_unavailable"}
-                data[name] = body
-            stats = json.loads(data["gamemaster.json"])
+            stats, cpms, master_bytes = self._tournament_calculation_data(include_bytes=True)
             species = {row["speciesId"]: row for row in stats["pokemon"]}
-            match = re.search(rb'var\s+cpms\s*=\s*\[([^\]]+)\]', data["Pokemon.js"])
-            if not match:
-                return 503, {"error": "game_data_unavailable"}
-            cpms = tuple(float(value) for value in match[1].split(b','))
+            version = None
+            if self.headers.get("X-PvPoke-Consultation") == "1":
+                try:
+                    version = self._tournament_calculation_version(stats, cpms)
+                except (OSError, ValueError):
+                    pass  # Legacy CP evidence can still be displayed without a consultation proof.
             deadline = time.monotonic() + tournament_cp.COMPUTE_BUDGET
             with tempfile.TemporaryDirectory(prefix="tournament-cp-") as logs:
                 pinned = Path(logs) / "gamemaster.json"
-                pinned.write_bytes(data["gamemaster.json"])
+                pinned.write_bytes(master_bytes)
                 def simulate(own, opponents, shields):
                     nonlocal client
                     remaining = deadline - time.monotonic()
@@ -1163,7 +1196,15 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     if client is not None:
                         client.close()
+            if version is not None:
+                try:
+                    if version == self._tournament_calculation_version(stats, cpms):
+                        result["calculation_version"] = version
+                except (OSError, ValueError):
+                    pass
             return 200, result
+        except tournament_versions.UnavailableData:
+            return 503, {"error": "game_data_unavailable"}
         except (OSError, RuntimeError, ValueError, TypeError, KeyError):
             return 503, {"error": "local_evidence_unavailable"}
 

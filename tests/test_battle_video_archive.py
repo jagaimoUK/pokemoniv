@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from pvpoke_battle_video_review import MAX_VISUAL, validate, validate_visual
 from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_consultation import Consultations
 from pvpoke_tournament_gateway import decode
 from test_battle_video_team import SavedGame
 
@@ -18,6 +19,34 @@ def review(n=541, v=2):
 class ArchiveTests(SavedGame, TestCase):
     def read(self):
         return self.call("read-video-review", ref=self.refs[0])
+
+    def test_video_upgrade_keeps_external_consultation_and_match_revision(self):
+        ref = self.refs[0]
+        old = self.save(review(260, 1))
+        consultations = Consultations(self.store)
+        packet = consultations.request(self.actor, dict(operation="issue-consultation",
+            refs=[ref], own=[None]*6, items=["games"]))["packet"]
+        consultation_id = packet["consultation_id"]
+        raw = "  Synthetic first answer\nOriginal line  "
+        answer = dict(operation="save-consultation-answer", id=consultation_id, version=packet["version"],
+                      raw=raw, request_id="a"*32, previous_version=0)
+        consultations.request(self.actor, answer)
+
+        doc = review()
+        viewer = dict(marks=[450000], edits=[], position=450000)
+        updated = self.save(doc, previous=old["version"], viewer=viewer)
+        saved = self.read()
+        self.assertEqual(saved["version"], updated["version"])
+        self.assertEqual(saved["saved"]["viewer"], viewer)
+        self.assertEqual(self.call("list-records"), self.records)
+        history = consultations.request(self.actor, dict(operation="read-consultation", id=consultation_id))
+        self.assertEqual(history["state"], "current")
+        self.assertEqual(history["packet"]["version"], packet["version"])
+        self.assertEqual(history["answer"]["raw"], raw)
+        self.assertTrue(consultations.request(self.actor, answer)["duplicate"])
+        self.assertEqual(consultations.request(self.actor, dict(operation="consultation-practice",
+            id=consultation_id, match="M001")), {"ref": ref})
+        self.assertEqual(self.read(), saved)
 
     def test_v1_and_v2_boundaries_and_pts(self):
         validate(review(260, 1))

@@ -12,6 +12,8 @@ const reviewRoles=integrity||reconnect||process.argv.includes('--review-roles');
 const matchReview=reviewRoles||reviewSwitch||process.argv.includes('--match-review');
 const reviewEdges=process.argv.includes('--review-corrections');
 const p1=process.argv.includes('--direct-p1');
+const consultation=process.argv.includes('--consultation');
+const {createHash}=require('node:crypto');
 const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
 const roles=reviewRoles||process.argv.includes('--roles');
@@ -80,9 +82,10 @@ if os.environ.get("PARTY_TEST_REVIEW_EDGES")=="1":
     rid=next(x["rosters"][0]["id"] for x in call("list-opponents")["opponents"] if x["name"]==names[-1])
     records=[",".join([names[-1],rid,"legacy-private-event-156","61",str(j),*[p["species"] for p in rows[:3]],"win"]) for j in [1,2]]
     call("import-games",csv="\n".join([header,*records]),preview=False)
-if os.environ.get("PARTY_TEST_P1")=="1":
+if os.environ.get("PARTY_TEST_P1")=="1" or os.environ.get("PARTY_TEST_CONSULTATION")=="1":
     records=call("list-records")
     call("link-records",event_id=event_a,refs=[r["ref"] for r in records["records"]])
+if os.environ.get("PARTY_TEST_P1")=="1":
     first=records["rosters"][0]
     reversed_roster=call("save-roster",opponent_id=first["opponent_id"],name=first["name"],slots=list(reversed(first["slots"])))
     revised=call("save-roster",opponent_id=first["opponent_id"],name=first["name"],slots=[dict(first["slots"][0],cp=1498),*first["slots"][1:]])
@@ -103,6 +106,15 @@ if os.environ.get("PARTY_TEST_INTEGRITY")=="1":
                 return compare(scope,payload,*args,**kwargs)
         return compare(scope,payload,*args,**kwargs)
     roles.compare=injected
+if os.environ.get("PARTY_TEST_CONSULTATION")=="1":
+    os.environ["PVP_API_KEY"] = "fixture-" + "x"*32
+    import pvpoke_mcp_remote as gateway
+    class BrowserBudget(gateway.RateBudget):
+        # Accelerate the interval in the multi-step browser test. The HTTP
+        # test exercises the actual 18-request bucket and returns 429.
+        def allow(self, name, count, seconds):
+            return super().allow(name, count, 4 if name=="tournament-ai-entry" else seconds)
+    gateway.RATE_BUDGET=BrowserBudget()
 runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
 `;
 // Some Windows hosts deny Node's named pipes. Capture just the startup
@@ -247,10 +259,13 @@ async function scenario(width){
   ...(reviewRoles&&process.env.TASK34_APPROVED_DATA_DIR?{PVP_TACTICAL_B06_ENABLED:'1'}:{}),
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  env.PARTY_TEST_INTEGRITY=integrity?'1':'0';
+ env.PARTY_TEST_CONSULTATION=consultation?'1':'0';
  if(videoVisual)env.PARTY_TEST_WINDOWS_WORK=path.join(folder,'strategy');
  const server=launch(folder,'python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
+ const lostAnswers=new Set(), delayedHistory=new Set();let limitAnswer=false, holdHistory=false, priorFailure=0, delayedReply;
+ let onlyOpponent;
  let roleRequests=0,restoreRequests=0,rejectCopy=false;
  const reverseRequests=[],reflectionIds=[];
  const priorityCards=[
@@ -302,11 +317,40 @@ async function scenario(width){
     errors.push('non-local request');return void send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
+    if(consultation&&params.responseStatusCode&&delayedHistory.delete(requestId)){
+     assert.equal(params.responseStatusCode,200);
+     delayedReply=requestId;return;
+    }
+    if(consultation&&params.responseStatusCode&&lostAnswers.delete(requestId)){
+     assert.equal(params.responseStatusCode,200);
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+    }
     if(matchReview&&params.responseStatusCode&&lostCorrectionResponses.delete(requestId)){
      assert.equal(params.responseStatusCode,200);
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(consultation&&action==='list-opponents'&&onlyOpponent){
+     const body=Buffer.from(JSON.stringify({opponents:[onlyOpponent]})).toString('base64');
+     onlyOpponent=null;
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+    }
+    if(consultation&&action==='list-consultations'&&holdHistory){
+     holdHistory=false;delayedHistory.add(requestId);
+     return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+    }
+    if(consultation&&action==='register-prior-consultation'&&priorFailure){
+     const responseCode=priorFailure;priorFailure=0;
+     setTimeout(()=>void send('Fetch.fulfillRequest',{requestId,responseCode,body:''}),800);
+     return;
+    }
+    if(consultation&&action==='save-consultation-answer'&&fault){
+     fault=false;lostAnswers.add(requestId);
+     return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+    }
+    if(consultation&&action==='save-consultation-answer'&&limitAnswer){
+     limitAnswer=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:429,body:''});
+    }
     if(rejectCopy&&action==='prepare-record-analysis'){
      rejectCopy=false;
      return void send('Fetch.fulfillRequest',{requestId,responseCode:429,body:''});
@@ -467,6 +511,232 @@ async function scenario(width){
    return;
   }
   await tap('#tourContinueAnalysis');
+  if(consultation){
+   const box='#tourEventMethods .tour-consultation', status=box+' [role=status]';
+   const command=name=>box+' [data-consultation="'+name+'"]';
+   const selectEvent=async()=>{
+    const dropdown='#tourWorkflowEvent';
+    await wait('[...'+find(dropdown)+'.options].some(o=>o.text.includes("Synthetic Cup A"))');
+    const index=await js('[...'+find(dropdown)+'.options].findIndex(o=>o.text.includes("Synthetic Cup A"))');
+    await select(dropdown,index);await tap('#tourContinueAnalysis');
+    await select('#tourEventAnalysisScope',0);
+   };
+   const capture=async name=>{
+    const folder=process.env.CONSULTATION_SCREENSHOTS;
+    if(!folder)return;
+    const screenshot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    fs.writeFileSync(path.join(folder,'consultation-'+name+'-'+width+'.png'),Buffer.from(screenshot.data,'base64'));
+   };
+   await tap('#tourReadEvents');await selectEvent();
+   await tap(box+'>summary');
+   assert.equal(await js('document.querySelectorAll('+JSON.stringify(box+' input:checked')+').length'),0);
+   await tap(box+' [data-consult-item=games]');await tap(box+' [data-consult-item=teams]');await tap(box+' [data-consult-item=summary]');
+   await layout();await capture('choices');
+   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.consultationCopy=t}}})');
+   let before=calls.length;
+   await tap(command('issue'));await has(status,'コピーしました');
+   assert.deepEqual(calls.slice(before),['issue-consultation']);
+   const copied=async()=>JSON.parse((await js('window.consultationCopy')).split('\n\n')[0]);
+   const anon=await copied();
+   assert.equal(anon.matches.length,15);assert.equal(anon.teams.opponents.flatMap(x=>x.slots).length,36);
+   assert.equal(anon.summary.sample.games,15);
+   assert.doesNotMatch(JSON.stringify(anon),/Synthetic|1480|"event_id"|"roster_id"|"cp":|own_builds/);
+   await select(box+' select',1);
+   const namedMatches=box+' section label:has(select):last-of-type select';
+   await wait(find(namedMatches)+'.options[0]?.text.includes("Synthetic 1")');
+   await tap(command('copy-again'));await has(status,'コピーしました');
+   const {display,names,...common}=await copied();
+   assert.equal(display,'personal_named');assert.equal(names.M001.trainer,'Synthetic 1');
+   assert.equal(names.M001.event,'Synthetic Cup A');assert.deepEqual(common,anon);
+   const raw='  合成回答\n<img src=x onerror="window.consultationExecuted=true">\n  ';
+   await tap(command('raw'));await send('Input.insertText',{text:raw});
+   fault=true;await tap(command('save'));await has(status,'保存結果を確認できません');
+   assert.equal(await js(find(command('raw'))+'.value'),raw);
+   assert.equal(calls.filter(op=>op==='save-consultation-answer').length,1);
+   await tap(command('refresh'));await has(status,'保存済みの回答');
+   assert.equal(await js(find(box+' pre').concat('.textContent')),raw);
+   assert.equal(await js('window.consultationExecuted||false'),false);
+   await tap(command('save'));await has(status,'同じ回答');
+   await tap(box+' section details > summary');
+   const structure=JSON.stringify([{kind:'selection',matches:['M002'],hypothesis:'合成仮説',
+    evidence:[{match:'M002',field:'selected'}],counterexample:'合成の反例',next:'同じ3体で比較',practice:'selection'}]);
+   await tap(command('structure'));await send('Input.insertText',{text:structure});
+   limitAnswer=true;await tap(command('save'));await has(status,'操作が集中');
+   assert.equal(await js(find(command('structure'))+'.value'),structure);
+   before=calls.length;
+   await tap(command('save'));await has(box+' pre', '<img');
+   assert.deepEqual(calls.slice(before),['save-consultation-answer']);
+   await has(box+' section','合成仮説');await has(box+' section','回答 2');
+   await layout();await capture('saved');
+   if(width>390){assert.deepEqual(errors,[]);console.log(width,'PASS consultation comparison');return;}
+   const {targetId:otherTab}=await send('Target.createTarget',{url:conf.url+'/app/party',background:true},null);
+   const {sessionId:otherSession}=await send('Target.attachToTarget',{targetId:otherTab,flatten:true},null);
+   const other=async expression=>{
+    const response=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},otherSession);
+    if(response.exceptionDetails)throw Error(response.exceptionDetails.exception.description);
+    return response.result.value;
+   };
+   for(let i=0;i<100&&(await other('location.origin'))!==conf.url;i++)await sleep(100);
+   assert.equal(await other('location.origin'),conf.url);
+   const sideRequest=async body=>other(`fetch('/app-api/tournament-analysis',{method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:${JSON.stringify('Bearer '+conf.key)}},
+    body:${JSON.stringify(JSON.stringify(body))}}).then(async r=>[r.status,await r.json()])`);
+   const eventId=await js('document.getElementById("tourWorkflowEvent").value');
+   const [recordsStatus,inventory]=await sideRequest({operation:'list-records',event_id:eventId,page_size:256});
+   assert.equal(recordsStatus,200);
+   const [opponentsStatus,opponentList]=await sideRequest({operation:'list-opponents'});
+   assert.equal(opponentsStatus,200);
+   const [savedStatus,parallel]=await sideRequest({operation:'save-consultation-answer',id:anon.consultation_id,
+    version:anon.version,raw:'別タブの回答',request_id:'0'.repeat(32),previous_version:2});
+   assert.equal(savedStatus,200);
+   assert.equal(parallel.answer_version,3);
+   await send('Target.closeTarget',{targetId:otherTab},null);
+   await send('Page.bringToFront');
+   const fill=async(selector,value)=>js(`(()=>{const input=${find(selector)};input.value=${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   await fill(command('raw'),'競合した下書き');
+   await tap(command('save'));await has(status,'別の画面で先に保存されました');
+   assert.equal(await js(find(command('raw'))+'.value'),'競合した下書き');
+   await tap(command('refresh'));await has(box+' pre','別タブの回答');
+   assert.equal(await js(find(command('raw'))+'.value'),'競合した下書き');
+
+   // A response for a closed scope must never restore its old answer controls.
+   holdHistory=true;await tap(command('history'));
+   for(let i=0;i<100&&!delayedReply;i++)await sleep(50);
+   assert.ok(delayedReply);
+   const eventB=await js('[...document.querySelector("#tourWorkflowEvent").options].findIndex(o=>o.text.includes("Synthetic Cup B"))');
+   await select('#tourWorkflowEvent',eventB);
+   await send('Fetch.continueResponse',{requestId:delayedReply});delayedReply=null;
+   assert.equal(await js(find(box)+'.open'),false);
+   assert.equal(await js(find(box+' section').concat('.hidden')),true);
+   await tap(box+'>summary');await tap(command('history'));await has(status,'保存済みの相談はありません');
+   await selectEvent();await tap(box+'>summary');await tap(command('history'));await tap(command('read'));
+   assert.equal(await js(find(command('raw'))+'.value'),'競合した下書き');
+
+   const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+   const digest=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+   const {consultation_id,version,...body}=anon;
+   const prior={schema:'tournament-chatgpt-prior-v1',id:'f'.repeat(32),refs:inventory.records.map(r=>r.ref),
+    packet_digest:digest(body)};
+   prior.version=digest([prior.id,prior.refs,body]);
+   const former=box+' .tour-consult-controls>details';
+   await tap(former+'>summary');await fill(former+' textarea',JSON.stringify(prior));
+   for(const [code,notice] of [[502,'保存結果を確認できません'],[429,'操作が集中']]){
+    before=calls.length;priorFailure=code;await tap(command('prior'));await tap(former+'>summary');
+    await has(status,notice);
+    assert.ok(await js(find(status)+'.getClientRects().length>0'));
+    assert.deepEqual(calls.slice(before),['register-prior-consultation']);
+    assert.equal(await js(find(former+' textarea')+'.value'),JSON.stringify(prior));
+    await tap(former+'>summary');
+   }
+   before=calls.length;await tap(command('prior'));await has(status,'以前の相談を登録しました');
+   assert.deepEqual(calls.slice(before),['register-prior-consultation']);
+   before=calls.length;await tap(command('revoke'));await has(status,'相談の受付は終了しました');
+   assert.deepEqual(calls.slice(before),['revoke-consultation']);
+   await tap(command('history'));
+   const originalHistory=box+' [data-consultation="read"]';
+   const openOriginal=async()=>{
+    await wait('[...document.querySelectorAll('+JSON.stringify(originalHistory)+')].some(b=>b.textContent.includes("回答3件"))');
+    const order=await js('[...document.querySelectorAll('+JSON.stringify(originalHistory)+')].findIndex(b=>b.textContent.includes("回答3件"))');
+    await tap(box+' button[data-consultation="read"]:nth-of-type('+(order+1)+')');
+   };
+   await openOriginal();await has(box+' pre','別タブの回答');
+   assert.equal(await js(find(command('raw'))+'.value'),'競合した下書き');
+   // Reload the actual party entry point and recover through consultation history.
+   await send('Page.navigate',{url:conf.url+'/app/party'});
+   await tap('#partyLibraryOpen');await select('#saved',party);await tap('#load');
+   await has('#partyLibraryMessage','読み込みました');await tap('#partyLibraryClose');
+   await tap('.tabs [data-tab=selection]');
+   await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});
+   await tap('#tourRegistryReconnect button');await wait(find('#tourRegistryReconnect')+'.hidden');
+   await tap('#tourReadEvents');await selectEvent();
+   await tap(box+'>summary');await tap(command('history'));await openOriginal();
+   await has(box+' section','回答 3');
+   assert.equal(await js(find(command('raw'))+'.value'),'');
+   const revisions=box+' section label:has(select):nth-of-type(2) select';
+   await select(revisions,2);
+   await wait(find(box+' section div:has(pre) h4')+'?.textContent==="外部AIの回答 1"');
+   const match=box+' section label:has(select):last-of-type select';
+   await select(match,1);await tap(command('practice'));
+   await has('#tourAnalysisSource','2戦目の相手で選出を練習');
+   await wait('!document.getElementById("practicePick").hidden');
+   assert.equal(realStarts.length,0);
+   assert.equal(calls.filter(op=>op==='save-consultation-answer').length,5);
+   assert.ok(!calls.some(op=>op.startsWith('run-')&&op.includes('vertex')));
+
+   // Linking a selected record changes its ref even without preparing the analysis.
+   await tap('.tabs [data-tab=selection]');
+   await select('#tourEventAnalysisScope',2);
+   const record='#tourRecordList article:first-child > details:first-of-type';
+   await tap(record+'> summary');await tap(record+' .tour-record-review-entry:first-of-type input');
+   await has('#tourRecordCount','1試合を選択中');
+   await has('#tourEventSummary','対象を選び');
+   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.consultationCopy=t;window.consultationWrites=(window.consultationWrites||0)+1}}})');
+   const openRecordsIssue=async()=>{
+    await tap(box+'>summary');
+    if(!await js(find(box+' [data-consult-item=games]')+'.checked'))await tap(box+' [data-consult-item=games]');
+    await tap(command('issue'));await has(status,'コピーしました');
+    const packet=await copied();assert.equal(packet.matches.length,1);
+    return packet;
+   };
+   const assertClosed=async()=>{
+    assert.equal(await js(find(box)+'.open'),false,'old consultation must close immediately');
+    assert.equal(await js(find(box+' section')+'.hidden'),true);
+    assert.equal(await js(find(command('raw'))+'.value'),'');
+    assert.equal(await js(find(status)+'.textContent'),'');
+    assert.equal(await js('document.querySelectorAll('+JSON.stringify(command('read'))+').length'),0);
+   };
+   before=calls.length;
+   const picked=await openRecordsIssue();
+   await fill(command('raw'),'移動前の試合に対する下書き');
+   holdHistory=true;await tap(command('history'));
+   for(let i=0;i<100&&!delayedReply;i++)await sleep(50);
+   assert.ok(delayedReply);
+   await tap('#tourRecordPicker > details > summary');
+   const destinationB=await js('[...document.getElementById("tourRecordDestination").options].findIndex(o=>o.text.includes("Synthetic Cup B"))');
+   assert.ok(destinationB>0);
+   await select('#tourRecordDestination',destinationB);await tap('#tourLinkRecords');
+   await has('#tourRecordStatus','1試合の大会を設定');
+   await has('#tourRecordList','Synthetic Cup B');await has('#tourRecordCount','1試合を選択中');
+   await assertClosed();
+   await send('Fetch.continueResponse',{requestId:delayedReply});delayedReply=null;
+   await sleep(250);await assertClosed();
+   assert.deepEqual(calls.slice(before),['issue-consultation','list-consultations','link-records']);
+   assert.equal(await js('window.consultationWrites'),1);
+   await layout();await capture('scope-closed');
+
+   const moved=await openRecordsIssue();
+   assert.notEqual(moved.consultation_id,picked.consultation_id);
+   assert.notEqual(moved.version,picked.version);
+   const eventSelector=find('#tourWorkflowEvent');
+   const eventA=await js(eventSelector+'.selectedIndex');
+   // A silent programmatic selector change must also stop a command at entry.
+   for(const action of ['refresh','display','issue']){
+    await js(eventSelector+'.selectedIndex='+eventB);
+    before=calls.length;
+    const writes=await js('window.consultationWrites');
+    if(action==='display')await select(box+' select',1);
+    else await tap(command(action));
+    await assertClosed();
+    assert.deepEqual(calls.slice(before),[]);
+    assert.equal(await js('window.consultationWrites'),writes);
+    await select('#tourWorkflowEvent',eventA);
+    await openRecordsIssue();
+   }
+
+   const previousOpponent=await js(find('#tourOpponent')+'.value');
+   const nextOpponent=opponentList.opponents.find(o=>o.id!==previousOpponent);
+   assert.ok(nextOpponent);
+   onlyOpponent=nextOpponent;
+   await tap('#tourLoad');
+   await wait(find('#tourOpponent')+'.value==='+JSON.stringify(nextOpponent.id));
+   await assertClosed();
+   console.log(width,'PASS records-scope move without prepare, delayed history discarded, no stale request or copy, automatic opponent selection closes consultation');
+   await layout();assert.deepEqual(errors,[]);
+   console.log(width,'PASS consultation 6 opponents, 36 slots, 15 matches, named/anonymous, lost response, 429, safe raw, revisions, revisit and practice');
+   return;
+  }
   if(matchReview){
    const rows='#tourRecordList article:first-child details';
    await tap(rows+' summary');await tap(rows+' .tour-record-review-entry:first-of-type button');
@@ -573,6 +843,15 @@ async function scenario(width){
     assert.ok(result.seed&&result.data&&result.engine&&result.completed>0&&result.requested>=result.completed);
     assert.ok(result.rows.some(x=>x.kind==='replace')&&result.rows.some(x=>x.kind==='swap'));
     assert.doesNotMatch(JSON.stringify(copied),/Private synthetic|role_ref|roster_id|source_match|Synthetic|token/);
+    const consultBox=review+' .tour-consultation';
+    await tap(consultBox+'>summary');await tap(consultBox+' [data-consult-item="roles"]');
+    await tap(consultBox+' [data-consultation="issue"]');await has(consultBox+' [role=status]','コピーしました');
+    const fixed=JSON.parse((await js('window.roleCopy')).split('\n\n')[0]);
+    const fixedRoles=fixed.calculations.find(c=>c.kind==='roles');
+    assert.ok(fixedRoles?.completed_cells>0);assert.deepEqual(fixedRoles.matches,['M001']);
+    assert.ok(fixedRoles.results.every(r=>r.cases.every(c=>['win','loss','draw'].includes(c.candidate))));
+    assert.doesNotMatch(JSON.stringify(fixed),/Private synthetic|review_ticket|seed_pvpoke|source_match|role_ref|roster_id|Synthetic|token/);
+    await js('window.roleCopy="{}"');
     await tap('#tourCopy-notes');await tap('#tourReviewCopy');
     await wait('JSON.parse(window.roleCopy).notes?.[0]?.note==="Private synthetic review"');
     assert.equal(mockedRuns.length,0);
@@ -1370,6 +1649,14 @@ async function scenario(width){
   if(cpEvidence){
    await tap('#tourPrepareCpEvidence');
    await has('#tourCpEvidenceStatus','同意後のVertex分析に計算根拠が入ります');
+   const consultBox='#tourEventMethods .tour-consultation';
+   await tap(consultBox+'>summary');await tap(consultBox+' [data-consult-item=cp]');
+   await tap(consultBox+' [data-consultation=issue]');await has(consultBox+' [role=status]','コピーしました');
+   const fixed=JSON.parse((await js('window.testCopy')).split('\n\n')[0]);
+   assert.ok(fixed.calculations.length>0);
+   assert.ok(fixed.calculations.every(c=>c.kind==='cp'&&c.completed>0&&c.matches.every(m=>/^M[0-9]{3}$/.test(m))));
+   assert.doesNotMatch(JSON.stringify(fixed),/Synthetic|level_override|cp_receipt|opponent_index|own_builds|"cp":/);
+   await tap(consultBox+'>summary');
    const exportReport=JSON.parse(await js(find('#tourEventReport')+'.value'));
    assert.equal(exportReport.analysis.static?.id,'C004');
    assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
@@ -1658,8 +1945,8 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
- const widths=wideVideo?[320,390,720,1280]:[320,390];
- assert.ok(!selected.length||selected.every(x=>widths.includes(Number(x))));
- for(const width of selected.length?selected.map(Number):widths)await scenario(width);
+ const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko'&&x!=='--consultation');
+ const widths=wideVideo||consultation?[320,390,720,1280]:[320,390];
+ assert.ok((!consultation||selected.length<=1)&&selected.every(x=>widths.includes(Number(x))));
+ for(const width of selected.length?selected.map(Number):wideVideo?widths:[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

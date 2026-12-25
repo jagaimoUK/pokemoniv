@@ -287,6 +287,16 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
 #aiSpectator .ai-spectator-seek{width:100%;padding:0;accent-color:#91baaa}
 #aiSpectator .ai-spectator-events{padding-left:17px;margin:4px 0;font-size:12px;overflow-wrap:anywhere}
 #aiSpectator .ai-spectator-events li{padding:2px 0}
+ .tour-consultation{min-width:0;margin-block:12px}
+ .tour-consult-controls,.tour-consultation fieldset{min-width:0}
+ .tour-consult-controls{padding:0;border:0}
+ .tour-consultation :is(textarea,select){max-width:100%;width:100%;box-sizing:border-box}
+ .tour-consultation textarea{overflow-wrap:anywhere;resize:vertical}
+ .tour-consultation fieldset>label{display:flex;gap:8px;align-items:center;min-height:44px}
+ .tour-consultation .tour-consult-controls>label{display:block}
+ .tour-consultation .tour-controls{display:flex;flex-wrap:wrap;gap:6px;margin-block:6px}
+ .tour-consultation button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+ .tour-consultation .tour-consult-raw{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto}
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>パーティ構築</h1></div>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
