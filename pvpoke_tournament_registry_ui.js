@@ -43,6 +43,7 @@ function mountTournamentConsultation(host, options) {
   input.type='checkbox';input.autocomplete='off';input.dataset.consultItem=key;
   caption.prepend(input);choices.append(caption);fields.set(key,input);
  }
+ choices.append(el('p','3役の試算は最大3編成・各3試合を照合します。上限外の試算は未計算として表示します。','note'));
  const nameLabel=el('label','名前を含める範囲'),display=el('select');
  display.append(new Option('匿名（共有用）','anonymous'),new Option('大会名・相手の表示名付き（本人用）','named'));
  nameLabel.append(display);
@@ -58,14 +59,26 @@ function mountTournamentConsultation(host, options) {
  const results=el('div'),revisionLabel=el('label','保存済みの回答'),revisions=el('select');
  revisionLabel.append(revisions);revisionLabel.hidden=true;
  const matchLabel=el('label','練習する試合'),matches=el('select');matchLabel.append(matches);
- let current=null, working=false, generation=0, listOffset=0, priorText;
+ let current=null, working=false, generation=0, listOffset=0, priorText, former;
+ const scope=()=>options.scope?.()||JSON.stringify(options.plan());
+ let openScope;
  const currentDraft=()=>options.drafts.get(current.packet.consultation_id);
- const reset=()=>{
+ const closeScope=()=>{
   generation++;working=false;details.open=false;response.hidden=true;packetLabel.hidden=true;
   raw.value=structuredText.value=packetText.value=status.textContent='';savedList.replaceChildren();top.after(status);
-  display.value='anonymous';for(const box of fields.values())box.checked=false;
+  matches.replaceChildren();revisions.replaceChildren();results.replaceChildren();
+  more.hidden=recover.hidden=true;current=null;actions.disabled=false;
   if(priorText)priorText.value='';
-  more.hidden=true;current=null;actions.disabled=false;
+  if(former)former.open=false;
+ };
+ const syncScope=(force=false)=>{
+  const next=scope();
+  if(force||(openScope!==undefined&&openScope!==next))closeScope();
+  openScope=next;
+ };
+ const reset=()=>{
+  closeScope();openScope=undefined;
+  display.value='anonymous';for(const box of fields.values())box.checked=false;
  };
  const message={
   stale_consultation:'試合や計算の版が更新されています。履歴を確認し、新しい相談を作ってください。',
@@ -77,21 +90,28 @@ function mountTournamentConsultation(host, options) {
   consultation_verification_unavailable:'試算の版を確認できません。保存済みの回答は閲覧できます。',
   stale_prior_consultation:'以前の相談と保存した試合・計算が一致しません。登録していません。',
  };
- const run=async(task,{saving=false}={})=>{
+ const run=async(task,{mutation=false,saving=false,locate=false}={})=>{
+  syncScope();
   if(working||!options.current())return;
   working=true;actions.disabled=true;
-  const stamp=generation,valid=()=>stamp===generation&&host.isConnected&&options.current();
+  const stamp=generation, target=openScope;
+  const valid=()=>stamp===generation&&target===scope()&&host.isConnected&&options.current();
   status.textContent=saving?'回答を保存しています。':'読み込み中…';
   try{await task(valid);}
   catch(error){
    if(!valid())return;
    const code=error.code;
+   const ambiguous=mutation&&(!error.status||error.status>=500);
+   if(ambiguous&&locate)recover.hidden=false;
    status.textContent=message[code]|| (error.status===429?'操作が集中しています。入力を残しました。時間をおいて保存結果を確認できます。':
-    error.status===413?'回答の合計が24,000バイトを超えています。入力を残しています。':
+    error.status===413?'送信できる上限は24,000バイトです。入力を残しています。':
     error.status===401||error.status===403?'大会記録の接続を確認してください。':
-    saving?'保存結果を確認できません。入力を残しています。':'相談を読み込めませんでした。接続と対象の試合を確認してください。');
+    ambiguous?'保存結果を確認できません。入力を残しています。':'相談を読み込めませんでした。接続と対象の試合を確認してください。');
   }finally{
-   if(stamp===generation){working=false;actions.disabled=false;}
+   if(stamp===generation){
+    syncScope();
+    if(stamp===generation){working=false;actions.disabled=false;}
+   }
   }
  };
  const saveDraft=()=>{
@@ -119,7 +139,7 @@ function mountTournamentConsultation(host, options) {
   }
  };
  const show=data=>{
-  current=data;const id=data.packet.consultation_id;
+  current=data;recover.hidden=true;const id=data.packet.consultation_id;
   if(!options.drafts.has(id))options.drafts.set(id,{raw:'',structure:'',pending:null});
   const draft=currentDraft(),oldMatch=matches.value;
   raw.value=draft.raw;structuredText.value=draft.structure;structured.open=!!draft.structure;
@@ -147,7 +167,7 @@ function mountTournamentConsultation(host, options) {
    +'field は selected、lead、outcome、own_selected、own_lead のうち記録がある項目を使ってください。'
    +'時間切れや未計算を敗戦にせず、記録・試算の条件と仮説を区別してください。相談ID '+consultation_id+'、版 '+version+'。';
  };
- const copyPacket=async(packet,valid)=>{
+ const copyPacket=async(packet,valid,rolesOverLimit=0)=>{
   const text=JSON.stringify(packet,null,2)+'\n\n'+returnPrompt(packet);
   packetText.value=text;packetLabel.hidden=false;
   try{
@@ -159,21 +179,38 @@ function mountTournamentConsultation(host, options) {
   }catch{
    if(valid()){packetText.focus();packetText.select();status.textContent='表示した相談内容をコピーして、使いたいAIに貼り付けてください。';}
   }
-  if(valid()&&packet.uncomputed.length)status.textContent+=' 照合できない試算は未計算と記載しました。';
+  if(valid()&&packet.uncomputed.length){
+   const roles=packet.calculations.filter(c=>c.kind==='roles').length;
+   const pending=packet.uncomputed.filter(c=>c.kind==='roles').length;
+   status.textContent+=pending?' 3役の照合済み '+roles+'試合・未計算または一部未計算 '+pending+'試合。':
+    ' 照合できない試算は未計算と記載しました。';
+  }
+  if(valid()&&rolesOverLimit)status.textContent+=' うち上限外 '+rolesOverLimit+'試合。';
  };
  const issue=makeButton('相談を保存してコピー',()=>{
   top.after(status);
   const plan=options.plan(),items=[...fields].filter(([,box])=>box.checked).map(([item])=>item);
   if(!plan||!items.length){status.textContent='対象の大会か試合と、コピーする項目を選んでください。';return;}
   const stamp=JSON.stringify(plan);
-  const receipts=options.receipts?.(items)||{};
+  const {rolesOverLimit,...receipts}=options.receipts?.(items)||{};
   void run(async valid=>{
    const result=await options.request('issue-consultation',{...plan,...receipts,items,display:display.value});
    if(!valid()||stamp!==JSON.stringify(options.plan()))return;
-   const data=await read(result.packet.consultation_id,valid);
-   if(valid())await copyPacket(data.packet,valid);
-  });
+   show(result);
+   await copyPacket(result.packet,valid,rolesOverLimit);
+  },{mutation:true,locate:true});
  },'issue');
+ display.onchange=()=>{
+  packetLabel.hidden=true;packetText.value='';
+  if(!current)return;
+  const packet={...current.packet};
+  delete packet.names;delete packet.display;
+  show({...current,packet});
+  if(display.value==='named')void run(async valid=>{
+   await read(packet.consultation_id,valid,current.answer_version);
+   if(valid())status.textContent='';
+  });
+ };
  const refresh=makeButton('保存結果を確認',()=>void run(async valid=>{
   const data=await read(current.packet.consultation_id,valid);
   if(valid())status.textContent=data.state==='current'?'保存済みの回答を読み込みました。':message[data.state];
@@ -200,16 +237,15 @@ function mountTournamentConsultation(host, options) {
    const saved=await options.request('save-consultation-answer',{...body,request_id:draft.pending.id,
     previous_version:current.answers[0]?.version||0});
    if(!valid())return;
+   show({...current,...saved});
    status.textContent=saved.duplicate?'同じ回答は保存済みです。':'回答を保存しました。';
-   const data=await read(body.id,valid);
-   if(valid()&&data.state!=='current')status.textContent=message[data.state];
-  },{saving:true});
+  },{mutation:true,saving:true});
  },'save');
  const revoke=makeButton('相談の受付を終了',()=>void run(async valid=>{
   const id=current.packet.consultation_id;
-  await options.request('revoke-consultation',{id});
-  if(valid()){await read(id,valid);if(valid())status.textContent=message.consultation_revoked;}
- }),'revoke');
+  const result=await options.request('revoke-consultation',{id});
+  if(valid()){show({...current,state:result.state});status.textContent=message.consultation_revoked;}
+ },{mutation:true}),'revoke');
  const copyAgain=makeButton('同じ相談をコピー',()=>void run(async valid=>{
   const data=await read(current.packet.consultation_id,valid);
   if(!valid())return;
@@ -239,33 +275,39 @@ function mountTournamentConsultation(host, options) {
   more.hidden=!data.more;
  };
  const history=makeButton('保存済みの相談を読む',()=>{top.after(status);void run(v=>renderList(v,0));},'history');
+ const recover=makeButton('保存結果を履歴で確認',()=>{top.after(status);void run(v=>renderList(v,0));},'recover');
+ recover.hidden=true;
  const more=makeButton('さらに読む',()=>void run(v=>renderList(v,listOffset+30)),'more');
  more.hidden=true;
  const actions=el('fieldset',null,'tour-consult-controls'),top=controls(),reply=controls();
  top.append(issue,history);
  reply.append(save,refresh,copyAgain,revoke);
  response.append(el('h4','ChatGPTの回答を保存する'),rawLabel,structured,reply,revisionLabel,results,matchLabel,practice);
- actions.append(choices,nameLabel,top,status,packetLabel,savedList,more,response);
+ actions.append(choices,nameLabel,top,status,recover,packetLabel,savedList,more,response);
  if(options.allowPrior){
-  const former=el('details'),label=el('label','以前の相談の照合用データ（JSON）'),text=el('textarea');
+  former=el('details');
+  const label=el('label','以前の相談の照合用データ（JSON）'),text=el('textarea');
   priorText=text;text.rows=4;label.append(text);former.append(el('summary','以前の相談を照合'),label);
   former.append(makeButton('保存大会と照合する',()=>{
-   former.append(status);
+   former.before(status,recover);
    const plan=options.plan();
    const items=[...fields].filter(([,box])=>box.checked).map(([item])=>item);
    let prior;
    try{prior=JSON.parse(text.value);}catch{status.textContent='照合用データの形式を確認してください。';return;}
    if(!plan?.event_id||!items.length){status.textContent='保存大会とコピーする項目を選んでください。';return;}
+   const {rolesOverLimit,...receipts}=options.receipts?.(items)||{};
    void run(async valid=>{
-    const value=await options.request('register-prior-consultation',{...plan,...options.receipts?.(items),
+    const value=await options.request('register-prior-consultation',{...plan,...receipts,
      prior,items,display:display.value});
-    if(valid()){await read(value.packet.consultation_id,valid);if(valid())status.textContent='以前の相談を登録しました。';}
-   });
+    if(valid()){
+     show(value);status.textContent='以前の相談を登録しました。'+(rolesOverLimit?' 3役の照合上限外 '+rolesOverLimit+'試合。':'');
+    }
+   },{mutation:true,locate:true});
   },'prior'));
   actions.append(former);
  }
  details.append(actions);host.append(details);
- return {details,reset};
+ return {details,reset,syncScope};
 }
 
 function setupTournamentRegistry(){
@@ -450,7 +492,7 @@ function setupTournamentRegistry(){
  const facts=node('div');facts.id='tourEventSummary';
  const raw=node('details');raw.id='tourEventExport';raw.hidden=true;raw.append(node('summary','APIなし版：匿名の分析データを確認・コピー'));
  const rawLabel=node('label','コピーする匿名データ'),rawArea=node('textarea');rawArea.id='tourEventReport';rawArea.rows=4;rawArea.readOnly=true;rawLabel.htmlFor=rawArea.id;
- const copy=makeButton('tourCopyEventAnalysis','AI用分析データをコピー（APIなし）');raw.append(rawLabel,rawArea);
+ const copy=makeButton('tourCopyEventAnalysis','分析データをコピー（保存なし）');raw.append(rawLabel,rawArea);
  const results=node('div');results.id='tourEventAnalysisResults';results.setAttribute('aria-live','polite');
  const optGroup=node('div');optGroup.className='tour-controls';
  const ai=makeButton('tourRunEventAnalysis','VertexでAI分析（アプリ内）');
@@ -548,7 +590,9 @@ function setupTournamentRegistry(){
  const preparePlan=(plan,credential)=>request(plan.refs?'prepare-record-analysis':'prepare-event-analysis',plan,credential);
  const eventConsultation=mountTournamentConsultation(methods,{
   plan:()=>methodHasSelection()?wholePlan():null,
-  history:()=>selectedEvent()?{event_id:selectedEvent()}:{},
+  history:()=>picking()&&selectedRefs.size?{refs:[...selectedRefs]}:picking()?listScope():
+   {...(selectedEvent()?{event_id:selectedEvent()}:{}),...(mode.value==='opponent'&&who.value?{opponent_id:who.value}:{})},
+  scope:()=>JSON.stringify([mode.value,selectedEvent(),who.value,recordEvent.value,recordOpponent.value,wholePlan()]),
   current:()=>scopeValid(scopeKey),
   request:(op,args)=>request(op,args,scopeKey),
   receipts:items=>{
@@ -557,6 +601,7 @@ function setupTournamentRegistry(){
     receipts.cp_receipt={token:prepared.cp.token,own_builds:cpOwn(),ruleset:cpRule()};
    if(items.includes('roles')){
     const selected=wholePlan(),groups=new Map();
+    let rolesOverLimit=0;
     const refs=new Set(selected.refs||[
      ...(prepared&&eqPlan(prepared.stamp)?prepared.payload.timeline.map(m=>m.ref):[]),
      ...savedRecords.filter(r=>r.event_id===selected.event_id&&
@@ -567,13 +612,15 @@ function setupTournamentRegistry(){
      if(!source)continue;
      const {plan,...inputs}=source, stamp=JSON.stringify(inputs);
      if(!groups.has(stamp)){
-      if(groups.size===3)continue;
+      if(groups.size===3){rolesOverLimit++;continue;}
       groups.set(stamp,{...inputs,review_refs:[],plans:[]});
      }
      const group=groups.get(stamp);
      if(group.plans.length<3){group.review_refs.push(ref);group.plans.push(plan);}
+     else rolesOverLimit++;
     }
     if(groups.size)receipts.role_receipts=[...groups.values()];
+    if(rolesOverLimit)receipts.rolesOverLimit=rolesOverLimit;
    }
    return receipts;
   },
@@ -581,7 +628,7 @@ function setupTournamentRegistry(){
   drafts:consultationDrafts,allowPrior:true,
  });
  const revisit=makeButton('tourChatGptHistory','ChatGPTの回答を見る');
- revisit.onclick=()=>{eventConsultation.details.open=true;go(eventConsultation.details.querySelector('[data-consultation="history"]'));};
+ revisit.onclick=()=>{eventConsultation.syncScope();eventConsultation.details.open=true;go(eventConsultation.details.querySelector('[data-consultation="history"]'));};
  stageImprove.append(revisit);
  const eqPlan=state=>state===JSON.stringify(wholePlan());
  const cpOwn=()=>getMon().map(m=>{
@@ -658,6 +705,7 @@ function setupTournamentRegistry(){
    (n>256?'。一度に扱えるのは256試合までです。':'');
  };
  function dropPrepared(message=''){
+  eventConsultation.syncScope();
   if(registered?.recordSnapshot)clearRegistered();
   ++eventRunVersion;prepared=null;clearCp();cpPanel.hidden=true;raw.hidden=true;rawArea.value='';
   consent.checked=false;results.replaceChildren();evidencePanel.append(results);facts.replaceChildren(node('h4','分析結果'),node('p','対象を選び、表示または分析方法を押すと、ここに結果が出ます。'));practiceCards.replaceChildren();
@@ -666,6 +714,7 @@ function setupTournamentRegistry(){
   jumpPractice.hidden=true;eventAnalysisStatus.textContent=message;paintButtons();
  }
  eventSelect.addEventListener('change',()=>{
+  eventConsultation.syncScope();
   if(picking()){paintDestinations(selectedEvent());return;}
   dropPrepared('対象大会を変更しました。必要なときに集計してください。');
  });
@@ -675,7 +724,7 @@ function setupTournamentRegistry(){
   dropPrepared('集計範囲を変更しました。');
   if(picking()&&!savedRecords.length)void loadRecords();
  });
- who.addEventListener('change',()=>{if(mode.value==='opponent')dropPrepared('集計する相手を変更しました。');});
+ who.addEventListener('change',()=>{eventConsultation.syncScope();if(mode.value==='opponent')dropPrepared('集計する相手を変更しました。');});
  consent.addEventListener('change',paintButtons);
  const numeric=n=>Number.isFinite(n)?String(n):'未記録';
  function eventTable(title,columns,rows){
@@ -866,6 +915,10 @@ function setupTournamentRegistry(){
    ref,current,request:(op,args)=>request(op,args,credential),
    own:()=>wholePlan().own,builds:cpOwn,rule:cpRule,practiceLinks:practiceLinksAvailable,
    close:()=>{closeMatchReview();go(focus?.isConnected?focus:readRecords);},
+   consultationInvalidated:prior=>{
+    consultationRoleSources.delete(prior);
+    eventConsultation.syncScope(true);
+   },
    rolesSaved:(prior,data)=>{
     applyRecordLinks([prior],data,{kind:'roles'});
     dropPrepared();
@@ -1940,6 +1993,7 @@ function setupTournamentRegistry(){
   reviewInputs?.();
   if(!selection?.hidden){
    paintOwn();
+   eventConsultation.syncScope();
    if(prepared&&!eqPlan(prepared.stamp))dropPrepared('自分のパーティまたは分析対象が変わりました。集計し直してください。');
   }
   const active=!workspace?.hidden&&auth?.hidden===true;

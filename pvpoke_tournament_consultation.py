@@ -1,15 +1,12 @@
 """Owner-scoped, manually copied consultation packets and external answers."""
 from contextlib import closing
-from functools import lru_cache
 import json
-from pathlib import Path
 import re
 import secrets
 import time
 
 import pvpoke_tournament_cp_projection as cp
 import pvpoke_tournament_event_analysis as events
-from pvpoke_calculation_version import content_hash
 from pvpoke_tournament_ai import CALC_ID, MATCH_ID, REDACT_TOKEN, REQUEST_ID, _atom, _json, _owner, digest
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import EVENT_ID, PAGE_SIZE
@@ -26,6 +23,9 @@ PRACTICE = "consultation-practice"
 OPERATIONS = (ISSUE, PRIOR, SAVE, LIST, READ, REVOKE, PRACTICE)
 SCHEMA = "tournament-chatgpt-consultation-v1"
 PRIOR_SCHEMA = "tournament-chatgpt-prior-v1"
+MAX_RAW_BYTES = 24_000
+RECORD_REF = re.compile(r"[A-Za-z0-9_-]{64}\Z")
+ROLE_TOKEN = re.compile(r"[A-Za-z0-9_-]{32}\Z")
 ITEMS = {"teams", "games", "summary", "cp", "roles"}
 M_FIELDS = {"selected", "lead", "outcome", "own_selected", "own_lead"}
 KINDS = {"selection", "roles", "matchup", "battle_decision", "practice", "uncertainty"}
@@ -53,19 +53,19 @@ CREATE TABLE IF NOT EXISTS tournament_external_answers_v1(
 """
 
 
-@lru_cache(maxsize=1)
-def calculation_revisions():
-    root = Path(__file__).resolve().parent
-    cp_sources = ("pvpoke_tournament_cp_evidence.py", "pvpoke_tournament_cp_projection.py",
-                  "pvpoke_mega.py", "pvpoke_form_rules.py", "pvpoke_direct_backend.py")
-    role_sources = (*cp_sources, "pvpoke_tournament_roles.py", "pvpoke_party_dynamic.py",
-                    "pvpoke_dynamic_policy_pairing.py", "pvpoke_team_battle.py")
-    return {f"{kind}_revision": digest([(name, content_hash(root / name)) for name in sources])
-            for kind, sources in (("cp", cp_sources), ("roles", role_sources))}
+def _kind_version(stamp, kind):
+    keys = ("catalog", "engine", f"{kind}_revision")
+    if kind == "roles":
+        keys += ("roles_catalog",)
+    if isinstance(stamp, dict) and all(isinstance(stamp.get(key), str) and stamp[key] for key in keys):
+        return {key: stamp[key] for key in keys}
+    return None
 
 
 def _version_matches(stored, current):
-    return all(current.get(key) == version for key, version in stored.items())
+    return bool(stored) and isinstance(current, dict) and all(
+        isinstance(version, str) and version and current.get(key) == version
+        for key, version in stored.items())
 
 
 def _invalid():
@@ -126,15 +126,35 @@ def _roster_versions(db, owner, scope):
 
 def _named(rows, owner, match_refs, db):
     names = {}
-    for match, ref in match_refs.items():
+    has_events = db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_workflow_events_v1'").fetchone()
+    for ref in match_refs.values():
         row = rows[ref]
         if row.event not in names:
             data = db.execute("SELECT name FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",
-                              (owner, row.event)).fetchone()
+                              (owner, row.event)).fetchone() if has_events and row.event else None
             names[row.event] = data[0] if data else None
     return {alias: {"trainer": rows[ref].name, "event": names[rows[ref].event],
                     "set": rows[ref].set_number, "game": rows[ref].game}
             for alias, ref in match_refs.items()}
+
+
+def _role_roster(rows, *, own):
+    optional = {"atk", "def", "hp", "level_override"} if own else {"cp"}
+    if type(rows) is not list or len(rows) != 6:
+        return False
+    for row in rows:
+        if (type(row) is not dict or not set(FIELDS) <= row.keys() <= set(FIELDS) | optional
+                or any(type(row[key]) is not str or len(row[key]) > 100 for key in FIELDS)):
+            return False
+        for key in row.keys() & {"atk", "def", "hp", "cp"}:
+            limit = 1500 if key == "cp" else 15
+            if type(row[key]) is not int or not 0 <= row[key] <= limit:
+                return False
+        if "level_override" in row:
+            level = row["level_override"]
+            if type(level) not in (int, float) or not 1 <= level <= 50 or level * 2 % 1:
+                return False
+    return True
 
 
 def _packet(projected, rows, match_refs, items, facts, missing, catalog):
@@ -248,10 +268,11 @@ def _role_fact(alias, review):
 
 
 class Consultations:
-    def __init__(self, registry, *, catalog_version=lambda: None, role_lookup=lambda _: None, wall=time.time):
+    def __init__(self, registry, *, catalog_version=lambda: None, role_lookup=lambda *_: {}, cp_catalog=lambda: None, wall=time.time):
         self.registry = registry
         self.catalog_version = catalog_version
         self.role_lookup = role_lookup
+        self.cp_catalog = cp_catalog
         self.wall = wall
 
     def _write(self, *, create=False):
@@ -317,8 +338,12 @@ class Consultations:
             raise Denied("consultation_revoked", 409)
         rows = self._current(db, owner, item["binding"])
         stamp = item["binding"]["calculation_version"]
-        if stamp is not None and not _version_matches(stamp, self.catalog_version()):
-            raise Denied("stale_consultation", 409)
+        if stamp is not None:
+            current = self.catalog_version()
+            if not isinstance(current, dict):
+                raise Denied("consultation_verification_unavailable", 503)
+            if not _version_matches(stamp, current):
+                raise Denied("stale_consultation", 409)
         return rows
 
     def _packet_output(self, db, owner, item, rows, key, display):
@@ -359,10 +384,9 @@ class Consultations:
         facts, missing = self._calculations(owner, args, projected, match_refs, stamp)
         calculation_version = None
         if facts:
-            relevant = {"catalog", "engine"} | {f'{fact["kind"]}_revision' for fact in facts}
-            calculation_version = {key: stamp[key] for key in relevant}
-            if not _version_matches(calculation_version, self.catalog_version()):
-                raise Denied("stale_consultation", 409)
+            calculation_version = {}
+            for kind in {fact["kind"] for fact in facts}:
+                calculation_version.update(_kind_version(stamp, kind))
         packet = _packet(projected, rows, match_refs, items, facts, missing, self.registry.load_catalog()["species"])
         binding = dict(scope=scope if "event_id" in scope else {"refs": refs}, refs=refs,
                        event_rosters=roster_versions, calculation_version=calculation_version)
@@ -372,6 +396,8 @@ class Consultations:
                             sorted(ref[:40] for ref in refs) if "refs" in scope else None])
         with closing(self._write(create=True)) as db, db:
             rows = self._current(db, owner, binding)
+            if calculation_version is not None and not _version_matches(calculation_version, self.catalog_version()):
+                raise Denied("stale_consultation", 409)
             existing = db.execute("""SELECT id,revoked FROM tournament_consultations_v1
                                      WHERE owner=? AND scope_key=? AND version=? AND prior_id IS ? AND revoked=0""",
                                   (owner, scope_key, version, prior_id)).fetchone()
@@ -382,8 +408,10 @@ class Consultations:
                                            (owner, prior_id)).fetchone():
                     raise Denied("stale_prior_consultation", 409)
                 key = secrets.token_hex(16)
-                db.execute("""UPDATE tournament_consultations_v1 SET revoked=1
-                              WHERE owner=? AND scope_key=? AND revoked=0""", (owner, scope_key))
+                if prior_id is None:
+                    db.execute("""UPDATE tournament_consultations_v1 SET revoked=1
+                                  WHERE owner=? AND scope_key=? AND prior_id IS NULL AND revoked=0""",
+                               (owner, scope_key))
                 db.execute("""INSERT INTO tournament_consultations_v1
                               (owner,id,version,created,scope_key,binding,packet,prior_id) VALUES (?,?,?,?,?,?,?,?)""",
                            (owner, key, version, int(self.wall()), scope_key, _json(binding), _json(packet), prior_id))
@@ -391,7 +419,7 @@ class Consultations:
                                   (owner,consultation,alias,ref,record_id,event_id) VALUES (?,?,?,?,?,?)""",
                                [(owner, key, alias, ref, ref[:40], rows[ref].event) for alias, ref in match_refs.items()])
             result = self._packet_output(db, owner, dict(packet=packet, refs=match_refs, version=version), rows, key, display)
-        return {"packet": result}
+            return dict(packet=result, state="current", **self._answers(db, owner, key))
 
     def _prior(self, manifest, binding, packet):
         _keys(manifest, ("schema", "id", "version", "packet_digest", "refs"))
@@ -411,14 +439,17 @@ class Consultations:
             if "cp_receipt" in args:
                 receipt = args["cp_receipt"]
                 _keys(receipt, ("token", "own_builds", "ruleset"))
-                if receipt["ruleset"] != "cp1500-lv50":
+                if receipt["ruleset"] != "cp1500-lv50" or not _atom(receipt["token"], REQUEST_ID):
                     raise _invalid()
                 own = cp.own_builds(receipt["own_builds"], projected["report"]["own"])
-                try:
-                    fact = cp.CACHE.get(owner, receipt["token"], cp.CACHE.binding(projected, own, stamp["catalog"]))
-                except Denied as exc:
-                    if exc.reason != "stale_cp_evidence":
-                        raise
+                version = _kind_version(stamp, "cp")
+                if version is not None:
+                    try:
+                        fact = cp.CACHE.get(owner, receipt["token"], cp.CACHE.binding(projected, own, self.cp_catalog()),
+                                            calculation_version=version)
+                    except Denied as exc:
+                        if exc.reason != "stale_cp_evidence":
+                            raise
             if fact:
                 for row in fact["rows"]:
                     applies = [m["id"] for m in projected["report"]["observations"]["matches"]
@@ -441,21 +472,38 @@ class Consultations:
             if type(receipts) is not list or len(receipts) > 3:
                 raise _invalid()
             reviews, submitted = {}, set()
+            selected_records = {ref[:40] for ref in match_refs.values()}
+            current_refs = set(match_refs.values())
+            version = _kind_version(stamp, "roles")
             for receipt in receipts:
                 _keys(receipt, ("review_refs", "own", "enemy", "plans", "ruleset", "shields"))
-                refs = receipt["review_refs"]
+                refs, plans = receipt["review_refs"], receipt["plans"]
                 if (type(refs) is not list or not 1 <= len(refs) <= 3
-                        or any(type(ref) is not str or ref not in match_refs.values() or ref in submitted for ref in refs)
-                        or len(set(refs)) != len(refs)
-                        or type(receipt["own"]) is not list or len(receipt["own"]) != 6
-                        or any(type(row) is not dict for row in receipt["own"])):
+                        or any(not _atom(ref, RECORD_REF) or ref[:40] not in selected_records
+                               or ref[:40] in submitted for ref in refs)
+                        or len({ref[:40] for ref in refs}) != len(refs)
+                        or type(plans) is not list or len(plans) != len(refs)
+                        or receipt["ruleset"] != "cp1500-lv50-v1"
+                        or receipt["shields"] != [2, 2] or any(type(n) is not int for n in receipt["shields"])
+                        or not _role_roster(receipt["own"], own=True)
+                        or not _role_roster(receipt["enemy"], own=False)):
                     raise _invalid()
-                submitted.update(refs)
-                if all(member is not None and all((row.get(k) or None) == member[k] for k in FIELDS)
-                       for row, member in zip(receipt["own"], projected["report"]["own"])):
-                    restored = self.role_lookup(receipt)
-                    if restored:
-                        reviews.update(zip(refs, restored))
+                submitted.update(ref[:40] for ref in refs)
+                for plan in plans:
+                    _keys(plan, ("side", "base", "observed", "lead", "ticket"))
+                    if (plan["side"] not in ("own", "enemy") or not _atom(plan["ticket"], ROLE_TOKEN)
+                            or (plan["lead"] is not None and (type(plan["lead"]) is not int or plan["lead"] not in range(6)))
+                            or any(type(plan[k]) is not list or len(plan[k]) > 3
+                                   or any(type(i) is not int or i not in range(6) for i in plan[k])
+                                   or len(set(plan[k])) != len(plan[k]) for k in ("base", "observed"))
+                            or len(plan["base"]) != 3):
+                        raise _invalid()
+                eligible = [(ref, plan) for ref, plan in zip(refs, plans) if ref in current_refs]
+                if version is not None and eligible and all(
+                        member is not None and all((row.get(k) or None) == member[k] for k in FIELDS)
+                        for row, member in zip(receipt["own"], projected["report"]["own"])):
+                    active_refs, active_plans = map(list, zip(*eligible))
+                    reviews.update(self.role_lookup(dict(receipt, review_refs=active_refs, plans=active_plans), stamp))
             for alias, ref in match_refs.items():
                 comparison = _role_fact(alias, reviews.get(ref))
                 if comparison:
@@ -468,29 +516,39 @@ class Consultations:
         return facts, missing
 
     def list(self, owner, args):
-        _keys(args, (), ("event_id", "ref", "offset"))
-        event, ref = args.get("event_id"), args.get("ref")
+        _keys(args, (), ("event_id", "opponent_id", "ref", "refs", "offset"))
+        event, ref, opponent = args.get("event_id"), args.get("ref"), args.get("opponent_id")
         offset = _page(args.get("offset", 0))
+        unassigned = "event_id" in args and event is None
         if ((event is not None and not _atom(event, EVENT_ID))
-                or (ref is not None and not _atom(ref, re.compile(r"[A-Za-z0-9_-]{64}")))):
+                or (ref is not None and not _atom(ref, RECORD_REF))
+                or (opponent is not None and not _atom(opponent, ID))
+                or ("refs" in args and args.keys() & {"ref", "event_id", "opponent_id"})):
             raise _invalid()
         with _snapshot(self.registry) as db:
             if db is None or not db.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='tournament_consultations_v1'").fetchone():
                 return {"items": [], "more": False}
-            if ref is not None:
-                events._selected(db, owner, [ref])
+            ids = None
+            if ref is not None or "refs" in args:
+                selected = events._selected(db, owner, [ref] if ref is not None else args["refs"])
+                ids = _json([row.ref(owner)[:40] for row in selected])
+            elif opponent is not None:
+                selected = events._records(db, owner, event=event, opponent=opponent,
+                                           unassigned_only=unassigned, limit=-1)
+                ids = _json([row.ref(owner)[:40] for row in selected])
             rows = db.execute("""
                 SELECT c.id,c.version,c.created,c.revoked,c.packet,
                        (SELECT count(*) FROM tournament_external_answers_v1 a
                         WHERE a.owner=c.owner AND a.consultation=c.id)
-                FROM tournament_consultations_v1 c WHERE c.owner=?
-                 AND ((? IS NULL AND ? IS NULL) OR EXISTS(
+                FROM tournament_consultations_v1 c WHERE c.owner=:owner
+                 AND ((:event IS NULL AND NOT :unassigned AND :ids IS NULL) OR EXISTS(
                     SELECT 1 FROM tournament_consultation_matches_v1 m
                     WHERE m.owner=c.owner AND m.consultation=c.id
-                    AND (? IS NULL OR m.event_id=?) AND (? IS NULL OR m.record_id=?)))
-                ORDER BY c.created DESC,c.rowid DESC LIMIT ? OFFSET ?
-            """, (owner, event, ref, event, event, ref, ref[:40] if ref else None, PAGE_SIZE+1, offset)).fetchall()
+                    AND (:event IS NULL OR m.event_id=:event) AND (NOT :unassigned OR m.event_id IS NULL)
+                    AND (:ids IS NULL OR m.record_id IN (SELECT value FROM json_each(:ids)))))
+                ORDER BY c.created DESC,c.rowid DESC LIMIT :limit OFFSET :offset
+            """, dict(owner=owner,event=event,unassigned=unassigned,ids=ids,limit=PAGE_SIZE+1,offset=offset)).fetchall()
         return {"items": [dict(id=k, version=v, created=t, revoked=bool(r), match_count=json.loads(p)["match_count"],
                                answer_count=n) for k, v, t, r, p, n in rows[:PAGE_SIZE]],
                 "more": len(rows) > PAGE_SIZE}
@@ -512,16 +570,19 @@ class Consultations:
                     raise
                 rows, state = None, exc.reason
             packet = self._packet_output(db, owner, item, rows, key, display if rows is not None else "anonymous")
-            versions = [dict(version=v, created=t) for v, t in db.execute("""
-                SELECT version,created FROM tournament_external_answers_v1 WHERE owner=? AND consultation=?
-                ORDER BY version DESC""", (owner, key))]
-            version = requested if requested is not None else versions[0]["version"] if versions else 0
-            answer = db.execute("""SELECT answer FROM tournament_external_answers_v1
-                                   WHERE owner=? AND consultation=? AND version=?""", (owner, key, version)).fetchone()
-            if requested is not None and not answer:
-                raise Denied("consultation_answer_not_found", 404)
-        return dict(packet=packet, state=state, answers=versions, answer_version=version,
-                    answer=json.loads(answer[0]) if answer else None)
+            return dict(packet=packet, state=state, **self._answers(db, owner, key, requested))
+
+    @staticmethod
+    def _answers(db, owner, key, requested=None):
+        versions = [dict(version=v, created=t) for v, t in db.execute("""
+            SELECT version,created FROM tournament_external_answers_v1 WHERE owner=? AND consultation=?
+            ORDER BY version DESC""", (owner, key))]
+        version = requested if requested is not None else versions[0]["version"] if versions else 0
+        answer = db.execute("""SELECT answer FROM tournament_external_answers_v1
+                               WHERE owner=? AND consultation=? AND version=?""", (owner, key, version)).fetchone()
+        if requested is not None and not answer:
+            raise Denied("consultation_answer_not_found", 404)
+        return dict(answers=versions, answer_version=version, answer=json.loads(answer[0]) if answer else None)
 
     def save(self, owner, args):
         _keys(args, ("id", "version", "request_id", "previous_version", "raw"), ("structure", "model", "generated_at"))
@@ -530,7 +591,7 @@ class Consultations:
             raise _invalid()
         with _snapshot(self.registry) as db:
             self._find(db, owner, key)
-        answer = dict(source="external_ai", raw=_text(args["raw"]))
+        answer = dict(source="external_ai", raw=_text(args["raw"], limit=MAX_RAW_BYTES))
         for field in ("model", "generated_at"):
             if field in args:
                 answer[field] = _text(args[field], limit=160)
@@ -548,20 +609,20 @@ class Consultations:
                 if request_id in json.loads(requests):
                     if fingerprint != existing:
                         raise Denied("consultation_request_conflict", 409)
-                    return dict(answer_version=version, duplicate=True)
+                    return dict(duplicate=True, **self._answers(db, owner, key, version))
             for version, existing, requests in saved:
                 if fingerprint == existing:
                     db.execute("""UPDATE tournament_external_answers_v1 SET request_ids=?
                                   WHERE owner=? AND consultation=? AND version=?""",
                                (_json([*json.loads(requests), request_id]), owner, key, version))
-                    return dict(answer_version=version, duplicate=True)
+                    return dict(duplicate=True, **self._answers(db, owner, key, version))
             latest = saved[0][0] if saved else 0
             if previous != latest:
                 raise Denied("consultation_answer_conflict", 409)
             version = latest+1
             db.execute("INSERT INTO tournament_external_answers_v1 VALUES (?,?,?,?,?,?,?)",
                        (owner, key, version, int(self.wall()), fingerprint, _json([request_id]), _json(answer)))
-        return dict(answer_version=version, duplicate=False)
+            return dict(duplicate=False, **self._answers(db, owner, key, version))
 
     def revoke(self, owner, args):
         _keys(args, ("id",))
@@ -571,7 +632,7 @@ class Consultations:
         with closing(self._write()) as db, db:
             self._find(db, owner, key)
             db.execute("UPDATE tournament_consultations_v1 SET revoked=1 WHERE owner=? AND id=?", (owner, key))
-        return {"revoked": True}
+        return {"revoked": True, "state": "consultation_revoked"}
 
     def practice(self, owner, args):
         _keys(args, ("id", "match"))

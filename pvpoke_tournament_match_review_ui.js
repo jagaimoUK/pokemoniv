@@ -353,9 +353,14 @@ function mountTournamentMatchReview(host, options) {
     announce.textContent='自分の異なる3体を選んでください。';return;
    }
    const previous=selected.ref;
-   void transact(async()=>{
+   const target=selected;
+   void transact(async valid=>{
     const reply=await options.request('correct-match-review',{ref:previous,lead:value(enemy[0]),bench:enemy.slice(1).map(value),
      outcome:outcome.value||null,own:ownAction.value==='keep'?existing:ownAction.value==='clear'?null:picks.map(i=>ownRoster[i])});
+    if(!valid())return null;
+    if(reply.ref!==previous){
+     forget(target);options.consultationInvalidated?.(previous);
+    }
     const updated=await read(reply.ref);
     return {updated,ref:reply.ref};
    },({updated,ref})=>{
@@ -436,6 +441,7 @@ function mountTournamentMatchReview(host, options) {
     const data=await options.request('link-record-material',{refs:[prior],kind:'roles',material});
     if(!data.refs?.[0]||data.errors?.length)throw Error();
     if(!valid())return;
+    if(data.refs[0]!==prior){forget(target);options.consultationInvalidated?.(prior);}
     options.rolesSaved(prior,data);
     return {fresh:await read(data.refs[0]),ref:data.refs[0]};
    },updated=>{
@@ -616,7 +622,7 @@ function mountTournamentMatchReview(host, options) {
    revision++;output.hidden=true;output.value='';
    preview.hidden=!picks.get('notes').checked;
   };
-  const copy=actionButton('相談内容をコピー（APIなし）',()=>{
+  const copy=actionButton('相談データをコピー（保存なし）',()=>{
    if(!chosen().size){announce.textContent='相談する項目を選んでください。';return;}
    const stamp=revision;
    return transact(async valid=>{

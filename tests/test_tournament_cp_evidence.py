@@ -132,7 +132,7 @@ class TournamentCPTests(TestCase):
             s.enter_context(patch.object(web.engine, "DATA", tmp))
             s.enter_context(patch.object(web.engine, "game_data", side_effect=AssertionError("must not fetch")))
             s.enter_context(patch.object(web, "SNAPSHOT_FILES", checks))
-            s.enter_context(patch.object(web, "CATALOG", {"ready":True}))
+            s.enter_context(patch.object(web, "CATALOG", {"ready":True, "species":{}}))
             s.enter_context(patch.object(web, "STATUS", {"state":"idle"}))
             s.enter_context(patch.object(web, "COMPUTE_OWNER", None))
             owners_at_response=[]
@@ -158,6 +158,20 @@ class TournamentCPTests(TestCase):
                     conn.close()
             payload=dict(own=[known()],opponents=[unknown()],pairs=[[0,0]])
             self.assertEqual(call(payload)[0],403)
+            from pvpoke_tournament_versions import API_PATH as version_path
+            def probe(token=None):
+                conn=http.client.HTTPConnection(*server.server_address,timeout=15)
+                try:
+                    conn.request("GET",version_path,headers={"X-PvPoke-Token":token} if token else {})
+                    response=conn.getresponse()
+                    return response.status,json.loads(response.read())
+                finally:
+                    conn.close()
+            self.assertEqual(probe()[0],403)
+            version_status, version = probe(web.TOKEN)
+            self.assertEqual(version_status,200)
+            self.assertEqual(set(version), {"catalog","engine","cp_revision","roles_revision","roles_catalog"})
+            self.assertTrue(all(version.values()))
             self.assertEqual(call({**payload,"pairs":[[0,0],[0,0]]},web.TOKEN)[0],400)
             lease=web.try_reserve_compute("test-existing")
             try:
@@ -172,6 +186,7 @@ class TournamentCPTests(TestCase):
             self.assertEqual({p.name:p.read_bytes() for p in tmp.iterdir()},assets)
             (tmp/"Pokemon.js").write_bytes(b"not a valid snapshot")
             self.assertEqual(call(payload,web.TOKEN),(503,{"error":"game_data_unavailable"}))
+            self.assertEqual(probe(web.TOKEN)[0],503)
             self.assertIsNone(web.COMPUTE_OWNER)
             self.assertEqual(owners_at_response,[False,False],"release the lease before writing either terminal response")
 

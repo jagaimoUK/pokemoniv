@@ -15,6 +15,7 @@ import pvpoke_team_battle as battle
 from pvpoke_batch_v2 import canonical_export_species
 from pvpoke_direct_backend import DirectMatrixClient, DirectMatrixError
 from pvpoke_tournament_cp_evidence import _opponent_builds
+from pvpoke_tournament_versions import catalog_version, revisions
 
 VERSION = "roles-gl-v2"
 MOVE_KEYS = ("species", *battle.MOVE_FIELDS)
@@ -35,8 +36,11 @@ def _review_key(scope, ref, payload):
     return scope, ref, sha256(json.dumps(inputs, sort_keys=True).encode()).digest()
 
 
-def _review_version(master):
-    return (VERSION, battle.RULESET, _SHIELDS, dynamic.paired.SEED, dynamic.engine_revision(),
+def _review_version(master, game_data):
+    seed, engine = dynamic.paired.SEED, dynamic.engine_revision()
+    return (VERSION, battle.RULESET, _SHIELDS, seed,
+            tuple(game_data["cpms"]), catalog_version(game_data["catalog"]),
+            revisions(engine, seed, battle.RULESET)["roles_revision"], engine,
             sha256(battle.quick_gamemaster_bytes(master)).hexdigest())
 
 
@@ -64,7 +68,7 @@ def _remember_review(key, result, side, version):
         result["review_ticket"] = ticket
 
 
-def _read_reviews(scope, payload, master):
+def _read_reviews(scope, payload, master, game_data):
     refs = payload["review_refs"]
     plans = payload.get("plans")
     if (set(payload) != {"review_refs", "own", "enemy", "ruleset", "shields", "plans"}
@@ -74,7 +78,7 @@ def _read_reviews(scope, payload, master):
             or payload["ruleset"] != battle.RULESET or payload["shields"] != list(_SHIELDS)):
         raise battle.BattleRequestError(409, "Changed review conditions")
     keys = [_review_key(scope, ref, {**payload, **p}) for ref,p in zip(refs,plans)]
-    version = _review_version(master)
+    version = _review_version(master, game_data)
     with _LOCK:
         now = time.monotonic()
         return {"reviews":[item[2] if (item := _REVIEWS.get(key)) and
@@ -304,7 +308,7 @@ def compare(scope, payload, master, game_data):
                 del _REVIEWS[k]
         return {}
     if "review_refs" in payload:
-        return _read_reviews(scope, payload, master)
+        return _read_reviews(scope, payload, master, game_data)
     if "review_ref" not in payload:
         return _compare(scope, payload, master, game_data)
     args = dict(payload)
@@ -315,9 +319,9 @@ def compare(scope, payload, master, game_data):
     with _LOCK:
         for old in [k for k in _REVIEWS if k[:2] == key[:2]]:
             del _REVIEWS[old]
-    version = _review_version(master)
+    version = _review_version(master, game_data)
     result = _compare(scope, args, master, game_data)
-    if result.get("rows") and version == _review_version(master):
+    if result.get("rows") and version == _review_version(master, game_data):
         _remember_review(key, result, args["side"], version)
     return result
 

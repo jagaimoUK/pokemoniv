@@ -50,7 +50,9 @@ class ConsultationTests(unittest.TestCase):
         packet = self.issue(refs=[ref])
         self.assertEqual(packet["matches"][0]["id"], "M001")
         raw = "  first\nsecond  "
-        self.assertEqual(self.save(packet, raw), {"answer_version": 1, "duplicate": False})
+        saved = self.save(packet, raw)
+        self.assertEqual((saved["answer_version"], saved["duplicate"], saved["answer"]["raw"]), (1, False, raw))
+        self.assertEqual(saved["answers"], [{"version":1, "created":123}])
         restored = Consultations(TournamentRegistry(self.root, lambda: CAT))
         result = restored.request(self.owner, {"operation": "read-consultation", "id": packet["consultation_id"]})
         self.assertEqual(result["answer"], {"source":"external_ai", "raw":raw})
@@ -213,6 +215,12 @@ class ConsultationTests(unittest.TestCase):
         self.assertNotEqual(imported["consultation_id"], packet["consultation_id"])
         self.assertEqual(self.call("register-prior-consultation", **args, prior=manifest)["packet"], imported)
         self.save(imported)
+        # Registering prior evidence and reissuing ordinary copies are independent.
+        self.save(packet)
+        changed = self.call("issue-consultation", **(args | {"items":["games","summary"]}))["packet"]
+        self.assertNotEqual(changed["consultation_id"], packet["consultation_id"])
+        self.denied("consultation_revoked", lambda: self.save(packet))
+        self.assertEqual(self.call("read-consultation", id=imported["consultation_id"])["state"], "current")
 
     def test_cp_ticket_is_verified_at_issue_and_calculation_version_is_fixed(self):
         from unittest.mock import patch
@@ -232,7 +240,7 @@ class ConsultationTests(unittest.TestCase):
         fact = dict(method=cp.METHOD, rules="synthetic-rule", total_pairs=12, rows=[
             dict(roster="R001", status="partial", own_slot=0, opponent_slot=1, candidate_count=9,
                  sampled_count=1, conditions=[condition])])
-        token = cache.put(_owner(self.owner), cache.binding(projected, builds, data["catalog"]), fact)
+        token = cache.put(_owner(self.owner), cache.binding(projected, builds, None), fact, calculation_version=data)
         args=dict(own=own, items=["games","cp"], refs=refs, cp_receipt=dict(token=token, own_builds=builds,
                                                                          ruleset="cp1500-lv50"))
         with patch.object(cp, "CACHE", cache):
@@ -252,7 +260,13 @@ class ConsultationTests(unittest.TestCase):
             self.assertTrue(self.save(verified, structure=[hyp])["duplicate"])
             data["cp_revision"] = "implementation-2"
             self.denied("stale_consultation", lambda: self.save(verified))
-            self.assertEqual(self.call("read-consultation", id=verified["consultation_id"])["answer_version"], 1)
+            read = self.call("read-consultation", id=verified["consultation_id"])
+            self.assertEqual((read["answer_version"], read["state"]), (1, "stale_consultation"))
+            self.consult.catalog_version = lambda: None
+            self.assertEqual(self.call("read-consultation", id=verified["consultation_id"])["state"],
+                             "consultation_verification_unavailable")
+            self.denied("consultation_verification_unavailable", lambda: self.save(verified))
+            self.consult.catalog_version = lambda: dict(data)
             expired = self.call("issue-consultation", **args)["packet"]
             self.assertEqual(expired["calculations"], [])
             self.assertEqual(expired["uncomputed"], [{"kind":"cp", "reason":"no_verified_matchup"}])
@@ -268,19 +282,106 @@ class ConsultationTests(unittest.TestCase):
                       dict(plan=[0,1,2], cells=[win,win]),
                       dict(plan=[1,0,2], kind="swap", mode="both", paired={"common":1}, cells=[win,timeout]),
                       dict(plan=[2,0,1], kind="swap", mode="both", paired={"common":0}, cells=[timeout,timeout])]}
-        self.consult.catalog_version=lambda: dict(catalog="catalog",engine="engine",roles_revision="roles-1")
-        self.consult.role_lookup=lambda payload: [review]
+        self.consult.catalog_version=lambda: dict(catalog="catalog",engine="engine",roles_revision="roles-1",roles_catalog="role-data")
+        seen = []
+        def role_lookup(payload, _):
+            seen.append(payload["review_refs"])
+            return dict.fromkeys(payload["review_refs"], review)
+        self.consult.role_lookup=role_lookup
+        role_cards = [{key:value or "" for key,value in member.items()} for member in own]
         args=dict(own=own, refs=[ref], items=["roles"], role_receipt=
-                  dict(review_refs=[ref], own=own, enemy=own, plans=[{}], ruleset="cp1500-lv50-v1", shields=[2,2]))
+                  dict(review_refs=[ref], own=role_cards, enemy=role_cards, plans=[dict(side="own",base=[0,1,2],observed=[0,1,2],lead=0,ticket="T"*32)],
+                       ruleset="cp1500-lv50-v1", shields=[2,2]))
         checked = self.call("issue-consultation", **args)["packet"]
         evidence, = checked["calculations"]
         self.assertEqual((evidence["completed_cells"],evidence["attempted_cells"]),(1,4))
         self.assertEqual(evidence["results"][0]["cases"][0]["candidate"],"win")
         self.assertEqual(len(evidence["results"]),1)
         self.assertEqual(checked["uncomputed"][0]["reason"],"comparison_incomplete")
-        self.consult.role_lookup=lambda payload: [None]
+        self.consult.role_lookup=lambda *_: {}
         expired=self.call("issue-consultation", **args)["packet"]
         self.assertEqual(expired["calculations"],[])
+        corrected = self.reg("correct-match-review", ref=ref, lead=0, bench=[1,2], outcome="win", own=None)["ref"]
+        self.consult.role_lookup=role_lookup
+        old = self.call("issue-consultation", **(args | {"refs":[corrected]}))["packet"]
+        self.assertEqual(old["calculations"], [])
+        self.assertEqual(seen, [[ref]])
+        for bad_ref in ("x", "x"*64):
+            malformed = dict(args["role_receipt"], review_refs=[bad_ref])
+            self.denied("invalid_consultation_input", lambda: self.call(
+                "issue-consultation", **(args | {"refs":[corrected],"role_receipt":malformed})))
+
+    def test_named_issue_from_legacy_registry_without_events_table(self):
+        self.game()
+        ref = self.records()[0]["ref"]
+        with closing(self.registry.history._db()) as db, db:
+            db.execute("DROP TABLE tournament_workflow_events_v1")
+        packet = self.issue(refs=[ref], display="named")
+        self.assertEqual(packet["names"]["M001"]["trainer"], "Synthetic Opponent")
+        self.assertIsNone(packet["names"]["M001"]["event"])
+        self.save(packet)
+        self.assertEqual(self.call("read-consultation", id=packet["consultation_id"], display="named")["packet"], packet)
+
+    def test_saved_version_probe_has_no_cache_and_issue_rechecks_inside_transaction(self):
+        from unittest.mock import patch
+        from pvpoke_tournament_ai import _owner
+        import pvpoke_tournament_cp_projection as cp
+        self.game()
+        refs = [self.records()[0]["ref"]]
+        own = [{k:SLOTS[0][k] for k in cp.MOVE_FIELDS}, *([None]*5)]
+        builds = [{**own[0], "atk":0, "def":15, "hp":15, "level":5.0}, *([None]*5)]
+        projected = self.reg("prepare-record-analysis", refs=refs, own=own)
+        stamp = dict(catalog="fixture-data-1",engine="fixture-engine",cp_revision="fixture-cp")
+        cache = cp.EvidenceCache()
+        fact = dict(method=cp.METHOD,rules="fixture",total_pairs=1,rows=[
+            dict(roster="R001",status="computed",own_slot=0,opponent_slot=0,candidate_count=1,sampled_count=1,
+                 conditions=[dict(own_shields=1,opponent_shields=1,above_500=1,equal_500=0,below_500=0)])])
+        token = cache.put(_owner(self.owner),cache.binding(projected,builds,None),fact,calculation_version=stamp)
+        probes = iter((stamp,dict(stamp,catalog="fixture-data-2")))
+        self.consult.catalog_version = lambda: next(probes)
+        with patch.object(cp,"CACHE",cache):
+            self.denied("stale_consultation",lambda:self.call("issue-consultation", items=["games","cp"],
+                refs=refs,own=own,cp_receipt=dict(token=token,own_builds=builds,ruleset="cp1500-lv50")))
+        self.assertEqual(self.call("list-consultations")["items"], [])
+
+    def test_calculation_revisions_follow_actual_inputs_and_shared_worker_files(self):
+        import shutil
+        from unittest.mock import patch
+        import pvpoke_tournament_versions as versions
+
+        for name in set(versions.ROLES_FILES) | set(versions.WORKER_FILES):
+            shutil.copyfile(versions.ROOT/name, self.root/name)
+        tree = self.root/"vendor/pvpoke/src/js/battle"
+        tree.mkdir(parents=True)
+        (tree/"Battle.js").write_bytes(b"synthetic vendor")
+        required_roles = ("pvpoke_party_continuity.py", "pvpoke_party_continuity.js",
+                          "pvpoke_party_cpu.js", "pvpoke_party_native.js", "pvpoke_switch_catch_observer.js",
+                          "pvpoke_party_core.py", "pvpoke_rl_team_preview.py")
+        with patch.object(versions,"ROOT",self.root), patch.dict("os.environ",{"PVP_PVPOKE_SOURCE":str(tree.parents[2])}):
+            worker = self.root/versions.WORKER_FILES[0]
+            # Bind the real worker-digest helper to the isolated source tree.
+            original = versions.worker_digest
+            with patch.object(versions,"worker_digest",lambda: original(worker)):
+                initial = versions.revisions("engine",31,"league")
+                for name in ("pvpoke_batch_v2.py", *required_roles):
+                    with self.subTest(name=name):
+                        path = self.root/name
+                        content = path.read_bytes()
+                        path.write_bytes(content+b"\n# synthetic change")
+                        changed = versions.revisions("engine",31,"league")
+                        path.write_bytes(content)
+                        self.assertNotEqual(changed["roles_revision"],initial["roles_revision"])
+                        if name == "pvpoke_batch_v2.py":
+                            self.assertNotEqual(changed["cp_revision"],initial["cp_revision"])
+                self.assertNotEqual(versions.revisions("engine",32,"league")["roles_revision"],
+                                    initial["roles_revision"])
+        self.assertNotEqual(versions.dataset({"pokemon":[]},[0.2]),versions.dataset({"pokemon":[]},[0.3]))
+
+    def test_raw_limit_is_enforced_even_without_http(self):
+        self.game()
+        packet = self.issue(refs=[self.records()[0]["ref"]])
+        self.denied("invalid_consultation_input", lambda: self.save(packet, raw="日"*8001))
+        self.assertEqual(self.call("read-consultation",id=packet["consultation_id"])["answers"], [])
 
 
 class ConsultationHTTP(unittest.TestCase):
@@ -335,6 +436,28 @@ class ConsultationHTTP(unittest.TestCase):
     def encode(value):
         return json.dumps(value, ensure_ascii=False, separators=(",",":")).encode()
 
+    def test_gateway_probes_worker_fresh_and_stale_role_observation_falls_back(self):
+        from unittest.mock import patch
+        from pvpoke_tournament_budget import Denied
+        from test_tournament_gateway import remote
+
+        probe_path = "/api/tournament/calculation-version"
+
+        cards = [{k:row[k] for k in ("species","fast","charged1","charged2")} for row in SLOTS]
+        stamp = dict(catalog="fixture-catalog",engine="fixture-engine",roles_revision="fixture-roles",roles_catalog="role-data")
+        self.backend._request.side_effect = lambda path, **_: stamp if path == probe_path else CAT
+        role_cards = [{key:value or "" for key,value in member.items()} for member in cards]
+        args = dict(operation="issue-consultation",refs=[self.ref],items=["roles","games"],own=cards,
+                    role_receipt=dict(review_refs=[self.ref], own=role_cards, enemy=role_cards, ruleset="cp1500-lv50-v1",
+                        shields=[2,2], plans=[dict(side="own",base=[0,1,2],observed=[0,1,2],lead=0,ticket="T"*32)]))
+        with patch.object(remote.Handler,"tournament_role_scope",return_value="test-scope"), patch.object(
+            remote.tournament_event_analysis,"verify_role_records",side_effect=Denied("stale_input",409)):
+            status,value=self.http(args)
+        self.assertEqual(status,200,value)
+        self.assertEqual(value["packet"]["calculations"],[])
+        self.assertEqual(value["packet"]["matches"][0]["outcome"],"loss")
+        self.assertEqual([c.args[0] for c in self.backend._request.call_args_list], ["/api/catalog",probe_path])
+
     def test_existing_auth_body_limit_rate_and_raw_only_are_used(self):
         issue = {"operation":"issue-consultation","refs":[self.ref],"items":["games"],"own":[None]*6}
         self.assertEqual(self.http(issue, Authorization="")[0], 401)
@@ -348,7 +471,9 @@ class ConsultationHTTP(unittest.TestCase):
         exact["raw"] += " "*(24_000-len(self.encode(exact)))
         self.assertEqual(len(self.encode(exact)), 24_000)
         self.assertEqual(self.http(self.encode(exact)+b" ")[0], 413)
-        self.assertEqual(self.http(exact), (200, {"answer_version":1,"duplicate":False}))
+        status, saved = self.http(exact)
+        self.assertEqual((status, saved["answer_version"], saved["duplicate"], saved["answer"]["raw"]),
+                         (200, 1, False, exact["raw"]))
         status, read = self.http({"operation":"read-consultation","id":packet["consultation_id"]})
         self.assertEqual(status, 200)
         self.assertEqual(read["answer"]["raw"], exact["raw"])
