@@ -63,7 +63,15 @@ function primaryRoleEvidence(rows,primary,index){
   standard:control.cells[j],chosen:base.cells[j]};
 }
 
-function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save}){
+function tournamentRoleInputs(group){
+ const project=r=>r&&Object.fromEntries(SELECT_PRACTICE_FIELDS.filter(k=>r[k]!=null||k==='charged2')
+  .map(k=>[k,r[k]??'']));
+ return {own:getMon().map(project),ruleset:'cp1500-lv50-v1',
+  enemy:group.slots.map(r=>({species:roleSpecies(r.species),fast:r.fast||'',
+   charged1:r.charged1||'',charged2:r.charged2||'',cp:r.cp}))};
+}
+
+function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,onResult,reviewRef,onPlan}){
  const roles=['先発','交代役','フィニッシャー'], enemy=Array.isArray(group.slots)?group.slots:[];
  const {lead,selected}=roleObservations(match);
  const label=s=>s?partyDisplay(s):'不明';
@@ -138,11 +146,12 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    msg.textContent='自分の6体と通常GLの設定を確認してください。大会・メガ条件は対象外です。';return;
   }
   const side=select(edit,'比較する側',[['own','自分の6体'],['enemy','相手の6体（自分が操作）']],note?.side);
-  const recorded=match.own?.map(row=>mine.indexOf(roleSpecies(row.species)));
+  const recorded=(match.own||match.unordered)?.map(row=>mine.indexOf(roleSpecies(row.species)));
   const reuse=recorded?.length===3&&!recorded.includes(-1)&&new Set(recorded).size===3;
   side.className='role-side';
   const direction=node('p');direction.className='role-direction';
-  const ownDirection=reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
+  const ownDirection=reuse&&!match.own?'自分の選出3体を使用。先発と役割は仮定です。':
+   reuse?'自分の記録にある3体を使えます。控えの役割は仮説です。':
    '自分の選出は未記録または現在の6体と一致しません。比較する3体と役割は仮置きです。';
   edit.append(direction,panel);
   const swap=button('交代役とフィニッシャーを交換','role-swap');
@@ -160,6 +169,7 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
   const roster=()=>side.value==='own'?mine:theirs;
   let inputs,version=0;
   function reset(){
+   onResult?.(null);
    version++;out.replaceChildren();msg.textContent='';
   }
   function fields(plan){
@@ -179,10 +189,11 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    direction.textContent=source+'自分側の選出は仮定です。'+
     (saved?'保存した役割は仮説です。':lead?'登録先発を使用。控えの役割は仮定です。':'先発と役割は仮定です。実際の登場順は不明です。');
   }
+  const base=()=>inputs.map(s=>Number(s.value));
   showSide();
+  onPlan?.(side.value,base());
   side.onchange=()=>{reset();showSide();};
   panel.onchange=reset;
-  const base=()=>inputs.map(s=>Number(s.value));
   swap.onclick=()=>{reset();const [a,b,c]=base();fields([a,c,b]);};
   function rosterCurrent(){
    if(!current())return false;
@@ -198,8 +209,6 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    await save({side:side.value,plan:base().map(i=>roster()[i]),own:mine,
     video:video.some(([s])=>s)?video.map(([s,t])=>[s||null,t]):[],reported:readReported(),notes:memo.value});
   };
-  const project=r=>Object.fromEntries(SELECT_PRACTICE_FIELDS.filter(k=>r[k]!=null||k==='charged2')
-    .map(k=>[k,r[k]??'']));
   run.onclick=async()=>{
    if(!rosterCurrent())return;
    reset();
@@ -210,14 +219,15 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
    try{
     if(!await proof())throw Error('記録を再確認できません。');
     if(!still())return;
-    const reply=await api('team-battle/selection-roles',{own:getMon().map(project),
-     enemy:enemy.map((r,i)=>({species:theirs[i],fast:r.fast||'',charged1:r.charged1||'',charged2:r.charged2||'',cp:r.cp})),
-     ruleset:'cp1500-lv50-v1',side:side.value,base:base(),
+    const plan={side:side.value,base:base()};
+    const reply=await api('team-battle/selection-roles',{...tournamentRoleInputs(group),
+     review_ref:reviewRef,...plan,
      // Use the same authenticated browser session as the destination page.
      observed:side.value==='own'?selected.map(s=>theirs.indexOf(s)):[],
-     lead:side.value==='own'&&lead?theirs.indexOf(lead):null},'');
+     lead:side.value==='own'&&lead?theirs.indexOf(lead):null},reviewRef?key:'');
     if(!still())return;
     const {rows,info,cases}=reply;
+    onResult?.(reply,plan);
     msg.textContent='計算 ｜ 理論120案中、比較可能 '+info.legal+'案。'+(reply.reason==='trial_limit'?'試行上限内に共通条件が収まらず、動的比較は未計算。':reply.reason==='time_budget'?'相性計算を打切り。動的比較は未計算。':reply.reason==='matrix'?'対面の計算が不足しています。動的比較は未評価。':reply.missing?'選んだ3体または対戦相手の技・種族制限を確認してください。':
      '静的 '+info.static+'案 → 動的標本 '+info.sample+'案（'+info.sampled_trios+'組）。主条件で1件以上完走 '+info.tested+'案・'+info.trios+'/'+info.legal_trios+'組。標本外 '+(info.legal-info.sample)+'案、標本内で完走なし '+(info.sample-info.tested)+'案。');
     if(reply.missing)return;
@@ -361,7 +371,7 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save})
      }
      for(const row of groupRows)show(row,area,kind==='replace'?roles[row.plan.findIndex((v,i)=>v!==base()[i])]+'を変更':modes[row.mode]||modes[row.kind]||'役割案');
     }
-   }catch(e){if(still())msg.textContent=e.status===401||e.status===403?'ログインを確認してから再比較してください。':e.status===422?'通常GLの技・種族の重複を確認してください。':'未計算。記録・編成と接続を確認してください。自動再送はしません。';}
+   }catch(e){if(still())msg.textContent=reviewRef&&e.status===429?'試合は保存済みです。利用上限のため今回の比較は未計算です。時間をおいて再比較してください。':e.status===401||e.status===403?'ログインを確認してから再比較してください。':e.status===422?'通常GLの技・種族の重複を確認してください。':'未計算。記録・編成と接続を確認してください。自動再送はしません。';}
    finally{run.disabled=false;}
   };
  };

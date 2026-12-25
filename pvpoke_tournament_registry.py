@@ -16,6 +16,7 @@ from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
+                        "pgtm-bracket", "pgtm-recent", "pgtm-remember",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
                         "read-record-analysis", "list-practice-positions",
@@ -29,6 +30,8 @@ MAX_WORKFLOW_EVENTS = 64
 ID = re.compile(r"[0-9a-f]{32}\Z")
 UNKNOWN = ("", "?", "不明", None)
 OBSERVED_COLUMNS = ("observed1", "observed2", "observed3")
+OWN_SLOTS = tuple(f"自分枠{i}" for i in range(1, 7))
+OWN_ORDER = tuple(f"自分表示{i}" for i in range(1, 4))
 OBSERVED_SOURCE = "imported_unordered_v1"
 PGTM_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
 
@@ -243,10 +246,25 @@ def _observed_game(record, picks, source, source_match=None):
     return result
 
 
+def _own_pgtm(slots, order):
+    # Keep source ordering for display only. Manual lead lives in the edit.
+    if (type(slots) is not list or len(slots) != 6 or
+            any(type(slot) is not dict or not set(FIELDS) <= slot.keys() <= set(SLOT_FIELDS)
+                or not isinstance(slot["species"], str) for slot in slots)
+            or len({slot["species"] for slot in slots}) != 6
+            or type(order) is not list or len(order) not in (0, 3)
+            or any(type(i) is not int or not 0 <= i < 6 for i in order)
+            or len(set(order)) != len(order)):
+        raise Invalid("自分の登録6体と選出3体を確認してください")
+    return dict(slots=slots, picks=sorted(order), display_order=order)
+
+
 def _stored_game(record):
     base = {"lead", "bench", "outcome"}
     observed = base | {"observed_picks", "observed_source"}
-    if type(record) is not dict or set(record) not in (base, observed, observed | {"source_match"}, observed | {"source_match","display_order"}):
+    sourced = observed | {"source_match"}
+    if type(record) is not dict or set(record) not in (base, observed, sourced, sourced | {"display_order"},
+                                                      sourced | {"own_pgtm"}, sourced | {"display_order","own_pgtm"}):
         raise Invalid("保存済み試合の入力項目を確認してください")
     result = _game(record["lead"], record["bench"], record["outcome"])
     if "observed_picks" in record:
@@ -259,6 +277,11 @@ def _stored_game(record):
                     or sorted(order) != result["observed_picks"]):
                 raise Invalid("PGTM表示順を確認してください")
             result["display_order"] = order
+        if "own_pgtm" in record:
+            own = record["own_pgtm"]
+            if type(own) is not dict or own != _own_pgtm(own.get("slots"), own.get("display_order")):
+                raise Invalid("保存済みの自分の選出を確認してください")
+            result["own_pgtm"] = own
         if result["observed_picks"] != record["observed_picks"]:
             raise Invalid("保存済みの選出順序を確認してください")
     return result
@@ -288,10 +311,21 @@ def _record_relation(prior, incoming):
         return "conflict"
     if prior == incoming:
         return "same"
-    if "display_order" in incoming and prior == {k:v for k,v in incoming.items() if k!="display_order"}:
-        return "enrich"
-    if "display_order" in prior and incoming == {k:v for k,v in prior.items() if k!="display_order"}:
-        return "same"  # A legacy reimport must not erase a confirmed display order.
+    # A retry with fewer fields cannot erase evidence. Accept only strict supersets.
+    if prior.get("source_match") and prior.get("source_match") == incoming.get("source_match"):
+        def extends(new, old):
+            for key, value in old.items():
+                if key == "own_pgtm" and not value["picks"]:
+                    if new.get(key, {}).get("slots") != value["slots"]:
+                        return False
+                elif key not in new or new[key] != value:
+                    return False
+            return True
+        if extends(incoming, prior):
+            return "enrich"
+        if extends(prior, incoming):
+            return "same"
+        return "conflict"
     left,right = ("observed_picks" in row for row in (prior,incoming))
     base = ("lead", "bench", "outcome")
     if left == right or any(prior[k] != incoming[k] for k in base):
@@ -361,6 +395,7 @@ BULK_COLUMNS = {
     "選出確認2":"observed2", "observed2":"observed2",
     "選出確認3":"observed3", "observed3":"observed3",
     "pgtm表示順":"pgtm_order",
+    **{name:name for name in (*OWN_SLOTS, *OWN_ORDER)},
     "pgtm対戦id":"source_match", "source_match":"source_match",
     "勝敗":"outcome", "outcome":"outcome",
 }
@@ -395,6 +430,8 @@ def _bulk_header(raw):
         raise Invalid("相手名またはID、セット番号またはID、試合番号、先発、控え1、控え2のヘッダーが必要です",lines[0][0])
     if keys.intersection(OBSERVED_COLUMNS) and not set(OBSERVED_COLUMNS) <= keys:
         raise Invalid("順序不明の選出は3列すべて必要です",lines[0][0])
+    if keys.intersection((*OWN_SLOTS, *OWN_ORDER)) and not {*OWN_SLOTS, *OWN_ORDER, "source_match"} <= keys:
+        raise Invalid("PGTMの自分の編成・表示順の列を確認してください", lines[0][0])
     if len(lines)<2:
         raise Invalid("試合行がありません")
     return cols,lines[1:]
@@ -518,6 +555,8 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 event=_pgtm_id(event)
                 if all(pick in UNKNOWN for pick in observed):
                     raise Invalid("PGTM対戦IDには確認済みの選出3体が必要です")
+            if OWN_SLOTS[0] in fields and not source_match:
+                raise Invalid("自分の編成にはPGTM対戦IDが必要です")
             if "pgtm_order" in fields and (fields["pgtm_order"] != "1" or not source_match):
                 raise Invalid("PGTM表示順には対戦IDが必要です")
             if any(raw_pick not in UNKNOWN for raw_pick in observed):
@@ -533,6 +572,13 @@ def _bulk_parse(db,owner,raw,catalog,bindings=None,default_event=None):
                 record=_observed_game(record,[selected[species] for species in observed_species],OBSERVED_SOURCE,source_match)
                 if "pgtm_order" in fields:
                     record["display_order"] = [selected[species] for species in observed_species]
+                if OWN_SLOTS[0] in fields:
+                    cells = [fields[k].split("|") for k in OWN_SLOTS]
+                    if any(len(cell) > len(SLOT_FIELDS) for cell in cells):
+                        raise Invalid("自分の編成の列を確認してください")
+                    own = catalog.roster([dict(zip(SLOT_FIELDS, cell)) for cell in cells])
+                    order = [_number(fields[k], 6, "自分の表示枠") for k in OWN_ORDER]
+                    record["own_pgtm"] = _own_pgtm(own, [i-1 for i in order if i is not None])
                 if source_match:
                     scope=(rid,event,series)
                     source=(event,source_match)
@@ -640,6 +686,8 @@ class TournamentRegistry:
             db.executescript("""
               CREATE TABLE IF NOT EXISTS tournament_opponents_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(owner,id));
+              CREATE TABLE IF NOT EXISTS tournament_pgtm_recent_v1(
+                owner TEXT PRIMARY KEY,tournament TEXT NOT NULL,name TEXT NOT NULL,matches TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS tournament_rosters_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,opponent TEXT NOT NULL,slots TEXT NOT NULL,
                 PRIMARY KEY(owner,id),UNIQUE(owner,opponent,slots));
@@ -835,7 +883,7 @@ class TournamentRegistry:
             signature=sha256(_json([{k:v for k,v in r.items() if k!="row"} for r in rows]).encode()).hexdigest()
             for index,row in enumerate(rows):
                 rid,series,sid,event,game=(row[k] for k in ("roster_id","series","series_id","event","game"))
-                record={k:row[k] for k in ("lead","bench","outcome","observed_picks","observed_source","source_match","display_order") if k in row}
+                record={k:row[k] for k in ("lead","bench","outcome","observed_picks","observed_source","source_match","display_order","own_pgtm") if k in row}
                 if (sid is None and series is None) or game is None:
                     key=f"{signature}:{index}"
                     prior=db.execute("SELECT 1 FROM tournament_unassigned_games_v1 WHERE owner=? AND roster=? AND record_key=?",
@@ -910,6 +958,32 @@ class TournamentRegistry:
             raise Denied("registry_unavailable",503) from None
 
     def _request(self, owner, args, op):
+        if op=="pgtm-bracket":
+            from pvpoke_tournament_public import bracket
+            _keys(args, ("tournament",))
+            return bracket(args["tournament"])
+        if op=="pgtm-recent":
+            _keys(args)
+            if not self.history.path.exists():
+                return {"recent":None}
+            with closing(self._db()) as db:
+                row=db.execute("SELECT tournament,name,matches FROM tournament_pgtm_recent_v1 WHERE owner=?", (owner,)).fetchone()
+            return {"recent":dict(tournament=row[0],name=row[1],matches=json.loads(row[2])) if row else None}
+        if op=="pgtm-remember":
+            _keys(args, ("tournament","name","matches"))
+            tournament, name = _pgtm_id(args["tournament"]), _name(args["name"])
+            matches = args["matches"]
+            if (type(matches) is not list or not 1 <= len(matches) <= 64 or
+                    any(type(pair) is not list or len(pair)!=2 or pair[1] not in
+                        (None,"○2-0","○2-1","●0-2","●1-2") for pair in matches)
+                    or len({_pgtm_id(pair[0]) for pair in matches}) != len(matches)):
+                raise Invalid("大会表の行を確認してください")
+            # This preference is never a match record or proof of identity.
+            with closing(self._db()) as db, db:
+                db.execute("""INSERT INTO tournament_pgtm_recent_v1 VALUES(?,?,?,?)
+                    ON CONFLICT(owner) DO UPDATE SET tournament=excluded.tournament,
+                    name=excluded.name,matches=excluded.matches""",(owner,tournament,name,_json(matches)))
+            return {"remembered":True}
         if op=="list-events":
             _keys(args)
             if not self.history.path.exists():

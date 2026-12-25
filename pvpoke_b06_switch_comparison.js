@@ -9,6 +9,13 @@ const STAGES = new Map([
   ["opponent-switch-one-fast-v1", 1],
   ["opponent-switch-two-fast-v1", 2],
 ]);
+function switchRounds(stage, selected) {
+  if (selected === true && typeof stage === "string") {
+    const match = /^opponent-switch-fast-([3-9]|1[0-2])-v1$/.exec(stage);
+    if (match) return Number(match[1]);
+  }
+  return STAGES.get(stage);
+}
 const ESTIMATED_ASSUMPTIONS = "fixed_fixture_same_seed_same_cpu_policy";
 const KO = new Map([["self_ko_win", "wins"], ["simultaneous_ko", "draws"], ["opponent_ko_win", "losses"]]);
 const APPROVED_MASTER = "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776";
@@ -28,7 +35,8 @@ function advanceSwitchPrefix(team, rounds, checkBudget, selected = false) {
   // instead advances to a verified common turn with both fast moves available.
   for (let i = 0; i < rounds; i++) {
     checkBudget();
-    checkedStep(team, "fast", "fast");
+    const step = checkedStep(team, "fast", "fast");
+    if (step.terminated || step.truncated) throw new Uncomputed("no_shared_turn");
     if (!selected) {
       for (let j = 0; j < 4; j++) checkedStep(team, "wait", "wait");
       continue;
@@ -79,7 +87,7 @@ function verifyOpening(team, rounds, checkBudget, selected) {
 
 function compareFixedSwitch({handoff, gamemasterPath, stage, seeds = FIXED_SEEDS,
   decisionLimit = MAX_DECISIONS, timeLimitMs = MAX_TIME_MS, selected = false} = {}) {
-  const rounds = STAGES.get(stage);
+  const rounds = switchRounds(stage, selected);
   if (rounds === undefined || !Array.isArray(seeds) || !seeds.length ||
     seeds.length > 4 || new Set(seeds).size !== seeds.length ||
     !seeds.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff) ||
@@ -146,4 +154,4 @@ function compareFixedSwitch({handoff, gamemasterPath, stage, seeds = FIXED_SEEDS
     })),
   };
 }
-module.exports = {compareFixedSwitch, applySwitch};
+module.exports = {compareFixedSwitch, applySwitch, switchRounds};

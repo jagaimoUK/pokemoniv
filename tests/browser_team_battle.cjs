@@ -23,6 +23,15 @@ try:
             next(m for m in test.gm["moves"] if m["moveId"] == charged)["energy"] = 35
             import json
             test.master.write_text(json.dumps(test.gm))
+    if os.environ.get("TEST_DISGUISE_BANNER") == "1":
+        import json
+        from test_mimikyu_disguise_phase3 import _mimikyu_gamemaster
+        test.gm.update(json.loads(_mimikyu_gamemaster(test.work).read_bytes()))
+        mimi = next(row for row in test.gm["pokemon"] if row["speciesId"] == "mimikyu")
+        test.species["mimikyu"] = mimi
+        test.catalog["mimikyu"] = {key: mimi[key] for key in ("fastMoves", "chargedMoves")}
+        test.master.write_text(json.dumps(test.gm))
+        test.enterContext(patch.object(battle.secrets, "randbits", return_value=0))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
     test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
@@ -1185,9 +1194,10 @@ async function checkChargedCenter(browser,origin,width,swipe,full){
  }finally{await ctx.close();}
 }
 
-async function withNativeGateway(check,charged='') {
+async function withNativeGateway(check,charged='',disguise=false) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
-    env: {...process.env, PYTHONPATH: '.:tests', PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged},
+    env: {...process.env, PYTHONPATH: ['.', 'tests'].join(require('node:path').delimiter), PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged,
+      TEST_DISGUISE_BANNER: disguise?'1':''},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -1401,9 +1411,106 @@ async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
   }finally{await context.close();}
 }
 
+// Drive real native decisions through the production browser step handler.
+// Keep the clock paused, since this regression concerns published rule metadata,
+// not animation/touch timing (covered by the other tests in this file).
+async function checkDisguiseBanner(browser,origin,width) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const route='/app-api/team-battle/', model='practice-disguise-v1';
+  const banner=page.locator('#disguise-model'), enemy=page.locator('#active-enemy'), team=page.locator('#enemy-team');
+  const member={species:'mimikyu',fast:'SHADOW_CLAW',charged1:'SHADOW_SNEAK',charged2:'PLAY_ROUGH',
+    atk:4,def:14,hp:15,level_override:25};
+  const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...row})=>({...row,level_override:level}));
+  const fit=async()=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  async function uiResponse(op,action){
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url()===origin+route+op),action()]);
+    assert.equal(response.status(),200,await response.text());
+    const state=await response.json();
+    await page.waitForFunction(revision=>!busy&&current?.revision===revision,state.revision);
+    return state;
+  }
+  async function notRevealed(state){
+    assert(!Object.hasOwn(state,'disguise_model'));
+    assert(!/mimikyu/i.test(JSON.stringify(state.observation)));
+    assert(await banner.isHidden());
+    if(state.observation){
+      assert(!/mimikyu|ミミッキュ|ばけのかわ/i.test(await enemy.textContent()));
+      assert(!/mimikyu|ミミッキュ|ばけのかわ/i.test(await team.textContent()));
+    }
+  }
+  async function publiclyRevealed(state){
+    assert.equal(state.disguise_model,model);
+    await banner.waitFor({state:'visible'});
+    assert.match(await banner.textContent(),/練習ルール.*盾でばけのかわを温存.*残りHP1ならひんし.*交代後/);
+    await fit();
+  }
+  try{
+    const login=await context.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(login.status(),200);
+    await page.goto(origin+'/app/team-battle');
+    await page.waitForFunction(()=>loaded&&!busy);
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now()+5000));
+    const created=await context.request.post(origin+route+'start',{headers:{Origin:origin},
+      data:{quick_three:true,own_members:rows.slice(0,3),opponent_members:[rows[3],rows[4],member]}});
+    assert.equal(created.status(),200,await created.text());
+    let state=await created.json();
+    const id=state.battle_id;
+    // No fixture-generated observation: attach only by the actual state endpoint.
+    await page.evaluate(async id=>{await syncState(id);beginOpening();pausedAt=performance.now();render();stopBattleClock();},id);
+    await notRevealed(state);
+    let revealed=false;
+    for(let i=0;i<300&&state.status==='battle';i++){
+      const legal=state.observation.legal_actions;
+      const action=['shield_yes','charge_1','charge_0','fast','wait'].find(x=>legal.includes(x))||legal[0];
+      state=await uiResponse('step',()=>page.evaluate(action=>step(action),action));
+      if(state.observation?.opponent.revealed.some(row=>row.species==='mimikyu'))revealed=true;
+      if(!revealed){await notRevealed(state);continue;}
+      await publiclyRevealed(state);
+      if(state.observation?.opponent.active_species==='mimikyu'){
+        const label=state.observation.opponent.active_disguise==='intact'?'ばけのかわ未発動':'ばけのかわ発動済';
+        assert.match(await enemy.textContent(),new RegExp(label));
+      }
+    }
+    assert(revealed,'must actually encounter the hidden Mimikyu before KO');
+    assert.equal(state.status,'terminated');
+    assert.equal(state.observation,null);
+    await page.locator('#end').waitFor({state:'visible'});
+    const labels={self_ko_win:'勝利',opponent_ko_win:'敗北',simultaneous_ko:'引き分け（同時KO）'};
+    assert.equal(await page.locator('#result').textContent(),labels[state.result.outcome]);
+    await publiclyRevealed(state);
+    // Show the actual refresh control as after an uncertain response. No
+    // synthetic server reply or manual overwrite of the public observation.
+    await page.evaluate(()=>{stale=true;render();});
+    const fetched=await uiResponse('state',()=>page.locator('#refresh').click());
+    assert.deepEqual(fetched,state);
+    await publiclyRevealed(fetched);
+    const rematch=await uiResponse('rematch',()=>page.locator('#rematch').click());
+    assert.equal(rematch.revision,state.revision+1);
+    assert.equal(rematch.status,'battle');
+    assert.equal(rematch.result,null);
+    assert.equal(rematch.battle_id,id);
+    await notRevealed(rematch);
+    await fit();
+    const [closed]=await Promise.all([page.waitForResponse(r=>r.url()===origin+route+'close'),page.locator('#close').click()]);
+    assert.equal(closed.status(),200);
+    await page.locator('#setup').waitFor({state:'visible'});
+    assert.deepEqual(errors,[]);
+    console.log(width+'px: public Disguise banner survives real KO/state, hidden at opening/rematch PASS');
+  }finally{await context.close();}
+}
+
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const disguiseOnly=process.argv.includes('--disguise-only');
+    if(disguiseOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
+      for(const width of [320,390])await withNativeGateway(origin=>checkDisguiseBanner(browser,origin,width),'',true);
+    }
+    if(disguiseOnly)return;
     const chargeCueOnly=process.argv.includes('--charge-cue-only');
     const motifsOnly=process.argv.includes('--fast-motifs-only');
     if(motifsOnly){

@@ -752,13 +752,15 @@ class Handler(BaseHTTPRequestHandler):
                                 '<div id="b06-result" aria-live="polite"></div></div>')
                 page = page.replace('<!--B05_START-->',
                                     '<fieldset><legend>仮想局面：相手の交代</legend>' + buttons + '</fieldset>')
+                options += ''.join(f'<option value="{stage}">通常技{n}回のあと</option>'
+                                   for stage, n in b05.LATER_STAGES.items())
                 selected_compare = (
                     '<button id="b06-selected-compare" type="button">この編成で居座りと交代を比較</button>'
                     '<div id="b06-selected-result" aria-live="polite"></div>' if b06.enabled() else ''
                 )
                 page = page.replace('<!--B05_SELECTED_START-->',
                     '<fieldset id="b05-selected-panel" hidden><legend>選んだ編成の仮想交代</legend>'
-                    '<p>相手が控え1体目に交代する例です。実戦の交代頻度は不明です。</p>'
+                    '<p>両者が同じ回数の通常技を打ち、先に動ける側は待ちます。相手が控え1体目に交代する仮定です。実戦の交代頻度は不明です。</p>'
                     '<label>交代の時点 <select id="b05-selected-stage">' + options + '</select></label>'
                     '<button id="b05-selected-start" type="button">この3体で交代直後から開始</button>'
                     + selected_compare + '</fieldset>')
@@ -855,6 +857,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def team_battle_request(self, args, scope, record_owner=None):
         operation = self.path.removeprefix(team_battle.APP_PATH)
+        if operation == "selection-roles" and ("review_ref" in args or "review_refs" in args):
+            # Registry access requires its private bearer. Use the same browser
+            # scope as practice, never the shared bearer as a reconnect key.
+            if (not API_KEY or not safe_equal(self.headers.get("Authorization",""), "Bearer " + API_KEY)
+                    or self.headers.get_all("Origin", []) != [APP_ORIGIN]):
+                return self.unauthorized()
+            try:
+                storage = Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
+                tournament_event_analysis.verify_role_records(
+                    TournamentRegistry(storage, None), tournament_actor(private_root_key=True), args)
+                raw = self.headers.get("Cookie", "")
+                if not BROWSER_LOGIN.valid(raw):
+                    return self.unauthorized()
+                cookie = SimpleCookie(raw)[BROWSER_LOGIN.COOKIE_NAME].value
+                scope = hmac.new(API_KEY.encode(), ('team-battle:cookie:' + cookie).encode(), 'sha256').hexdigest()
+            except TournamentDenied as exc:
+                return self.respond(exc.status, {"error":"試合を照合できません。"})
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                return self.respond(503, {"error":"試合を照合できません。"})
         try:
             headers = {'X-PvPoke-Token': backend._token(), team_battle.SCOPE_HEADER: scope}
             if record_owner is not None:

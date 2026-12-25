@@ -129,6 +129,10 @@ async function checkSavedHistory(page, origin, start) {
   const saved=await request('history',()=>page.getByRole('button',{name:'この局面を保存'}).tap());
   await request('close',()=>page.locator('#close').tap());
   await page.locator('#setup').waitFor();
+  await page.reload();
+  await page.locator('#key').fill(key);
+  await page.getByRole('button',{name:'接続',exact:true}).click();
+  await page.locator('#practice-format').selectOption('quick');
   await page.getByText('保存済みの対戦局面',{exact:true}).tap();
   const rows=await request('history',()=>page.getByRole('button',{name:'自分の記録を表示'}).tap());
   assert.deepEqual(rows.items.map(row=>row.battle_id).sort(),[saved.saved.battle_id,'manual-mine','sim:missing-events'].sort());
@@ -147,27 +151,50 @@ async function checkSavedHistory(page, origin, start) {
   await page.locator('#history-status').getByText(/連続したイベント/).waitFor();
   assert(await page.locator('#battle').isHidden());
   await list.selectOption('native:'+saved.saved.battle_id);
+  const star=page.locator('#history-favorite');
+  await request('history',()=>star.tap());
+  await page.waitForFunction(()=>document.querySelector('#history-favorite').getAttribute('aria-pressed')==='true');
   const accepted=await request('history',()=>play.tap());
   assert.equal(accepted.status,'verified_native_exact');
   assert.equal(accepted.session.mode,'saved_tactical_replay');
   assert.deepEqual(accepted.session.observation,start.observation);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  const acted=await request('step',()=>page.locator('[data-action="shield_no"]').tap());
-  assert.equal(acted.revision,1);
-  await page.evaluate(async state=>{
-    stopBattleClock();
-    for(let i=0;i<400&&state.status==='battle';i++){
-      const choices=state.observation.legal_actions;
-      const action=['shield_yes','fast','wait'].find(choice=>choices.includes(choice))??choices[0];
-      state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
-    }
-    if(state.status!=='terminated') throw Error('Saved replay did not reach a KO result');
-    await perform(()=>syncState(state.battle_id));
-  },acted);
-  const rematch=await request('rematch',()=>page.locator('#rematch').tap());
-  assert.deepEqual(rematch.observation,start.observation);
+  const counts={wins:0,losses:0,draws:0};
+  let revision=accepted.session.revision;
+  for(let round=0;round<2;round++){
+    const acted=await request('step',()=>page.locator('[data-action="shield_no"]').tap());
+    assert.equal(acted.revision,revision+1);
+    await page.evaluate(async state=>{
+      stopBattleClock();
+      for(let i=0;i<400&&state.status==='battle';i++){
+        const choices=state.observation.legal_actions;
+        const action=['shield_yes','fast','wait'].find(choice=>choices.includes(choice))??choices[0];
+        state=await api(route+'step',{battle_id:state.battle_id,revision:state.revision,action});
+      }
+      if(state.status!=='terminated') throw Error('Saved replay did not reach a KO result');
+      await perform(()=>syncState(state.battle_id));
+    },acted);
+    const ended=await page.evaluate(()=>({outcome:current.result.outcome,save:current.practice_save}));
+    assert.equal(ended.save,'saved');
+    const counter={self_ko_win:'wins',opponent_ko_win:'losses',simultaneous_ko:'draws'}[ended.outcome];
+    assert.ok(counter);
+    counts[counter]++;
+    if(round===1)break;
+    const rematch=await request('rematch',()=>page.locator('#rematch').tap());
+    assert.deepEqual(rematch.observation,start.observation);
+    revision=rematch.revision;
+    assert(!rematch.practice_save);
+  }
   await request('close',()=>page.locator('#close').tap());
   await page.locator('#setup').waitFor();
+  const updated=await request('history',()=>page.locator('#history-load').tap());
+  const record=updated.items.find(row=>row.battle_id===saved.saved.battle_id);
+  assert.deepEqual(record.results,counts);
+  assert.equal(record.favorite,true);
+  await list.selectOption('native:'+saved.saved.battle_id);
+  assert.match(await list.locator('option:checked').innerText(),/^★/);
+  const totals=(await page.locator('#history-position-results').innerText()).match(/\d+/g);
+  assert.deepEqual(totals.map(Number),[counts.wins,counts.losses,counts.draws]);
 }
 
 async function check(browser, width, variant) {
@@ -182,7 +209,7 @@ async function check(browser, width, variant) {
     config.PVP_TACTICAL_FIXED_LESSONS_ENABLED=generatedEnabled?'1':'0';
   }
   const gateway = spawn(process.env.PYTHON_BIN || 'python', ['-B','-c',fixture], {
-    env:{...config, PYTHONPATH:'.:tests', PVP_API_KEY:key, AUTH0_DOMAIN:'',
+    env:{...config, PYTHONPATH:['.','tests'].join(require('node:path').delimiter), PVP_API_KEY:key, AUTH0_DOMAIN:'',
       TASK86_GENERATED_BROWSER_DATA:generatedEnabled?process.env.TASK86_APPROVED_DATA_DIR:'',
       TASK86_HISTORY_BROWSER:historyMode?'1':'0'},
     stdio:['pipe','pipe','pipe'],

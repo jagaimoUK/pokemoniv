@@ -3,6 +3,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from itertools import permutations
+import json
+import re
 import secrets
 import threading
 import time
@@ -21,6 +23,63 @@ _OPENINGS = {}
 _OPENING_TTL = 600
 _MAX_COMPARISONS = 128
 _MAX_PER_SCOPE = 32
+_REVIEWS = {}
+_SHIELDS = (2, 2)
+
+
+def _review_key(scope, ref, payload):
+    if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_-]{64}", ref):
+        raise battle.BattleRequestError(400, "Invalid review reference")
+    # Gateway checked the current owner-scoped ref and the recorded picks.
+    inputs = [payload[k] for k in ("ruleset", "own", "enemy", "side", "base", "observed", "lead")]
+    return scope, ref, sha256(json.dumps(inputs, sort_keys=True).encode()).digest()
+
+
+def _review_version(master):
+    return (VERSION, battle.RULESET, _SHIELDS, dynamic.paired.SEED, dynamic.engine_revision(),
+            sha256(battle.quick_gamemaster_bytes(master)).hexdigest())
+
+
+def _remember_review(key, result, side, version):
+    # Only an opaque receipt and the requested role indices may leave this
+    # process for reconnect. Never cache practice capabilities or replay data.
+    info = result["info"]
+    if (not info.get("completed") or info.get("seed") != version[3] or
+            info.get("engine") != version[-2][:12] or info.get("data") != version[-1][:12]):
+        return
+    rows = [dict(plan=r["plan"], mode=r["mode"], kind=r["kind"],
+                 paired=dict(common=r["paired"]["common"]),
+                 cells=[{k:c[k] for k in ("status","outcome","reason","turns") if k in c}
+                        for c in r["cells"]]) for r in result["rows"]]
+    value = dict(info=info, cases=result["cases"], rows=rows, side=side)
+    with _LOCK:
+        now = time.monotonic()
+        for old in [k for k,v in _REVIEWS.items() if v[0] <= now]:
+            del _REVIEWS[old]
+        if key not in _REVIEWS and (len(_REVIEWS) >= _MAX_COMPARISONS or
+                sum(k[0] == key[0] for k in _REVIEWS) >= _MAX_PER_SCOPE):
+            return
+        ticket = secrets.token_urlsafe(24)
+        _REVIEWS[key] = now + _OPENING_TTL, version, value, ticket
+        result["review_ticket"] = ticket
+
+
+def _read_reviews(scope, payload, master):
+    refs = payload["review_refs"]
+    plans = payload.get("plans")
+    if (set(payload) != {"review_refs", "own", "enemy", "ruleset", "shields", "plans"}
+            or not isinstance(refs, list) or not 1 <= len(refs) <= 3
+            or not isinstance(plans, list) or len(plans) != len(refs)
+            or any(type(p) is not dict or set(p) != {"side","base","observed","lead","ticket"} for p in plans)
+            or payload["ruleset"] != battle.RULESET or payload["shields"] != list(_SHIELDS)):
+        raise battle.BattleRequestError(409, "Changed review conditions")
+    keys = [_review_key(scope, ref, {**payload, **p}) for ref,p in zip(refs,plans)]
+    version = _review_version(master)
+    with _LOCK:
+        now = time.monotonic()
+        return {"reviews":[item[2] if (item := _REVIEWS.get(key)) and
+                           item[0] > now and item[1] == version and item[3] == plan["ticket"]
+                           else None for key,plan in zip(keys,plans)]}
 
 
 @dataclass
@@ -239,6 +298,31 @@ def _cases(opposing, threat, seen, lead):
 
 
 def compare(scope, payload, master, game_data):
+    if set(payload) == {"discard_review"}:
+        with _LOCK:
+            for k in [k for k,v in _REVIEWS.items() if k[0] == scope and v[3] == payload["discard_review"]]:
+                del _REVIEWS[k]
+        return {}
+    if "review_refs" in payload:
+        return _read_reviews(scope, payload, master)
+    if "review_ref" not in payload:
+        return _compare(scope, payload, master, game_data)
+    args = dict(payload)
+    ref = args.pop("review_ref")
+    if set(args) != {"own","enemy","ruleset","side","base","observed","lead"}:
+        raise battle.BattleRequestError(400, "Missing review inputs")
+    key = _review_key(scope, ref, args)
+    with _LOCK:
+        for old in [k for k in _REVIEWS if k[:2] == key[:2]]:
+            del _REVIEWS[old]
+    version = _review_version(master)
+    result = _compare(scope, args, master, game_data)
+    if result.get("rows") and version == _review_version(master):
+        _remember_review(key, result, args["side"], version)
+    return result
+
+
+def _compare(scope, payload, master, game_data):
     start = time.monotonic()
     if (set(payload) != {"own","enemy","base","observed","lead","side","ruleset"} or
             payload["ruleset"] != battle.RULESET or payload["side"] not in ("own","enemy")):
@@ -262,7 +346,7 @@ def compare(scope, payload, master, game_data):
         seen, lead = [], None
     plans, opposing = _plans(left), sorted(set(map(physical, _plans(right))))
     base = tuple(base)
-    info = dict(version=VERSION, theoretical=120, legal=len(plans), opposing=len(opposing),
+    info = dict(version=VERSION, seed=dynamic.paired.SEED, theoretical=120, legal=len(plans), opposing=len(opposing),
                 own=own_info, enemy=enemy_info, limit=dynamic.MAX_TRIALS)
     if base not in plans or not opposing:
         return dict(info=info, missing=True)

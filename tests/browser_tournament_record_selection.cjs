@@ -6,7 +6,9 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {setTimeout:sleep}=require('node:timers/promises');
 const linked=process.argv.includes('--linked-practice');
 const reviewSwitch=process.argv.includes('--review-switch');
-const reviewRoles=process.argv.includes('--review-roles');
+const reconnect=process.argv.includes('--review-reconnect');
+const integrity=process.argv.includes('--review-integrity');
+const reviewRoles=integrity||reconnect||process.argv.includes('--review-roles');
 const matchReview=reviewRoles||reviewSwitch||process.argv.includes('--match-review');
 const reviewEdges=process.argv.includes('--review-corrections');
 const p1=process.argv.includes('--direct-p1');
@@ -15,7 +17,7 @@ const hypothesis=process.argv.includes('--hypothesis');
 const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
- 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':'/usr/bin/chromium');
+ 'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/chromium');
 const fixture=String.raw`
 import json,os,runpy
 from pathlib import Path
@@ -77,6 +79,20 @@ if os.environ.get("PARTY_TEST_P1")=="1":
     distinct=call("save-roster",name=first["name"],slots=first["slots"])
     for r,event in [(reversed_roster,event_b),(revised,event_b),(distinct,None)]:
         call("save-game",roster_id=r["roster_id"],event_id=event,lead=None,bench=[1,2],outcome=None)
+if os.environ.get("PARTY_TEST_INTEGRITY")=="1":
+    import pvpoke_tournament_roles as roles
+    from unittest.mock import patch
+    compare=roles.compare
+    fault=Path(os.environ["PVP_ARCHIVE_DIR"])/"fault"
+    def injected(scope,payload,*args,**kwargs):
+        mode=fault.read_text() if fault.exists() else ""
+        if mode=="restart":
+            roles._REVIEWS.clear()
+        if mode=="engine":
+            with patch.object(roles.dynamic,"engine_revision",return_value="updated"):
+                return compare(scope,payload,*args,**kwargs)
+        return compare(scope,payload,*args,**kwargs)
+    roles.compare=injected
 runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
 `;
 function firstLine(stage,child,stream,re){
@@ -92,6 +108,91 @@ function firstLine(stage,child,stream,re){
   });
  });
 }
+// Optional Playwright regression with real loopback gateway, registry and worker.
+async function reviewIntegrity(conf,folder,width){
+ const browser=await require('playwright').chromium.launch({executablePath:browserPath,headless:true});
+ try{
+  const ctx=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true});
+  const page=await ctx.newPage(),loc=s=>page.locator(s),tap=s=>loc(s).first().tap();
+  page.setDefaultTimeout(12000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.name));
+  let limit=false,runs=0,lookups=0;
+  await page.route('**/*',route=>{
+   const req=route.request();
+   if(new URL(req.url()).origin!==conf.url)return route.abort();
+   if(req.url().endsWith('/selection-roles')){
+    const body=req.postDataJSON();
+    if(body.review_ref)runs++;
+    if(body.review_refs)lookups++;
+    if(limit&&!body.discard_review)return route.fulfill({status:429,json:{error:'limited'}});
+   }
+   return route.continue();
+  });
+  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async t=>{window.copied=t;}}}));
+  await page.goto(conf.url+'/app/party');
+  await loc('#key').fill(conf.key);await tap('#login');await tap('#partyLibraryOpen');
+  const party=await loc('#saved option').evaluateAll(os=>os.find(o=>o.text.includes('Explicit synthetic levels')).value);
+  await loc('#saved').selectOption(party);await tap('#load');
+  await loc('#partyLibraryMessage').filter({hasText:'読み込みました'}).waitFor();
+  await tap('#partyLibraryClose');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');
+  const open=async()=>{
+   const rows=loc('#tourRecordList article:first-child details').first();
+   if(!await rows.evaluate(e=>e.open))await rows.locator('summary').first().tap();
+   await rows.locator('.tour-record-review-entry button').nth(1).tap();
+   await loc('#tourReviewConsult').filter({hasText:'2戦目'}).waitFor();
+  };
+  const run=async()=>{
+   const result=page.waitForResponse(r=>r.url().endsWith('/selection-roles')&&r.request().postDataJSON().review_ref);
+   await tap('#tourReviewRoles .role-run');
+   const reply=await result;
+   assert.equal(reply.status(),limit?429:200);
+   await loc('#tourReviewRoles .role-run:enabled').waitFor();
+   if(!limit)assert.ok((await reply.json()).review_ticket);
+  };
+  const consult=async()=>{
+   await tap('#tourReviewConsult');
+   assert.equal(await loc('#tourCopy-simulation').isChecked(),false);
+   await tap('#tourCopy-simulation');
+  };
+  const copy=async()=>{
+   await page.evaluate(()=>{window.copied=null;});
+   await tap('#tourReviewCopy');
+   if(limit){
+    await loc('.tour-match-review [role=status]').filter({hasText:'試合は保存済み'}).waitFor();
+    assert.equal(await page.evaluate(()=>window.copied),null);
+    assert.ok(await loc('#tourCopy-simulation').isChecked());
+    return;
+   }
+   await page.waitForFunction(()=>!!window.copied);
+   return page.evaluate(()=>JSON.parse(window.copied).trials[0]);
+  };
+  const back=()=>tap('.tour-match-review header .trv-header-nav > button:first-child');
+  const fault=mode=>fs.writeFileSync(path.join(folder,'fault'),mode);
+  await open();await tap('#tourReviewCompareRoles');await run();await consult();
+  const good=await copy();assert.ok(good.completed>0);
+  limit=true;await copy();limit=false;
+  assert.deepEqual(await copy(),good);
+  fault('engine');assert.equal((await copy()).uncomputed,'no_current_comparison');
+  fault('');assert.deepEqual(await copy(),good);
+  const cookies=await ctx.cookies();
+  await page.evaluate(()=>api('session',{}));
+  assert.equal((await copy()).uncomputed,'no_current_comparison');
+  await ctx.addCookies(cookies);
+  assert.deepEqual(await copy(),good);
+  fault('restart');assert.equal((await copy()).uncomputed,'no_current_comparison');fault('');
+  assert.equal(lookups,8);assert.equal(runs,1);
+  await back();await run();
+  if(width===320)await tap('#tourReviewRoles .role-swap');
+  else await loc('#tourReviewRoles .role-direction + * select').last().selectOption('5');
+  await back();await open();await consult();
+  assert.equal((await copy()).uncomputed,'no_current_comparison');
+  assert.equal(lookups,8);assert.equal(runs,2);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.deepEqual(errors,[]);
+  console.log(width,'PASS role integrity, 429, scope, engine, restart and edited plan');
+ }finally{await browser.close();}
+}
 async function scenario(width){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:roles?(process.env.TASK34_APPROVED_DATA_DIR||''):'',
@@ -101,10 +202,11 @@ async function scenario(width){
   PARTY_TEST_SINGLE_CHARGED:roles?'1':'0',PARTY_TEST_UNKNOWN_LEAD:matchReview&&!reviewRoles&&!reviewSwitch?'1':'0',
   ...(reviewRoles&&process.env.TASK34_APPROVED_DATA_DIR?{PVP_TACTICAL_B06_ENABLED:'1'}:{}),
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
+ env.PARTY_TEST_INTEGRITY=integrity?'1':'0';
  const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
- let roleRequests=0;
+ let roleRequests=0,restoreRequests=0,rejectCopy=false;
  const reverseRequests=[],reflectionIds=[];
  const priorityCards=[
   {match_id:'M001',opponent:'Synthetic 2',round_label:'架空ラウンド',game:1,issues:['lead_pressure','shield_draw']},
@@ -117,6 +219,7 @@ async function scenario(width){
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
   assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
   console.log(width,'Python fixture ready');
+  if(integrity)return await reviewIntegrity(conf,folder,width);
   browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
    ...(process.platform==='win32'?[]:['--no-sandbox']),'--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
    '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
@@ -159,6 +262,10 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(rejectCopy&&action==='prepare-record-analysis'){
+     rejectCopy=false;
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:429,body:''});
+    }
     if(matchReview&&action==='save-selection-reflection'){
      reflectionIds.push(payload.id);
      if(reflectionIds.length===1){
@@ -196,7 +303,9 @@ async function scenario(width){
    }
    if(roles&&request.url.endsWith('/team-battle/selection-roles')&&!JSON.parse(request.postData).role_ref){
     const body=JSON.parse(request.postData);
-    if(body.side==='enemy')reverseRequests.push(body);else roleRequests++;
+    if(body.discard_review){ /* no new simulation */ }
+    else if(body.review_refs)restoreRequests++;
+    else if(body.side==='enemy')reverseRequests.push(body);else roleRequests++;
     assert.doesNotMatch(request.postData,/Private synthetic review|reported|video|notes/);
     if(!reviewRoles&&roleRequests===1)return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
    }
@@ -320,6 +429,34 @@ async function scenario(width){
     assert.equal(await js(find(box)+'.open'),false);
     await tap(summary);
     await has(box,'申告のない意図は不明');
+    if(reconnect){
+     await tap(box+' .role-run');
+     await has(box,'計算から分かる選出の理由');
+     await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.roleCopy=t}}})');
+     await tap('#tourReviewConsult');
+     await tap('#tourCopy-simulation');await tap('#tourReviewCopy');
+     await wait('!!window.roleCopy');
+     const result=JSON.parse(await js('window.roleCopy')).trials[0];
+     assert.ok(result.completed>0);
+     await tap(review+' header .trv-header-nav > button:first-child');
+     await tap(review+' header .trv-header-nav > button:first-child');
+     await tap(rows+' .tour-record-review-entry:nth-of-type(2) button');
+     await has('#tourReviewConsult','2戦目');await tap('#tourReviewConsult');
+     await js('window.roleCopy=null');
+     await tap('#tourCopy-simulation');
+     rejectCopy=true;
+     await tap('#tourReviewCopy');
+     await has(review+' [role=status]','時間をおいてもう一度コピー');
+     assert.equal(await js('window.roleCopy'),null);
+     assert.equal(await js(find('#tourCopy-simulation')+'.checked'),true);
+     await tap('#tourReviewCopy');await wait('!!window.roleCopy');
+     assert.deepEqual(JSON.parse(await js('window.roleCopy')).trials[0],result);
+     assert.equal(restoreRequests,2);assert.equal(roleRequests,1);
+     assert.equal(mockedRuns.length,0);assert.deepEqual(errors,[]);
+     await layout();
+     console.log(width,'PASS reopen, 429, selected copy retry without recalculation');
+     return;
+    }
     const side=box+' .role-side',direction=box+' .role-direction';
     const ownDirection=await text(direction);
     await select(side,1);
@@ -368,6 +505,22 @@ async function scenario(width){
     await has(alt,'対 ');
     await layout();await captureP1('review-role-choice');
     assert.equal(realStarts.length,0);assert.equal(mockedRuns.length,0);
+    await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.roleCopy=t}}})');
+    await tap('#tourReviewConsult');
+    await tap('#tourCopy-simulation');await tap('#tourCopy-games');await tap('#tourCopy-teams');
+    await tap('#tourReviewCopy');await wait('window.roleCopy');
+    const copied=JSON.parse(await js('window.roleCopy'));
+    const result=copied.trials[0];
+    assert.equal(result.id,copied.observations.matches[0].id);
+    assert.equal(result.side,'own');
+    assert.ok(result.seed&&result.data&&result.engine&&result.completed>0&&result.requested>=result.completed);
+    assert.ok(result.rows.some(x=>x.kind==='replace')&&result.rows.some(x=>x.kind==='swap'));
+    assert.doesNotMatch(JSON.stringify(copied),/Private synthetic|role_ref|roster_id|source_match|Synthetic|token/);
+    await tap('#tourCopy-notes');await tap('#tourReviewCopy');
+    await wait('JSON.parse(window.roleCopy).notes?.[0]?.note==="Private synthetic review"');
+    assert.equal(mockedRuns.length,0);
+    await layout();
+    await tap(review+' header .trv-header-nav > button:first-child');
     await tap(alt+' .role-switch-practice');
     await wait('location.pathname==="/app/team-battle"');
     await has('#status','比較した3体で交代判断を練習');
@@ -377,8 +530,9 @@ async function scenario(width){
     assert.equal(await js(find('#quick-editor')+'.parentNode.open'),false);
     const stages=['opponent-switch-opening-v1','opponent-switch-one-fast-v1','opponent-switch-two-fast-v1'];
     const turns=[];
+    stages.push('opponent-switch-fast-6-v1');
     for(const [i,stage] of stages.entries()){
-     await select('#b05-selected-stage',i);
+     await select('#b05-selected-stage',i===3?6:i);
      await layout();
      if(i===1)await captureP1('review-role-switch');
      let compared;
@@ -415,7 +569,7 @@ async function scenario(width){
      if(i===1)await captureP1('review-role-battle');
      await tap('#close');await wait('!current&&!busy');
     }
-    assert.ok(turns[0]===1&&turns[0]<turns[1]&&turns[1]<turns[2],String(turns));
+    assert.ok(turns[0]===1&&turns[0]<turns[1]&&turns[1]<turns[2]&&turns[2]<turns[3],String(turns));
     assert.deepEqual(errors,[]);
     console.log(width,'PASS match 2 to private role note, reopen, alternatives and explicit hypothetical switches',turns);
     return;
@@ -431,24 +585,32 @@ async function scenario(width){
    await tap('#tourReviewDynamic');
    await has('#tourReviewCalculations','観測済みの対戦から勝ち筋を試す');
    await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.matchCopy=t}}})');
+   assert.equal(await js('document.querySelectorAll(".tour-match-review input:checked").length'),0);
+   await tap('#tourReviewCopy');await has(review+' [role=status]','項目を選んで');
+   assert.equal(await js('!!window.matchCopy'),false);
+   await tap('#tourCopy-summary');
    await tap('#tourReviewCopy');await wait('window.matchCopy');
+   assert.deepEqual(Object.keys(JSON.parse(await js('window.matchCopy')).observations),['sample']);
    assert.equal(JSON.parse(await js('window.matchCopy')).observations.sample.games,1);
    assert.doesNotMatch(await js('window.matchCopy'),/Synthetic|1480|roster_id|event_id/);
-   await tap(review+' input[type=checkbox]');await tap('#tourReviewSeries');
+   await tap('#tourReviewConsent');await tap('#tourReviewSeries');
    assert.equal(await js('document.querySelector("#tourReviewVertex").disabled'),true);
+   await tap('#tourCopy-summary');
    await tap('#tourReviewCopy');await wait('JSON.parse(window.matchCopy).observations.sample.games===3');
    await tap('#tourReviewSave');await has(review,'振り返りに保存済み');
    await tap('#tourReviewQuestion');await send('Input.insertText',{text:'Private name test'});
    await tap(review+' .trv-question button');
    await has('#tourReviewTurns','この質問には端末内で回答できません');
    denyBudget=true;
-   await tap(review+' input[type=checkbox]');await tap('#tourReviewVertex');
+   await tap('#tourReviewConsent');await tap('#tourReviewVertex');
    await has(review+' [role=status]','利用上限に達しました');
    assert.equal(mockedRuns.length,1);
    denyBudget=false;
+   await tap('#tourCopy-summary');
+   await js('window.matchCopy="{}"');
    await tap('#tourReviewCopy');
-   await wait('JSON.parse(window.matchCopy).observations.sample.games===3');
-   await tap(review+' input[type=checkbox]');await tap('#tourReviewVertex');
+   await wait('JSON.parse(window.matchCopy).observations?.sample.games===3');
+   await tap('#tourReviewConsent');await tap('#tourReviewVertex');
    await has(review+' [role=status]','履歴の保存は未確認');
    assert.equal(mockedRuns.length,2);
    for(const body of mockedRuns){
@@ -1037,7 +1199,7 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
+ const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
  assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
  for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

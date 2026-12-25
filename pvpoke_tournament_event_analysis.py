@@ -483,6 +483,31 @@ def _selected(db, owner, refs, *, target=None, writing=False):
     return selected
 
 
+def verify_role_records(registry, actor, payload):
+    """Bind worker requests to current records authorized by the registry bearer."""
+    refs = payload.get("review_refs", [payload.get("review_ref")])
+    if not isinstance(refs, list) or not 1 <= len(refs) <= 3:
+        raise Denied("invalid_input", 400)
+    owner = _owner(actor)
+    with _snapshot(registry) as db:
+        records = {r.ref(owner):r for r in _selected(db, owner, refs)}
+    plans = payload.get("plans") if "review_refs" in payload else [payload]
+    if not isinstance(plans, list) or len(plans) != len(refs):
+        raise Denied("invalid_input", 400)
+    for ref, plan in zip(refs, plans):
+        row = records[ref]
+        game = _read_game(row)
+        slots = [{k:s[k] or "" for k in FIELDS} | ({"cp":s["cp"]} if "cp" in s else {})
+                 for s in _list_slots(row.slots)]
+        seen = game.get("observed_picks", [i for i in [game["lead"], *game["bench"]] if i is not None])
+        if not isinstance(plan, dict) or plan.get("side") not in ("own","enemy"):
+            raise Denied("invalid_input", 400)
+        reverse = plan["side"] == "enemy"
+        if (payload.get("enemy") != slots or plan.get("observed") != ([] if reverse else seen)
+                or plan.get("lead") != (None if reverse else game["lead"])):
+            raise Denied("stale_input", 409)
+
+
 def link_records(db, owner, refs, event, *, material=None):
     # A single revision serializes both event and supporting-material changes.
     # Bind a replay to the whole operation so it cannot become a new mixed batch.

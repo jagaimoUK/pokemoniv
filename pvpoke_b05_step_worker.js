@@ -3,17 +3,12 @@
 // Private transport for unsaved B05 fixtures; existing practice stays on the original worker.
 const readline = require("node:readline");
 const {createTeamSession} = require("./pvpoke_rl_team_native.js");
-const {applySwitch} = require("./pvpoke_b06_switch_comparison.js");
+const {applySwitch, switchRounds} = require("./pvpoke_b06_switch_comparison.js");
 const {advance} = require("./pvpoke_team_practice_review.js");
 const MAX_INPUT = 128 * 1024;
 const MAX_OUTPUT = 1024 * 1024;
 let team = null;
 let b05Fresh = false;
-const B05_OPENINGS = new Map([
-  ["opponent-switch-opening-v1", 0],
-  ["opponent-switch-one-fast-v1", 1],
-  ["opponent-switch-two-fast-v1", 2],
-]);
 function teamResult(result) {
   return result.observation ? {...result, ui_fast_timing: team.fastTiming(), ui_hit_effects: team.hitEffects()} : result;
 }
@@ -49,7 +44,7 @@ async function main() {
         }
         respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_b05_open") {
-        const rounds = B05_OPENINGS.get(input.stage);
+        const rounds = switchRounds(input.stage, input.selected);
         if (!team || !b05Fresh || !exact(input, ["op", "stage", "selected"]) || rounds === undefined ||
             (Object.hasOwn(input,"selected") && input.selected !== true)) {
           throw Error("Invalid B05 opening");

@@ -15,6 +15,10 @@ from pvpoke_tactical_fixed_replay import SELECTOR, start as start_fixed
 STAGES = ("opponent-switch-opening-v1", "opponent-switch-one-fast-v1", "opponent-switch-two-fast-v1")
 
 
+# Bounded repetitions for exact selected teams only. Each repetition advances
+# both fast moves to a shared decision, never to a client-supplied HP value.
+LATER_STAGES = {f"opponent-switch-fast-{n}-v1": n for n in range(3, 13)}
+SELECTED_TIMINGS = (*STAGES, *LATER_STAGES)
 ENABLE = "PVP_TACTICAL_B05_ENABLED"
 SELECTED_STAGE = "opponent-switch-selected-opening-v1"
 _IDENTITY_FIELDS = {"species", *battle.MOVE_FIELDS, "atk", "def", "hp"}
@@ -31,7 +35,7 @@ def validate(payload):
     selector = payload.get(SELECTOR) if type(payload) is dict else None
     expected = (_SELECTED_KEYS, _SELECTED_KEYS | {"stage"}) if selector == SELECTED_STAGE else ({SELECTOR},)
     if not accepts_selector(selector) or payload.keys() not in expected or (
-        "stage" in payload and payload["stage"] not in STAGES
+        "stage" in payload and payload["stage"] not in SELECTED_TIMINGS
     ):
         raise battle.BattleRequestError(400, "Invalid B05 exercise selector")
     return selector
