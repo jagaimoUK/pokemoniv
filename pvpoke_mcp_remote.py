@@ -1348,7 +1348,9 @@ class Handler(BaseHTTPRequestHandler):
             raise TournamentDenied("cp_evidence_unavailable", 503) from None
         if not safe_equal(packet["digest"], current_packet()["digest"]):
             raise TournamentDenied("stale_cp_evidence", 409)
+        local = result.pop("local_candidates", []) if type(result) is dict else []
         fact = tournament_cp.project_worker(result, refs, pairs, total_pairs)
+        candidates = tournament_cp.project_local_candidates(local, opponents, refs, fact)
         report = {**packet["report"], "analysis":{"static":fact,"dynamic":None}}
         allowed = tournament_cp.has_calculation(fact) and tournament_event_analysis.valid_report(report, catalog.get("species"))
         if allowed:
@@ -1360,7 +1362,8 @@ class Handler(BaseHTTPRequestHandler):
         if allowed:
             binding = tournament_cp.CACHE.binding(packet, own, self.tournament_cp_catalog_stamp(catalog))
             token = tournament_cp.CACHE.put(tournament_owner(actor), binding, fact)
-        return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None}
+        return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None,
+                **({"local_candidates":candidates} if candidates else {})}
 
     @staticmethod
     def tournament_cp_catalog_stamp(catalog):

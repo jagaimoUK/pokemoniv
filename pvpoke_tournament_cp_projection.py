@@ -104,6 +104,31 @@ def _data(row):
             and type(row["reason"]) is str and row["reason"] in REASONS)
 
 
+def project_local_candidates(local, opponents, refs, fact):
+    """Local UI only. Never attach a build to C004, the receipt or the copy."""
+    if type(local) is not list or len(local) > len(refs):
+        raise Denied("cp_evidence_unavailable", 503)
+    counts = {(r["roster"], r["opponent_slot"]): r["candidate_count"] for r in fact["rows"]}
+    seen, output = set(), []
+    for item in local:
+        if type(item) is not dict or set(item) != {"opponent_index", "builds"}:
+            raise Denied("cp_evidence_unavailable", 503)
+        i, builds = item["opponent_index"], item["builds"]
+        if (not integer(i, 0, len(refs)-1) or i in seen or opponents[i]["species"] != "cramorant"
+                or type(builds) is not list or not 1 <= len(builds) <= 4096
+                or len(builds) != counts.get(refs[i])):
+            raise Denied("cp_evidence_unavailable", 503)
+        for build in builds:
+            if (type(build) is not list or len(build) != 4
+                    or not all(integer(v, 0, 15) for v in build[:3])
+                    or type(build[3]) not in (int, float) or not 1 <= build[3] <= 50 or build[3]*2 % 1):
+                raise Denied("cp_evidence_unavailable", 503)
+        seen.add(i)
+        roster, slot = refs[i]
+        output.append(dict(roster=roster, opponent_slot=slot, cp=opponents[i]["cp"], builds=builds))
+    return output
+
+
 def project_worker(worker, refs, pairs, total_pairs):
     if (type(worker) is not dict or set(worker) != {"method", "rows"} or worker["method"] != METHOD
             or type(worker["rows"]) is not list or len(worker["rows"]) != len(pairs)):

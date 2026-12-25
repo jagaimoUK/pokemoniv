@@ -27,6 +27,8 @@ gm=json.loads(Path("tests/fixtures/strategy_gamemaster.json").read_text(encoding
 if os.environ.get("PARTY_TEST_SINGLE_CHARGED")=="1":
     mono=json.loads(Path("tests/fixtures/strategy_pyukumuku.json").read_bytes())
     gm["pokemon"].append(mono["pokemon"])
+if os.environ.get("PARTY_TEST_CP_EVIDENCE")=="1":
+    gm["pokemon"].extend(json.loads(Path("tests/fixtures/cramorant_snapshot.json").read_bytes())["pokemon"])
 cat=dict(ready=True,species={p["speciesId"]:p for p in gm["pokemon"]})
 db=TournamentRegistry(Path(os.environ["PVP_TOURNAMENT_AI_STORAGE_DIR"]),lambda:cat)
 actor=server_actor(private_root_key=True)
@@ -44,12 +46,16 @@ if os.environ["PARTY_TEST_NATIVE_BATTLE"]=="1":
     from pvpoke_party_backend import PartyBuilder
     PartyBuilder(Path(os.environ["PVP_ARCHIVE_DIR"])).save_party(dict(name="Explicit synthetic levels",
         ruleset="cp1500-lv50",members=[dict(r,level_override=r["level"]) for r in own_rows]))
+if os.environ.get("PARTY_TEST_CP_EVIDENCE")=="1":
+    rows[5]=dict(species="cramorant",fast="PECK",charged1="DIVE",charged2="FLY")
 names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
     from pvpoke_mega import compute_cp
     if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
         return str(1480+i)
+    if row["species"]=="cramorant":
+        return "1500"
     text=Path("vendor/pvpoke/src/js/pokemon/Pokemon.js").read_text(encoding="utf8")
     cpms=[float(x) for x in re.search(r'var\s+cpms\s*=\s*\[([^\]]+)\]',text)[1].split(',')]
     pokemon=next(p for p in gm["pokemon"] if p["speciesId"]==row["species"])
@@ -636,6 +642,7 @@ async function scenario(width){
     await tap('#tourReviewCalculations > summary');
     await tap('#tourReviewCalculate');
     await has(review+' [role=status]','対面計算を確認しました');
+    await has('#tourReviewCalculations','137候補');
     assert.equal(await js(find('#tourReviewRoles textarea')+'.value'),'Unsaved role memo');
    }else{
     await tap(review+' .trv-match:first-of-type');
@@ -916,7 +923,12 @@ async function scenario(width){
    assert.ok(exportReport.analysis.static.rows.some(r=>r.conditions.length===3));
    assert.ok(exportReport.analysis.static.rows.every(r=>r.sampled_count<=Math.min(5,r.candidate_count)));
    assert.doesNotMatch(JSON.stringify(exportReport),/Synthetic|level_override|opponent_index|own_builds|"cp"/);
+   await has('#tourCpEvidence details summary','個体値候補と対面の結果を見る');
    await tap('#tourCpEvidence details summary');await has('#tourCpEvidenceRows','実戦勝率ではありません');
+   await has('#tourCpEvidenceRows','試算例 0/14/11');
+   await tap('#tourCpEvidenceRows details summary');
+   await wait('document.querySelectorAll("#tourCpEvidenceRows details[open] ol li").length===137');
+   assert.doesNotMatch(JSON.stringify(exportReport),/local_candidates|"builds"/);
    await layout();
    await js(`(()=>{
     window.recordVertexCount=0;

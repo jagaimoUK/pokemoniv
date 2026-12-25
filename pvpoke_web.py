@@ -1158,8 +1158,12 @@ class Handler(BaseHTTPRequestHandler):
                     matrix = client.simulate(own, opponents, shields, cp_cap=tournament_cp.CP_CAP)
                     return [row[1:1+len(opponents)] for row in matrix[1:]]
                 try:
+                    local = []
                     result = tournament_cp.build_matchup_evidence(
-                        **payload, species=species, cpms=cpms, simulate=simulate, deadline=deadline)
+                        **payload, species=species, cpms=cpms, simulate=simulate, deadline=deadline,
+                        local_candidates=local)
+                    if local:
+                        result["local_candidates"] = local
                 finally:
                     if client is not None:
                         client.close()

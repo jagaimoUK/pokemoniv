@@ -35,6 +35,73 @@ def unknown(index=1, **changes):
     return dict({k: ROWS[index][k] for k in cp.OPP_FIELDS}, **changes)
 
 
+class CramorantTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.species = {**SPECIES, **{p["speciesId"]: p for p in
+                       json.loads((FIXTURES / "cramorant_snapshot.json").read_bytes())["pokemon"]}}
+        cls.row = unknown(species="cramorant", cp=1500, fast="PECK", charged1="DIVE", charged2="FLY")
+
+    def test_registration_matches_brute_force_and_spectator(self):
+        from pvpoke_party_spectator import _cp_representative
+        base = self.species["cramorant"]["baseStats"]
+        expected = {cp.CPCandidate(half/2, a, d, h)
+                    for half in range(2, 101) for a, d, h in product(range(16), repeat=3)
+                    if compute_cp(base, dict(attack=a, defense=d, hp=h), half/2, CPMS) == 1500}
+        actual = cp.enumerate_cp_candidates("cramorant", 1500, self.species, CPMS)
+        self.assertEqual(set(actual), expected)
+        self.assertEqual((len(actual), actual[0].level, actual[-1].level), (137, 25, 28.5))
+        for constraints, n in [({}, 137), ({"atk":0,"def":14,"hp":11}, 1),
+                               ({"level_override":27}, sum(c.level == 27 for c in expected))]:
+            card, count = _cp_representative({**self.row, **constraints}, self.species, CPMS, "test")
+            self.assertEqual(count, n)
+            self.assertEqual([card[k] for k in ("atk","def","hp","level_override")], [0,14,11,27])
+        count, builds, why = cp._opponent_builds(self.row, self.species, CPMS, {})
+        self.assertEqual((count, why), (137, None))
+        self.assertEqual([builds[0][k] for k in ("atk","def","hp","level")], [0,14,11,27])
+        self.assertTrue(all(cp.CPCandidate(b["level"], b["atk"], b["def"], b["hp"]) in expected for b in builds))
+
+    def test_only_registered_base_and_valid_cp_are_eligible(self):
+        from pvpoke_party_spectator import _cp_representative
+        for sid in ("cramorant_gulping", "cramorant_gorging", "cramorant_other"):
+            data = {sid:dict(self.species["cramorant"], speciesId=sid, formChange=None)}
+            self.assertFalse(cp.enumerate_cp_candidates(sid, 1500, data, CPMS))
+            with self.assertRaises(ValueError):
+                _cp_representative(dict(self.row, species=sid), data, CPMS, "test")
+        for sid in ("unknown", "minior", "mimikyu", "other_change"):
+            data = {sid:dict(self.species["cramorant"], speciesId=sid)} if sid != "unknown" else {}
+            self.assertFalse(cp.enumerate_cp_candidates(sid, 1500, data, CPMS))
+        for value, reason in ((None,"missing_cp"), (1501,"cp_outside_league"), (10,"no_cp_match")):
+            self.assertEqual(cp._opponent_builds(dict(self.row,cp=value), self.species, CPMS, {})[2], reason)
+
+    def test_local_candidates_with_no_static_rating_or_moves(self):
+        import pvpoke_tournament_cp_projection as projection
+        from pvpoke_tournament_budget import Denied
+        local = []
+        opponents = [self.row, dict(self.row, fast=None), unknown()]
+        pairs = [(0,0), (1,0), (0,1), (1,2)]
+        own = [known(), known(species="cramorant")]
+        result = cp.build_matchup_evidence(own=own, opponents=opponents, pairs=pairs,
+            species=self.species, cpms=CPMS, local_candidates=local,
+            simulate=lambda *_: self.fail("No static Cramorant battle"))
+        self.assertEqual([x["reason"] for x in result["rows"]],
+                         ["unsupported_form","unsupported_form","missing_moves","unsupported_form"])
+        self.assertEqual(len(local), 2)
+        refs = [("R001", i) for i in range(3)]
+        fact = projection.project_worker(result, refs, pairs, 4)
+        self.assertFalse(projection.has_calculation(fact))
+        self.assertNotIn("builds", json.dumps(fact))
+        preview = projection.project_local_candidates(local, opponents, refs, fact)
+        for i, entry in enumerate(preview):
+            self.assertEqual((entry["opponent_slot"], entry["cp"]), (i, 1500))
+            self.assertEqual(entry["builds"][0], [0,14,11,27])
+            self.assertEqual(len(set(map(tuple, entry["builds"]))), 137)
+        for bad in ([local[0]]*2, [dict(local[0], opponent_index=2)],
+                    [dict(local[0], builds=[[16,0,0,27]]*137)], [dict(local[0], builds=[])]):
+            with self.assertRaises(Denied):
+                projection.project_local_candidates(bad, opponents, refs, fact)
+
+
 class TournamentCPTests(TestCase):
     def test_binary_search_matches_brute_force_with_level_floors(self):
         for stats, bounds, chosen in (

@@ -269,6 +269,20 @@ class SelectionRoles(unittest.TestCase):
         self.assertTrue(all(r["paired"]["common"] == 6 and r["sensitivity"]["common"] == 0
                             for r in result["rows"]))
 
+    def test_registered_cramorant_uses_cp_compatible_cards(self):
+        species = dict(self.data["species"])
+        forms = json.loads((FIX/"cramorant_snapshot.json").read_bytes())["pokemon"]
+        species.update({p["speciesId"]:p for p in forms})
+        data = dict(self.data, catalog=species, species=species)
+        enemy = deepcopy(self.payload["enemy"])
+        enemy[0] = dict(species="cramorant", fast="PECK", charged1="DIVE", charged2="FLY", cp=1500)
+        with patch.object(engine, "game_data", return_value=(self.master, data["cpms"], species)):
+            cards, info, variants = roles._cards(enemy, data, registered=True)
+        self.assertEqual(info[0], dict(matches=137, sampled=2, cp_known=True, default=False))
+        self.assertEqual([cards[0][k] for k in ("cp","atk","def","hp","level")], [1500,0,14,11,27])
+        self.assertEqual(variants[0]["cp"], 1500)
+        self.assertNotEqual(variants[0]["id"], cards[0]["id"])
+
     def test_canonical_roster_and_cp_lookup_keep_shadow_form(self):
         species = dict(self.data["species"])
         species["quagsire_shadow"] = dict(species["quagsire"], speciesId="quagsire_shadow")

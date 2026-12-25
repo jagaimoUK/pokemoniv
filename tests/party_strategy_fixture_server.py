@@ -39,6 +39,8 @@ if approved_bytes is not None:
         raise ValueError("Fixture requires exact approved GameMaster")
 gm = json.loads(approved_bytes) if approved_bytes is not None else json.loads((ROOT/'tests/fixtures/strategy_gamemaster.json').read_text())
 from copy import deepcopy
+if not approved and os.environ.get("PARTY_TEST_CP_EVIDENCE") == "1":
+    gm["pokemon"].extend(json.loads((ROOT/"tests/fixtures/cramorant_snapshot.json").read_bytes())["pokemon"])
 single_charge = os.environ.get('PARTY_TEST_SINGLE_CHARGED') == '1'
 if single_charge:
     mono = json.loads((ROOT / 'tests/fixtures/strategy_pyukumuku.json').read_bytes())

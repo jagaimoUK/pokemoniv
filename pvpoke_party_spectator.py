@@ -1,7 +1,4 @@
 """Bounded owner-scoped hypothetical AI vs AI replay; not live battle state."""
-from bisect import bisect_left, bisect_right
-from itertools import product
-import math
 import hashlib
 import json
 import subprocess
@@ -13,6 +10,7 @@ import pvpoke_iv_modes as iv_modes
 import pvpoke_team_battle as battle
 from pvpoke_child_env import child_environment
 from pvpoke_calculation_version import calculation_version
+from pvpoke_cp_candidates import matches, representative
 from pvpoke_mega import is_mega_form
 
 ROOT = Path(__file__).resolve().parent
@@ -61,38 +59,20 @@ def _cp_representative(raw, species, cpms, label):
     if sid.endswith("_shadow-shadow"):
         sid = sid.removesuffix("-shadow")
     p = species.get(sid)
-    if p is None or is_mega_form(sid) or not battle._is_legal_cpu_species(sid, p, allow_cramorant=True):
+    if (p is None or is_mega_form(sid) or sid.startswith("cramorant_")
+            or not battle._is_legal_cpu_species(sid, p, allow_cramorant=True)):
         raise ValueError(f"{label}: 観戦では未対応のポケモンです {sid}")
     levels = iv_modes._levels(p, cpms, 50)
     if "level_override" in raw:
         levels = [(lv,cpm) for lv,cpm in levels if lv == raw["level_override"]]
     exact = tuple(raw.get(k) for k in ("atk", "def", "hp"))
     known = all(v is not None for v in exact)
-    # All 4,096 IV triples and catalog-valid half-levels are possible in the
-    # declared domain. This is a representative, never an acquisition claim.
-    triples = (exact,) if known else product(range(16), repeat=3)
-    cp = raw["cp"]
-    base = p["baseStats"]
-    best, count = None, 0
-    for atk, defense, hp in triples:
-        key = lambda pair: iv_modes._cp(base, pair[1], atk, defense, hp)
-        first = bisect_left(levels, cp, key=key)
-        if first == len(levels) or key(levels[first]) != cp:
-            continue
-        end = bisect_right(levels, cp, lo=first, key=key)
-        count += end-first
-        # Max stat product, deterministic tie by IV tuple/level. No frequency
-        # or true-IV prediction is inferred from a CP match.
-        lv,cpm = levels[end-1]
-        score = ((base["atk"]+atk)*cpm * (base["def"]+defense)*cpm *
-                 max(10, math.floor((base["hp"]+hp)*cpm)))
-        candidate = (score, atk, defense, hp, lv)
-        if best is None or candidate > best:
-            best = candidate
+    candidates = list(matches(p["baseStats"], levels, raw["cp"], exact if known else None))
+    best = representative(candidates, p["baseStats"], cpms)
     if best is None:
         raise ValueError(f"{label}: {sid} の指定CPに一致する個体値・レベルがありません")
-    _, atk, defense, hp, level = best
-    return {**raw, "atk":atk, "def":defense, "hp":hp, "level_override":level}, count
+    return {**raw, "atk":best.attack, "def":best.defense, "hp":best.stamina,
+            "level_override":best.level}, len(candidates)
 
 
 def _normalize(builder, rows, catalog, species, cpms, engine, label, moves):
