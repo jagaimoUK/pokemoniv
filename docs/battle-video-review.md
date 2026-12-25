@@ -5,14 +5,15 @@
 ### R01　端末の録画と試合を照合する
 
 1. 「分析対象」で保存した試合を読み込み、編成の下の「録画を分析する」または「保存済みの録画分析を開く」を選ぶ。選択をまとめて変更したくない場合はチェック欄で1試合を選ぶ。録画の保存状態は一覧が明示的に要求したときだけ所有者に返す。
-2. 「端末の録画を分析する」で本人のMP4を開く。プレビューはデコードの完了前から使用可能。WebCodecsで中央の縦画面をおよそ0.5秒ごとに読み、試合候補と判定不能区間を分ける。未紐付けでもタブを開いている間は候補を保持する。選んだ1試合に対して区間を確認し、必要なら元動画の開始・終了秒を直す。開始を含み、終了を含まない。試合の自動確定は行わない。
+2. 「端末の録画を分析する」で本人のMP4を開く。デコードの完了前からプレビューできる。WebCodecsで中央の縦画面をおよそ0.5秒ごとに読み、試合候補と判定不能区間を分ける。未紐付けでもタブを開いている間は候補を保持する。試合を選んで候補を開くと、保存版を読み込んでから元動画を照合し、振り返りに再生を引き継ぐ。保存済みの元動画と異なる場合は候補を開けない。必要なら元動画の開始・終了秒を直す。開始を含み、終了を含まない。試合の自動確定は行わない。
 3. HPは％、円形ゲージは画面上の塗りとして記録。交代・盾・勝敗は確認して注記する。マークした未解析の場面からゲージ残量を修正できる。0と空欄を区別する。修正履歴は元の映像観測と分けて保存し、影響する区間の復元表示を保留する。再戦・相談には元の計算条件を使う。
-4. 「振り返りを保存」で当該試合の派生情報を送信。動画、音声、ファイル名、視聴URL、生のファイルハッシュは含めない。再読込で元時刻へ戻る。映像は同じ元ファイルを選び直して照合する。Androidの分析JSONは「解析ファイルを開く」から取り込む。動画とJSONは別に扱う。
+4. v2の「場面を記録」は停止した元時刻を保存し、観測欄は最寄りの既存点に移る。「振り返りを保存」で当該試合の派生情報を送信。動画、音声、ファイル名、視聴URL、生のファイルハッシュは含めない。再読込で元時刻へ戻る。映像は同じ元ファイルを選び直して照合する。Androidの分析JSONは「解析ファイルを開く」から取り込む。動画とJSONは別に扱う。
 5. [通常技と残HPの計算](battle-video-reconstruction.md)には観測のほかに技データ・候補・ターンの根拠を含むシナリオが必要。規則未確認、矛盾、探索上限、時刻が特定できない技は保留。動画の0.5秒を機械的に1ターンに換算しない。左HP・E・技、中央T・元時刻、右技・E・HP。時刻の根拠がない行は映像を動かさない。再生中の表示位置と選んだ練習地点を分ける。観測だけのファイルは観測時刻表になる。
 
 ### 保存の互換性と限界
 
 - 従来のv1は260点まで。Webの直接取込、Android、復元付き出力はv2。単体と配信のオフライン取込は `--v2` で全観測点を維持する。1試合4096点、24万文字、連結区間240件まで。超過した場合は試合区間を分割する。保存リクエストはv2専用の上限288000バイトを設け、他の操作は24000バイトのまま。
+- 単体の解析JSONは整形済みファイルを含めて取込時2 MiBまでとし、解析内容は整形を除いた上限で検査する。目視注記は新規160件まで。旧版にそれを超える注記がある試合は再表示・修正・削除できる。
 - 128点ずつの詳細と全体の索引を一括で確定。所有者・試合・版ごとに順序、点数、内容を照合する。破損・古い版・編集履歴の欠落は上書きしない。計算条件が同じなら保存形式の変更後も練習と相談の履歴を参照できる。
 - ブラウザは128 MiB以下の対応H.264 MP4。中断・再開は同じタブで解析中のみ。タブ終了後の解析再開、MP4単独でのCP・技名・全行動・勝敗の自動確定、音との自動同期、修正後の再探索は未対応。非対応動画は元を残し、手動記録またはオフライン処理を使う。特殊な形態、旧規則の曖昧な処理は復元対象外。
 - 合成入力の動作確認と実戦の精度評価を分ける。固定した独立30試合以上、双方のHP各±3ポイント、左右ゲージ各±6ポイント、双方の通常技命中回数各完全一致の6項目をそれぞれラベル付き30試合以上かつ95%以上とする。正解がある未出力・保留・範囲のみは失敗として分母に残し、注記付き試算と自動評価を分離する。実機と実録画の精度、所要時間・発熱・長時間の安定性、独立レビューが残る。
@@ -25,6 +26,9 @@ Python、NumPy、FFmpeg、Node、Chrome、Playwrightを使う。合成ファイ�
 python -m unittest discover -s tests -p 'test_battle_video_*.py'
 node tests/battle_video_reconstruction.cjs
 node tests/browser_battle_video_timeline.cjs
+out=$(mktemp -d)
+PYTHONPATH=. python -B tests/make_battle_video_browser_fixtures.py "$out"
+TEST_VIDEO_R01="$out" node tests/browser_tournament_record_selection.cjs
 python tests/make_visual_review_fixture.py /tmp/stream.json
 TEST_VIDEO_STREAM=/tmp/stream.json TEST_VIDEO_LOCAL=1 node tests/browser_tournament_record_selection.cjs 390
 TEST_VIDEO_STREAM=/tmp/stream.json TEST_VIDEO_TURNS=1 node tests/browser_tournament_record_selection.cjs 320
@@ -199,7 +203,7 @@ python tools/battle_video_stream.py observations.json plan.json --auto --output-
 2. development、calibration、frozen をセッション別に分ける。frozen は real、human_blind、adjudicated のすべてが true かつ used_for_tuning が false の場合だけ。これらは申告なので第三者が検証する。調整に使った素材は以後 development に移す。
 3. `python tools/battle_video_benchmark.py private` の出力を予測前に別の変更履歴へ保管する。後で再生成した値は事前固定の証拠にならない。
 4. 各子フォルダに同じ録画・時間範囲の features.json と、必要に応じて observations.json、inference.json を置く。該当区間に予測がない通常技は不一致扱い。人が指定したシナリオによる inference.json の完全一致は、試合ごとの `conditional_fast_counts` と `conditional_reconstruction` で別に確認する。自動集計は features.json の `automatic_fast_counts`（input が video_only、手法名 method と intervals 内の side、window_ms、hits）だけを使う。左右・開始・終了が一致した区間で回数を比較する。候補のピークを命中に置き換えない。現行の抽出器はこの欄を出力しないため、正解のある区間は自動評価で全件が未出力。手入力や注記付き出力の転記は禁止。独立レビューでは凍結した抽出器からの再現を確認する。
-5. `python tools/battle_video_benchmark.py private --seal "$SEAL" --revision "$(git rev-parse HEAD)" --split frozen --output cohort.json` で各試合、項目別の分母と一致数、未知点の断定、イベント誤差、層別件数を確認する。Wilson区間は各点を独立と仮定した参考値で、同一試合の観測間の相関を補正しない。30件や点推定だけで自動合格にしない。
+5. `python tools/battle_video_benchmark.py private --seal "$SEAL" --revision "$(git rev-parse HEAD)" --split frozen --output cohort.json` で項目別の分母と一致数、試合単位の分布、未知点の断定、イベント誤差、層別件数を確認する。通常技の断定が不明区間と一部でも重なる場合は、同じ側の不明区間ごとに記録する。Wilson区間は各点を独立と仮定した参考値で、同一試合の観測間の相関を補正しない。30件や点推定だけで自動合格にしない。
 
 ### 合成試験を再現する
 

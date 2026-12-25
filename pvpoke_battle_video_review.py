@@ -12,6 +12,7 @@ SCHEMA = "battle_video_review_v1"
 SUBJECTS = ("self", "opponent")
 ACTIONS = ("fast_start", "fast_hit", "fast_cancel", "switch", "shield")
 RESULTS = ("win", "loss", "draw", "interrupt", "unknown")
+MAX_VISUAL = 160
 
 
 def check(ok):
@@ -196,9 +197,9 @@ def _visual_interval(review):
     return review["asset"], stream.get("offset_us"), start, stop
 
 
-def validate_visual(review, rows):
+def validate_visual(review, rows, previous_count=0):
     """Manual marks use source microseconds, independent of sampled event indices."""
-    check(type(rows) is list)
+    check(type(rows) is list and len(rows) <= max(MAX_VISUAL, previous_count))
     _, offset, start, stop = _visual_interval(review)
     offset = offset or 0
     previous = offset + start
@@ -250,10 +251,10 @@ def request_review(registry, owner, args):
             review, topic = args["review"], args["topic"]
             result = validate(review)
             # An older client can resample the same clip without sending marks.
-            visual = args.get("visual", [])
-            if "visual" not in args and current and _visual_interval(current["review"]) == _visual_interval(review):
-                visual = current.get("visual", [])
-            validate_visual(review, visual)
+            same_clip = current and _visual_interval(current["review"]) == _visual_interval(review)
+            prior_visual = current.get("visual", []) if same_clip else []
+            visual = args.get("visual", prior_visual)
+            validate_visual(review, visual, len(prior_visual))
             viewer = args.get("viewer")
             if "viewer" in args:
                 archive.validate_viewer(review, viewer)

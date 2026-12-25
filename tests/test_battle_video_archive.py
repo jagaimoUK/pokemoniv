@@ -3,7 +3,7 @@ from contextlib import closing
 import json
 from unittest import TestCase
 
-from pvpoke_battle_video_review import validate
+from pvpoke_battle_video_review import MAX_VISUAL, validate, validate_visual
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_gateway import decode
 from test_battle_video_team import SavedGame
@@ -86,3 +86,21 @@ class ArchiveTests(SavedGame, TestCase):
             db.execute("UPDATE tournament_video_parts_v2 SET content='[]' WHERE part=1")
         with self.assertRaises(Denied):
             self.read()
+
+    def test_corrupt_snapshot_header_is_conflict_for_both_versions(self):
+        for v, content in ((1, "{"), (2, "null")):
+            with self.subTest(schema=v):
+                key = self.save(review(30, v), index=v-1)["version"]
+                with closing(self.store._db()) as db, db:
+                    db.execute("UPDATE tournament_video_reviews_v1 SET content=? WHERE version=?", (content, key))
+                with self.assertRaisesRegex(Denied, "incomplete_video_review") as error:
+                    self.call("read-video-review", ref=self.refs[v-1])
+                self.assertEqual(error.exception.status, 409)
+
+    def test_visual_annotations_are_bounded_with_legacy_edits_preserved(self):
+        doc = review(30)
+        legacy = [[t, "self", "switch"] for t in range(MAX_VISUAL+1)]
+        validate_visual(doc, legacy[:-1])
+        with self.assertRaises(ValueError):
+            validate_visual(doc, legacy)
+        validate_visual(doc, legacy, len(legacy))

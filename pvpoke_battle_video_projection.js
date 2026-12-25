@@ -103,7 +103,7 @@ function battleReviewRows(doc,manual,viewer){
  if(info){
   const anchored=new Map(info.anchors);
   const indices=new Map(info.anchors.map(([i,t])=>[t,i]));
-  const first=Math.max(1,info.anchors[0][1]),last=info.anchors.at(-1)[1];
+  const first=anchored.get(info.spans[0].a),last=info.anchors.at(-1)[1];
   const cuts=new Map();
   function add(side,turn,label,kind,end=turn,note=''){
    if(turn<first||turn>last)return;
@@ -115,18 +115,20 @@ function battleReviewRows(doc,manual,viewer){
    cuts.get(t).add(side);
   }
   const energy=new Map(),covered=new Set(),restarts=new Set();
-  let previousEnd;
+  let previousEnd,dirty=false;
   for(const {a,b,result:r,actions:inputs} of info.spans){
    const origin=anchored.get(a);
    if(previousEnd!==undefined&&origin>previousEnd){
+    dirty=false;
     restarts.add(origin);
     addMoment(times[a],'解析を再開','T'+previousEnd+'の後からT'+origin+'までの行動は未確認です。');
    }
    previousEnd=anchored.get(b);
    if(origin>=first)covered.add(origin);
    for(let t=origin+1;t<=previousEnd;t++)covered.add(t);
-   // An edited observation is a new premise. Do not reuse a path through it.
-   const dirty=viewer.edits.some(([t])=>t>=times[a]&&t<=times[b])||
+   // A changed premise can invalidate downstream state at a shared anchor.
+   // A gap starts an independently anchored span.
+   dirty=dirty||viewer.edits.some(([t])=>t>=times[a]&&t<=times[b])||
     manual.some(([t,s,k])=>t>=times[a]&&t<=times[b]&&!doc.events.some(([i,x,y])=>t===times[i]&&x===s&&y===k));
    if(r.status!=='ok'||dirty){
     const reason={unsupported:'対応していない規則または技です。',unknown_rules:'対戦規則の版が未確認です。',
@@ -163,13 +165,10 @@ function battleReviewRows(doc,manual,viewer){
      add(side,t,'ゲージ技の入力','charge');
      if(x.turn===r.turns)continue;
      const label=x.move?moveName(x.move):'ゲージ技';
-     if(inputs.some(y=>y.type==='charge'&&y.turn===x.turn&&y.side!==side)){
-      add(side,t+1,label,'charge',t+1,'発動順と消費は未確認');
-      continue;
-     }
-     add(side,t+1,label,'charge',t+1,'ゲージ消費');
+     const simultaneous=inputs.some(y=>y.type==='charge'&&y.turn===x.turn&&y.side!==side);
+     add(side,t+1,label,'charge',t+1,simultaneous?'発動順と消費は未確認':'ゲージ消費');
      if(x.shielded)add(side==='self'?'opponent':'self',t+1,'シールド','shield');
-     if(indices.has(t+1))addMoment(times[indices.get(t+1)],sideName[side]+'の'+label);
+     if(!simultaneous&&indices.has(t+1))addMoment(times[indices.get(t+1)],sideName[side]+'の'+label);
     }else if(['switch','replace','post_switch'].includes(x.type)){
      boundary(t,side);add(side,t,'交代','switch');
     }else if(x.type==='wait')add(side,t,'待機','wait');
@@ -220,7 +219,11 @@ function battleReviewRows(doc,manual,viewer){
     // Pokémon used a charged move or completed a fast move on the same T.
     const incoming=cuts.get(t)?.has(side)&&actions.find(x=>x.side===side&&x.startTurn===t&&x.kind==='switch');
     const act=incoming||actions.find(x=>x.side===side&&x.startTurn<=t&&x.endTurn>=t)||add(side,t,'','unknown');
-    act.points.push({turn:t,hpPercent:hpChange?hp/10:null,energy:e,energyStatus:corrected.has(key)?'corrected':'estimated'});
+    const shield=hpChange&&!incoming&&actions.find(x=>x.side===side&&x.startTurn===t&&x.kind==='shield');
+    const energyStatus=corrected.has(key)?'corrected':'estimated';
+    if(shield&&shield!==act)shield.points.push({turn:t,hpPercent:hp/10});
+    if(!shield||shield===act||e!=null)
+     act.points.push({turn:t,hpPercent:hpChange&&(!shield||shield===act)?hp/10:null,energy:e,energyStatus});
    }
   }
   if(matchups.length)matchups.at(-1).endText=stateAt(priorTurn);

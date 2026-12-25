@@ -6,9 +6,9 @@ import json
 import math
 from pathlib import Path
 import re
-from statistics import median
+from statistics import mean, median
 
-from battle_video_score import evaluate, relative_event_labels, score_event_classes, FIELDS
+from battle_video_score import count_labels, evaluate, relative_event_labels, score_counts, score_event_classes, FIELDS
 
 SPLITS = ("development", "calibration", "frozen")
 METRICS = (*FIELDS, "self_fast", "opponent_fast")
@@ -64,6 +64,8 @@ def lock(folder):
         require(type(a) is int and type(b) is int and 0 <= a < b, "invalid scope")
         if "event_labels" in labels:
             score_event_classes({}, relative_event_labels(labels, ident), [a*1000,b*1000], ledger["tolerance_us"])
+        known, unknown, _ = count_labels(labels, (a,b))
+        score_counts({"windows":[]}, known, unknown)
         spans = hashes.setdefault(source, [])
         require(not any(a < end and start < b for start, end in spans), "duplicate source window")
         spans.append((a,b))
@@ -113,6 +115,16 @@ def event_metrics(games):
     return metrics
 
 
+def match_distribution(rows):
+    fractions = [r["fraction"] for r in rows if r["n"]]
+    return dict(games_without_labels=len(rows)-len(fractions),
+                games_at_or_above_95=sum(value >= .95 for value in fractions),
+                games_below_95=sum(value < .95 for value in fractions),
+                mean=mean(fractions) if fractions else None,
+                median=median(fractions) if fractions else None,
+                minimum=min(fractions, default=None), maximum=max(fractions, default=None))
+
+
 def summarize(folder, expected, split, revision):
     actual, tolerance, cases = lock(folder)
     require(expected == actual, "label or ledger changed")
@@ -159,13 +171,16 @@ def summarize(folder, expected, split, revision):
                             label_version=g["label_version"], strata=g["strata"])
     require(results, "no games in requested split")
     summary = {k:dict(**rate(c["hits"],c["n"]), games_with_labels=c["games_with_labels"],
-                      assertions_on_unknown=c["assertions_on_unknown"]) for k,c in totals.items()}
+                      assertions_on_unknown=c["assertions_on_unknown"],
+                      by_game=match_distribution([game["metrics"][k] for game in results.values()]))
+               for k,c in totals.items()}
     return dict(schema="battle_video_cohort_v1", split=split, ledger_sha256=actual,
                 declared_revision=revision, event_tolerance_us=tolerance,
                 games=results, metrics=summary, events=events, event_metrics=event_metrics(results), strata=coverage,
                 frozen_game_count=len(results) if split == "frozen" else 0,
                 insufficient_metrics=[k for k,r in summary.items() if r["games_with_labels"] < 30 or
                                       r["fraction"] is None or r["fraction"] < .95],
+                metrics_with_assertions_on_unknown=[k for k,r in summary.items() if r["assertions_on_unknown"]],
                 certification="requires_independent_review")
 
 

@@ -18,27 +18,33 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
   if(paused)resume();
   else{paused=true;pause.textContent='再開';}
  });
- function reset(){
-  ticket++;resume();file=data=null;list.replaceChildren();
-  range.hidden=pause.hidden=cancel.hidden=movie.hidden=true;
+ function closePreview(){
+  movie.hidden=true;
   movie.pause();movie.removeAttribute('src');movie.load();
   if(url)URL.revokeObjectURL(url);
-  url='';input.value=state.textContent='';
+  url='';
+ }
+ function reset(){
+  ticket++;resume();file=data=null;list.replaceChildren();
+  range.hidden=pause.hidden=cancel.hidden=true;
+  closePreview();
+  input.value=state.textContent='';
  }
  const cancel=button('Cancel','録画を閉じる',reset);
- function choose(a,b,kind){
+ async function choose(a,b,kind){
   if(!data||!valid())return;
   start.value=String(a/1e6);end.value=String(b/1e6);
   if(a<0||b>data.end||!(a<b)){state.textContent='開始・終了の秒数を確認してください。';return;}
   if(!ready){state.textContent='未紐付けです。保存した試合を1つ選び、この区間を開いてください。';return;}
+  const id=ticket;
+  const active=()=>id===ticket&&valid();
   try{
-   const doc=videoStreamReview(data,a,b,0,kind);
-   doc.schema='battle_video_review_v2';
-   if(accept(doc,file)){
-    movie.pause();
+   const doc=videoStreamReview(data,a,b,0,kind,true);
+   if(await accept(doc,file,active)&&active()){
+    closePreview();
     state.textContent='区間を開きました。試合を確認し、保存してください。';
    }
-  }catch(e){state.textContent=e.message==='empty'?'この区間に観測はありません。':'この区間を開けません。試合ごとに開始・終了を指定してください。';}
+  }catch(e){if(active())state.textContent=e.message==='empty'?'この区間に観測はありません。':'この区間を開けません。試合ごとに開始・終了を指定してください。';}
  }
  const manual=button('Open','この区間を開く',()=>{
   if(![start,end].every(x=>Number.isFinite(x.valueAsNumber)&&x.validity.valid)){

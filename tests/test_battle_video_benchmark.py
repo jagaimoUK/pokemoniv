@@ -181,6 +181,47 @@ class CohortTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "video-only"):
             summarize(self.folder, seal, "development", "e"*40)
 
+    def test_lock_rejects_invalid_fast_labels_before_predictions_exist(self):
+        path = self.folder / "a" / "labels.json"
+        base = json.loads(path.read_text())
+        overlap = dict(side="self", window_ms=[1000, 1501], reason="timing_unknown")
+        episode = dict(side="self", window_us=[0, 1500000], fully_reviewed=True, events=[])
+        (path.parent / "features.json").unlink()
+        for changes in (
+            dict(fast_counts=base["fast_counts"]*2),
+            dict(fast_unknown_windows=[overlap]),
+            dict(fast_unknown_windows=[dict(overlap, side="opponent", count=0)]),
+            dict(fast_episode_windows=[episode]),
+            dict(fast_counts=[], fast_episode_windows=[episode, episode]),
+            dict(fast_counts=[], fast_episode_windows=[episode], fast_unknown_windows=[overlap]),
+            dict(fast_counts=[dict(side="self", count=1, window_ms=[0, 2001])]),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                path.write_text(json.dumps({**base, **changes}))
+                lock(self.folder)
+
+    def test_game_distribution_and_overlapping_assertion_on_unknown(self):
+        self.write(self.case, dict(self.case, game="b"), dict(self.case, game="c"))
+        for key, labels in (
+            ("a", dict(fast_counts=[dict(side="self", count=0, window_ms=[i*100,(i+1)*100]) for i in range(19)])),
+            ("c", dict(fast_counts=[], fast_unknown_windows=[dict(side="self", window_ms=[200,350], reason="video_gap")])),
+        ):
+            path = self.folder / key / "labels.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), **labels}))
+            feature_path = path.with_name("features.json")
+            intervals = ([dict(side="self", window_ms=x["window_ms"], hits=0) for x in labels["fast_counts"]]
+                         if key=="a" else [dict(side="self", window_ms=[199,349], hits=1),
+                                          dict(side="opponent", window_ms=[200,350], hits=0)])
+            feature_path.write_text(json.dumps(dict(json.loads(feature_path.read_text()),
+                automatic_fast_counts=dict(input="video_only", method="synthetic", intervals=intervals))))
+        data = summarize(self.folder, lock(self.folder)[0], "development", "e"*40)
+        row = data["metrics"]["self_fast"]
+        self.assertEqual((row["hits"], row["n"], row["fraction"], row["assertions_on_unknown"]), (19, 20, .95, 1))
+        self.assertEqual(row["by_game"], dict(games_at_or_above_95=1, games_below_95=1, games_without_labels=1,
+                                            mean=.5, median=.5, minimum=0, maximum=1))
+        self.assertEqual(data["metrics_with_assertions_on_unknown"], ["self_fast"])
+        self.assertIn("self_fast", data["insufficient_metrics"])
+
     def test_missing_is_failure_unlabelled_is_separate_and_no_auto_pass(self):
         seal = lock(self.folder)[0]
         data = summarize(self.folder, seal, "development", "e"*40)

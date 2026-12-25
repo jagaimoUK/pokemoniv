@@ -1,6 +1,7 @@
 (function () {
   'use strict';
   const mounted = new WeakMap();
+  const maxVisual = 160;
   const results = ['win','loss','draw','interrupt','unknown'];
   const names = {switch:'交代',shield:'盾',win:'勝ち',loss:'負け',draw:'引分',interrupt:'中断',unknown:'不明'};
   const label = (who,k) => (who === 'result' ? '' : who === 'self' ? '自分の' : '相手の') + names[k];
@@ -36,6 +37,7 @@
     if (rows.some(same)) return rows;
     const next = rows.filter(r => row[1] !== 'result' || r[1] !== 'result');
     next.push(row.slice());
+    if (next.length > Math.max(maxVisual, rows.length)) throw new RangeError();
     next.sort((a,b) => a[0]-b[0]);
     if (!validate(next,lo,hi)) throw new RangeError();
     return next;
@@ -123,6 +125,11 @@
         return;
       }
       let next;
+      if (rows.length >= maxVisual && !rows.some(([us,side,kind])=>
+         (us === originUs+t && side === who && kind === k) || (side === 'result' && who === 'result'))) {
+        status.textContent = '目視注記をこれ以上追加できません。';
+        return;
+      }
       try { next = axis.record(rows,t,who,k); }
       catch {
         status.textContent = k === 'shield' && rows.filter(r => r[1] === who && r[2] === k).length >= 2

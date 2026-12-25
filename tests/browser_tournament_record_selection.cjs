@@ -17,6 +17,8 @@ const hypothesis=process.argv.includes('--hypothesis');
 const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
+const videoR01=process.env.TEST_VIDEO_R01;
+const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS;
 if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!process.env.TEST_VIDEO_WIDE,
  'TEST_VIDEO_VISUAL requires TEST_VIDEO_STREAM pointing to the synthetic two-game playlist');
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
@@ -51,7 +53,7 @@ names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
     from pvpoke_mega import compute_cp
-    if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM"):
+    if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
         return str(row["cp"])
     if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
         return str(1480+i)
@@ -66,7 +68,7 @@ for i in range(2):
 outcomes=["loss","win","win" if os.environ.get("PARTY_TEST_MATCH_REVIEW")=="1" else "draw","?"]
 games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 and not (i==0 and j==0 and os.environ.get("PARTY_TEST_UNKNOWN_LEAD")=="1") else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
-if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM"):
+if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
     games="\n".join(",".join([names[i],str(i+1),str(j+1),*[rows[k]["species"] for k in (2,3,5)],"loss"])
                     for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
@@ -364,8 +366,9 @@ async function scenario(width){
   };
   const target=await send('Target.createTarget',{url:'about:blank'});
   session=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
-  await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
-  await send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const touch=!wideVideo||width<550;
+  await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:touch});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:touch});
   await send('Runtime.enable');await send('Network.enable');await send('Fetch.enable');
   const js=async(expression)=>{
    const x=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
@@ -384,8 +387,13 @@ async function scenario(width){
    await sleep(80);
    const point=await js('(()=>{const e='+el+',r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()');
    assert.ok(point,'not tappable '+s);
-   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
-   await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   if(touch){
+    await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   }else{
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+   }
    await sleep(90);
   };
   const select=async(s,i)=>{
@@ -395,8 +403,9 @@ async function scenario(width){
   const text=s=>js(find(s)+'.innerText');
   const has=(s,needle)=>wait(find(s)+'?.innerText.includes('+JSON.stringify(needle)+')');
   const layout=async()=>{
-   const size=await js('[innerWidth,document.documentElement.scrollWidth]');
-   assert.deepEqual(size,[width,width]);
+   const [viewport,content,documentWidth]=await js('[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth]');
+   assert.equal(viewport,width);
+   assert.equal(documentWidth,content);
   };
   const showTimeline=async()=>{
    if(!await js(find('#tourRecordTimeline')+'?.open'))await tap('#tourRecordTimeline > summary');
@@ -815,6 +824,11 @@ async function scenario(width){
   assert.match(await text('#tourRecordList'),/未紐づけ/);
   // R01 is mounted while hidden, so this also covers the default CI path.
   assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
+  if(videoR01){
+   const runR01=require('./browser_battle_video_r01.cjs');
+   await runR01({width,fixtures:videoR01,folder,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});
+   return;
+  }
   if(process.env.TEST_VIDEO_STREAM){
    const first='#tourRecordList article:first-child details',source=process.env.TEST_VIDEO_CASE||'https://www.youtube.com/live/synthetic00?si=discard';
    const data=path.resolve(process.env.TEST_VIDEO_STREAM),mp4=data.replace(/\.json$/,'.mp4');
@@ -1640,6 +1654,7 @@ async function scenario(width){
 }
 (async()=>{
  const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko');
- assert.ok(!selected.length||selected.length===1&&['320','390'].includes(selected[0]));
- for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
+ const widths=wideVideo?[320,390,720,1280]:[320,390];
+ assert.ok(!selected.length||selected.every(x=>widths.includes(Number(x))));
+ for(const width of selected.length?selected.map(Number):widths)await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

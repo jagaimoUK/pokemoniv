@@ -77,7 +77,7 @@ class Element {
   }
 }
 
-const scripts = ['stream', 'stream_ui', 'team_ui', 'consult_ui', 'visual', 'review_ui'].map(name =>
+const scripts = ['stream', 'mp4', 'stream_ui', 'team_ui', 'consult_ui', 'visual', 'review_ui'].map(name =>
   (name === 'visual' ? 'const battleVideoVisual = ' : '') +
   readFileSync(path.join(__dirname, `../pvpoke_battle_video_${name}.js`), 'utf8'));
 

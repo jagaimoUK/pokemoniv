@@ -9,8 +9,6 @@ const battleVideoTimeline = (() => {
  // The workspace styles shared section and control elements with ID selectors.
  const surface = ':is(.video-review-timeline,#workspace #tourVideoR01 .video-review-timeline)';
  const css = `
-#workspace #tournamentRegistry #tourVideoReview #tourVideoR01{margin-inline:-34px}
-@media(max-width:550px){#workspace #tournamentRegistry #tourVideoReview #tourVideoR01{margin-inline:-24px}}
 ${surface}{--bg:#eeece3;--paper:#f9f8f2;--ink:#39463a;--muted:#626d60;--line:#d3d5c7;--green:#d7e2c9;--green-line:#829a75;--selected:#eee0c7;--accent:#536949;--white:#fffdf8;--clock:52px;--hp:35px;--energy:28px;container-type:inline-size;background:var(--bg);color:var(--ink);color-scheme:light;border:0;border-radius:9px;margin:0;padding:0;width:100%;min-width:0;font:14px/1.55 system-ui,-apple-system,sans-serif;text-align:left}
 .video-review-timeline *{box-sizing:border-box}
 .video-review-timeline [hidden]{display:none!important}
@@ -483,6 +481,10 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    return !!(media && state.mediaReady && !media.hidden && media.readyState && range);
   }
 
+  function playbackEnd() {
+   return Math.min(range.end, Math.round(media.duration * 1000000) + range.offset);
+  }
+
   function canTrain(choice) {
    return !!(onPractice && !state.busy && Number.isSafeInteger(choice?.sourceUs) &&
     (typeof state.canPractice === 'function' ? state.canPractice(choice) : state.canPractice));
@@ -503,10 +505,12 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    mark.setAttribute('aria-pressed', String(marked));
    if (selectionPainted === selected) return;
    selectionPainted = selected;
-   selectedTime.textContent = selected?.turn == null ? '' : '選択 T' + selected.turn;
+   const focusUs = selected?.sourceUs === state.sourceUs ? state.focusUs ?? selected.sourceUs : selected?.sourceUs;
+   const focusTurn = selected?.turn ?? view?.turns?.find(row=>row.sourceUs===focusUs)?.turn;
+   selectedTime.textContent = focusTurn == null ? '' : '選択 T' + focusTurn;
    for (const [control, row] of timeButtons) {
-    const chosen = selected?.turn != null ? row.turn === selected.turn :
-     row.sourceUs != null && row.sourceUs === selected?.sourceUs;
+    const chosen = focusTurn != null ? row.turn === focusTurn :
+     row.sourceUs != null && row.sourceUs === focusUs;
     control.toggleAttribute('aria-current', false);
     if (chosen) control.setAttribute('aria-current', 'true');
    }
@@ -535,7 +539,8 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
     paintPosition();
     return;
    }
-   const next = Math.max(range.start, Math.min(range.end - 1, row.sourceUs));
+   const end = mediaAvailable() ? Math.min(range.end - 1, playbackEnd()) : range.end - 1;
+   const next = Math.max(range.start, Math.min(end, row.sourceUs));
    const turn = row.turn ?? view.turns?.find(item => item.sourceUs === next)?.turn;
    selected = {...row, sourceUs:next, turn};
    currentUs = next;
@@ -556,7 +561,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    if (!mediaAvailable() || state.busy) return;
    if (!media.paused) return media.pause();
    playbackMessage.textContent = '';
-   if (mediaUs >= range.end - 1000) seek({sourceUs:range.start});
+   if (mediaUs >= playbackEnd() - 1000) seek({sourceUs:range.start});
    try {
     media.playbackRate = Number(speed.value);
     await media.play();
@@ -569,11 +574,11 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    clearTimeout(playbackTimer);
    if (!mediaAvailable()) return;
    const us = Math.round(media.currentTime * 1000000) + range.offset;
-   const end = Math.min(range.end, Math.round(media.duration * 1000000) + range.offset);
+   const end = playbackEnd();
    if (us >= end) {
     media.pause();
-    mediaUs = state.resetAtEnd ? range.start : Math.max(range.start, end - 1);
-    if (media.currentTime !== (mediaUs - range.offset) / 1000000) media.currentTime = (mediaUs - range.offset) / 1000000;
+    mediaUs = state.resetAtEnd ? range.start : Math.max(range.start, Math.min(range.end - 1, end));
+    if (state.resetAtEnd || us >= range.end && us > mediaUs) media.currentTime = (mediaUs - range.offset) / 1000000;
    } else {
     mediaUs = Math.max(range.start, us);
     if (!media.paused && !media.seeking) playbackTimer = setTimeout(readMedia,

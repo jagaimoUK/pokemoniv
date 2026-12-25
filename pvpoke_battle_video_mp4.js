@@ -206,14 +206,20 @@ function videoGauge(image,cx) {
 
 // A fresh salt keeps unrelated imports separate. Reuse only a verified asset
 // from the selected record so rescanning its MP4 can recover its annotations.
+const videoHex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+const videoFingerprint=async buffer=>videoHex(await crypto.subtle.digest('SHA-256',buffer));
+async function streamAssetKey(raw,salt) {
+  return salt+(await videoFingerprint(new TextEncoder().encode(salt+raw))).slice(0,32);
+}
+async function matchingStreamAsset(file,asset) {
+  const key=await streamAssetKey(await videoFingerprint(await file.arrayBuffer()),asset.slice(0,32));
+  return key===asset?asset:null;
+}
 async function streamAsset(buffer,knownAsset=null) {
-  const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
-  const raw=hex(await crypto.subtle.digest('SHA-256',buffer));
-  const key=async salt=>salt+hex(await crypto.subtle.digest('SHA-256',
-    new TextEncoder().encode(salt+raw))).slice(0,32);
+  const raw=await videoFingerprint(buffer);
   if(typeof knownAsset==='string'&&/^[a-f0-9]{64}$/.test(knownAsset)&&
-      await key(knownAsset.slice(0,32))===knownAsset)return knownAsset;
-  return key(hex(crypto.getRandomValues(new Uint8Array(16))));
+      await streamAssetKey(raw,knownAsset.slice(0,32))===knownAsset)return knownAsset;
+  return streamAssetKey(raw,videoHex(crypto.getRandomValues(new Uint8Array(16))));
 }
 
 async function measureLocalStream(file,position,active,progress,knownAsset=null) {

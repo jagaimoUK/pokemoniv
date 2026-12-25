@@ -139,23 +139,28 @@ def packed(db, identity, version, snapshot):
 
 
 def unpacked(db, identity, version, content):
-    snap = json.loads(content)
-    if snap["review"]["schema"] != V2:
-        return snap
-    manifest = snap.pop("parts", None)
-    count = snap.pop("point_count", None)
-    rows = db.execute("""SELECT part,content FROM tournament_video_parts_v2
-        WHERE owner=? AND roster=? AND source_key=? AND version=? ORDER BY part""", (*identity, version))
     try:
+        snap = json.loads(content)
+        review = snap["review"]
+        schema = review["schema"]
+        if schema == "battle_video_review_v1":
+            require(type(review["points"]) is list and 1 <= len(review["points"]) <= 260)
+            return snap
+        require(schema == V2)
+        manifest = snap.pop("parts", None)
+        count = snap.pop("point_count", None)
         require(integer(count, 1, MAX_POINTS) and type(manifest) is list and len(manifest) == (count+BLOCK-1)//BLOCK)
+        rows = db.execute("""SELECT part,content FROM tournament_video_parts_v2
+            WHERE owner=? AND roster=? AND source_key=? AND version=? ORDER BY part""", (*identity, version))
         points = []
         for index, raw in rows:
             require(index == len(points)//BLOCK and index < len(manifest))
             part = json.loads(raw)
-            require(len(part) == min(BLOCK, count-len(points)) and manifest[index] == [len(part), digest([version,index,part])])
+            require(type(part) is list and len(part) == min(BLOCK, count-len(points))
+                    and manifest[index] == [len(part), digest([version,index,part])])
             points.extend(part)
         require(len(points) == count)
         snap["review"]["points"] = points
-    except (TypeError, ValueError, IndexError, KeyError):
+    except (TypeError, ValueError, IndexError, KeyError, RecursionError):
         raise Denied("incomplete_video_review", 409) from None
     return snap

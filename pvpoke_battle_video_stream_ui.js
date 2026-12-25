@@ -26,7 +26,7 @@ function validateVideoPlaylist(value) {
   return value.segments.map(([kind,a,b])=>[kind,a*scale,b*scale]);
 }
 
-function videoStreamReview(measured,start,end,offset,boundary) {
+function videoStreamReview(measured,start,end,offset,boundary,v2=false) {
   const selected=measured.frames.filter(([t])=>t>=start&&t<end);
   if(!selected.length)throw Error('empty');
   const count=selected.length;
@@ -35,7 +35,7 @@ function videoStreamReview(measured,start,end,offset,boundary) {
     const quality=gap?'gap':[own,foe,left,right].includes(null)?'partial':'ok';
     return [index,pts,time-start,own,foe,left,right,quality];
   });
-  const doc={schema:count>260?'battle_video_review_v2':'battle_video_review_v1',asset:measured.asset,method:'portrait',sampled:true,
+  const doc={schema:v2||count>260?'battle_video_review_v2':'battle_video_review_v1',asset:measured.asset,method:'portrait',sampled:true,
     points,clock:[1,measured.denom,0,start],events:[],windows:[],engine:null,
     stream:{schema:'battle_video_stream_position_v1',boundary,offset_us:offset,end_us:end}};
   validateLocalBattleReview(doc);
@@ -141,11 +141,18 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
     if(chosen===doc.asset&&selectedUrl===videoStreamUrl(url.value))route(current,selectedUrl,t/1e6);
     else selected.textContent+='配信URLは保存していません。上の「YouTube配信を振り返る」にURLを入れると秒単位のリンクを作れます。';
   }
-  function open(doc,source){
+  async function open(doc,source){
     if(!valid()||pending||!permission.checked||!source||source!==videoStreamUrl(url.value))return;
-    chosen=doc.asset;selectedUrl=source;shownUs=null;
-    drawLink();
-    if(!accept(doc,media))return;
+    const ticket=nonce;
+    const active=()=>ticket===nonce&&valid()&&permission.checked&&source===videoStreamUrl(url.value);
+    try{
+      if(!await accept(doc,media,active,data=>{
+        chosen=data.asset;selectedUrl=source;shownUs=null;
+      })||!active())return;
+    }catch{
+      if(active())status.textContent='この区間を開けません。試合と元動画を確認してください。';
+      return;
+    }
     status.textContent='選択した区間を開きました。試合と時刻を確認してから保存してください。';
     selected.scrollIntoView({block:'center'});
   }

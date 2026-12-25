@@ -314,10 +314,32 @@ def automatic_counts(features):
     return {"windows":windows}
 
 
+def count_labels(labels, window_ms):
+    """Resolve countable and unknown intervals using only the label file."""
+    for key in ("fast_counts", "fast_episode_windows", "fast_unknown_windows"):
+        if key in labels and type(labels[key]) is not list:
+            raise ValueError("expected a list of fast count labels")
+    episodes = fast_labels(labels["fast_episode_windows"]) if "fast_episode_windows" in labels else None
+    known = labels.get("fast_counts", [])
+    unknown = list(labels.get("fast_unknown_windows", []))
+    if episodes is not None:
+        if known:
+            raise ValueError("use explicit episode reviews or legacy count labels, not both")
+        known = episodes["countable"]
+        unknown.extend({**row, "reason":row["reasons"][0]} for row in episodes["unscored"])
+    lo, hi = span(window_ms)
+    for row in [*known, *unknown]:
+        a, b = span(row["window_ms"])
+        if not lo <= a < b <= hi:
+            raise ValueError("count window outside feature span")
+    return known, unknown, episodes
+
+
 def score_counts(inference, labeled_counts, unknown_windows=(), *, exact_status="conditional_unique"):
     from battle_video_review_context import UNKNOWN_STATES
     sides = ("self", "opponent")
     estimates = {}
+    assertions = {s: [] for s in sides}
     for window in inference["windows"]:
         a, b = span([window["from_ms"], window["to_ms"]])
         for side, data in window["inference"].items():
@@ -329,6 +351,8 @@ def score_counts(inference, labeled_counts, unknown_windows=(), *, exact_status=
                 raise ValueError("invalid or duplicate candidate count")
             if data.get("status") == exact_status and len(values) != 1:
                 raise ValueError("unique count requires one value")
+            if data.get("status") == exact_status:
+                assertions[side].append((a, b))
             estimates[key] = data
 
     totals = dict.fromkeys(("matched_exact", "overcount", "undercount",
@@ -356,7 +380,9 @@ def score_counts(inference, labeled_counts, unknown_windows=(), *, exact_status=
                                                    "motion_overlap", "video_gap", "timing_unknown"}:
                     raise ValueError("unknown count interval requires a supported reason")
                 reasons[reason] += 1
-                part["assertions_on_unknown"] += int(unique)
+                if row.get("count") is not None:
+                    raise ValueError("unknown count interval cannot include a count")
+                part["assertions_on_unknown"] += int(any(a < d and c < b for c, d in assertions[side]))
                 continue
             true = integer(row["count"])
             if unique:
@@ -496,20 +522,10 @@ def evaluate(features, labels, tolerance_us, thresholds, measurement=None, infer
     if measurement is not None:
         result["hud"] = coverage(measurement)
         result["hud_accuracy"] = score_hud(measurement, labels.get("manual_hud"))
-    new_fast = fast_labels(labels["fast_episode_windows"]) if "fast_episode_windows" in labels else None
+    countable, hidden, new_fast = count_labels(labels, features["window_ms"])
     if new_fast is not None:
         result["fast_episode_review"] = {**new_fast,"prediction_available":inference is not None}
-        if labels.get("fast_counts"):
-            raise ValueError("use explicit episode reviews or legacy count labels, not both")
-    countable = labels.get("fast_counts", []) if new_fast is None else new_fast["countable"]
-    hidden = list(labels.get("fast_unknown_windows", []))
-    if new_fast is not None:
-        hidden.extend({**row, "reason": row["reasons"][0]} for row in new_fast["unscored"])
     if inference is not None or countable or hidden:
-        for row in [*countable, *hidden]:
-            a, b = span(row["window_ms"])
-            if not coverage_window[0] <= a * 1000 < b * 1000 <= coverage_window[1]:
-                raise ValueError("count window outside feature span")
         result["fast_counts"] = score_counts(inference or {"windows":[]}, countable, hidden)
         # The offline scenario supplies human-selected windows, combatants and moves.
         # Keep the legacy diagnostic, including its assertions on unobservable spans.

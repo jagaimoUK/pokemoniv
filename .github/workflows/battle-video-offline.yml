@@ -5,6 +5,8 @@ on:
       - "pvpoke_battle_video_*"
       - "tests/battle_video_*"
       - "tests/browser_battle_video_*"
+      - "tests/browser_tournament_record_selection.cjs"
+      - "tests/make_battle_video_browser_fixtures.py"
       - "tools/battle_video_*"
       - "tests/test_battle_video_*"
       - ".github/workflows/battle-video-offline.yml"
@@ -40,3 +42,9 @@ jobs:
           node tests/battle_video_visual_integration.cjs
           node tests/battle_video_stream_gauge.cjs
           python -m unittest discover -s tests -p 'test_battle_video_*.py' -v
+      - name: Authenticated R01 and Android JSON in the browser at four widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture_dir="$RUNNER_TEMP/battle-video-browser"
+          PYTHONPATH=. python -B tests/make_battle_video_browser_fixtures.py "$fixture_dir"
+          TEST_VIDEO_R01="$fixture_dir" node tests/browser_tournament_record_selection.cjs
