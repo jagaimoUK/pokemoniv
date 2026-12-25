@@ -25,6 +25,14 @@ def request():
 
 
 class SpectatorTests(unittest.TestCase):
+    def test_fixed_slots_are_two_distinct_triples(self):
+        good = [0, 1, 5]
+        spectator.validate(dict(request(), fixed_slots=[good, good]), engine)
+        for wrong in (None, [good], [good,good,good], [good,None], [good,[0,1]],
+                      [good,[False,1,2]], [[0,1,1],good], [good,[-1,0,2]], [good,[0,1,6]]):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                spectator.validate(dict(request(), fixed_slots=wrong), engine)
+
     def test_malformed_and_incompatible(self):
         for changes in ({"spectator": 1}, {"spectator": False}, {"mode": "build"},
                         {"ruleset": "ultra"}, {"practice_slots": [0, 1, 2]}, {"quality": {}},
@@ -38,6 +46,15 @@ class SpectatorTests(unittest.TestCase):
             payload["members"][0].update(extra)
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 spectator.validate(payload, engine)
+
+    def test_unsupported_cramorant_even_without_cp_or_with_complete_build(self):
+        for sid in ("cramorant_gulping", "cramorant_gorging", "cramorant_other"):
+            for fields in ({}, {"cp":1500, "atk":0, "def":14, "hp":11, "level_override":27}):
+                row = dict(card(sid), **fields)
+                with self.subTest(sid=sid, fields=fields), patch.object(PartyBuilder, "_normalize", return_value=[row]), \
+                     patch.object(spectator.battle, "_is_legal_cpu_species", return_value=True), \
+                     self.assertRaisesRegex(ValueError, "観戦では未対応"):
+                    spectator._normalize(PartyBuilder, [row], {}, {}, [], engine, "相手", {})
 
     def test_cancel_before_worker(self):
         with TemporaryDirectory() as folder:
@@ -93,6 +110,54 @@ class SpectatorTests(unittest.TestCase):
             work = Path(folder)
             party = PartyBuilder(work)
             with patch.dict(os.environ, {"PVP_ENGINE":"direct"}):
+                fixed = dict(payload, fixed_slots=[[1,4,0],[2,5,3]])
+                with patch.object(spectator, "_select", side_effect=AssertionError("no auto selection")), \
+                     patch.object(party, "_matrix", side_effect=AssertionError("no static matrix")):
+                    first = spectator.compute(party, None, fixed, catalog, species, cpms, engine, work)
+                    reverse = dict(payload, fixed_slots=[[1,0,4],[2,3,5]])
+                    second = spectator.compute(party, None, reverse, catalog, species, cpms, engine, work)
+                    self.assertEqual(first["frames"], second["frames"])
+                    self.assertEqual(first["practice"], second["practice"])
+                    self.assertEqual(first["selection"]["reason"], {})
+                    self.assertEqual([x["species"] for x in first["selection"]["own"]],
+                                     [payload["members"][i]["species"] for i in [1,0,4]])
+                    summary = first["comparison"]
+                    self.assertEqual(summary["total"]["tested"], 49)
+                    self.assertLessEqual(summary["total"]["unique"], 49)
+                    for group in [*summary["profile"], *(p["counts"] for p in summary["probes"])]:
+                        self.assertEqual(group["tested"], sum(group[k] for k in ("wins","losses","draws","unresolved")))
+                    for line in summary["branches"]:
+                        change = line["change"]
+                        self.assertIn(change["action"], change["legal"])
+                        self.assertNotEqual(change["before"], change["action"])
+                        self.assertEqual(line["frames"][0], first["frames"][0])
+                    # With seed 1225 the original worker tried to counter a step-19
+                    # switch at step 1. Reorder the bench in the synthetic roster.
+                    late = dict(payload, members=[payload["members"][i] for i in (3,4,2,0,1,5)],
+                                opponents=[payload["opponents"][i] for i in (3,1,0,2,4,5)],
+                                fixed_slots=[[0,1,2],[0,1,2]])
+                    replay = spectator.compute(party, None, late, catalog, species, cpms, engine, work)
+                    comparison = replay["comparison"]
+                    self.assertEqual(replay["outcome"], "opponent_ko_win")
+                    self.assertEqual([p["tested"] for p in comparison["profile"]], [7]*7)
+                    self.assertEqual(comparison["total"]["tested"], 49)
+                    self.assertEqual(comparison["probes"][0]["kind"], "alternative")
+                    self.assertTrue(all(p["counts"]["tested"] <= 160 for p in comparison["probes"]))
+                    branches = comparison["branches"]
+                    self.assertEqual([(b["kind"], b["change"]["step"], b["outcome"]) for b in branches], [
+                        ("alternative", 19, "self_ko_win"), ("counter", 21, "opponent_ko_win"),
+                        ("answer", 54, "self_ko_win"), ("recounter", 56, "opponent_ko_win"),
+                    ])
+                    previous, step = replay["frames"], 0
+                    for branch in branches:
+                        at = branch["change"]["step"]
+                        self.assertGreater(at, step)
+                        self.assertEqual(branch["frames"][:at], previous[:at])
+                        previous, step = branch["frames"], at
+                    with patch.object(spectator,"calculation_version",side_effect=["1","2"]), \
+                         patch.object(spectator,"_run_worker",return_value=first):
+                        with self.assertRaisesRegex(ValueError, "ゲームデータが更新"):
+                            spectator.compute(party, None, fixed, catalog, species, cpms, engine, work)
                 result = spectator.compute(party, None, payload, catalog, species, cpms, engine, work)
                 self.assertEqual(result["kind"], "ai_spectator")
                 self.assertIn(result["outcome"], {"self_ko_win","opponent_ko_win","simultaneous_ko"})

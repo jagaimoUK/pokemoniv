@@ -460,3 +460,103 @@ test("only construction creates the construction CPU for both sides", t => {
   simulate("standard");
   assert.equal(factory.mock.callCount(), 2, "construction");
 });
+
+test("spectator probes require a visible difference and a reachable, matching decision", () => {
+  const {simulate} = require("../pvpoke_party_spectator.js");
+  const input = {gamemasterPath:master, seed:1225, handoff:{
+    schema:"rl-private-3v3-handoff-v1", ruleset_id:"cp1500-lv50-v1",
+    own_team:wrap([0,1,4]), opponent_team:wrap([2,3,5])}};
+  const standard = {intents:["standard","standard"], edits:[]};
+  const original = simulate(input, standard, true, 1);
+  const edit = original.options[0];
+  const branch = change => simulate(input, {...standard, edits:[change]}, false);
+  assert.ok(branch(edit));
+  assert.equal(branch({...edit, before:edit.action}), null);
+  assert.equal(branch({...edit, turn:edit.turn+1}), null);
+  assert.equal(branch({...edit, step:original.frames.length}), null);
+  // Identical public histories provide no signal, even when legal alternatives exist.
+  const reply = prior => simulate(input, standard, false, 1, edit.step, {observations:prior}).options;
+  assert.deepEqual(reply(original.observations), []);
+  assert.deepEqual(reply([]), []);
+  const visibleAt = original.options.find(e=>e.step>edit.step+3).step;
+  const prior = original.observations.slice();
+  const view = JSON.parse(prior[visibleAt]);
+  view.opponent.shields = view.opponent.shields === 2 ? 1 : 2;
+  prior[visibleAt] = JSON.stringify(view);
+  assert.deepEqual(reply(prior), original.options.filter(e=>e.step>=visibleAt));
+  assert.deepEqual(simulate(input, standard, false, 1, visibleAt, {observations:prior}).options, []);
+  assert.equal(simulate(input, standard, false).signature, original.signature);
+});
+
+test("spectator probes a surviving line after the parent's final KO, but not after a cutoff", () => {
+  const {createHash} = require("node:crypto");
+  const {runInThisContext} = require("node:vm");
+  const file = path.join(__dirname, "../pvpoke_party_spectator.js");
+  const load = runInThisContext("(function(require, module) {" + fs.readFileSync(file, "utf8") + "\n})", {filename:file});
+  const worker = {exports:{}};
+
+  // Start at the last two active Pokémon. At step 2 the charge kills
+  // unless shielded. If play continues, the opponent can win by charging.
+  function createEndgame({cutoff, oversized}) {
+    const initial = {turn:1, sides:[0,1].map(side => ({
+      team:[{species:"active-"+side, hp:1, energy_points:50}, {hp:0}, {hp:0}], active_slot:0, shields:1,
+    }))};
+    const state = structuredClone(initial);
+    let outcome = null;
+    function observe(side) {
+      if (outcome) return null;
+      const legal = state.turn === 2 && side === 0 ? ["shield_no","shield_yes"] :
+        state.turn === 1 || side === 0 ? ["fast"] : state.turn === 2 ? ["wait"] : ["fast","charge_0"];
+      return {own:state.sides[side], opponent:{active_species:state.sides[1-side].team[0].species},
+        turn:state.turn, phase:legal[0] === "shield_no" ? "shield" : "turn", legal_actions:legal};
+    }
+    function response() {
+      return {observation:observe(0), terminated:outcome?.endsWith("_ko_win") ?? false,
+        info:{outcome, elapsed_ms:(state.turn-1)*500}};
+    }
+    return {observe,response,privateReplay:()=>({initial,state,events:[]}),
+      step(actions) {
+        if (state.turn === 2 && actions[0] === "shield_no" && cutoff !== "decision_limit") {
+          outcome = cutoff ?? "opponent_ko_win";
+          if (!cutoff) state.sides[0].team[0].hp = 0;
+        } else if (state.turn === 3 && (!cutoff || actions[1] === "charge_0")) {
+          const loser = actions[1] === "charge_0" ? 0 : 1;
+          state.sides[loser].team[0].hp = 0;
+          outcome = loser ? "self_ko_win" : "opponent_ko_win";
+        }
+        if (oversized) state.padding = "a".repeat(4*1024*1024);
+        state.turn++;
+        return response();
+      }};
+  }
+
+  load(id => ({
+    "./pvpoke_party_native.js": {createTeamSession:createEndgame},
+    "./pvpoke_party_cpu.js": {createPartyCpu:() => view => view.legal_actions[0]},
+    "./pvpoke_party_continuity.js": {intentAction:(_view,_intent,_used,action) => action},
+  })[id] ?? require(id), worker);
+  const {run, simulate} = worker.exports;
+  const input = {gamemasterPath:master, expectedSha256:createHash("sha256").update(fs.readFileSync(master)).digest("hex"),
+    seed:1225, fixed:true, handoff:{}};
+  const standard = {intents:["standard","standard"], edits:[]};
+  const parent = simulate(input, standard, false, 1, 2);
+  assert.equal(parent.outcome, "opponent_ko_win");
+  assert.equal(parent.observations.length, 0);
+  const saved = {side:0, step:2, turn:2, before:"shield_no", action:"shield_yes"};
+  const survive = {...standard, edits:[saved]};
+  const reply = prior => simulate(input, survive, false, 1, 2, prior).options;
+  assert.deepEqual(reply(parent), [{side:1, step:3, turn:3, before:"fast", action:"charge_0"}]);
+  for (const cutoff of ["timeout","turn_limit","unsupported","decision_limit","output_limit"]) {
+    const limited = simulate({...input, handoff:{cutoff, oversized:cutoff === "output_limit"}},
+      standard, cutoff === "output_limit", 1, 2);
+    assert.equal(limited.outcome, cutoff);
+    assert.deepEqual(reply(limited), [], cutoff);
+  }
+  assert.deepEqual(reply({observations:[]}), []);
+  const result = run(input);
+  assert.equal(result.comparison.total.tested, 49);
+  assert.deepEqual(result.comparison.branches.map(b => [b.kind,b.change.step,b.outcome]), [
+    ["alternative",2,"self_ko_win"], ["counter",3,"opponent_ko_win"],
+  ]);
+  assert.equal(result.comparison.probes.find(p => p.kind === "counter").counts.tested, 1);
+});

@@ -1,19 +1,17 @@
 """Bounded, local Great League opponent CP evidence; never a claimed actual IV build.
 
-Only aggregate static ratings leave this module's analysis response. The
+Only aggregate static ratings enter the report. IV examples stay local. The
 enumerator includes every compatible IV/PL under the declared battle domain;
 the engine sees a deterministic, non-random sample and no private identifiers.
 """
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
-from itertools import product
 import math
 import re
 from time import monotonic
 
 from pvpoke_batch_v2 import charged_move_pool, valid_charged_pair
+from pvpoke_cp_candidates import CPCandidate, matches, representative
 from pvpoke_mega import compute_cp, is_mega_form
 
 
@@ -33,14 +31,6 @@ SID = re.compile(r"[a-z0-9_][a-z0-9_-]{0,79}\Z")
 MOVE = re.compile(r"[A-Z0-9_]{1,100}\Z")
 OWN_FIELDS = frozenset(("species", "fast", "charged1", "charged2", "atk", "def", "hp", "level"))
 OPP_FIELDS = frozenset(("species", "fast", "charged1", "charged2", "cp"))
-
-
-@dataclass(frozen=True, slots=True)
-class CPCandidate:
-    level: float
-    attack: int
-    defense: int
-    stamina: int
 
 
 def _level(level, cap=MAX_LEVEL):
@@ -99,12 +89,15 @@ def _bounds(raw):
     return (int(low * 2), min(int(high * 2), MAX_LEVEL * 2))
 
 
-def _form(sid, species):
+def _registered_form(sid, species):
     raw = species.get(sid)
-    # Explicit catalog form only. Special changing forms need a separate
-    # matchup contract; never substitute the base/form's numbers.
-    if (not isinstance(raw, dict) or is_mega_form(sid) or "mega" in (raw.get("tags") or ())
-            or sid.startswith(("minior", "mimikyu", "cramorant")) or raw.get("formChange")):
+    if (not isinstance(raw, dict) or is_mega_form(sid) or "mega" in (raw.get("tags") or ())):
+        return None
+    # Only the exact pre-battle form has a registration CP. Never map a
+    # loaded form back to the base, even if change metadata is missing.
+    if sid == "cramorant":
+        return raw if raw.get("speciesId", sid) == sid else None
+    if sid.startswith(("minior", "mimikyu", "cramorant")) or raw.get("formChange"):
         return None
     return raw
 
@@ -116,7 +109,7 @@ def enumerate_cp_candidates(species_id, observed_cp, species, cpms):
     assumption beyond known catalog level bounds. Each binary search compares
     floor CP using the same operation order as the repository's CP function.
     """
-    raw = _form(species_id, species)
+    raw = _registered_form(species_id, species)
     stats = _stats(raw) if raw is not None else None
     bounds = _bounds(raw) if raw is not None else None
     if (stats is None or bounds is None or type(observed_cp) is not int
@@ -131,19 +124,8 @@ def enumerate_cp_candidates(species_id, observed_cp, species, cpms):
     if (any(type(x) not in (int, float) or not math.isfinite(x) or not 0 < x < 2 for x in all_cpms)
             or any(a >= b for a, b in zip(all_cpms, all_cpms[1:]))):
         raise ValueError("Invalid CPM table")
-    squared = tuple(cpm ** 2 for cpm in all_cpms)
-    roots_def = tuple(math.sqrt(stats[1] + x) for x in range(16))
-    roots_hp = tuple(math.sqrt(stats[2] + x) for x in range(16))
-    found = []
-    for atk, defn, hp in product(range(16), repeat=3):
-        factor = (stats[0] + atk) * roots_def[defn] * roots_hp[hp]
-        def cp_at(cpm_sq):
-            return max(10, math.floor(factor * cpm_sq / 10.0))
-        first = bisect_left(squared, observed_cp, key=cp_at)
-        if first == len(squared) or cp_at(squared[first]) != observed_cp:
-            continue
-        end = bisect_right(squared, observed_cp, lo=first, key=cp_at)
-        found.extend(CPCandidate((lower + i) / 2.0, atk, defn, hp) for i in range(first, end))
+    levels = [((lower + i) / 2, cpm) for i, cpm in enumerate(all_cpms)]
+    found = matches(raw["baseStats"], levels, observed_cp)
     return tuple(sorted(found, key=lambda c: (c.level, c.attack, c.defense, c.stamina)))
 
 
@@ -186,8 +168,8 @@ def _prepared(row, moves, candidate, cp):
 def _owner_build(row, species, cpms):
     if row is None or any(row[k] is None for k in ("atk", "def", "hp", "level")):
         return None, "missing_own_build"
-    raw = _form(row["species"], species)
-    if raw is None:
+    raw = _registered_form(row["species"], species)
+    if raw is None or row["species"] == "cramorant":
         return None, "unsupported_form"
     bounds = _bounds(raw)
     if _stats(raw) is None or bounds is None:
@@ -205,12 +187,13 @@ def _owner_build(row, species, cpms):
     return _prepared(row, moves, candidate, cp), None
 
 
-def _opponent_builds(row, species, cpms, cache):
+def _opponent_builds(row, species, cpms, cache, *, static=False):
+    """CP-compatible examples for role analysis. Gate the static matrix separately."""
     if row is None or row["cp"] is None:
         return 0, (), "missing_cp"
     if row["cp"] > CP_CAP:
         return 0, (), "cp_outside_league"
-    raw = _form(row["species"], species)
+    raw = _registered_form(row["species"], species)
     if raw is None:
         return 0, (), "unsupported_form"
     stats = _stats(raw)
@@ -219,17 +202,25 @@ def _opponent_builds(row, species, cpms, cache):
     key = row["species"], row["cp"]
     if key not in cache:
         all_candidates = enumerate_cp_candidates(*key, species, cpms)
-        cache[key] = len(all_candidates), _sample(all_candidates, stats, cpms)
-    count, sampled = cache[key]
+        sampled = _sample(all_candidates, stats, cpms)
+        if row["species"] == "cramorant" and all_candidates:
+            best = representative(all_candidates, raw["baseStats"], cpms)
+            all_candidates = (best, *(c for c in all_candidates if c != best))
+            sampled = tuple(dict.fromkeys((best, *sampled)))[:SAMPLE_LIMIT]
+        # Keep full lists only for the local Cramorant preview, per request.
+        cache[key] = len(all_candidates), sampled, all_candidates if row["species"] == "cramorant" else ()
+    count, sampled, _ = cache[key]
     if not count:
         return 0, (), "no_cp_match"
     moves = _moves(row, raw)
     if moves is None:
         return count, (), "missing_moves"
+    if static and row["species"] == "cramorant":
+        return count, (), "unsupported_form"
     return count, tuple(_prepared(row, moves, c, row["cp"]) for c in sampled), None
 
 
-def build_matchup_evidence(*, own, opponents, pairs, species, cpms, simulate, deadline=None):
+def build_matchup_evidence(*, own, opponents, pairs, species, cpms, simulate, deadline=None, local_candidates=None):
     """Return anonymous rating counts from at most three batched native calls.
 
     Callback receives exact prepared rows, shields; returns only a contiguous
@@ -244,7 +235,13 @@ def build_matchup_evidence(*, own, opponents, pairs, species, cpms, simulate, de
         if left not in own_cache:
             own_cache[left] = _owner_build(own[left], species, cpms)
         if right not in enemy_cache:
-            enemy_cache[right] = _opponent_builds(opponents[right], species, cpms, candidate_cache)
+            opponent = opponents[right]
+            enemy_cache[right] = _opponent_builds(opponent, species, cpms, candidate_cache, static=True)
+            if (local_candidates is not None and enemy_cache[right][0]
+                    and opponent["species"] == "cramorant"):
+                _, _, candidates = candidate_cache[("cramorant", opponent["cp"])]
+                local_candidates.append(dict(opponent_index=right, builds=[
+                    [c.attack, c.defense, c.stamina, c.level] for c in candidates]))
         own_build, own_reason = own_cache[left]
         count, builds, enemy_reason = enemy_cache[right]
         row = dict(own_slot=left, opponent_index=right, status="uncomputed",

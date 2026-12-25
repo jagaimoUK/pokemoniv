@@ -267,12 +267,13 @@ function mountTournamentMatchReview(host, options) {
    for (const row of cp.evidence.rows) {
     const mine=report.report.own[row.own_slot]?.species;
     const theirs=report.report.opponents.find(r=>r.id===row.roster)?.slots[row.opponent_slot]?.species;
-    const reasons={missing_cp:'CP未記録',missing_moves:'技未記録',no_cp_match:'一致候補なし',missing_own_build:'自分の個体条件が未入力'};
+    const reasons={unsupported_form:'この形態の対面計算は未対応',missing_cp:'CP未記録',missing_moves:'技未記録',no_cp_match:'一致候補なし',missing_own_build:'自分の個体条件が未入力'};
     const lines=row.conditions?.map(c=>'盾'+c.own_shields+'枚 '+c.above_500+'/'+c.equal_500+'/'+c.below_500)||[];
     const mixed=row.conditions?.some(c=>c.above_500 && c.below_500);
-    list.append(el('li',display(mine)+' 対 '+display(theirs)+'　'+(lines.length ?
-     row.sampled_count+'/'+row.candidate_count+'候補（評価500より上／同値／下） '+lines.join('、')+(mixed?'。個体によって変わります。':'') :
-     '未計算（'+(reasons[row.reason]||'条件外または計算不足')+'）')));
+    const item=el('li',display(mine)+' 対 '+display(theirs)+'　');
+    if(lines.length)item.append(row.sampled_count+'/'+row.candidate_count+'候補（評価500より上／同値／下） '+lines.join('、')+(mixed?'。個体によって変わります。':''));
+    else tournamentCpPreview(item,row,cp.local_candidates,reasons[row.reason]||'条件外または計算不足');
+    list.append(item);
    }
    details.append(list);
   }
