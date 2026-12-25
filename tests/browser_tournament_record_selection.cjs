@@ -180,7 +180,8 @@ async function reviewIntegrity(conf,folder,width){
   const open=async()=>{
    const rows=loc('#tourRecordList article:first-child details').first();
    if(!await rows.evaluate(e=>e.open))await rows.locator('summary').first().tap();
-   await rows.locator('.tour-record-review-entry button').nth(1).tap();
+   await rows.locator('.tour-record-review-entry').nth(1)
+    .getByRole('button',{name:/振り返りを開く$/}).tap();
    await loc('#tourReviewConsult').filter({hasText:'2戦目'}).waitFor();
   };
   const run=async()=>{
