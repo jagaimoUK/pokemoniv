@@ -64,7 +64,9 @@ from pvpoke_tournament_ai import (REPORT_SCHEMA_EVENT, MAX_REPORT_BYTES, _body a
                                   digest as tournament_digest, _owner as tournament_owner,
                                   server_actor as tournament_actor)
 import pvpoke_tournament_cp_projection as tournament_cp
+import pvpoke_tournament_consultation as tournament_consultation
 import pvpoke_tournament_event_analysis as tournament_event_analysis
+from pvpoke_tournament_roles import VERSION as TOURNAMENT_ROLE_VERSION
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
 _TOURNAMENT_GATEWAY = None
@@ -855,6 +857,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'connection': INDIVIDUAL_CONNECTIONS.issue(result['individual']['instance_id'])})
         return self.respond(200, result)
 
+    def tournament_role_scope(self):
+        raw = self.headers.get("Cookie", "")
+        if not BROWSER_LOGIN.valid(raw):
+            return None
+        cookie = SimpleCookie(raw)[BROWSER_LOGIN.COOKIE_NAME].value
+        return hmac.new(API_KEY.encode(), ('team-battle:cookie:' + cookie).encode(), 'sha256').hexdigest()
+
     def team_battle_request(self, args, scope, record_owner=None):
         operation = self.path.removeprefix(team_battle.APP_PATH)
         if operation == "selection-roles" and ("review_ref" in args or "review_refs" in args):
@@ -867,11 +876,9 @@ class Handler(BaseHTTPRequestHandler):
                 storage = Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
                 tournament_event_analysis.verify_role_records(
                     TournamentRegistry(storage, None), tournament_actor(private_root_key=True), args)
-                raw = self.headers.get("Cookie", "")
-                if not BROWSER_LOGIN.valid(raw):
+                scope = self.tournament_role_scope()
+                if scope is None:
                     return self.unauthorized()
-                cookie = SimpleCookie(raw)[BROWSER_LOGIN.COOKIE_NAME].value
-                scope = hmac.new(API_KEY.encode(), ('team-battle:cookie:' + cookie).encode(), 'sha256').hexdigest()
             except TournamentDenied as exc:
                 return self.respond(exc.status, {"error":"試合を照合できません。"})
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
@@ -1395,6 +1402,40 @@ class Handler(BaseHTTPRequestHandler):
             review_packet=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
+            if operation in tournament_consultation.OPERATIONS:
+                catalog_value = None
+
+                def catalog():
+                    nonlocal catalog_value
+                    if catalog_value is None:
+                        catalog_value = backend._request("/api/catalog", timeout=8)
+                    return catalog_value
+
+                def calculation_version():
+                    try:
+                        return dict(catalog=self.tournament_cp_catalog_stamp(catalog()),
+                                    engine=tactical_history.engine_revision(), roles=TOURNAMENT_ROLE_VERSION,
+                                    cp=tournament_cp.METHOD)
+                    except (backend.BridgeError, OSError, TimeoutError):
+                        raise TournamentDenied("consultation_verification_unavailable", 503) from None
+
+                registry = TournamentRegistry(storage, catalog)
+
+                def role_lookup(receipt):
+                    scope = self.tournament_role_scope()
+                    if scope is None:
+                        return None
+                    tournament_event_analysis.verify_role_records(registry, actor, receipt)
+                    try:
+                        response = backend._request(team_battle.API_PATH + "selection-roles", receipt,
+                            headers={'X-PvPoke-Token': backend._token(), team_battle.SCOPE_HEADER: scope}, timeout=8)
+                        return response["reviews"]
+                    except (backend.BridgeError, TimeoutError):
+                        return None
+
+                consultation = tournament_consultation.Consultations(
+                    registry, catalog_version=calculation_version, role_lookup=role_lookup)
+                return self.respond(200, consultation.request(actor, args))
             if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,
                              tournament_event_analysis.RUN,tournament_event_analysis.RUN_RECORDS):
                 record_selection=operation==tournament_event_analysis.RUN_RECORDS

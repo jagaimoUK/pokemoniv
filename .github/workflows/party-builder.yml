@@ -31,6 +31,8 @@ on:
       - "tests/browser_tournament_event_workflow.cjs"
       - "tests/browser_tournament_record_selection.cjs"
       - "tests/test_tournament_record_selection.py"
+      - "pvpoke_tournament_consultation.py"
+      - "tests/test_tournament_consultation.py"
       - "pvpoke_tournament_cp_*.py"
       - "tests/test_tournament_cp_evidence.py"
       - "tests/test_tactical_history.py"
@@ -130,7 +132,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v
           python -m unittest discover -s tests -p 'test_tournament_rehearsal.py' -v
-          PYTHONPATH=.:tests python -m unittest test_tournament_record_selection test_tournament_cp_evidence test_tactical_history test_tactical_replay_eligibility test_tournament_gateway -v
+          PYTHONPATH=.:tests python -m unittest test_tournament_consultation test_tournament_record_selection test_tournament_cp_evidence test_tactical_history test_tactical_replay_eligibility test_tournament_gateway -v
           node --test tests/test_battle_sound.cjs tests/test_fast_hit_packets.js tests/test_battle_move_feedback.js tests/test_fast_hit_visual.cjs tests/test_fast_count_battle.js tests/test_battle_cadence_fearow_quagsire.cjs
           python -m unittest discover -s tests -p 'test_tournament_event_analysis.py' -v
           python -m unittest discover -s tests -p 'test_tournament_doc*.py' -v
@@ -242,6 +244,12 @@ jobs:
           node tests/browser_saved_practice_recovery.cjs
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e CHROME_BIN=/usr/bin/chromium -e TASK86_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_task86_shield_history.cjs
 
+      - name: ChatGPT tournament consultation and answer round trip
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --consultation
+          for width in 720 1280; do
+            docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --consultation "$width"
+          done
       - name: CP-constrained tournament analysis and anonymous copy
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --cp-evidence

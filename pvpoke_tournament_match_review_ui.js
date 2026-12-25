@@ -115,6 +115,11 @@ function mountTournamentMatchReview(host, options) {
   }catch{}
   return null;
  };
+ const receiptPlan=(g,{side,base,ticket})=>{
+  const o=g.observation;
+  return {side,base,ticket,observed:side==='enemy'?[]:
+   o.observed_picks||[o.lead,...o.bench].filter(i=>i!=null),lead:side==='enemy'?null:o.lead};
+ };
  const forget=g=>{
   const p=receipt(g);
   try{sessionStorage.removeItem(slot(g));}catch{}
@@ -122,7 +127,7 @@ function mountTournamentMatchReview(host, options) {
   // restore this ticket nor evict the next comparison.
   if(p)void api('team-battle/selection-roles',{discard_review:p.ticket},'').catch(()=>{});
  };
- let suspendedRoles;
+ let suspendedRoles,openChatGpt=false;
  const current = () => host.isConnected && options.current();
  const reset = () => {
   suspendedRoles=null;
@@ -153,6 +158,7 @@ function mountTournamentMatchReview(host, options) {
  const read = ref => options.request('read-match-review',{ref});
  const show = (next, focus) => {
   if(next==='consult')suspendedRoles=host.querySelector('#tourReviewRoles');
+  openChatGpt=next==='consult'&&focus==='[data-consultation="issue"]';
   page = next;
   render(next==='review'?suspendedRoles:null);
   if(next==='review')suspendedRoles=null;
@@ -417,6 +423,11 @@ function mountTournamentMatchReview(host, options) {
     if(!reply?.review_ticket){forget(target);return;}
     try{
      sessionStorage.setItem(slot(target),JSON.stringify({...plan,ticket:reply.review_ticket,expires:Date.now()+600000}));
+     const stamp=contextKey(),group=packet;
+     options.consultationRoleSource?.(target.ref,()=>{
+      const proof=receipt(target);
+      return proof&&contextKey()===stamp?{...tournamentRoleInputs(group),shields:[2,2],plan:receiptPlan(target,proof)}:null;
+     });
     }catch{announce.textContent='比較の照合情報を保持できません。試算を除いてコピーできます。';}
    },
    proof:async()=>active(),
@@ -522,7 +533,8 @@ function mountTournamentMatchReview(host, options) {
    if(selected.observation)host.append(existingRoles||rolePanel());
    host.append(practicePanel());
    const footer=el('footer',null,'trv-footer');
-   footer.append(button(matchName(selected)+'を詳しくAIに相談',()=>show('consult'),'tourReviewConsult'));
+   footer.append(button('ChatGPTに相談・回答を見る',()=>show('consult','[data-consultation="issue"]'),'tourReviewChatGpt'),
+    button(matchName(selected)+'を詳しくAIに相談',()=>show('consult'),'tourReviewConsult'));
    host.append(footer);
    return;
   }
@@ -619,11 +631,7 @@ function mountTournamentMatchReview(host, options) {
     const pending=games().map(g=>({g,p:receipt(g)})).filter(x=>x.p);
     if(valid()&&stamp===revision&&chosen().has('simulation')&&pending.length&&
        options.rule()==='cp1500-lv50'&&getMon().every(r=>r?.species&&!r.charged3&&r.mega_level==null)){
-     const plans=pending.map(({g,p:{side,base,ticket}})=>{
-      const o=g.observation;
-      return {side,base,ticket,observed:side==='enemy'?[]:
-       o.observed_picks||[o.lead,...o.bench].filter(i=>i!=null),lead:side==='enemy'?null:o.lead};
-     });
+     const plans=pending.map(({g,p})=>receiptPlan(g,p));
      try{
       const result=await api('team-battle/selection-roles',{...tournamentRoleInputs(packet),
        review_refs:pending.map(x=>x.g.ref),plans,shields:[2,2]},key);
@@ -679,6 +687,23 @@ function mountTournamentMatchReview(host, options) {
   },'tourReviewVertex');
   run.disabled=!checked||busy;
   consent.addEventListener('change',()=>{checked=consent.checked;run.disabled=!checked||busy;});
+  const chatGpt=mountTournamentConsultation(methods,{
+   plan, history:()=>({ref:selected.ref}), current,
+   request:options.request, practice:options.consultationPractice, drafts:options.consultationDrafts,
+   receipts:items=>{
+    const receipts={};
+    if(items.includes('cp')&&cp?.token&&context===contextKey())
+     receipts.cp_receipt={token:cp.token,...cpFields()};
+    if(items.includes('roles')&&context===contextKey()&&options.rule()==='cp1500-lv50'&&
+       getMon().every(r=>r?.species&&!r.charged3&&r.mega_level==null)){
+     const pending=games().map(g=>({g,p:receipt(g)})).filter(x=>x.p);
+     if(pending.length)receipts.role_receipt={...tournamentRoleInputs(packet),shields:[2,2],
+      review_refs:pending.map(({g})=>g.ref),plans:pending.map(({g,p})=>receiptPlan(g,p))};
+    }
+    return receipts;
+   },
+  });
+  if(openChatGpt){chatGpt.details.open=true;openChatGpt=false;}
   methods.append(group,el('h4','アプリ内で分析'),label,run);
   if(sameSeries)methods.append(button('この試合だけに戻す',()=>{sameSeries=false;reset();render();}));
   host.append(methods);

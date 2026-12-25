@@ -24,6 +24,250 @@ function tournamentPriorityCards(host,cards,openMatch){
  section.append(node('p',rank?'根拠に挙がった観点の数で優先表示しています。勝敗を左右したとは確認できていません。':'根拠の試合を照合できないか、反例にも挙がったため、優先順位を付けていません。','note'));
  host.append(section);
 }
+function mountTournamentConsultation(host, options) {
+ const el=node;
+ const makeButton=(label,action,name)=>{
+  const button=el('button',label);button.type='button';button.dataset.consultation=name;
+  button.onclick=action;return button;
+ };
+ const controls=()=>el('div',null,'tour-controls');
+ const details=el('details',null,'tour-consultation');
+ details.append(el('summary','ChatGPTに相談'));
+ const status=el('p');status.setAttribute('role','status');
+ const choices=el('fieldset');
+ choices.append(el('legend','コピーする項目'));
+ const fields=new Map();
+ for(const [key,label] of [['teams','登録編成と現在の自分の編成'],['games','記録した選出・先発・勝敗'],
+   ['summary','観測集計'],['cp','照合できたCP対面の計算'],['roles','照合できた3役の試算']]){
+  const caption=el('label',label),input=el('input');
+  input.type='checkbox';input.autocomplete='off';input.dataset.consultItem=key;
+  caption.prepend(input);choices.append(caption);fields.set(key,input);
+ }
+ const nameLabel=el('label','名前を含める範囲'),display=el('select');
+ display.append(new Option('匿名（共有用）','anonymous'),new Option('大会名・相手の表示名付き（本人用）','named'));
+ nameLabel.append(display);
+ const packetLabel=el('label','ChatGPTに貼り付ける相談内容'),packetText=el('textarea');
+ packetText.readOnly=true;packetText.rows=5;packetLabel.append(packetText);packetLabel.hidden=true;
+ const savedList=el('div'),response=el('section');response.hidden=true;
+ const rawLabel=el('label','回答原文'),raw=el('textarea');raw.rows=5;rawLabel.append(raw);
+ raw.dataset.consultation='raw';
+ const structured=el('details');structured.append(el('summary','根拠付きの仮説も保存する（任意）'));
+ const structuredLabel=el('label','仮説のJSON配列'),structuredText=el('textarea');
+ structuredText.rows=4;structuredText.dataset.consultation='structure';structuredLabel.append(structuredText);
+ structured.append(structuredLabel);
+ const results=el('div'),revisionLabel=el('label','保存済みの回答'),revisions=el('select');
+ revisionLabel.append(revisions);revisionLabel.hidden=true;
+ const matchLabel=el('label','練習する試合'),matches=el('select');matchLabel.append(matches);
+ let current=null, working=false, generation=0, listOffset=0, priorText;
+ const currentDraft=()=>options.drafts.get(current.packet.consultation_id);
+ const reset=()=>{
+  generation++;working=false;details.open=false;response.hidden=true;packetLabel.hidden=true;
+  raw.value=structuredText.value=packetText.value=status.textContent='';savedList.replaceChildren();top.after(status);
+  display.value='anonymous';for(const box of fields.values())box.checked=false;
+  if(priorText)priorText.value='';
+  more.hidden=true;current=null;actions.disabled=false;
+ };
+ const message={
+  stale_consultation:'試合や計算の版が更新されています。履歴を確認し、新しい相談を作ってください。',
+  consultation_revoked:'この相談の受付は終了しました。保存済みの回答は引き続き読めます。',
+  consultation_answer_conflict:'別の画面で先に保存されました。入力を残しました。保存結果を確認してください。',
+  consultation_request_conflict:'同じ保存操作に別の入力が使われました。保存結果を確認してください。',
+  invalid_consultation_evidence:'試合・計算の根拠を照合できません。入力を確認してください。',
+  invalid_consultation_input:'相談内容または回答の形式を確認してください。',
+  consultation_verification_unavailable:'試算の版を確認できません。保存済みの回答は閲覧できます。',
+  stale_prior_consultation:'以前の相談と保存した試合・計算が一致しません。登録していません。',
+ };
+ const run=async(task,{saving=false}={})=>{
+  if(working||!options.current())return;
+  working=true;actions.disabled=true;
+  const stamp=generation,valid=()=>stamp===generation&&host.isConnected&&options.current();
+  status.textContent=saving?'回答を保存しています。':'読み込み中…';
+  try{await task(valid);}
+  catch(error){
+   if(!valid())return;
+   const code=error.code;
+   status.textContent=message[code]|| (error.status===429?'操作が集中しています。入力を残しました。時間をおいて保存結果を確認できます。':
+    error.status===413?'回答の合計が24,000バイトを超えています。入力を残しています。':
+    error.status===401||error.status===403?'大会記録の接続を確認してください。':
+    saving?'保存結果を確認できません。入力を残しています。':'相談を読み込めませんでした。接続と対象の試合を確認してください。');
+  }finally{
+   if(stamp===generation){working=false;actions.disabled=false;}
+  }
+ };
+ const saveDraft=()=>{
+  if(!current)return;
+  const draft=currentDraft();
+  draft.raw=raw.value;draft.structure=structuredText.value;
+ };
+ raw.oninput=structuredText.oninput=saveDraft;
+ const showAnswer=data=>{
+  results.replaceChildren();
+  if(!data.answer)return;
+  const answer=data.answer;
+  results.append(el('h4','外部AIの回答 '+data.answer_version),
+   el('p',answer.structure?'外部AIの仮説。引用元を照合済み。':'外部AIの仮説。根拠未確認。'),
+   el('pre',answer.raw,'tour-consult-raw'));
+  for(const hypothesis of answer.structure||[]){
+   const part=el('section');
+   part.append(el('h5',hypothesis.hypothesis),
+    el('p','根拠 '+hypothesis.evidence.map(e=>e.match+(e.calc?' '+e.calc:' '+({
+     selected:'記録した選出',lead:'先発',outcome:'勝敗',own_selected:'自分の選出',own_lead:'自分の先発'
+    }[e.field]))).join('、')));
+   if(hypothesis.counterexample)part.append(el('p','反例 '+hypothesis.counterexample));
+   if(hypothesis.next)part.append(el('p','次に試すこと '+hypothesis.next));
+   results.append(part);
+  }
+ };
+ const show=data=>{
+  current=data;const id=data.packet.consultation_id;
+  if(!options.drafts.has(id))options.drafts.set(id,{raw:'',structure:'',pending:null});
+  const draft=currentDraft(),oldMatch=matches.value;
+  raw.value=draft.raw;structuredText.value=draft.structure;structured.open=!!draft.structure;
+  response.hidden=false;reply.after(status);
+  const writable=data.state==='current';
+  rawLabel.hidden=structured.hidden=save.hidden=revoke.hidden=!writable;
+  matches.replaceChildren(...data.packet.matches.map(m=>{
+   const name=data.packet.names?.[m.id];
+   return new Option([m.id,name?.trainer,m.game?m.game+'戦目':null].filter(Boolean).join('　'),m.id);
+  }));
+  if(Array.from(matches.options).some(o=>o.value===oldMatch))matches.value=oldMatch;
+  revisions.replaceChildren(...data.answers.map(a=>new Option('回答 '+a.version,String(a.version))));
+  if(data.answer_version)revisions.value=String(data.answer_version);
+  revisionLabel.hidden=!data.answers.length;
+  showAnswer(data);
+ };
+ const read=(id,valid,version)=>options.request('read-consultation',{id,display:display.value,
+  ...(version?{answer_version:version}:{})}).then(data=>{if(valid())show(data);return data;});
+ const returnPrompt=packet=>{
+  const {consultation_id,version}=packet;
+  return '保存するときは回答原文をそのまま使います。任意で、確認に使った根拠付きの仮説を別のJSON配列で返してください。'
+   +'各要素に kind（selection / roles / matchup / battle_decision / practice / uncertainty）、matches、evidence、hypothesis を含めてください。'
+   +'必要なら counterexample、next、practice（selection）を追加できます。'
+   +'evidence は {"match":"M001","field":"selected"} または {"match":"M001","calc":"C001"} のように、実際に含まれている参照だけを使ってください。'
+   +'field は selected、lead、outcome、own_selected、own_lead のうち記録がある項目を使ってください。'
+   +'時間切れや未計算を敗戦にせず、記録・試算の条件と仮説を区別してください。相談ID '+consultation_id+'、版 '+version+'。';
+ };
+ const copyPacket=async(packet,valid)=>{
+  const text=JSON.stringify(packet,null,2)+'\n\n'+returnPrompt(packet);
+  packetText.value=text;packetLabel.hidden=false;
+  try{
+   await navigator.clipboard.writeText(text);
+   if(valid()){
+    packetLabel.hidden=true;
+    status.textContent='相談内容をコピーしました。使いたいAIに貼り付けてください。';
+   }
+  }catch{
+   if(valid()){packetText.focus();packetText.select();status.textContent='表示した相談内容をコピーして、使いたいAIに貼り付けてください。';}
+  }
+  if(valid()&&packet.uncomputed.length)status.textContent+=' 照合できない試算は未計算と記載しました。';
+ };
+ const issue=makeButton('相談を保存してコピー',()=>{
+  top.after(status);
+  const plan=options.plan(),items=[...fields].filter(([,box])=>box.checked).map(([item])=>item);
+  if(!plan||!items.length){status.textContent='対象の大会か試合と、コピーする項目を選んでください。';return;}
+  const stamp=JSON.stringify(plan);
+  const receipts=options.receipts?.(items)||{};
+  void run(async valid=>{
+   const result=await options.request('issue-consultation',{...plan,...receipts,items,display:display.value});
+   if(!valid()||stamp!==JSON.stringify(options.plan()))return;
+   const data=await read(result.packet.consultation_id,valid);
+   if(valid())await copyPacket(data.packet,valid);
+  });
+ },'issue');
+ const refresh=makeButton('保存結果を確認',()=>void run(async valid=>{
+  const data=await read(current.packet.consultation_id,valid);
+  if(valid())status.textContent=data.state==='current'?'保存済みの回答を読み込みました。':message[data.state];
+ }),'refresh');
+ revisions.onchange=()=>void run(async valid=>{
+  await read(current.packet.consultation_id,valid,Number(revisions.value));
+  if(valid())status.textContent='';
+ });
+ const save=makeButton('回答を保存',()=>{
+  if(!current||current.state!=='current'||!raw.value.trim()){
+   status.textContent='回答原文を貼り付けてください。';return;
+  }
+  let structure;
+  if(structuredText.value.trim()){
+   try{structure=JSON.parse(structuredText.value);}
+   catch{status.textContent='仮説のJSONの形式を確認してください。入力を残しています。';return;}
+  }
+  saveDraft();
+  const draft=currentDraft(),body={id:current.packet.consultation_id,version:current.packet.version,raw:draft.raw,
+   ...(structure!==undefined?{structure}:{})};
+  const content=JSON.stringify(body);
+  if(draft.pending?.content!==content)draft.pending={content,id:crypto.randomUUID().replaceAll('-','')};
+  void run(async valid=>{
+   const saved=await options.request('save-consultation-answer',{...body,request_id:draft.pending.id,
+    previous_version:current.answers[0]?.version||0});
+   if(!valid())return;
+   status.textContent=saved.duplicate?'同じ回答は保存済みです。':'回答を保存しました。';
+   const data=await read(body.id,valid);
+   if(valid()&&data.state!=='current')status.textContent=message[data.state];
+  },{saving:true});
+ },'save');
+ const revoke=makeButton('相談の受付を終了',()=>void run(async valid=>{
+  const id=current.packet.consultation_id;
+  await options.request('revoke-consultation',{id});
+  if(valid()){await read(id,valid);if(valid())status.textContent=message.consultation_revoked;}
+ }),'revoke');
+ const copyAgain=makeButton('同じ相談をコピー',()=>void run(async valid=>{
+  const data=await read(current.packet.consultation_id,valid);
+  if(!valid())return;
+  if(data.state==='current')await copyPacket(data.packet,valid);
+  else status.textContent=message[data.state];
+ }),'copy-again');
+ const practice=makeButton('この試合で練習',()=>void run(async valid=>{
+  const value=await options.request('consultation-practice',{id:current.packet.consultation_id,match:matches.value});
+  if(valid())await options.practice(value.ref,status,valid);
+ }),'practice');
+ const renderList=async(valid,offset)=>{
+  const data=await options.request('list-consultations',{...options.history(),offset});
+  if(!valid())return;
+  listOffset=offset;
+  const list=el('div',null,'tour-controls');
+  for(const item of data.items){
+   const time=new Date(item.created*1000).toLocaleString();
+   list.append(makeButton(time+'・'+item.match_count+'試合・回答'+item.answer_count+'件'+(item.revoked?'・受付終了':''),
+    ()=>void run(async check=>{
+     const data=await read(item.id,check);
+     if(check()){status.textContent=message[data.state]||'相談を読み込みました。';response.scrollIntoView({block:'nearest'});}
+    }),'read'));
+  }
+  if(!offset)savedList.replaceChildren();
+  savedList.append(list);
+  status.textContent=offset||data.items.length?'相談履歴を読み込みました。':'保存済みの相談はありません。';
+  more.hidden=!data.more;
+ };
+ const history=makeButton('保存済みの相談を読む',()=>{top.after(status);void run(v=>renderList(v,0));},'history');
+ const more=makeButton('さらに読む',()=>void run(v=>renderList(v,listOffset+30)),'more');
+ more.hidden=true;
+ const actions=el('fieldset',null,'tour-consult-controls'),top=controls(),reply=controls();
+ top.append(issue,history);
+ reply.append(save,refresh,copyAgain,revoke);
+ response.append(el('h4','ChatGPTの回答を保存する'),rawLabel,structured,reply,revisionLabel,results,matchLabel,practice);
+ actions.append(choices,nameLabel,top,status,packetLabel,savedList,more,response);
+ if(options.allowPrior){
+  const former=el('details'),label=el('label','以前の相談の照合用データ（JSON）'),text=el('textarea');
+  priorText=text;text.rows=4;label.append(text);former.append(el('summary','以前の相談を照合'),label);
+  former.append(makeButton('保存大会と照合する',()=>{
+   former.append(status);
+   const plan=options.plan();
+   const items=[...fields].filter(([,box])=>box.checked).map(([item])=>item);
+   let prior;
+   try{prior=JSON.parse(text.value);}catch{status.textContent='照合用データの形式を確認してください。';return;}
+   if(!plan?.event_id||!items.length){status.textContent='保存大会とコピーする項目を選んでください。';return;}
+   void run(async valid=>{
+    const value=await options.request('register-prior-consultation',{...plan,...options.receipts?.(items),
+     prior,items,display:display.value});
+    if(valid()){await read(value.packet.consultation_id,valid);if(valid())status.textContent='以前の相談を登録しました。';}
+   });
+  },'prior'));
+  actions.append(former);
+ }
+ details.append(actions);host.append(details);
+ return {details,reset};
+}
+
 function setupTournamentRegistry(){
  const root=$('tournamentRegistry');
  if(!root||typeof root.querySelector!=='function')return;
@@ -38,6 +282,7 @@ function setupTournamentRegistry(){
  const scopeValid=credential=>key===credential&&!workspace?.hidden&&auth?.hidden===true;
  const selectable=()=>!selection?.hidden&&!workspace?.hidden&&auth?.hidden===true;
  const nav=$('tourManualLink').closest('nav');
+ const consultationDrafts=new Map(),consultationRoleSources=new Map();
  const selectionStore='tour-registry-selection-v1';
  const eventSelectionStore='tour-workflow-event-v1';
  const memoryId=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value)?value:'';
@@ -301,6 +546,43 @@ function setupTournamentRegistry(){
   {event_id:selectedEvent(),...(mode.value==='opponent'&&who.value?{opponent_id:who.value}:{})}),
   own:Array.from({length:6},(_,i)=>{const m=getMon()[i];return m?.species?{species:m.species,fast:m.fast||null,charged1:m.charged1||null,charged2:m.charged2||null}:null;})});
  const preparePlan=(plan,credential)=>request(plan.refs?'prepare-record-analysis':'prepare-event-analysis',plan,credential);
+ const eventConsultation=mountTournamentConsultation(methods,{
+  plan:()=>methodHasSelection()?wholePlan():null,
+  history:()=>selectedEvent()?{event_id:selectedEvent()}:{},
+  current:()=>scopeValid(scopeKey),
+  request:(op,args)=>request(op,args,scopeKey),
+  receipts:items=>{
+   const receipts={};
+   if(items.includes('cp')&&prepared?.cp?.token&&eqPlan(prepared.stamp)&&prepared.cp.stamp===cpStamp())
+    receipts.cp_receipt={token:prepared.cp.token,own_builds:cpOwn(),ruleset:cpRule()};
+   if(items.includes('roles')){
+    const selected=wholePlan(),groups=new Map();
+    const refs=new Set(selected.refs||[
+     ...(prepared&&eqPlan(prepared.stamp)?prepared.payload.timeline.map(m=>m.ref):[]),
+     ...savedRecords.filter(r=>r.event_id===selected.event_id&&
+      (!selected.opponent_id||recordRosters.get(r.roster_id)?.opponent_id===selected.opponent_id)).map(r=>r.ref),
+    ]);
+    for(const ref of refs){
+     const source=consultationRoleSources.get(ref)?.();
+     if(!source)continue;
+     const {plan,...inputs}=source, stamp=JSON.stringify(inputs);
+     if(!groups.has(stamp)){
+      if(groups.size===3)continue;
+      groups.set(stamp,{...inputs,review_refs:[],plans:[]});
+     }
+     const group=groups.get(stamp);
+     if(group.plans.length<3){group.review_refs.push(ref);group.plans.push(plan);}
+    }
+    if(groups.size)receipts.role_receipts=[...groups.values()];
+   }
+   return receipts;
+  },
+  practice:(ref,status,valid)=>practiceConsultationMatch(ref,status,valid,scopeKey),
+  drafts:consultationDrafts,allowPrior:true,
+ });
+ const revisit=makeButton('tourChatGptHistory','ChatGPTの回答を見る');
+ revisit.onclick=()=>{eventConsultation.details.open=true;go(eventConsultation.details.querySelector('[data-consultation="history"]'));};
+ stageImprove.append(revisit);
  const eqPlan=state=>state===JSON.stringify(wholePlan());
  const cpOwn=()=>getMon().map(m=>{
   if(!m?.species||!m.fast||!m.charged1||m.charged3||m.mega_level!=null||
@@ -532,6 +814,44 @@ function setupTournamentRegistry(){
   matchReview?.remove();
   matchReview=reviewInputs=null;
  }
+ async function practiceReviewedMatch(packet,chosen,switching,status,current,credential){
+    const state=JSON.stringify([wholePlan().own,cpStamp()]);
+    const still=()=>scopeValid(credential)&&state===JSON.stringify([wholePlan().own,cpStamp()]);
+    const observation=chosen.observation;
+    if(switching&&(!observation||observation.lead==null||observation.bench.some(x=>x==null))){
+     status.textContent='相手の先発・控えが未確定です。6→3の練習では別の想定を選べます。';return;
+    }
+    try{
+     await request('read-match-review',{ref:chosen.ref},credential);
+     if(!current()||!still())return;
+     if(!moveKnown(packet.slots)){
+      status.textContent='登録した相手の技構成に未記録があります。編成を確認してください。';return;
+     }
+     const fields=r=>({species:r.species,fast:r.fast,charged1:r.charged1,charged2:r.charged2});
+     const observed=observation?.lead!=null&&observation.bench.every(x=>x!=null)
+      ?[observation.lead,...observation.bench].map(i=>packet.slots[i].species):null;
+     clearRegistered();
+     registered={identity:packet.roster_id,privateAlias:packet.name,opponent:packet.slots.map(fields),
+      spectatorOpponent:aiSpectatorRosterSnapshot(packet.slots),
+      spectatorStillCurrent:()=>{const latest=recordRosters.get(packet.roster_id);return !latest||aiSpectatorRosterStamp(latest.slots)===aiSpectatorRosterStamp(packet.slots);},
+      rehearsalStillCurrent:still,recordSnapshot:true,history:'',outcomes:[],
+      reviewedMatch:{verify:()=>request('read-match-review',{ref:chosen.ref},credential),title:chosen.game?chosen.game+'戦目':'セット未確定の試合',observed,switching}};
+     $('tourAnalysisSource').textContent=registered.reviewedMatch.title+'の相手で選出を練習します。';
+     $('tourClearAnalysis').hidden=false;$('tourLegacyHistory').hidden=true;
+     if(openRegisteredSelectionPractice(registered)){closeMatchReview();go($('practicePick'));}
+     else status.textContent='自分の6体と計算状態を確認してください。';
+    }catch(e){
+     if(current())status.textContent=e.status===409?'試合が更新されています。一覧を再読み込みしてください。':
+      '選出練習を開けませんでした。接続とパーティを確認してください。';
+    }
+ }
+ async function practiceConsultationMatch(ref,status,valid,credential){
+  const current=()=>valid()&&scopeValid(credential);
+  const packet=await request('read-match-review',{ref},credential);
+  const chosen=packet.matches.find(match=>match.ref===ref);
+  if(!chosen)throw Object.assign(Error(),{status:409,code:'stale_consultation'});
+  if(current())await practiceReviewedMatch(packet,chosen,false,status,current,credential);
+ }
  function openMatchReview(ref,trigger){
   closeMatchReview();
   const credential=key, focus=trigger||document.activeElement;
@@ -566,37 +886,10 @@ function setupTournamentRegistry(){
     dropPrepared();
     paintRecords();
    },
-   practice:async(packet,chosen,switching,status)=>{
-    const state=JSON.stringify([wholePlan().own,cpStamp()]);
-    const still=()=>scopeValid(credential)&&state===JSON.stringify([wholePlan().own,cpStamp()]);
-    const observation=chosen.observation;
-    if(switching&&(!observation||observation.lead==null||observation.bench.some(x=>x==null))){
-     status.textContent='相手の先発・控えが未確定です。6→3の練習では別の想定を選べます。';return;
-    }
-    try{
-     await request('read-match-review',{ref:chosen.ref},credential);
-     if(!current()||!still())return;
-     if(!moveKnown(packet.slots)){
-      status.textContent='登録した相手の技構成に未記録があります。編成を確認してください。';return;
-     }
-     const fields=r=>({species:r.species,fast:r.fast,charged1:r.charged1,charged2:r.charged2});
-     const observed=observation?.lead!=null&&observation.bench.every(x=>x!=null)
-      ?[observation.lead,...observation.bench].map(i=>packet.slots[i].species):null;
-     clearRegistered();
-     registered={identity:packet.roster_id,privateAlias:packet.name,opponent:packet.slots.map(fields),
-      spectatorOpponent:aiSpectatorRosterSnapshot(packet.slots),
-      spectatorStillCurrent:()=>{const latest=recordRosters.get(packet.roster_id);return !latest||aiSpectatorRosterStamp(latest.slots)===aiSpectatorRosterStamp(packet.slots);},
-      rehearsalStillCurrent:still,recordSnapshot:true,history:'',outcomes:[],
-      reviewedMatch:{verify:()=>request('read-match-review',{ref:chosen.ref},credential),title:chosen.game?chosen.game+'戦目':'セット未確定の試合',observed,switching}};
-     $('tourAnalysisSource').textContent=registered.reviewedMatch.title+'の相手で選出を練習します。';
-     $('tourClearAnalysis').hidden=false;$('tourLegacyHistory').hidden=true;
-     if(openRegisteredSelectionPractice(registered)){closeMatchReview();go($('practicePick'));}
-     else status.textContent='自分の6体と計算状態を確認してください。';
-    }catch(e){
-     if(current())status.textContent=e.status===409?'試合が更新されています。一覧を再読み込みしてください。':
-      '選出練習を開けませんでした。接続とパーティを確認してください。';
-    }
-   },
+   consultationDrafts,
+   consultationRoleSource:(ref,read)=>consultationRoleSources.set(ref,read),
+   consultationPractice:(ref,status,valid)=>practiceConsultationMatch(ref,status,valid,credential),
+   practice:(packet,chosen,switching,status)=>practiceReviewedMatch(packet,chosen,switching,status,current,credential),
   });
  }
  function paintRecords(){
@@ -1654,6 +1947,7 @@ function setupTournamentRegistry(){
    if(scopeKey!==undefined){
     hideRegistryScope();connectKey.value='';connect.hidden=true;
     rosterDraft=[];slotsEl.replaceChildren();name.value='';editOpponent=null;editor.hidden=true;
+    consultationDrafts.clear();consultationRoleSources.clear();eventConsultation.reset();
     csv.value='';clearCsvReconnect();rosterError.textContent='';csvError.textContent='';
     notice.textContent='';dropPrepared();eventListVersion++;eventSelect.value='';eventNew.value='';eventDate.value='';eventSelect.replaceChildren(new Option('大会を指定しない（試合記録は大会未設定）',''));explainEvent();
    }
