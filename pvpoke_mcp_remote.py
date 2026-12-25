@@ -64,6 +64,8 @@ from pvpoke_tournament_ai import (REPORT_SCHEMA_EVENT, MAX_REPORT_BYTES, _body a
                                   digest as tournament_digest, _owner as tournament_owner,
                                   server_actor as tournament_actor)
 import pvpoke_tournament_cp_projection as tournament_cp
+import pvpoke_tournament_consultation as tournament_consultation
+import pvpoke_tournament_versions as tournament_versions
 import pvpoke_tournament_event_analysis as tournament_event_analysis
 from pvpoke_tournament_budget import Denied as TournamentDenied
 
@@ -855,6 +857,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'connection': INDIVIDUAL_CONNECTIONS.issue(result['individual']['instance_id'])})
         return self.respond(200, result)
 
+    def tournament_role_scope(self):
+        raw = self.headers.get("Cookie", "")
+        if not BROWSER_LOGIN.valid(raw):
+            return None
+        cookie = SimpleCookie(raw)[BROWSER_LOGIN.COOKIE_NAME].value
+        return hmac.new(API_KEY.encode(), ('team-battle:cookie:' + cookie).encode(), 'sha256').hexdigest()
+
     def team_battle_request(self, args, scope, record_owner=None):
         operation = self.path.removeprefix(team_battle.APP_PATH)
         if operation == "selection-roles" and ("review_ref" in args or "review_refs" in args):
@@ -867,11 +876,9 @@ class Handler(BaseHTTPRequestHandler):
                 storage = Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
                 tournament_event_analysis.verify_role_records(
                     TournamentRegistry(storage, None), tournament_actor(private_root_key=True), args)
-                raw = self.headers.get("Cookie", "")
-                if not BROWSER_LOGIN.valid(raw):
+                scope = self.tournament_role_scope()
+                if scope is None:
                     return self.unauthorized()
-                cookie = SimpleCookie(raw)[BROWSER_LOGIN.COOKIE_NAME].value
-                scope = hmac.new(API_KEY.encode(), ('team-battle:cookie:' + cookie).encode(), 'sha256').hexdigest()
             except TournamentDenied as exc:
                 return self.respond(exc.status, {"error":"試合を照合できません。"})
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
@@ -1343,11 +1350,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = backend._request(tournament_cp.API_PATH,
                 {"own":own,"opponents":opponents,"pairs":pairs},
-                headers={"X-PvPoke-Token":backend._token()},timeout=24)
+                headers={"X-PvPoke-Token":backend._token(), "X-PvPoke-Consultation":"1"},timeout=24)
         except Exception:
             raise TournamentDenied("cp_evidence_unavailable", 503) from None
         if not safe_equal(packet["digest"], current_packet()["digest"]):
             raise TournamentDenied("stale_cp_evidence", 409)
+        version = result.pop("calculation_version", None)
         fact = tournament_cp.project_worker(result, refs, pairs, total_pairs)
         report = {**packet["report"], "analysis":{"static":fact,"dynamic":None}}
         allowed = tournament_cp.has_calculation(fact) and tournament_event_analysis.valid_report(report, catalog.get("species"))
@@ -1359,7 +1367,7 @@ class Handler(BaseHTTPRequestHandler):
         token = None
         if allowed:
             binding = tournament_cp.CACHE.binding(packet, own, self.tournament_cp_catalog_stamp(catalog))
-            token = tournament_cp.CACHE.put(tournament_owner(actor), binding, fact)
+            token = tournament_cp.CACHE.put(tournament_owner(actor), binding, fact, calculation_version=version)
         return {"evidence":fact,"token":token,"sendable":allowed,"copy_report":report if allowed else None}
 
     @staticmethod
@@ -1395,6 +1403,59 @@ class Handler(BaseHTTPRequestHandler):
             review_packet=None
             storage=Path(os.environ.get("PVP_TOURNAMENT_AI_STORAGE_DIR",""))
             actor=tournament_actor(private_root_key=True)
+            if operation in tournament_consultation.OPERATIONS:
+                catalog_value = None
+
+                def catalog():
+                    nonlocal catalog_value
+                    if catalog_value is None:
+                        catalog_value = backend._request("/api/catalog", timeout=8)
+                    return catalog_value
+
+                def calculation_version():
+                    # One fresh worker probe per verification. The roster catalog
+                    # above is deliberately memoized only for the projection.
+                    try:
+                        return backend._request(tournament_versions.API_PATH, timeout=8,
+                            headers={"X-PvPoke-Token":backend._token()})
+                    except (backend.BridgeError, OSError, TimeoutError):
+                        return None
+
+                registry = TournamentRegistry(storage, catalog)
+
+                def role_lookup(receipt, stamp):
+                    scope = self.tournament_role_scope()
+                    if scope is None:
+                        return {}
+                    eligible = []
+                    for ref, plan in zip(receipt["review_refs"], receipt["plans"]):
+                        selected = dict(receipt, review_refs=[ref], plans=[plan])
+                        try:
+                            tournament_event_analysis.verify_role_records(registry, actor, selected)
+                        except TournamentDenied as exc:
+                            if exc.reason not in ("stale_input", "registry_not_found"):
+                                raise
+                        else:
+                            eligible.append((ref, plan))
+                    if not eligible:
+                        return {}
+                    refs, plans = map(list, zip(*eligible))
+                    try:
+                        response = backend._request(team_battle.API_PATH + "selection-roles",
+                            dict(receipt, review_refs=refs, plans=plans),
+                            headers={'X-PvPoke-Token': backend._token(), team_battle.SCOPE_HEADER: scope,
+                                     'X-PvPoke-Consultation': '1'}, timeout=8)
+                    except (backend.BridgeError, TimeoutError):
+                        return {}
+                    if not tournament_consultation._version_matches(
+                            tournament_consultation._kind_version(stamp, "roles"), response.get("calculation_version")):
+                        return {}
+                    return dict(zip(refs, response["reviews"]))
+
+                consultation = tournament_consultation.Consultations(
+                    registry, catalog_version=calculation_version, role_lookup=role_lookup,
+                    cp_catalog=lambda: self.tournament_cp_catalog_stamp(catalog()))
+                return self.respond(200, consultation.request(actor, args))
             if operation in (tournament_cp.OPERATION,tournament_event_analysis.PREPARE,
                              tournament_event_analysis.RUN,tournament_event_analysis.RUN_RECORDS):
                 record_selection=operation==tournament_event_analysis.RUN_RECORDS

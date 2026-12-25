@@ -79,6 +79,10 @@ class SelectionRoles(unittest.TestCase):
                     self.assertIsNone(read())
                 with patch.object(battle, "quick_gamemaster_bytes",return_value=b"changed"):
                     self.assertIsNone(read())
+                with patch.dict(self.data, {"cpms": [*self.data["cpms"], 0.999]}):
+                    self.assertIsNone(read())
+                with patch.dict(self.data, {"catalog": {**self.data["catalog"], "synthetic": {}}}):
+                    self.assertIsNone(read())
                 with patch.object(roles.time, "monotonic",return_value=time.monotonic()+601):
                     self.assertIsNone(read())
                 for who,ticket in (("other",plan["ticket"]),("owner","old"),("owner",plan["ticket"])):

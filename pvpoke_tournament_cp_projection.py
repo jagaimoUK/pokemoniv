@@ -159,20 +159,23 @@ class EvidenceCache:
     def binding(packet, own, data_version):
         return digest([packet["digest"], own, data_version, METHOD])
 
-    def put(self, owner, binding, fact):
+    def put(self, owner, binding, fact, *, calculation_version=None):
         token = secrets.token_hex(16)
         with self._lock:
-            self._rows[token] = (owner, binding, self._now()+600, deepcopy(fact))
+            self._rows[token] = (owner, binding, self._now()+600, deepcopy(fact), deepcopy(calculation_version))
             while len(self._rows) > 32:
                 self._rows.popitem(last=False)
         return token
 
-    def get(self, owner, token, binding):
+    def get(self, owner, token, binding, *, calculation_version=None):
         if type(token) is not str or len(token) != 32:
             raise Denied("stale_cp_evidence", 409)
         with self._lock:
             entry = self._rows.get(token)
-            if entry is None or entry[2] <= self._now() or entry[:2] != (owner, binding):
+            if (entry is None or entry[2] <= self._now() or entry[:2] != (owner, binding)
+                    or (calculation_version is not None and (
+                        not isinstance(entry[4], dict)
+                        or any(entry[4].get(k) != v for k, v in calculation_version.items())))):
                 raise Denied("stale_cp_evidence", 409)
             return deepcopy(entry[3])
 
