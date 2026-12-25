@@ -812,6 +812,8 @@ async function scenario(width){
   await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
   assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
   assert.match(await text('#tourRecordList'),/未紐づけ/);
+  // R01 is mounted while hidden, so this also covers the default CI path.
+  assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
   if(process.env.TEST_VIDEO_STREAM){
    const first='#tourRecordList article:first-child details',source=process.env.TEST_VIDEO_CASE||'https://www.youtube.com/live/synthetic00?si=discard';
    const data=path.resolve(process.env.TEST_VIDEO_STREAM),mp4=data.replace(/\.json$/,'.mp4');
@@ -867,6 +869,16 @@ async function scenario(width){
     assert.equal(rows.length,153);assert.match(rows[0],/T1.*00:32.0/s);assert.match(rows.at(-1),/T153.*01:48.0/s);
     assert.equal(await js('document.querySelectorAll("#tourVideoR01 .vr-match").length'),3);
     await has('#tourVideoR01','70〜80');await layout();
+    // Check the app's actual cascade, including the workspace theme.
+    const palette=await js(`['.video-review-timeline','.vr-box','.vr-match','.vr-match-pin','.vr-time-button','.vr-summary strong'].map(s=>{
+     const el=document.querySelector('#tourVideoR01 '+s);
+     const css=getComputedStyle(el);
+     return [css.backgroundColor,css.color];
+    })`);
+    assert.deepEqual(palette.slice(0,4).map(pair=>pair[0]),[
+     'rgb(238, 236, 227)','rgb(249, 248, 242)','rgb(240, 241, 238)','rgb(240, 241, 238)']);
+    assert.ok(palette.slice(4).every(pair=>pair[1]==='rgb(57, 70, 58)'));
+    assert.ok(await js(find('#tourVideoR01 .vr-footer')+'.getClientRects().length>0'));
     await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
     assert.deepEqual(videoRequests.at(-1).review,doc);
     await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
