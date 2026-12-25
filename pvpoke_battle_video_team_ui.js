@@ -46,7 +46,7 @@ function videoAction(action, state) {
   return ({wait:'待機',shield_yes:'盾を使う',shield_no:'盾を使わない'})[action] || '不明';
 }
 
-function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
+function videoTeamPanel({make,host,request,go,goVisual,onPlay,hasSavedVisualNote}) {
   const panel=make('div','Team');
   const status=make('p','TeamStatus');
   status.setAttribute('role','status');
@@ -91,9 +91,10 @@ function videoTeamPanel({make,host,request,go,goVisual,onPlay}) {
     const prior=indices.filter(n=>sourceUs===null?n<=i:videoSourceUs(review,n)<=sourceUs).at(-1);
     focus=prior??indices[0];
     anchor=prior===undefined?null:sourceUs;
+    const label=hasSavedVisualNote(sourceUs)?'目視注記':'選択時刻';
     anchorInfo.textContent=sourceUs===null?'':anchor===null?
-      '注記より前の局面はありません。練習の開始は注記より後の'+time(focus)+'です。':
-      '目視注記 '+battleVideoVisual.seconds(anchor)+' ／ 試算の開始 '+time(focus)+'。注記までの最後の手順を照合します。';
+      label+'以前に練習できる局面がありません。練習の開始は'+time(focus)+'です。':
+      label+' '+battleVideoVisual.seconds(anchor)+' ／ 試算の開始 '+time(focus)+'。この時刻までの最後の手順を照合します。';
     anchorInfo.hidden=sourceUs===null;
     select.value=String(focus);
     if(!ready) status.textContent='振り返りを保存すると、この試合の局面から練習できます。';

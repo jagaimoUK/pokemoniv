@@ -4,6 +4,40 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+async function checkAppearance({js, find, layout, width}) {
+ await layout();
+ const issues = await js(`(()=>{
+  const root=${find('#tourVideoR01 .video-review-timeline')};
+  const issues=[];
+  const view=root.getBoundingClientRect();
+  for(let parent=root.parentElement; parent && parent.id!=="workspace"; parent=parent.parentElement){
+   const bounds=parent.getBoundingClientRect();
+   if(view.left<bounds.left-1 || view.right>bounds.right+1)issues.push("outside "+parent.id);
+  }
+  for(const child of root.querySelectorAll("button,.vr-action,.vr-metric,.vr-move")){
+   const bounds=child.getBoundingClientRect();
+   if(bounds.width && (bounds.left<view.left-1 || bounds.right>view.right+1 ||
+      child.scrollWidth>child.clientWidth+1)){
+    issues.push("overflow "+child.className+" ("+child.scrollWidth+"/"+child.clientWidth+
+     ", panel "+Math.round(view.width)+") "+child.textContent.trim());
+   }
+  }
+  const rgb=s=>s.match(/[\\d.]+/g).map(Number);
+  const lum=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+   .reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
+  for(const node of root.querySelectorAll(".vr-support label,.vr-seek output,.vr-sub,.vr-time-button,.vr-match-state,.vr-axis-labels>span")){
+   if(!node.getClientRects().length)continue;
+   let bg=rgb(getComputedStyle(node).backgroundColor);
+   for(let p=node.parentElement; bg[3]===0 && p; p=p.parentElement)bg=rgb(getComputedStyle(p).backgroundColor);
+   const ls=[lum(bg),lum(rgb(getComputedStyle(node).color))];
+   const ratio=(Math.max(...ls)+.05)/(Math.min(...ls)+.05);
+   if(ratio<4.5)issues.push(node.className+" "+ratio.toFixed(2));
+  }
+  return [...new Set(issues)];
+ })()`);
+ assert.deepEqual(issues, [], `${width}px: R01 overflow or contrast`);
+}
+
 module.exports = async function runR01({
  width, fixtures, folder, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
 }) {
@@ -38,31 +72,7 @@ module.exports = async function runR01({
   await has('#tourVideoMessage', '振り返りを保存しました');
   return videoRequests.filter(r => r.operation === 'save-video-review').at(-1);
  };
- const checkAppearance = async () => {
-  await layout();
-  const issues = await js(`(()=>{
-   const root=${find(ribbon + ' .video-review-timeline')};
-   const issues=[];
-   const view=root.getBoundingClientRect();
-   for(let parent=root.parentElement; parent && parent.id!=="workspace"; parent=parent.parentElement){
-    const bounds=parent.getBoundingClientRect();
-    if(view.left<bounds.left-1 || view.right>bounds.right+1)issues.push("outside "+parent.id);
-   }
-   const rgb=s=>s.match(/[\\d.]+/g).map(Number);
-   const lum=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
-    .reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
-   for(const node of root.querySelectorAll(".vr-support label,.vr-seek output,.vr-sub,.vr-time-button,.vr-match-state,.vr-axis-labels>span")){
-    if(!node.getClientRects().length)continue;
-    let bg=rgb(getComputedStyle(node).backgroundColor);
-    for(let p=node.parentElement; bg[3]===0 && p; p=p.parentElement)bg=rgb(getComputedStyle(p).backgroundColor);
-    const ls=[lum(bg),lum(rgb(getComputedStyle(node).color))];
-    const ratio=(Math.max(...ls)+.05)/(Math.min(...ls)+.05);
-    if(ratio<4.5)issues.push(node.className+" "+ratio.toFixed(2));
-   }
-   return [...new Set(issues)];
-  })()`);
-  assert.deepEqual(issues, []);
- };
+ const appearance = () => checkAppearance({js,find,layout,width});
 
  // Analyse before choosing a game. Clicking an automatic candidate after
  // selecting a game must wait for the canonical record read.
@@ -76,9 +86,10 @@ module.exports = async function runR01({
  await tap(record);
  await tap(candidate);
  await has('#tourVideoLocalStatus', '区間を開きました');
+ await has(ribbon, '映像の観測結果です。ターンは未確定です。');
  await stable();
  assert.ok(await js(find('#tourVideoPreview') + '.hidden && !' + find('#tourVideoPreview') + '.hasAttribute("src")'));
- await checkAppearance();
+ await appearance();
 
  const transport = ribbon + ' .vr-transport button';
  const speed = ribbon + ' select[aria-label="再生速度"]';
@@ -166,24 +177,30 @@ module.exports = async function runR01({
  assert.equal(androidSave.viewer.position, androidDoc.points.at(-1)[1]);
  await openSaved();
  assert.equal(await js(find('#tourVideoTimeline') + '.selectedIndex'), androidDoc.points.length - 1);
- await checkAppearance();
+ await appearance();
 
  await attach('#tourVideoImport', path.join(fixtures, 'practice.json'));
  await has('#tourVideoMessage', '未保存です');
  await fill(slider, 850000);
+ await has('#tourVideoTeamAnchor', '選択時刻 0.850秒 ／ 試算の開始 0.500秒');
  await tap(mark);
  const practiceSave = await save();
  assert.equal(practiceSave.focus, 2);
  assert.equal(practiceSave.viewer.position, 850000);
+ assert.deepEqual(practiceSave.visual, []);
  await openSaved();
+ await has('#tourVideoTeamAnchor', '選択時刻 0.850秒 ／ 試算の開始 0.500秒');
+ await has('#tourVideoConsultBasis', '選択時刻 0.850秒 ／ 観測 1.000秒');
  await tap(ribbon + ' .vr-footer .vr-primary');
  await has('#tourVideoTeamStatus', '0.500秒');
  await tap('#tourVideoTeamStart0');
  await has('#tourVideoTeamBoard', '自分 quagsire');
  assert.equal(videoRequests.findLast(r => r.operation === 'video-team').focus, 1);
  await screenshot('r01-practice');
- await checkAppearance();
+ await appearance();
  assert.doesNotMatch(JSON.stringify(videoRequests), /\.mp4|data:video|blob:|file:|source_identity/);
  assert.deepEqual(errors, []);
  console.log(width, 'PASS R01 local candidate, stop/bookmark/restore, rounded end, Android v2, layout and practice');
 };
+
+module.exports.checkAppearance = checkAppearance;

@@ -372,10 +372,11 @@ function battleVideoReview({host,call,valid,caption,fail}){
  section.append(open,body);host.append(section);
  let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
+ const hasSavedVisualNote=us=>savedTimes.has(us);
  const relatedRequest=async(op,args)=>{
   const token=epoch;
   // Practice remains available while an annotation is still being edited.
-  if(!savedTimes.has(args.visual_us))delete args.visual_us;
+  if(!hasSavedVisualNote(args.visual_us))delete args.visual_us;
   try{
    const data=await call(op,{...args,ref:record.ref,version});
    return token===epoch&&valid()?data:null;
@@ -384,7 +385,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    throw e;
   }
  };
- const common={make,host:details,request:relatedRequest,go:jump,goVisual};
+ const common={make,host:details,request:relatedRequest,go:jump,goVisual,hasSavedVisualNote};
  const teamPanel=videoTeamPanel({...common,onPlay:(...args)=>consult.use(...args)});
  const consult=videoConsultPanel({...common,rehearse:teamPanel.rehearse});
  let ribbon=null;

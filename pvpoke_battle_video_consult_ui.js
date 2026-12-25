@@ -15,7 +15,7 @@ function videoQuestion(input) {
   return patterns.find(([,pattern])=>pattern.test(input.normalize('NFKC')))?.[0];
 }
 
-function videoConsultPanel({make,host,request,go,goVisual,rehearse}) {
+function videoConsultPanel({make,host,request,go,goVisual,rehearse,hasSavedVisualNote}) {
   const panel=make('div','Consult'), basis=make('p','ConsultBasis');
   const status=make('p','ConsultStatus'), findings=make('div','ConsultFindings');
   const response=make('div','ConsultResponse'), history=make('div','ConsultHistory');
@@ -63,7 +63,8 @@ function videoConsultPanel({make,host,request,go,goVisual,rehearse}) {
     pick.value='review';typed.value='';response.replaceChildren();findings.replaceChildren();
     follow.hidden=true;start.hidden=false;
     status.textContent=ready?'':'この試合に振り返りを保存すると分析できます。';
-    basis.textContent=doc?(anchor===null?'':'注記 '+seconds(anchor)+' ／ 観測 ')+stamp(i)+' ／ '+(saved?'保存した3対3の練習を参照':
+    const sourceLabel=hasSavedVisualNote(anchor)?'目視注記':'選択時刻';
+    basis.textContent=doc?(anchor===null?'':sourceLabel+' '+seconds(anchor)+' ／ 観測 ')+stamp(i)+' ／ '+(saved?'保存した3対3の練習を参照':
       id?'選んだ3対3の候補を参照'+(unsaved?'。未保存の手は比較に含めません。':''):
       '映像の観測と記録のみ。3対3の候補を選ぶと手を比較できます。'):'';
     drawHistory();lock(false);

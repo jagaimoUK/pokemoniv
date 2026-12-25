@@ -873,7 +873,8 @@ async function scenario(width){
      const s=['unresolved',[0,1],[70,80],[['BUBBLE',3,11,[3,5]]]];
      doc.windows.push([a,b,[n,n],s,s]);
      const side={count:[0,1],energy:[70,80],fast:['BUBBLE',3],startTurns:[],hitTurns:[],cancelTurns:[]};
-     doc.reconstruction.spans.push({a,b,result:{status:'ok',rules:'current',turns:n,self:side,opponent:side},actions:[]});
+     const actions=from===1?[{turn:8,side:'self',type:'charge',move:'AQUA_TAIL',shielded:true}]:[];
+     doc.reconstruction.spans.push({a,b,result:{status:'ok',rules:'current',turns:n,self:side,opponent:side},actions});
     }
     const file=path.join(folder,'synthetic-turns.json');
     fs.writeFileSync(file,JSON.stringify(doc));await attach('#tourVideoImport',file);
@@ -883,7 +884,11 @@ async function scenario(width){
     const rows=await readTurns();
     assert.equal(rows.length,153);assert.match(rows[0],/T1.*00:32.0/s);assert.match(rows.at(-1),/T153.*01:48.0/s);
     assert.equal(await js('document.querySelectorAll("#tourVideoR01 .vr-match").length'),3);
-    await has('#tourVideoR01','70〜80');await layout();
+    await has('#tourVideoR01','70〜80');
+    assert.ok(await js('['+['button','.vr-action','.vr-metric','.vr-move'].map(s=>find('#tourVideoR01 '+s)).join(',')+
+     '].every(el=>el?.getClientRects().length)'));
+    const {checkAppearance}=require('./browser_battle_video_r01.cjs');
+    await checkAppearance({js,find,layout,width});
     // Check the app's actual cascade, including the workspace theme.
     const palette=await js(`['.video-review-timeline','.vr-box','.vr-match','.vr-match-pin','.vr-time-button','.vr-summary strong'].map(s=>{
      const el=document.querySelector('#tourVideoR01 '+s);
@@ -898,7 +903,7 @@ async function scenario(width){
     assert.deepEqual(videoRequests.at(-1).review,doc);
     await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
     await has('#tourVideoMessage','保存した振り返り');assert.deepEqual(await readTurns(),rows);
-    await layout();assert.deepEqual(errors,[]);
+    await checkAppearance({js,find,layout,width});assert.deepEqual(errors,[]);
     console.log(width,'PASS embedded 153 turns, three matchups, original timestamps, E range and 761 observations');return;
    }
    if(process.env.TEST_VIDEO_LOCAL){

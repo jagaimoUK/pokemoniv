@@ -110,6 +110,12 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
 .video-review-timeline .vr-form-error:empty{display:none}
 @container (min-width:520px){.video-review-timeline .vr-table{--clock:58px;--hp:45px;--energy:42px}.video-review-timeline .vr-move{font-size:13px}.video-review-timeline .vr-metric{font-size:12px}}
 @container (max-width:350px){${surface} .vr-table{--clock:45px;--hp:33px;--energy:25px}${surface} .vr-box{padding:10px}${surface} .vr-box.vr-table{padding:5px}${surface} .vr-match{padding:2px}.video-review-timeline .vr-move{font-size:11px}.video-review-timeline .vr-table .vr-header h3{font-size:14px}}
+@container (max-width:250px){
+ .video-review-timeline .vr-body{padding-inline:3px}
+ ${surface} .vr-box.vr-table{--energy:21px;padding-inline:2px}
+ ${surface} .vr-match{padding-inline:1px}
+ .video-review-timeline :is(.vr-grid,.vr-match-head,.vr-axis-labels,.vr-side-labels){column-gap:2px}
+}
 `;
 
  function element(tag, classes, text) {

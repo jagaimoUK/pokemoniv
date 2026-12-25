@@ -7,6 +7,7 @@ on:
       - "tests/browser_battle_video_*"
       - "tests/browser_tournament_record_selection.cjs"
       - "tests/make_battle_video_browser_fixtures.py"
+      - "tests/make_visual_review_fixture.py"
       - "tools/battle_video_*"
       - "tests/test_battle_video_*"
       - ".github/workflows/battle-video-offline.yml"
@@ -48,3 +49,9 @@ jobs:
           fixture_dir="$RUNNER_TEMP/battle-video-browser"
           PYTHONPATH=. python -B tests/make_battle_video_browser_fixtures.py "$fixture_dir"
           TEST_VIDEO_R01="$fixture_dir" node tests/browser_tournament_record_selection.cjs
+      - name: Embedded 153-turn review at four widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture="$RUNNER_TEMP/embedded-battle-video.json"
+          python -B tests/make_visual_review_fixture.py "$fixture"
+          TEST_VIDEO_STREAM="$fixture" TEST_VIDEO_TURNS=1 node tests/browser_tournament_record_selection.cjs
