@@ -144,8 +144,10 @@ class SpectatorTests(unittest.TestCase):
                     self.assertEqual(comparison["probes"][0]["kind"], "alternative")
                     self.assertTrue(all(p["counts"]["tested"] <= 160 for p in comparison["probes"]))
                     branches = comparison["branches"]
-                    self.assertEqual([b["kind"] for b in branches[:2]], ["alternative","counter"])
-                    self.assertEqual(branches[0]["change"]["step"], 19)
+                    self.assertEqual([(b["kind"], b["change"]["step"], b["outcome"]) for b in branches], [
+                        ("alternative", 19, "self_ko_win"), ("counter", 21, "opponent_ko_win"),
+                        ("answer", 54, "self_ko_win"), ("recounter", 56, "opponent_ko_win"),
+                    ])
                     previous, step = replay["frames"], 0
                     for branch in branches:
                         at = branch["change"]["step"]

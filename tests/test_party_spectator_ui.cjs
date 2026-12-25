@@ -84,6 +84,17 @@ clickText('一時停止');clickText('次へ');
 assert.ok(descendants(root,e=>e.textContent===AI_SPECTATOR_OUTCOME_TEXT()).length);
 function AI_SPECTATOR_OUTCOME_TEXT(){return '相手側AIの勝ち（KO）'}
 inputCurrent=false;assert.equal(practiceCall.still(),false);
+const mirror=clone(r);
+for(const f of mirror.frames)f.state.sides[1].team[0].species=own[0].species;
+inputCurrent=true;
+context.payload=mirror;
+vm.runInContext('showAiSpectator(payload,handoff)',context);
+const labels=descendants(root,e=>e.tagName==='progress').map(e=>e.attrs['aria-label']);
+for(const meter of ['HP','ゲージ']){
+ assert.ok(labels.includes('自分の名前-a '+meter));
+ assert.ok(labels.includes('相手の名前-a '+meter));
+}
+assert.equal(new Set(labels).size,12);
 console.log('PASS: renderer visible names, 2 active/12 bars, controls, actual event label, result, practice handoff and stale block (mock DOM)');
 
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../pvpoke_party_lines_ui.js'),'utf8'),context);

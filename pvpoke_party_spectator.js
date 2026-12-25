@@ -18,13 +18,13 @@ function verifyEnding(outcome, state) {
 
 // The comparison never feeds the private replay back to the chooser. For a
 // deviation we replay from the start and check the exact public decision again.
-function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews = null) {
+function simulate(input, plan, record, exploreSide = -1, after = 0, prior = null) {
   const {gamemasterPath, seed, handoff} = input;
   const session = createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant:true});
   const cpus = [createPartyCpu(), createPartyCpu()];
   const used = [false,false], changes = [], options = [], path = [], frames = [];
   const observations = [];
-  let visible = !priorViews;
+  let visible = !prior;
   let result = session.response(), cursor = 0, size = 0, step = 0, applied = 0;
   if (record) {
     const initial = session.privateReplay().initial;
@@ -38,7 +38,11 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
       // Delay a reply until this player can distinguish the changed history.
       // An unobservable wait, hidden bench or opponent input is not a signal.
       observations[step] = JSON.stringify(views[exploreSide]);
-      if (priorViews?.[step] && priorViews[step] !== observations[step]) visible = true;
+      const priorView = prior?.observations?.[step];
+      if (priorView !== undefined && priorView !== observations[step]) visible = true;
+      // Continued play is observable after a verified KO ended the parent.
+      // A missing observation or a truncated parent is insufficient.
+      if (prior?.endedAt !== undefined && step > prior.endedAt) visible = true;
     }
     const actions = [];
     for (const [i, view] of views.entries()) {
@@ -83,7 +87,8 @@ function simulate(input, plan, record, exploreSide = -1, after = 0, priorViews =
   const outcome = result.observation ? "decision_limit" : result.info.outcome;
   verifyEnding(outcome, record ? frames.at(-1).state : session.privateReplay().state);
   const signature = crypto.createHash("sha256").update(path.join(",")).digest("hex");
-  return {frames, outcome, signature, changes, options, observations};
+  const endedAt = result.terminated && [WIN, LOSS, DRAW].includes(outcome) ? step : undefined;
+  return {frames, outcome, signature, changes, options, observations, endedAt};
 }
 
 function tally(expected) {
@@ -151,7 +156,7 @@ function compare(input, base, started) {
     const parent = last ? {...plan, edits:plan.edits.slice(0,-1)} : standard;
     const prior = after ? simulate(input, parent, false, side, after) : null;
     if (after && !prior) { comparison.limited = true; return null; }
-    const source = simulate(input, plan, false, side, after, prior?.observations);
+    const source = simulate(input, plan, false, side, after, prior);
     if (!source) { comparison.limited = true; return null; }
     const group = tally(source.options.length);
     probes.push({kind, counts:group.counts});

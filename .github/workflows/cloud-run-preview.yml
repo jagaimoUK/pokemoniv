@@ -35,9 +35,11 @@ permissions:
 
 jobs:
   deploy-preview:
+    # Keep review pushes on draft #398 from rebuilding the shared Cloud Run preview.
     if: >
       github.repository == 'jagaimoUK/pokemoniv' &&
       !startsWith(github.head_ref || github.ref_name, 'release/ce-') &&
+      !(github.event_name == 'pull_request' && github.event.pull_request.number == 398 && github.event.pull_request.draft) &&
       (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15

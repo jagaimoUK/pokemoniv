@@ -155,7 +155,7 @@ function showAiSpectator(r,handoff){
     if(s.active_slot===j)card.setAttribute('data-active','');
     card.append(node('strong',(s.active_slot===j?'対面：':'')+partyDisplay(m.species)));
     for(const [label,value,max] of [['HP',m.hp,m.max_hp],['ゲージ',m.energy_points,100]]){
-     const p=node('progress');p.max=max;p.value=value;p.setAttribute('aria-label',partyDisplay(m.species)+' '+label);
+     const p=node('progress');p.max=max;p.value=value;p.setAttribute('aria-label',(i?'相手':'自分')+'の'+partyDisplay(m.species)+' '+label);
      card.append(node('small',label+' '+value+'/'+max),p);
     }
     col.append(card);
