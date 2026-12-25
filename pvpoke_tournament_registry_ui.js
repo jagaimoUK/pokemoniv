@@ -271,6 +271,11 @@ function setupTournamentRegistry(){
  const editRecords=makeButton('tourEditRecords','選択・紐づけに戻る');
  editRecords.onclick=()=>go(readRecords);
  picker.append(recordFilters,count,bulkSections,recordList,more,runRecords,recordStatus,links,sources);
+ const showVideo=battleVideoReview({host:picker,call:(operation,args)=>request(operation,args),
+  valid:()=>scopeValid(scopeKey),fail:e=>recordError(e),
+  caption:r=>[recordRosters.get(r.roster_id)?.name,recordEventText(r),r.played_on,r.round_label,
+    r.set_number?'セット '+r.set_number:'',
+    r.game?'第'+r.game+'試合':'セット未確定',resultLabel(r.outcome)].filter(Boolean).join(' ｜ ')});
  const navigation=node('nav',null,'tour-controls');navigation.id='tourAnalysisNav';batch.tabIndex=-1;navigation.setAttribute('aria-label','大会相手分析の画面移動');
  const tabs=[['相手・試合登録',stageRoster],['分析対象',batch],['分析結果',facts]];
  for(const [label,to] of tabs){
@@ -370,6 +375,7 @@ function setupTournamentRegistry(){
   detachMaterial.disabled=recordWorking||invalid||!savedRecords.some(r=>selectedRefs.has(r.ref)&&r.materials?.[sourceKind.value]);
   readRecords.disabled=more.disabled=recordWorking;
   const chosen=savedRecords.filter(r=>selectedRefs.has(r.ref));
+  showVideo(n===1&&chosen.length===1?chosen[0]:null);
   const people=new Set(chosen.map(r=>recordRosters.get(r.roster_id)?.opponent_id||r.roster_id));
   count.textContent=people.size+'人・'+n+'試合を選択中 ｜ 不明あり '+chosen.filter(uncertainRecord).length+'試合'+
    (recordMore?' ｜ 表示 '+savedRecords.length+'試合（続きあり）':' ｜ 表示 '+savedRecords.length+'試合')+
@@ -503,6 +509,7 @@ function setupTournamentRegistry(){
   destination.value=wanted||'';paintButtons();
  }
  function clearRecordScope(){
+  showVideo(null);
   recordVersion++;recordWorking=false;savedRecords=[];selectedRefs.clear();recordRosters.clear();
   recordOffset=0;recordMore=false;recordEvents.clear();knownRecordPeople.clear();
   recordEvent.options.length=2;recordEvent.value='all';recordOpponent.options.length=1;recordOpponent.value='';

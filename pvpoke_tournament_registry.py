@@ -21,7 +21,8 @@ OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-ga
                         "list-records", "prepare-record-analysis", "link-records", "link-record-material",
                         "read-record-analysis", "list-practice-positions",
                         "read-match-review", "correct-match-review", "save-match-reflection",
-                        "save-selection-reflection", "list-selection-reflections"})
+                        "save-selection-reflection", "list-selection-reflections",
+                        "read-video-review", "save-video-review", "video-team", "video-consult"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -711,6 +712,12 @@ class TournamentRegistry:
               CREATE TABLE IF NOT EXISTS tournament_record_events_v1(
                 owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,event_id TEXT,revision TEXT NOT NULL,
                 PRIMARY KEY(owner,roster,source_key));
+              CREATE TABLE IF NOT EXISTS tournament_video_reviews_v1(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,version TEXT NOT NULL,content TEXT NOT NULL,
+                PRIMARY KEY(owner,roster,source_key,version));
+              CREATE TABLE IF NOT EXISTS tournament_video_exercises_v1(
+                owner TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,content TEXT NOT NULL,
+                PRIMARY KEY(owner,scope,kind,id));
               CREATE TABLE IF NOT EXISTS tournament_materials_v1(
                 owner TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,summary TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,id));
@@ -917,6 +924,15 @@ class TournamentRegistry:
             if op in ("save-selection-reflection", "list-selection-reflections"):
                 from pvpoke_tournament_match_review import selection_reflection
                 return selection_reflection(self, owner, args, save=op == "save-selection-reflection")
+            if op == "video-consult":
+                from pvpoke_battle_video_consult import request_consultation
+                return request_consultation(self,owner,args)
+            if op == "video-team":
+                from pvpoke_battle_video_team import request_team
+                return request_team(self, owner, args)
+            if op in ("read-video-review", "save-video-review"):
+                from pvpoke_battle_video_review import request_review
+                return request_review(self, owner, args)
             if op == "list-practice-positions":
                 from pvpoke_tournament_event_analysis import list_practice_positions
                 _keys(args)

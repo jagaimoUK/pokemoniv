@@ -1,0 +1,270 @@
+"""Private, owner-scoped video notes. Never used for game facts or provider reports."""
+from contextlib import closing
+from fractions import Fraction
+import json
+import re
+
+from pvpoke_tournament_ai import digest
+from pvpoke_tournament_budget import Denied
+
+SCHEMA = "battle_video_review_v1"
+SUBJECTS = ("self", "opponent")
+ACTIONS = ("fast_start", "fast_hit", "fast_cancel", "switch", "shield")
+RESULTS = ("win", "loss", "draw", "interrupt", "unknown")
+
+
+def check(ok):
+    if not ok:
+        raise ValueError("invalid video review")
+
+
+def number(x, limit=2**53-1, minimum=0):
+    check(type(x) is int and minimum <= x <= limit)
+    return x
+
+
+def pair(x, limit):
+    check(type(x) is list and len(x) == 2)
+    check(number(x[0], limit) <= number(x[1], limit))
+
+
+def validate(doc):
+    """Strict positive schema. All imported hypotheses remain untrusted, conditional notes."""
+    check(type(doc) is dict and set(doc) - {"practice","team","stream"} == {"schema", "asset", "clock", "points", "events",
+                                           "method", "engine", "windows", "sampled"})
+    check(doc["schema"] == SCHEMA and doc["method"] in ("portrait", "profile"))
+    check(type(doc["asset"]) is str and re.fullmatch("[a-f0-9]{64}", doc["asset"]))
+    check(type(doc["sampled"]) is bool)
+    clock = doc["clock"]
+    check(type(clock) is list and len(clock) == 4)
+    n, d, origin, clip = clock
+    base = Fraction(number(n, 10**9, 1), number(d, 10**9, 1))
+    number(origin, minimum=-10**14)
+    number(clip, 86_400_000_000)
+    pts = doc["points"]
+    check(type(pts) is list and 1 <= len(pts) <= 260)
+    prev = (-1, -1)
+    for point in pts:
+        check(type(point) is list and len(point) == 8)
+        index, stamp, elapsed, *values, flag = point
+        number(index)
+        number(stamp, minimum=-10**14)
+        number(elapsed, 86_400_000_000)
+        check(round((stamp-origin)*base*1_000_000) == elapsed+clip)
+        check(index > prev[0] and elapsed > prev[1])
+        prev = (index, elapsed)
+        check(flag in ("ok", "gap", "excluded", "partial"))
+        for v in values:
+            if v is not None:
+                number(v, 1000)
+                check(flag != "excluded")
+    if "stream" in doc:
+        stream = doc["stream"]
+        check(type(stream) is dict and set(stream) == {"schema","boundary","offset_us","end_us"})
+        check(stream["schema"]=="battle_video_stream_position_v1" and stream["boundary"] in ("manual","auto"))
+        offset = number(stream["offset_us"],86_400_000_000)
+        number(stream["end_us"],86_400_000_000-offset,clip+pts[-1][2]+1)
+    events = doc["events"]
+    check(type(events) is list and len(events) <= 160)
+    seen = set()
+    result = None
+    prior_event = -1
+    shields = {s: 0 for s in SUBJECTS}
+    for item in events:
+        check(type(item) is list and len(item) == 3)
+        i, who, kind = item
+        number(i, len(pts)-1)
+        check(i >= prior_event and result is None)
+        prior_event = i
+        check(type(who) is str and type(kind) is str and tuple(item) not in seen)
+        seen.add(tuple(item))
+        if who == "result":
+            check(result is None and kind in RESULTS)
+            result = kind
+        else:
+            check(who in SUBJECTS and kind in ACTIONS)
+            if kind == "shield":
+                shields[who] += 1
+                check(shields[who] <= 2)
+            if kind in ("fast_hit", "fast_cancel"):
+                check(not {(i, who, "fast_hit"), (i, who, "fast_cancel")} <= seen)
+    windows = doc["windows"]
+    check(type(windows) is list and len(windows) <= 60)
+    engine = doc["engine"]
+    if windows:
+        check(type(engine) is list and len(engine) == 3 and type(engine[2]) is bool)
+        check(all(type(h) is str and re.fullmatch("[a-f0-9]{64}", h) for h in engine[:2]))
+    else:
+        check(engine is None)
+    previous = 0
+    for w in windows:
+        check(type(w) is list and len(w) == 5)
+        a, b, turns, own, foe = w
+        check(previous <= number(a, len(pts)-1) < number(b, len(pts)-1))
+        previous = b
+        if turns is not None:
+            pair(turns, 60)
+            check(turns[1] <= (pts[b][2]-pts[a][2]+499999)//500000+3)
+        for actor, side in zip(SUBJECTS, (own, foe)):
+            check(type(side) is list and len(side) == 4)
+            state, counts, energy, moves = side
+            check(state in ("contradiction", "conditional_unique", "unresolved"))
+            check(type(counts) is list and len(counts) <= 61)
+            check([number(c, 60) for c in counts] == sorted(set(counts)))
+            if counts:
+                check(turns is not None and counts[-1] <= turns[1])
+            check((state == "contradiction") == (not counts))
+            if state == "conditional_unique":
+                check(len(counts) == 1 and turns is not None)
+            if energy is not None:
+                pair(energy, 100)
+            check(type(moves) is list and len(moves) <= 24)
+            check(bool(moves) == bool(counts))
+            for move in moves:
+                check(type(move) is list and len(move) == 4)
+                name, turns_per_move, gain, damage = move
+                check(type(name) is str and re.fullmatch("[A-Z0-9_]{1,60}", name))
+                number(turns_per_move, 5, 1)
+                number(gain, 100)
+                if damage is not None:
+                    pair(damage, 5000)
+            check(len({m[0] for m in moves}) == len(moves))
+            if state == "conditional_unique":
+                check(all(counts[0] <= (turns[1]+m[1]-1)//m[1] for m in moves))
+            # The start point represents the prior state. End hits are included.
+            hits = sum(a < i <= b and who == actor and action == "fast_hit"
+                       for i, who, action in events)
+            if counts:
+                check(hits <= counts[-1])
+    if "practice" in doc:
+        validate_practice(doc)
+    if "team" in doc:
+        from pvpoke_battle_video_team import validate_team
+        validate_team(doc)
+    check(len(json.dumps(doc, separators=(",", ":"))) <= 22000)
+    return result
+
+
+def validate_practice(doc):
+    trial = doc["practice"]
+    check(type(trial) is list and len(trial) == 5)
+    idx, own, foe, alternatives, version = trial
+    number(idx, len(doc["points"])-1)
+    check(type(version) is str and re.fullmatch("[a-f0-9]{64}", version))
+    w = next((r for r in doc["windows"] if r[1] == idx), None)
+    check(w and all(p[7] not in ("excluded","gap") for p in doc["points"][w[0]:idx+1]))
+    check(all(v for v in doc["points"][idx][3:5]))
+    for i, actor, kind in doc["events"]:
+        check(i > idx or (actor != "result" and (i < w[0] or kind not in ("shield","switch"))))
+    for actor, side, state in zip(SUBJECTS, w[3:], (own, foe)):
+        check(type(state) is list and len(state) == 13)
+        check(type(state[0]) is str and re.fullmatch("[a-z0-9_-]{1,60}", state[0]))
+        check(all(type(m) is str and re.fullmatch("[A-Z0-9_]{1,60}", m) for m in state[1:4]))
+        check(len(set(state[1:4])) == 3 and side[0] == "conditional_unique" and
+              [m[0] for m in side[3]] == [state[1]])
+        number(state[4], 1500, 10)
+        number(state[5], number(state[12], 1000, 1), 1)
+        check(side[2] and side[2][0] <= number(state[6], 100) <= side[2][1])
+        spent = sum(i <= idx and who == actor and kind == "shield" for i,who,kind in doc["events"])
+        number(state[7], 2-spent)
+        for iv in state[8:11]:
+            number(iv, 15)
+        number(state[11], 102, 2)
+    check(own[7] == 1 and type(alternatives) is list and len(alternatives) == 2)
+    for i, result in enumerate(alternatives):
+        check(type(result) is list and len(result) == 3)
+        check(result[0] in ("self_ko_win", "opponent_ko_win", "simultaneous_ko", "timeout"))
+        number(result[1], 2000, 1)
+        if i == 0:
+            number(result[2], result[1], 1)
+        else:
+            check(result[2] is None)
+
+
+def _visual_interval(review):
+    stream = review.get("stream", {})
+    start = review["clock"][3]
+    # Without an explicit segment end only the observed span is known.
+    stop = stream.get("end_us", start + review["points"][-1][2] + 1)
+    return review["asset"], stream.get("offset_us"), start, stop
+
+
+def validate_visual(review, rows):
+    """Manual marks use source microseconds, independent of sampled event indices."""
+    check(type(rows) is list)
+    _, offset, start, stop = _visual_interval(review)
+    offset = offset or 0
+    previous = offset + start
+    seen = set()
+    shields = dict.fromkeys(SUBJECTS, 0)
+    finish = None
+    for row in rows:
+        check(type(row) is list and len(row) == 3)
+        stamp, side, kind = row
+        previous = number(stamp, offset + stop - 1, previous)
+        check(type(side) is str and type(kind) is str and tuple(row) not in seen)
+        seen.add(tuple(row))
+        check(finish is None or stamp == finish)
+        if side == "result":
+            check(finish is None and kind in RESULTS)
+            finish = stamp
+        else:
+            check(side in SUBJECTS and kind in ("switch", "shield"))
+            if kind == "shield":
+                shields[side] += 1
+                check(shields[side] <= 2)
+
+
+def request_review(registry, owner, args):
+    from pvpoke_battle_video_team import history, match_record
+    from pvpoke_tournament_event_analysis import _selected, _read_game
+    from pvpoke_tournament_registry import _keys, Invalid
+    save = args["operation"] == "save-video-review"
+    _keys(args, ("ref", "previous", "review", "focus", "topic") if save else ("ref",),
+          ("visual",) if save else ())
+    with closing(registry._db()) as db, db:
+        db.execute("BEGIN IMMEDIATE" if save else "BEGIN")
+        record, = _selected(db, owner, [args["ref"]])
+        # Stable across event moves, distinct across series, games, roster revisions and owners.
+        identity = (owner, record.roster, record.source)
+        row = db.execute("""SELECT version,content FROM tournament_video_reviews_v1
+                WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
+        version, current = (row[0], json.loads(row[1])) if row else (None, None)
+        def response(version, saved):
+            output = {"version": version, "saved": saved}
+            if saved:
+                scope = digest([*identity, record.raw, record.slots, saved["review"]])
+                output["history"] = history(db,owner,scope,"team")
+                output["consultations"] = history(db,owner,scope,"consult")
+            return output
+        if not save:
+            return response(version, current)
+        try:
+            review, topic = args["review"], args["topic"]
+            result = validate(review)
+            # An older client can resample the same clip without sending marks.
+            visual = args.get("visual", [])
+            if "visual" not in args and current and _visual_interval(current["review"]) == _visual_interval(review):
+                visual = current.get("visual", [])
+            validate_visual(review, visual)
+            focus = number(args["focus"], len(review["points"])-1)
+            check(topic in ("selection", "timing", "fast", "wait") or
+                  (topic in ("shield", "hold") and "practice" in review and review["practice"][0] == focus))
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+            raise Invalid("解析ファイルの形式・時刻・局面を確認してください。") from None
+        game = _read_game(record)
+        if game and game.get("outcome") and result in RESULTS[:3] and result != game["outcome"]:
+            raise Invalid("映像の勝敗と選択した試合が異なります。試合を確認してください。")
+        if "team" in review and not match_record(record,review):
+            raise Invalid("相手の先発・控え・登録CP・技と仮定した編成が異なります。試合を確認してください。")
+        snapshot = dict(review=review, topic=topic, focus=focus)
+        if visual:
+            snapshot["visual"] = visual
+        if current == snapshot:
+            return response(version, current)
+        if args["previous"] != version:
+            raise Denied("stale_input", 409)
+        value = digest([*identity, version, snapshot])
+        db.execute("INSERT INTO tournament_video_reviews_v1 VALUES(?,?,?,?,?)",
+                   (*identity, value, json.dumps(snapshot, separators=(",", ":"))))
+        return response(value, snapshot)

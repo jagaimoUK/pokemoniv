@@ -418,6 +418,8 @@ def _list_slots(raw):
         slots = json.loads(raw)
     except (TypeError, ValueError):
         return []
+    # RosterCatalog.slot omits unknown CP. The choices and game outcome
+    # remain available even when a CP-based comparison is not possible.
     return slots if (type(slots) is list and len(slots) == 6 and
                      all(type(slot) is dict and set(FIELDS) <= slot.keys() <= {*FIELDS, "cp"} for slot in slots)) else []
 

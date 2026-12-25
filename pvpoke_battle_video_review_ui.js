@@ -1,0 +1,513 @@
+// Reject unexpected fields before any preview content can become a request body.
+function validateLocalBattleReview(d){
+ const check=value=>{if(!value)throw Error('invalid review');};
+ const int=(x,max=Number.MAX_SAFE_INTEGER,min=0)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
+ const tuple=(a,n)=>Array.isArray(a)&&a.length===n;
+ const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
+ const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k));
+ check(keys.length===9&&keys.sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
+ check(d.schema==='battle_video_review_v1'&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
+ check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
+ check(Array.isArray(d.points)&&d.points.length>0&&d.points.length<=260&&JSON.stringify(d).length<=22000);
+ let prev=[-1,0,-1];
+ for(const p of d.points){
+  check(tuple(p,8)&&int(p[0])&&int(p[1],Number.MAX_SAFE_INTEGER,-1e14)&&int(p[2],864e8)&&p[0]>prev[0]&&p[2]>prev[2]);
+  check(Math.abs((p[1]-d.clock[2])*d.clock[0]/d.clock[1]*1e6-p[2]-d.clock[3])<=.5001);
+  check(['ok','excluded','gap','partial'].includes(p[7])&&p.slice(3,7).every(x=>x===null||(int(x,1000)&&p[7]!=='excluded')));
+  prev=p;
+ }
+ check(Array.isArray(d.events)&&d.events.length<=160);
+ const seen=new Set(),shields={self:0,opponent:0};
+ let last=0,finished=false;
+ for(const e of d.events){
+  check(tuple(e,3)&&int(e[0],d.points.length-1,last)&&!finished);
+  const [i,who,kind]=e;last=i;
+  check(typeof who==='string'&&typeof kind==='string'&&!seen.has(e.join()));
+  seen.add(e.join());finished=who==='result';
+  check(finished?['win','loss','draw','interrupt','unknown'].includes(kind):
+   ['self','opponent'].includes(who)&&['fast_start','fast_hit','fast_cancel','switch','shield'].includes(kind));
+  if(kind==='shield')check(++shields[who]<=2);
+  check(!(seen.has([i,who,'fast_hit'].join())&&seen.has([i,who,'fast_cancel'].join())));
+ }
+ check(Array.isArray(d.windows)&&d.windows.length<=60);
+ check(d.windows.length?tuple(d.engine,3)&&hash(d.engine[0])&&hash(d.engine[1])&&typeof d.engine[2]==='boolean':d.engine===null);
+ last=0;
+ for(const w of d.windows){
+  check(tuple(w,5)&&int(w[0],d.points.length-1,last)&&int(w[1],d.points.length-1,w[0]+1));
+  last=w[1];
+  check(w[2]===null||(pair(w[2],60)&&w[2][1]<=Math.ceil((d.points[w[1]][2]-d.points[w[0]][2])/500000)+3));
+  for(const [n,side] of w.slice(3).entries()){
+   check(tuple(side,4));
+   const [status,counts,energy,moves]=side;
+   check(['contradiction','conditional_unique','unresolved'].includes(status)&&Array.isArray(counts)&&counts.length<=61);
+   check((status==='contradiction')===!counts.length&&(status!=='conditional_unique'||counts.length===1));
+   check(counts.every((x,i)=>w[2]&&int(x,w[2][1],i?counts[i-1]+1:0))&&(energy===null||pair(energy,100)));
+   check(Array.isArray(moves)&&moves.length<=24&&!!moves.length===!!counts.length);
+   for(const m of moves)check(tuple(m,4)&&typeof m[0]==='string'&&/^[A-Z0-9_]{1,60}$/.test(m[0])&&int(m[1],5,1)&&int(m[2],100)&&(m[3]===null||pair(m[3],5000)));
+   check(new Set(moves.map(m=>m[0])).size===moves.length);
+   if(status==='conditional_unique')check(moves.every(m=>counts[0]<=Math.ceil(w[2][1]/m[1])));
+   const hits=d.events.filter(([i,who,k])=>w[0]<i&&i<=w[1]&&who===(n?'opponent':'self')&&k==='fast_hit');
+   if(counts.length)check(hits.length<=counts[counts.length-1]);
+  }
+ }
+ if(Object.hasOwn(d,'stream'))videoValidateStream(d,{check,int});
+ if(Object.hasOwn(d,'team'))validateVideoTeam(d,{check,int,tuple,hash});
+ if(Object.hasOwn(d,'practice')){
+  check(tuple(d.practice,5));
+  const [i,own,foe,outcomes,version]=d.practice;
+  const w=d.windows.find(r=>r[1]===i);
+  check(w&&hash(version)&&d.points[i][3]&&d.points[i][4]);
+  check(d.points.slice(w[0],i+1).every(p=>!['gap','excluded'].includes(p[7])));
+  check(d.events.every(([j,a,k])=>j>i||(a!=='result'&&(j<w[0]||!['shield','switch'].includes(k)))));
+  for(const [n,s] of [own,foe].entries()){
+   const v=w[n+3],spent=d.events.filter(([j,a,k])=>j<=i&&a===(n?'opponent':'self')&&k==='shield').length;
+   check(tuple(s,13)&&typeof s[0]==='string'&&/^[a-z0-9_-]{1,60}$/.test(s[0]));
+   check(s.slice(1,4).every(m=>typeof m==='string'&&/^[A-Z0-9_]{1,60}$/.test(m))&&new Set(s.slice(1,4)).size===3);
+   check(v[0]==='conditional_unique'&&v[3].length===1&&v[3][0][0]===s[1]&&v[2]);
+   check(int(s[4],1500,10)&&int(s[12],1000,1)&&int(s[5],s[12],1)&&int(s[6],v[2][1],v[2][0])&&int(s[7],2-spent));
+   check(s.slice(8,11).every(x=>int(x,15))&&int(s[11],102,2));
+  }
+  check(own[7]===1&&tuple(outcomes,2));
+  for(const [j,r] of outcomes.entries()){
+   check(tuple(r,3)&&['self_ko_win','opponent_ko_win','simultaneous_ko','timeout'].includes(r[0]));
+   check(int(r[1],2000,1)&&(j?r[2]===null:int(r[2],r[1],1)));
+  }
+ }
+}
+
+// Local preview. Only a deliberate save sends a compact note to this owner's registry.
+function battleVideoReview({host,call,valid,caption,fail}){
+ const section=node('section');section.id='tourVideoReview';section.hidden=true;
+ section.style.cssText='min-width:0;overflow-wrap:anywhere;max-width:100%';
+ const make=(tag,id,text)=>{const e=node(tag,text);e.id='tourVideo'+id;return e;};
+ const open=make('button','Open','録画を振り返る'),body=make('div','Panel');
+ const message=make('p','Message');message.setAttribute('role','status');
+ const title=make('h4','Game'),details=make('div','Details'),summary=make('p','Focus');
+ const file=make('input','Import');file.type='file';file.accept='.json,application/json';file.style.maxWidth='100%';
+ const label=node('label','解析ファイルを開く（JSON）');label.append(file);
+ const timeline=make('select','Timeline'),topic=make('select','Topic'),save=make('button','Save','振り返りを保存');
+ for(const el of [open,save])el.type='button';
+ for(const el of [timeline,topic])el.style.cssText='width:100%;max-width:100%;min-width:0';
+ for(const [v,t] of [['timing','試合中の判断を見直す'],['selection','6体からの選出を見直す'],['fast','通常技を1回使うと仮定'],['wait','同じ時間待つと仮定']])topic.append(new Option(t,v));
+ const drill=make('button','Drill','この局面から1対1で再戦する（試算）');
+ drill.type='button';drill.hidden=true;
+ const timeLabel=node('label','映像の時系列'),topicLabel=node('label','相談・別の手を試す（端末内の試算）');
+ timeLabel.append(timeline);topicLabel.append(topic);
+ const advice=make('p','Advice'),evidence=make('details','Evidence'),source=make('p','Source');
+ evidence.append(node('summary','元の時刻と計算条件'),source);
+ const original=make('input','Original'),local=make('video','Player'),playback=make('p','Playback');
+ const visualHost=make('div','Visual'),visualTime=make('p','VisualTime');
+ const switches=make('details','SwitchHints');
+ function showSwitchHints(){
+  switches.replaceChildren();switches.hidden=true;
+  if(!doc)return;
+  const result=doc.events.find(([,side])=>side==='result');
+  const finish=manual.find(([,side])=>side==='result');
+  const candidates=videoSwitchCandidates(doc.points).filter(({index})=>
+   (!result||index<result[0])&&(!finish||videoSourceUs(doc,index)<finish[0]));
+  if(!candidates.length)return;
+  switches.hidden=false;
+  switches.append(node('summary','HP表示から見つけた交代候補（'+candidates.length+'件）'),
+    node('p','HPが大きく増えた場面です。表示の切り替わりや読み取り違いもあるため、映像で確認してから目視注記を付けてください。'));
+  for(const {index,side} of candidates){
+   const k=side==='self'?3:4;
+   const b=make('button','SwitchHint'+index,who[side]+' '+battleVideoVisual.seconds(videoSourceUs(doc,index))+
+     '　HP '+val(doc.points[index-1][k])+' → '+val(doc.points[index][k])+' ／ PTS '+doc.points[index][1]);
+   b.type='button';b.style.cssText='max-width:100%;min-height:44px;white-space:normal';
+   b.onclick=()=>{
+    if(busy||b.parentElement!==switches)return;
+    jump(index);
+    (local.hidden?visualHost:local).scrollIntoView({block:'center'});
+   };
+   switches.append(b);
+  }
+ }
+ let visual=null,visualPosition=null,manual=[],savedTimes=new Set();
+ // Only this selected tournament record owns these drafts. The saved rows
+ // also survive replacing the playlist, without keeping a URL or video.
+ const drafts=new Map();
+ let savedReview=null;
+ const endOfReview=d=>d.stream?.end_us??(d.clock[3]+d.points.at(-1)[2]+1);
+ function interval(d){
+  return JSON.stringify([d.asset,d.clock[3],d.stream?.offset_us,endOfReview(d)]);
+ }
+ function rowsFor(data){
+  const key=interval(data);
+  if(doc&&interval(doc)===key&&visual)return visual.snapshot();
+  return drafts.get(key)??(savedReview&&interval(savedReview.review)===key?savedReview.visual:[])??[];
+ }
+ function resetVisual(){
+  visual?.destroy();visual=null;
+  manual=[];savedTimes.clear();
+  clearVisualTime();
+ }
+ function clearVisualTime(){
+  if(visualPosition!==null&&doc&&timeline.selectedIndex>=0)stream.mark(doc,timeline.selectedIndex);
+  visualPosition=null;
+  visualTime.textContent='';
+ }
+ function showVisualTime(fileUs){
+  visualPosition=fileUs;
+  stream.mark(doc,timeline.selectedIndex,fileUs);
+  const t=fileUs+(doc.stream?.offset_us||0);
+  visualTime.textContent=(doc.stream?'配信 ':'動画 ')+battleVideoVisual.seconds(t)+
+    ' ／ 選択中の観測 '+seconds(videoSourceUs(doc,timeline.selectedIndex))+
+    (videoURL?'':'。元動画を開くとこの位置に戻ります。');
+ }
+ function sourcePosition(){
+  return visualPosition===null?null:visualPosition+(doc.stream?.offset_us||0);
+ }
+ function goVisual(sourceUs){
+  const fileUs=sourceUs-(doc.stream?.offset_us||0);
+  const i=battleVideoVisual.nearest(doc.points.map(p=>doc.clock[3]+p[2]),fileUs);
+  timeline.selectedIndex=i;
+  showVisualTime(fileUs);
+  selectObservation(i);
+  seek();
+ }
+ function mountVisual(rows){
+  const startUs=doc.clock[3],observationsUs=doc.points.map(p=>startUs+p[2]);
+  const originUs=doc.stream?.offset_us||0;
+  visual=battleVideoVisual.mount(visualHost,{
+   originUs,startUs,observationsUs,endUs:endOfReview(doc),
+   rows,events:doc.events,
+   position(){
+    if(!videoURL)return visualPosition??observationsUs[timeline.selectedIndex];
+    if(!local.readyState||local.seeking)return null;
+    local.pause();
+    return Math.round(local.currentTime*1e6);
+   },
+   seek:point=>goVisual(point.streamUs),
+   change(next){
+    manual=next;
+    if(doc.stream)drafts.set(interval(doc),next);
+    showSwitchHints();
+    for(let i=0;i<doc.points.length;i++)timeline.options[i].textContent=pointLabel(i);
+    paint();
+    // A mark between observations keeps its own time. Scrubbing alone still
+    // requires the normal choice of observation before a save.
+    if(videoURL&&local.readyState&&!local.seeking&&local.paused){
+     const here=Math.round(local.currentTime*1e6);
+     if(next.some(([t])=>t===originUs+here)){
+      goVisual(originUs+here);
+     }
+    }
+    message.textContent='目視注記は未保存です。「振り返りを保存」でこの試合に残せます。練習や相談に使うのは保存済みの注記です。';
+    alignPosition();
+   }
+  });
+ }
+ const align=make('div','Align'),difference=make('p','Difference');
+ const nearest=make('button','UseNearest'),keep=make('button','UseTimeline');
+ align.hidden=true;align.append(difference,nearest,keep);
+ for(const button of [nearest,keep]){
+  button.type='button';button.style.cssText='min-height:42px;white-space:normal;max-width:100%;margin:3px 0';
+ }
+ const originalLabel=node('label','元動画で確認（任意・端末内だけで再生）');
+ original.type='file';original.accept='video/mp4';original.style.maxWidth='100%';originalLabel.append(original);
+ local.controls=true;local.playsInline=true;local.muted=true;local.hidden=true;
+ local.style.cssText='width:100%;max-height:46vh;background:#101721';
+ let videoURL='',mediaEpoch=0,stopTimer;
+ function forgetMedia(){
+  clearTimeout(stopTimer);
+  ++mediaEpoch;local.pause();local.removeAttribute('src');local.load();local.hidden=true;
+  if(videoURL)URL.revokeObjectURL(videoURL);
+  videoURL='';original.value='';playback.textContent='';
+  align.hidden=true;save.disabled=busy;
+ }
+ function seek(){
+  if(!videoURL||!local.readyState||!doc)return;
+  clearTimeout(stopTimer);
+  local.pause();
+  const target=(visualPosition??(doc.clock[3]+doc.points[timeline.selectedIndex][2]))/1000000;
+  if(target>=local.duration||(doc.stream&&doc.stream.end_us>local.duration*1e6+1000)){
+   forgetMedia();playback.textContent='この時刻は再生範囲外です。';return;
+  }
+  if(Math.abs(local.currentTime-target)>.000001)local.currentTime=target;
+  playback.textContent='元のファイルと照合済み。再生位置は目安です。';
+  if(visualPosition!==null)showVisualTime(visualPosition);
+  if(doc.stream)playback.textContent+=' 選択区間の終わりで停止し、区間の先頭に戻ります。';
+  alignPosition();
+ }
+ // Scrubbing the native controls must not silently save an old timeline
+ // selection. Match an exact sample, or explicitly choose between the
+ // nearest measured frame and the selected point. Never fabricate a PTS.
+ function alignPosition(follow=false){
+  align.hidden=true;save.disabled=busy;
+  if(!videoURL||!doc||!local.readyState||timeline.selectedIndex<0)return true;
+  const at=timeline.selectedIndex;
+  if(visualPosition!==null){
+   if(local.paused&&Math.abs(Math.round(local.currentTime*1e6)-visualPosition)<=1)return true;
+   clearVisualTime();
+  }
+  const clip=Math.round(1e6*local.currentTime)-doc.clock[3];
+  const delta=i=>Math.abs(doc.points[i][2]-clip);
+  if(local.paused&&!local.seeking&&delta(at)<=1)return true;
+  save.disabled=true;
+  if(local.seeking)return false;
+  align.hidden=false;nearest.hidden=keep.hidden=!local.paused;
+  if(!local.paused){
+   difference.textContent='保存する場面で一時停止してください。';return false;
+  }
+  let best=at;
+  for(let i=0;i<doc.points.length;i++)if(delta(i)<delta(best))best=i;
+  if(follow&&!busy&&delta(best)<=1){
+   jump(best);return false;
+  }
+  difference.textContent='再生位置 '+seconds(videoSourceUs(doc,at)-doc.points[at][2]+clip)+
+   '。保存する観測時刻を選んでください。';
+  nearest.textContent=seconds(videoSourceUs(doc,best))+' の観測へ移動';
+  keep.textContent='選択中の '+seconds(videoSourceUs(doc,at))+' に戻る';
+  nearest.hidden=best===at;
+  nearest.onclick=()=>{if(!busy)jump(best);};
+  keep.onclick=()=>{if(!busy)seek();};
+  return false;
+ }
+ // Local playback uses file time. The broadcast offset belongs only to
+ // the displayed link, never to the player's seek position.
+ function keepInMatch(){
+  clearTimeout(stopTimer);
+  if(!doc?.stream||!videoURL||!local.readyState)return;
+  const first=doc.clock[3]/1e6,limit=doc.stream.end_us/1e6;
+  const here=local.currentTime;
+  if(here<first-0.000001||here>=limit){
+   local.pause();local.currentTime=first;return;
+  }
+  if(!local.paused&&!local.seeking&&local.playbackRate>0){
+   stopTimer=setTimeout(keepInMatch,Math.max(10,1000*(limit-here)/local.playbackRate));
+  }
+ }
+ local.ontimeupdate=local.onratechange=keepInMatch;
+ local.onseeking=local.onplaying=()=>{keepInMatch();alignPosition();};
+ local.onseeked=local.onpause=()=>{keepInMatch();alignPosition(true);};
+ local.onloadedmetadata=seek;
+ local.onerror=()=>{
+  if(!videoURL)return;
+  forgetMedia();
+  if(visualPosition!==null)showVisualTime(visualPosition);
+  playback.textContent='この形式を再生できません。時系列を選んで目視注記を付けられます。';
+ };
+ original.onchange=async()=>{
+  const selected=original.files?.[0];if(!selected||!doc)return;
+  forgetMedia();const id=mediaEpoch,token=doc.asset;
+  if(selected.size>128*1024*1024){playback.textContent='大きな動画は端末のプレイヤーで表示時刻を確認してください。';return;}
+  playback.textContent='この端末で元動画を照合中…';
+  const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+  try{
+   const key=await hash(new TextEncoder().encode(token.slice(0,32)+await hash(await selected.arrayBuffer())));
+   if(id!==mediaEpoch)return;
+   if(key.slice(0,32)!==token.slice(32)){playback.textContent='解析した動画とは異なります。';return;}
+   videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
+  }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
+ };
+ details.append(timeLabel,summary,switches,originalLabel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
+ const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),knownAsset:()=>savedReview?.review.asset,release:asset=>{
+  drafts.clear();
+  if(!doc?.stream||doc.asset!==asset)return;
+  forgetMedia();
+  if(!preview){stream.mark(doc,timeline.selectedIndex,visualPosition);return;}
+  ++epoch;resetVisual();doc=null;showSwitchHints();details.hidden=true;timeline.replaceChildren();
+  summary.textContent=source.textContent=advice.textContent=stream.selected.textContent='';
+  teamPanel.show(null,-1,false);
+  consult.show(null,-1,false);
+  message.textContent='未保存の区間を閉じました。保存済みの内容は録画を開き直して確認できます。';
+ },accept:(data,media)=>{
+  if(!record||busy||!valid())return false;
+  validateLocalBattleReview(data);
+  ++epoch;
+  show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing'});
+  if(media){
+   forgetMedia();videoURL=URL.createObjectURL(media);local.src=videoURL;local.hidden=false;
+  }
+  message.textContent='未保存です。選んだ試合と配信時刻を確認してください。';
+  return true;
+ }});
+ summary.after(stream.selected,stream.current);
+ body.append(title,node('p','手元の解析ファイルか配信の区間を選びます。動画・音声・配信URLは送信しません。技や編成は仮定です。','note'),
+   stream.box,label,message,details);
+ section.append(open,body);host.append(section);
+ let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
+ const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
+ const relatedRequest=async(op,args)=>{
+  const token=epoch;
+  // Practice remains available while an annotation is still being edited.
+  if(!savedTimes.has(args.visual_us))delete args.visual_us;
+  try{
+   const data=await call(op,{...args,ref:record.ref,version});
+   return token===epoch&&valid()?data:null;
+  }catch(e){
+   if(token===epoch&&[401,403].includes(e.status))fail(e);
+   throw e;
+  }
+ };
+ const common={make,host:details,request:relatedRequest,go:jump,goVisual};
+ const teamPanel=videoTeamPanel({...common,onPlay:(...args)=>consult.use(...args)});
+ const consult=videoConsultPanel({...common,rehearse:teamPanel.rehearse});
+ const seconds=t=>(t/1000000).toFixed(3)+'秒';
+ const names={fast_start:'通常技開始',fast_hit:'命中',fast_cancel:'取り消し',switch:'交代',shield:'盾',win:'勝ち',loss:'負け',draw:'引分',interrupt:'中断',unknown:'不明'};
+ const who={self:'自分',opponent:'相手',result:'結果'};
+ const val=x=>x==null?'不明':(x/10)+'%';
+ const events=i=>doc.events.filter(e=>e[0]===i).map(e=>who[e[1]]+' '+names[e[2]]).join('・');
+ const span=r=>!r?'不明':r[0]===r[1]?String(r[0]):r.join('〜');
+ function hpDrop(i){
+  const p=doc.points[i],b=doc.points[i-1];
+  if(!b||b[3]==null||p[3]==null||[b,p].some(q=>['gap','excluded'].includes(q[7]))||
+     p[2]-b[2]>2000000||doc.events.some(([j,who])=>who==='result'&&j<i))return null;
+  if(doc.events.some(([j,who,k])=>j>=i-1&&j<=i&&who==='self'&&k==='switch'))return null;
+  const from=videoSourceUs(doc,i-1),to=videoSourceUs(doc,i);
+  if(manual.some(([t,who,k])=>who==='result'?t<to:who==='self'&&k==='switch'&&from<=t&&t<=to))return null;
+  return (b[3]-p[3])/10;
+ }
+ function pointLabel(i){
+  const mark=hpDrop(i)>=10?'HP低下 ':'';
+  const info=events(i)||(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':'');
+  return seconds(doc.points[i][2])+'　'+mark+info;
+ }
+ function paint(){
+  const i=timeline.selectedIndex,p=doc.points[i],stamp=seconds(videoSourceUs(doc,i));
+  stream.mark(doc,i,visualPosition);
+  const w=doc.windows.find(v=>v[1]===i)||doc.windows.find(v=>v[0]===i);
+  const blocked=w&&(!w[2]||w.slice(3).some(r=>r[0]==='contradiction'));
+  const uncertain=w&&(doc.points.slice(w[0],w[1]+1).some(x=>['gap','excluded'].includes(x[7]))||
+   doc.events.some(([idx,who,kind])=>(who==='result'&&idx<=i)||(idx>=w[0]&&idx<=w[1]&&['switch','shield'].includes(kind))));
+  const lines=['観測　自分HP '+val(p[3])+' ／ 相手HP '+val(p[4]),'ゲージの見た目　左 '+val(p[5])+' ／ 右 '+val(p[6])+'。相手の表示は不明。'];
+  if(events(i))lines.push('映像の注記　'+events(i));
+  if(p[7]!=='ok')lines.push({gap:'フレームの欠落あり',partial:'一部を読み取れません',excluded:'演出などの除外区間'}[p[7]]);
+  if(blocked)lines.push('矛盾あり。時刻・技・前提を見直してください。');
+  else if(uncertain)lines.push('途中に欠落・交代・盾・終了の注記があります。候補の連続性は未確認です。');
+  else if(w){
+   lines.push('推定　'+seconds(doc.points[w[0]][2])+'〜'+seconds(doc.points[w[1]][2])+' ／ '+span(w[2])+'ターン');
+   for(const [side,v] of [['自分',w[3]],['相手',w[4]]])
+    lines.push(side+'の通常技命中候補 '+v[1].join('・')+'回、区間末エネルギー候補 '+span(v[2])+'（'+(v[0]==='conditional_unique'?'仮定下で1候補':'未確定')+'）');
+  }else lines.push('推定　この時点に接続した計算区間はありません。');
+  summary.style.whiteSpace='pre-line';summary.textContent=lines.join('\n');
+  source.textContent=(doc.stream?'元配信 '+stamp+' ／ ファイル '+seconds(doc.clock[3]+p[2]):'元動画 '+stamp)+
+   ' ／ クリップ '+seconds(p[2])+' ／ PTS '+p[1]+' × '+doc.clock[0]+'/'+doc.clock[1]+
+   ' ／ '+(doc.method==='portrait'?'縦画面の輪郭検出':'校正した領域')+(doc.sampled?'（抜粋）':'')+
+   (doc.engine?' ／ GM '+doc.engine[0].slice(0,12)+'・エンジン '+doc.engine[1].slice(0,12)+(doc.engine[2]?'（ファイル上で指定版と照合。再検証なし）':'（対戦当時の版は未照合）'):'');
+  let note='';
+  if(doc.practice&&doc.practice[0]===i&&['shield','hold'].includes(topic.value)){
+   const [,own,foe,results,version]=doc.practice,choice=topic.value==='shield'?0:1;
+   const start=s=>s[0]+'（HP '+s[5]+'/'+s[12]+'、エネルギー '+s[6]+'、盾 '+s[7]+'枚）';
+   const end=([r,t])=>t+'ターンで'+({self_ko_win:'自分の勝ち',opponent_ko_win:'相手の勝ち',simultaneous_ko:'同時ひんし',timeout:'時間切れ'})[r];
+   note='ファイル記載の仮定付き1対1（この画面での再計算なし）。自分 '+start(own)+'、相手 '+start(foe)+'。双方行動可能、能力変化・交代なし。相手は盾があれば使い、技がたまれば攻撃。'+
+    (choice?'自分は盾を使わず':'自分は'+results[0][2]+'ターン目の最初のゲージ技に盾を使い')+end(results[choice])+
+    '。もう一方の手なら'+end(results[1-choice])+'。この条件だけの試算で、実戦の再現や敗因の断定はできません。';
+   const setup=s=>s.slice(1,4).join('・')+' CP '+s[4]+' 個体値 '+s.slice(8,11).join('/')+' Lv '+s[11]/2;
+   source.textContent+=' ／ 自分 '+setup(own)+' ／ 相手 '+setup(foe)+' ／ 試算版 '+version.slice(0,12)+'。技と個体値は仮定。';
+  }else if(topic.value==='selection'){
+   note='相手の選出は記録から'+new Set([record.lead,...record.picks].filter(x=>x!=null)).size+'枠を確認。初手と控えを分けて比較してください。映像の一場面だけでは選出が敗因とは判断できません。';
+  }else if(topic.value==='timing'){
+   const drop=hpDrop(i);
+   note=drop>0?'前の観測から自分のHPが'+drop+'ポイント減少。直前の交代と盾の有無を確認してください。減少だけでは技や相手の意図は判定できません。':
+    '前後の映像で行動の開始と命中を別々に確認してください。相手の意図は仮説です。';
+  }else{
+   const moves=!blocked&&!uncertain&&w&&w.slice(3).every(v=>v[0]==='conditional_unique')&&
+    i===w[1]&&p[7]!=='gap'&&p[7]!=='excluded'&&p[3]>0&&p[4]>0?w[3][3]:[];
+   note=moves.length?'両者が行動可能、相手は待機、交代・能力変化なしと仮定。'+moves.map(([name,t,g,d])=>{
+    const use=topic.value==='fast',range=w[3][2];
+    return name+'の'+t+'ターン後、自分のエネルギー '+span(range?.map(e=>Math.min(100,e+(use?g:0))))+'、相手へのダメージ '+(use?span(d):'0')+'。';
+   }).join(' '):'計算区間の末尾で双方のHPと通常技候補がある場面を選んでください。';
+  }
+  advice.textContent=stamp+' ｜ '+note+' 実戦記録は変わりません。';
+ }
+ function show(state,persisted=null,restoreUs=null){
+  preview=!persisted;
+  // An explicitly emptied list must take precedence over the stored list.
+  const marks=state.visual??(persisted?[]:rowsFor(state.review));
+  if(doc?.asset!==state.review.asset)forgetMedia();
+  resetVisual();
+  doc=state.review;timeline.replaceChildren();
+  manual=marks;
+  switches.open=false;showSwitchHints();
+  if(persisted){
+   savedReview=state;
+   drafts.delete(interval(doc));
+   savedTimes=new Set(manual.map(r=>r[0]));
+  }
+  for(let i=0;i<doc.points.length;i++)timeline.append(new Option(pointLabel(i),String(i)));
+  drill.hidden=!doc.practice;
+  timeline.selectedIndex=state.focus;syncChoices();topic.value=state.topic;paint();details.hidden=false;
+  mountVisual(marks);
+  if(restoreUs!==null)showVisualTime(restoreUs);
+  seek();
+  teamPanel.show(doc,timeline.selectedIndex,!!persisted,persisted?.history||[],sourcePosition());
+  consult.show(doc,timeline.selectedIndex,!!persisted,persisted?.consultations||[],sourcePosition());
+ }
+ function syncChoices(){
+  const available=doc.practice?.[0]===timeline.selectedIndex;
+  if(!available&&topic.options.length>4){
+   if(topic.selectedIndex>=4)topic.selectedIndex=0;
+   topic.options.length=4;
+  }else if(available&&topic.options.length===4){
+   topic.append(new Option('最初のゲージ技に盾を使う','shield'),new Option('盾を使わず最後まで戦う','hold'));
+  }
+ }
+ drill.onclick=()=>{jump(doc.practice[0]);topic.value='shield';topic.onchange();};
+ topic.onchange=()=>{syncChoices();paint();seek();message.textContent='未保存の変更があります。';};
+ function selectObservation(i){
+  timeline.selectedIndex=i;syncChoices();paint();
+  teamPanel.change(i,sourcePosition());consult.use(i,null,null,false,sourcePosition());
+ }
+ timeline.onchange=()=>{
+  clearVisualTime();selectObservation(timeline.selectedIndex);seek();
+  message.textContent='未保存の変更があります。';
+ };
+ function lock(value){
+  busy=value;stream.box.inert=align.inert=visualHost.inert=switches.inert=value;
+  for(const el of [save,file,timeline,topic,drill])el.disabled=value;
+  alignPosition();
+ }
+ async function sync(write){
+  if(!record||busy||(write&&(!doc||!alignPosition())))return;
+  const token=++epoch;lock(true);message.textContent=write?'保存中…':'読み込み中…';
+  try{
+   const args={ref:record.ref};
+   if(write)Object.assign(args,{previous:version,review:doc,focus:timeline.selectedIndex,topic:topic.value,
+                               visual:visual.snapshot()});
+   const data=await call(write?'save-video-review':'read-video-review',args);
+   if(token!==epoch||!valid())return;
+   if(data.errors?.length){message.textContent=data.errors[0].message;return;}
+   version=data.version;
+   if(data.saved)show(data.saved,data,write?visualPosition:null);
+   message.textContent=write?'振り返りを保存しました。':data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
+  }catch(e){
+   if(token!==epoch)return;
+   if([401,403].includes(e.status))fail(e);
+   else message.textContent=e.status===409?'記録が更新されました。選び直してください。':
+     e.status===429?'操作が集中しています。少し待ってから再度お試しください。自動再送はしません。':
+     '接続できません。開き直すか、再度保存してください。';
+  }finally{if(token===epoch)lock(false);}
+ }
+ open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;return;}body.hidden=false;if(!doc)sync(false);};
+ save.onclick=()=>sync(true);
+ file.onchange=async()=>{
+  const selected=file.files?.[0];file.value='';if(!selected||busy)return;
+  const token=++epoch;
+  try{
+   if(selected.size>60000)throw Error();
+   const data=JSON.parse(await selected.text());
+   if(token!==epoch||!valid())return;
+   validateLocalBattleReview(data);
+   const old=doc,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
+   const nextRows=rowsFor(data);
+   // reset releases an unsaved playlist preview, including its mounted editor.
+   stream.reset();
+   try{show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing',visual:nextRows});}
+   catch(e){doc=old;if(old)show({review:old,focus,topic:choice,visual:marks});throw e;}
+   message.textContent='未保存です。試合と時刻を確認してください。';
+  }catch{if(token===epoch)message.textContent='形式を確認してください。時刻・注記・技候補の矛盾や、区間の長さも確認してください。';}
+ };
+ return row=>{
+  if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
+  drafts.clear();savedReview=null;
+  epoch++;forgetMedia();resetVisual();record=row;doc=null;version=null;lock(false);
+  showSwitchHints();
+  teamPanel.show(null,-1,false);
+  consult.show(null,-1,false);
+  section.hidden=!row;body.hidden=details.hidden=true;timeline.replaceChildren();
+  title.textContent=row?caption(row):'';message.textContent=summary.textContent=source.textContent=advice.textContent='';
+  stream.reset();
+ };
+}

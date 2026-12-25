@@ -4198,7 +4198,12 @@ HTML = HTML.replace('/*PARTY_INPUT*/', Path(__file__).with_name('pvpoke_party_in
 HTML = HTML.replace('/*TOURNAMENT_EXPORT*/', Path(__file__).with_name('pvpoke_tournament_export.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_ROLES*/', Path(__file__).with_name('pvpoke_tournament_roles_ui.js').read_text(encoding='utf-8'))
-HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', Path(__file__).with_name('pvpoke_tournament_registry_ui.js').read_text(encoding='utf-8'))
+HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', 'const battleVideoVisual = ' +
+    Path(__file__).with_name('pvpoke_battle_video_visual.js').read_text(encoding='utf-8') + ';\n' + '\n'.join(
+    Path(__file__).with_name(name).read_text(encoding='utf-8')
+    for name in ('pvpoke_battle_video_stream.js','pvpoke_battle_video_mp4.js','pvpoke_battle_video_stream_ui.js',
+                 'pvpoke_battle_video_team_ui.js','pvpoke_battle_video_consult_ui.js',
+                 'pvpoke_battle_video_review_ui.js', 'pvpoke_tournament_registry_ui.js')))
 HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpoke_tournament_document_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_REHEARSAL_UI*/', Path(__file__).with_name('pvpoke_tournament_rehearsal_ui.js').read_text(encoding='utf-8'))
