@@ -41,6 +41,50 @@ class SelectionRoles(unittest.TestCase):
         cls.plans = roles._plans(cls.left)
         cls.against = sorted(set(map(roles.physical, roles._plans(cls.right))))
 
+    def test_reconnect_only_with_matching_scope_record_inputs_and_versions(self):
+        ref = "a"*64
+        args = deepcopy(self.payload)
+        args["enemy"][0]["cp"] = 1490
+        restore = {k:args[k] for k in ("ruleset","own","enemy")}
+        plan = {k:args[k] for k in ("base","side","observed","lead")}
+        restore.update(review_refs=[ref], shields=[2,2], plans=[plan])
+        def read(scope="owner", **change):
+            return roles.compare(scope, {**restore, **change}, self.master, self.data)["reviews"][0]
+        with patch.object(roles, "_REVIEWS", {}):
+            result = roles.compare("owner", dict(args, review_ref=ref), self.master, self.data)
+            plan["ticket"] = result["review_ticket"]
+            with patch.object(roles, "_compare", side_effect=AssertionError("unexpected rerun")):
+                cached = read()
+                self.assertEqual(cached["info"]["completed"], result["info"]["completed"])
+                self.assertEqual(cached["rows"][0]["plan"], result["rows"][0]["plan"])
+                self.assertNotRegex(json.dumps(cached), "role_ref|practice\"|role_trace|review_ref")
+                self.assertIsNone(read("other"))
+                self.assertIsNone(read(review_refs=["b"*64]))
+                for change in (dict(side="enemy"),dict(base=[0,2,1]),dict(base=[0,2,4]),
+                               dict(observed=[0,1,2]),dict(lead=3),dict(ticket="old")):
+                    self.assertIsNone(read(plans=[{**plan,**change}]))
+                with patch.object(dynamic.paired, "SEED", 1+dynamic.paired.SEED):
+                    self.assertIsNone(read())
+                with patch.object(roles, "_REVIEWS", {}):
+                    self.assertIsNone(read())
+                for k, v in (("cp",1491),("species","other_form"),("charged2","other_move")):
+                    enemy = deepcopy(args["enemy"])
+                    enemy[0][k] = v
+                    self.assertIsNone(read(enemy=enemy))
+                self.assertIsNone(read(own=list(reversed(args["own"]))))
+                for change in (dict(ruleset="other"),dict(shields=[1,1])):
+                    with self.assertRaises(battle.BattleRequestError):
+                        read(**change)
+                with patch.object(dynamic, "engine_revision",return_value="changed"):
+                    self.assertIsNone(read())
+                with patch.object(battle, "quick_gamemaster_bytes",return_value=b"changed"):
+                    self.assertIsNone(read())
+                with patch.object(roles.time, "monotonic",return_value=time.monotonic()+601):
+                    self.assertIsNone(read())
+                for who,ticket in (("other",plan["ticket"]),("owner","old"),("owner",plan["ticket"])):
+                    roles.compare(who,dict(discard_review=ticket),self.master,self.data)
+                    self.assertEqual(read() is None, who=="owner" and ticket==plan["ticket"])
+
     def test_paired_actions_and_private_opening(self):
         payload = deepcopy(self.payload)
         with patch.object(dynamic, "_run_stage", wraps=dynamic._run_stage) as stages:

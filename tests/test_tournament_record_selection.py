@@ -50,6 +50,23 @@ class RecordSelection(TestCase):
     def analyze(self, refs, actor=None):
         return self.call("prepare-record-analysis", actor, refs=refs, own=self.own)
 
+    def test_review_requires_current_authorized_record_and_exact_observations(self):
+        from pvpoke_tournament_event_analysis import verify_role_records
+        self.game(self.roster())
+        ref, = self.refs()
+        packet = self.call("read-match-review", ref=ref)
+        enemy = [{k:v or "" for k,v in s.items()} for s in packet["slots"]]
+        args = dict(review_ref=ref, enemy=enemy, side="own", observed=[0,1,2], lead=0)
+        verify_role_records(self.store,self.owner,args)
+        for actor,change in ((self.other,{}),(self.owner,dict(review_ref="a"*64)),
+                             (self.owner,dict(observed=[1,0,2])),(self.owner,dict(lead=None)),
+                             (self.owner,dict(enemy=list(reversed(enemy))))):
+            with self.assertRaises(Denied):
+                verify_role_records(self.store,actor,{**args,**change})
+        self.call("correct-match-review",ref=ref,lead=0,bench=[1,2],outcome="win",own=None)
+        with self.assertRaises(Denied):
+            verify_role_records(self.store,self.owner,args)
+
     def link(self, refs, event):
         return self.call("link-records", refs=refs, event_id=event)
 
@@ -161,6 +178,44 @@ class RecordSelection(TestCase):
             self.assertIn("既存記録は変更しません", result["errors"][0]["message"])
         self.assertEqual(self.refs(), [ref])
         self.assertEqual(self.original(), before)
+
+    def test_own_pgtm_snapshot_is_unordered_owner_scoped_and_replayable(self):
+        rid = self.roster()["roster_id"]
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3,source_match,PGTM表示順"
+        line = (f"合成同名,{rid},aa000000-0000-4000-8000-000000000001,1,2,?,?,?,loss,"
+                "skarmory,lanturn,altaria,bb000000-0000-4000-8000-000000000002,1")
+        legacy = header+"\n"+line
+        extra = ",自分枠1,自分枠2,自分枠3,自分枠4,自分枠5,自分枠6,自分表示1,自分表示2,自分表示3"
+        raw = header+extra+"\n"+line+",azumarill|BUBBLE|PLAY_ROUGH||1480,registeel,lanturn,skarmory,altaria,medicham,5,1,3"
+        self.call("import-games", csv=legacy, preview=False)
+        old, = self.refs()
+        self.call("import-games", csv=raw[:-5]+"?,?,?", preview=False)
+        self.call("import-games", csv=raw, preview=False)
+        ref, = self.refs()
+        self.assertNotEqual(old, ref)
+        for actor, key in [(self.other, ref), (self.owner, old)]:
+            with self.assertRaises(Denied):
+                self.call("read-match-review", actor, ref=key)
+        item = self.call("read-match-review", ref=ref)["matches"][0]
+        self.assertIsNone(item["own"])
+        own = item["observation"]["own_pgtm"]
+        self.assertEqual(own["display_order"], [4,0,2])
+        self.assertEqual(own["picks"], [0,2,4])
+        self.assertEqual(own["slots"][0], dict(SLOTS[0],cp=1480))
+        self.assertNotIn("own_pgtm", json.dumps(self.analyze([ref])["report"]))
+        manual = [SLOTS[i] for i in (2,0,4)]
+        ref = self.call("correct-match-review", ref=ref, lead=None, bench=[None,None],
+                        outcome="win", own=manual)["ref"]
+        for csv in (raw, legacy, raw):
+            self.call("import-games", csv=csv, preview=False)
+        for csv in (raw[:-1]+"5",raw[:-1]+"4",raw.replace("1480","1481"),raw[:-1]+"7"):
+            for preview in (True,False):
+                self.assertTrue(self.store.request(self.owner,dict(operation="import-games",csv=csv,preview=preview))["errors"])
+        self.assertEqual(self.refs(),[ref])
+        item = self.call("read-match-review",ref=ref)["matches"][0]
+        self.assertEqual(item["own"],manual)
+        self.assertEqual(item["observation"]["own_pgtm"],own)
+        self.assertEqual(item["observation"]["outcome"],"win")
 
     def test_later_pgtm_order_keeps_correction_and_invalidates_stale_ref(self):
         rid = self.roster()["roster_id"]

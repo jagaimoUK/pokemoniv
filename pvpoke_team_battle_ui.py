@@ -380,7 +380,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button id="history-load" type="button">自分の記録を表示</button>
 <label id="history-select-label" for="history-select" hidden>保存済み記録を選ぶ</label>
 <select id="history-select" hidden></select>
+<p id="history-position-results" role="status" hidden></p>
 <button id="history-replay" type="button" hidden>局面を再現する</button>
+<button id="history-favorite" type="button" aria-pressed="false" hidden>お気に入り</button>
 <p id="history-status" role="status"></p>
 </details>
 </div></section>
@@ -511,6 +513,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
 <p id="fixed-lesson-result" role="status" hidden></p>
+<p id="practice-save-status" role="status" hidden></p>
+<button id="practice-save-retry" type="button" hidden>結果の保存を再試行</button>
+
 <div id="controls" hidden><button id="save-practice-position" type="button" hidden>この局面を保存</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
 <datalist id="species-list"></datalist>
 </main><script>
@@ -2597,6 +2602,7 @@ function render(){
   $('save-practice-position').disabled=busy||stale;
   $('history-load').disabled=busy;
   $('history-replay').disabled=busy||!$('history-select').value;
+  renderHistoryFavorite();
   $('controls').hidden=!current;
   $('refresh').hidden=!stale;
   $('refresh').disabled=busy;
@@ -2631,8 +2637,20 @@ function render(){
   $('restart-battle').hidden=b05;
   $('restart-battle').disabled=busy||stale||tactical;
   $('restart-battle').textContent=t('最初から始める','Restart battle');
+  const practiceSaveStatus=$('practice-save-status'), saveRetry=$('practice-save-retry');
+  const conflict=current?.mode==='saved_tactical_replay'&&current?.practice_save==='conflict';
+  const retryable=current?.mode==='saved_tactical_replay'&&current?.practice_save==='unavailable';
+  const unsaved=conflict||retryable;
+  practiceSaveStatus.hidden=!unsaved;
+  practiceSaveStatus.textContent=conflict?t('同じ保存番号に異なる練習結果があるため、既存記録を守って保存を停止しました。画面を閉じると未保存の結果は残りません。','The result conflicts with an existing record. Saving stopped without changing it. Closing this page will discard the unsaved result.'):retryable?t(
+    '練習の結果を保存できませんでした。再戦・終了の前に保存を再試行してください。画面を閉じると未保存の結果は残りません。',
+    'The result was not saved. Retry before rematching or ending the battle. Closing this page will discard the unsaved result.'):'';
+  saveRetry.hidden=!retryable;
+  saveRetry.disabled=busy||!retryable;
+  saveRetry.textContent=t('結果の保存を再試行','Retry saving the result');
   $('rematch').hidden=b05||!['terminated','truncated'].includes(current?.status);
-  $('rematch').disabled=busy||stale||b05;
+  $('rematch').disabled=busy||stale||b05||unsaved;
+  if(unsaved)$('close').disabled=true;
   $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
   renderFastCount(presentedFastSeqs);
   $('review-wrap').hidden=current?.status!=='terminated'||tactical;
@@ -3183,7 +3201,7 @@ function setupSwitchComparison(select, button, panel, selected=false){
   select.addEventListener('change',()=>panel.replaceChildren());
   button.addEventListener('click',()=>perform(async()=>{
     const stage=select.value, rosters=selected?currentSelectedSwitchRosters():null;
-    if(current||!B05_IDS.has(stage)||(selected&&!rosters))return;
+    if(current||!stage||(!selected&&!B05_IDS.has(stage))||(selected&&!rosters))return;
     panel.textContent='比較しています…';
     select.disabled=button.disabled=true;
     try{
@@ -3251,7 +3269,8 @@ $('b05-selected-start')?.addEventListener('click',()=>perform(async()=>{
   const rosters=currentSelectedSwitchRosters();
   if(current||!rosters)return;
   const stage=$('b05-selected-stage')?.value;
-  const data={tactical_problem:B05_SELECTED,...rosters,...(stage&&B05_IDS.has(stage)?{stage}:{})};
+  if(!stage)return;
+  const data={tactical_problem:B05_SELECTED,...rosters,stage};
   const next=await (data.role_ref?roleRequest('start',data):api(route+'start',data));
   if(!isB05(next)||next.exercise_id!==B05_SELECTED||next.status!=='battle'){
     throw Error(t('仮想局面を確認できません。','Synthetic position unavailable.'));
@@ -3467,6 +3486,10 @@ $('scenario-review').addEventListener('click',()=>perform(async()=>{
   try{renderScenarioReport(await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true}),output);}
   catch(error){output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
 }));
+$('practice-save-retry').addEventListener('click',()=>perform(async()=>{
+  if(current?.mode!=='saved_tactical_replay'||current.practice_save!=='unavailable')return;
+  await syncState(current.battle_id);
+},{quiet:true}));
 $('refresh').addEventListener('click',()=>perform(()=>syncState(current.battle_id)));
 $('close').addEventListener('click',()=>perform(async()=>{
   const {battle_id}=current;
@@ -3496,6 +3519,30 @@ const historyFields={
   events:['連続したイベント','continuous events'],
 };
 let historyLoadVersion=0;
+function historyResultsText(result){
+  const fields=['wins','losses','draws'];
+  if(!result||!fields.every(k=>Number.isSafeInteger(result[k])&&result[k]>=0&&result[k]<=1000000))return '';
+  return t('この局面の再戦：勝 '+result.wins+'／敗 '+result.losses+'／引分 '+result.draws,
+           'Replays of this position: W '+result.wins+' / L '+result.losses+' / D '+result.draws);
+}
+function setHistoryFavorite(option, favorite){
+  option.dataset.favorite=String(favorite);
+  option.textContent=(favorite?'★ ':'')+option.dataset.baseLabel;
+}
+function renderHistoryFavorite(){
+  const button=$('history-favorite'), option=historySelect.selectedOptions[0];
+  const results=$('history-position-results');
+  const text=!historySelect.hidden&&option?.value.startsWith('native:')?option.dataset.results||'':'';
+  results.hidden=!text;
+  if(results.textContent!==text)results.textContent=text;
+  const visible=!historySelect.hidden&&!linkedPracticePosition&&
+    option?.value.startsWith('native:')&&typeof option.dataset.favorite==='string';
+  button.hidden=!visible;
+  button.disabled=busy||!visible;
+  const checked=visible&&option.dataset.favorite==='true';
+  button.setAttribute('aria-pressed',checked?'true':'false');
+  button.textContent=checked?t('★ お気に入り','★ Favorite'):t('☆ お気に入り','☆ Favorite');
+}
 function clearHistoryLinkSelection(){
   historyLoadVersion++;historyCredential='';
   learning?.savedHistory(null);
@@ -3504,21 +3551,22 @@ function clearHistoryLinkSelection(){
   $('history-select-label').hidden=true;
   $('history-replay').hidden=true;
   historyStatus.textContent='';
+  renderHistoryFavorite();
 }
 $('history-key').addEventListener('input',clearHistoryLinkSelection);
 $('history-load').addEventListener('click',()=>perform(async()=>{
-  historyCredential=$('history-key').value.trim()||key;
+  const nextCredential=$('history-key').value.trim()||historyCredential||key;
+  if(nextCredential!==historyCredential)clearHistoryLinkSelection();
+  historyCredential=nextCredential;
   const target=linkedPracticePosition,credential=historyCredential,version=++historyLoadVersion;
   const valid=()=>version===historyLoadVersion&&target===linkedPracticePosition&&credential===historyCredential&&practiceLinkStillTargets(target);
   historyStatus.textContent='';
-  historySelect.replaceChildren();
-  historySelect.hidden=true;
-  $('history-select-label').hidden=true;
-  $('history-replay').hidden=true;
+  const selected=historySelect.value;
   try{
     const {items}=await api(route+'history',target
       ?{action:'inspect',battle_id:target}:{action:'list'},credential);
     if(!valid())return;
+    historySelect.replaceChildren();
     if(!linkedPracticePosition)learning?.savedHistory(historyCredential===key?items:null);
     $('history-key').value='';
     const candidates=linkedPracticePosition
@@ -3526,12 +3574,21 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
       :fromSavedPracticeLink?items.filter(row=>row.kind==='native'):items;
     // A native record is only a candidate; existing replay verification still checks
     // engine, game data and continuous public state when explicitly started.
-    for(const [index,{kind,battle_id,saved_at}] of candidates.entries()){
+    for(const [index,{kind,battle_id,saved_at,favorite,results}] of candidates.entries()){
       const label=kind==='native'?t('保存した局面','Saved position'):t('手入力の対戦','Manual record');
       const date=Number.isInteger(saved_at)?new Date(saved_at*1000).toLocaleString():'';
       const suffix=fromSavedPracticeLink?'#'+(index+1):battle_id;
-      historySelect.add(new Option([label,date,suffix].filter(Boolean).join(' · '),kind+':'+battle_id));
+      const option=new Option([label,date,suffix].filter(Boolean).join(' · '),kind+':'+battle_id);
+      if(kind==='native'){
+        option.dataset.results=historyResultsText(results);
+        if(typeof favorite==='boolean'){
+          option.dataset.baseLabel=option.textContent;
+          setHistoryFavorite(option,favorite);
+        }
+      }
+      historySelect.add(option);
     }
+    if([...historySelect.options].some(o=>o.value===selected))historySelect.value=selected;
     historySelect.hidden=!candidates.length;
     $('history-select-label').hidden=historySelect.hidden;
     $('history-replay').hidden=historySelect.hidden;
@@ -3541,20 +3598,46 @@ $('history-load').addEventListener('click',()=>perform(async()=>{
       ?t('自分が保存した練習局面はありません。手入力の記録は再現できません。','No saved practice positions. Manual records cannot be replayed.')
       :t('自分の保存済み記録がありません。','No saved records for this owner.');
   }catch(error){
-    if(valid())historyStatus.textContent=error.message;
+    if(!valid())return;
+    if([401,403,404].includes(error.status))clearHistoryLinkSelection();
+    historyStatus.textContent=error.message;
   }
 }));
-historySelect.addEventListener('change',()=>{historyStatus.textContent='';});
+historySelect.addEventListener('change',()=>{historyStatus.textContent='';renderHistoryFavorite();});
+$('history-favorite').addEventListener('click',()=>perform(async()=>{
+  const option=historySelect.selectedOptions[0];
+  if(historySelect.hidden||linkedPracticePosition||!option?.value.startsWith('native:')||
+      typeof option.dataset.favorite!=='string')return;
+  const credential=historyCredential, version=historyLoadVersion;
+  const requested=option.dataset.favorite!=='true';
+  const valid=()=>version===historyLoadVersion&&credential===historyCredential&&
+    !linkedPracticePosition&&option.isConnected&&historySelect.selectedOptions[0]===option;
+  historyStatus.textContent='';
+  try{
+    const saved=await api(route+'history',{action:'favorite',battle_id:option.value.slice(7),favorite:requested},credential);
+    if(!valid())return;
+    if(saved.favorite!==requested) throw Error(t('保存を確認できませんでした。','Could not confirm the saved change.'));
+    setHistoryFavorite(option,saved.favorite);
+    historyStatus.textContent=requested?t('お気に入りに登録しました。','Added to favorites.')
+      :t('お気に入りを解除しました。','Removed from favorites.');
+  }catch(error){
+    if(valid())historyStatus.textContent=error.status===401?error.message:
+      t('お気に入りの保存を確認できません。記録を表示し直すか、再試行してください。',
+        'Could not confirm the favorite. Reload your records or try again.');
+  }
+},{quiet:true}));
 $('history-replay').addEventListener('click',()=>perform(async()=>{
   historyStatus.textContent='';
-  const value=historySelect.value;
+  const value=historySelect.value, credential=historyCredential, version=historyLoadVersion;
+  const valid=()=>version===historyLoadVersion&&credential===historyCredential&&value===historySelect.value;
   const delimiter=value.indexOf(':');
   if(delimiter<0)return;
   if(linkedPracticePosition&&(!practiceLinkStillTargets(linkedPracticePosition)||value!=='native:'+linkedPracticePosition)){
     clearHistoryLinkSelection();focusSavedPractice();return;
   }
   try{
-    const answer=await api(route+'history',{action:'replay',kind:value.slice(0,delimiter),battle_id:value.slice(delimiter+1)},historyCredential);
+    const answer=await api(route+'history',{action:'replay',kind:value.slice(0,delimiter),battle_id:value.slice(delimiter+1)},credential);
+    if(!valid())return;
     if(answer.status==='verified_native_exact'){
       if(linkedPracticePosition){
         linkedPracticePosition=null;
@@ -3571,7 +3654,7 @@ $('history-replay').addEventListener('click',()=>perform(async()=>{
     const missing=(answer.missing||[]).filter(field=>Object.hasOwn(historyFields,field)).map(field=>t(...historyFields[field]));
     historyStatus.textContent=t(...labels)+(missing.length?' '+missing.join(' · '):'');
   }catch(error){
-    historyStatus.textContent=error.message;
+    if(valid())historyStatus.textContent=error.message;
   }
 }));
 $('save-practice-position').addEventListener('click',()=>perform(async()=>{

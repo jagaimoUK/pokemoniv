@@ -1279,6 +1279,12 @@ def public_observation(view, fast_timing=(), hit_effects=()):
             "recent_events": public_events}
 
 
+def _public_enemy_has_disguise(observation):
+    enemy = (observation or {}).get("opponent", {})
+    return (enemy.get("active_species") == "mimikyu" or
+            any(row.get("species") == "mimikyu" for row in enemy.get("revealed", [])))
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1301,29 +1307,39 @@ class BattleSession:
     revision: int = 0
     status: str = "select_three"
     result: dict | None = None
+    practice_save: str | None = None
     lock: Lock = field(default_factory=Lock)
     timer: Timer | None = None
     closed: bool = False
+    terminal_public_disguise: bool = False
 
     def reset_exercise(self):
         self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
         self.exercise_result = None
 
+    def save_practice_result(self, battle_id):
+        if (self.status == "terminated" and self.practice_save not in ("saved", "conflict")
+                and self.fixed_replay and self.fixed_replay.mode == "saved_tactical_replay"
+                and self.result and self.result.get("outcome") in
+                    ("self_ko_win", "opponent_ko_win", "simultaneous_ko")):
+            self.practice_save = self.fixed_replay.save_completion(
+                battle_id, self.revision, self.result["outcome"])
+
     def snapshot(self, battle_id):
         disguise_model = self.disguise_model
-        if self.quick and self.observation:
-            # Quick practice doesn't publish the opponent bench. The metadata
-            # must not reveal a rule before a matching opponent is visible.
-            public_enemy = self.observation.get("opponent", {})
-            if (public_enemy.get("active_species") == "mimikyu" or
-                    any(row.get("species") == "mimikyu" for row in public_enemy.get("revealed", []))):
-                disguise_model = DISGUISE_MODEL
+        if self.quick and (_public_enemy_has_disguise(self.observation) or
+                (self.status in ("terminated", "truncated") and self.terminal_public_disguise)):
+            # Only preserve metadata already public during the match. At KO or
+            # timeout the worker no longer supplies an observation; never
+            # inspect its private terminal state to recover the label.
+            disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
                 **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
                    if self.fixed_replay else {"mode": "quick_three"} if self.quick else {}),
                 **({"exercise_result": deepcopy(self.exercise_result)} if self.exercise_result else {}),
+                **({"practice_save": self.practice_save} if self.practice_save else {}),
                 **({"exercise_id": self.fixed_replay.problem_id}
                    if self.fixed_replay and self.fixed_replay.mode in ("fixed_tactical_lesson", "generated_shield") else {}),
                 **({"tactical_data": self.fixed_replay.public_provenance}
@@ -1473,6 +1489,11 @@ class BattleSessions:
                 self._remove(battle_id, session)
                 raise BattleRequestError(404, "Battle session expired")
             if operation == "close":
+                session.save_practice_result(battle_id)
+                if session.practice_save == "conflict":
+                    raise BattleRequestError(409, "Conflicting saved practice result")
+                if session.practice_save == "unavailable":
+                    raise BattleRequestError(409, "Saved practice result is awaiting storage")
                 self._remove(battle_id, session)
                 return {"battle_id": battle_id, "closed": True}
             try:
@@ -1524,6 +1545,11 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
+                    session.save_practice_result(battle_id)
+                    if session.practice_save == "conflict":
+                        raise BattleRequestError(409, "Conflicting saved practice result")
+                    if session.practice_save == "unavailable":
+                        raise BattleRequestError(409, "Saved practice result is awaiting storage")
                     if session.fixed_replay:
                         view = session.fixed_replay.restore(session.environment)
                     else:
@@ -1532,6 +1558,8 @@ class BattleSessions:
                     session.revision += 1
                     session.status = "battle" if session.quick else "select_three"
                     session.result = None
+                    session.terminal_public_disguise = False
+                    session.practice_save = None
                     session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
@@ -1539,6 +1567,7 @@ class BattleSessions:
                     session.reset_exercise()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
+            session.save_practice_result(battle_id)
             return session.snapshot(battle_id)
         finally:
             session.lock.release()
@@ -1572,6 +1601,7 @@ class BattleSessions:
         session.observation = observation
         session.revision += 1
         session.result = None
+        session.terminal_public_disguise = False
         session.review_actions.clear()
         session.review_result = None
         session.scenario_result = None
@@ -1611,6 +1641,7 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
+                session.terminal_public_disguise = session.quick and _public_enemy_has_disguise(previous)
                 session.observation = None
                 session.environment.close()
             else:

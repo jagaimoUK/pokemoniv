@@ -34,6 +34,9 @@ on:
       - "pvpoke_tournament_cp_*.py"
       - "tests/test_tournament_cp_evidence.py"
       - "tests/test_tactical_history.py"
+      - "tests/browser_saved_practice_favorite.cjs"
+      - "tests/browser_saved_practice_recovery.cjs"
+      - "tests/browser_task86_shield_history.cjs"
       - "pvpoke_tactical_history.py"
       - "pvpoke_tactical_checkpoint_capture.py"
       - "pvpoke_tactical_replay_eligibility.py"
@@ -98,6 +101,20 @@ jobs:
         with:
           node-version: "22"
       - run: python -m pip install -r requirements.txt
+      - name: Reuse the image's verified battle snapshot for host tests
+        run: |
+          docker build --target browser-check --tag pokemoniv-party-ci .
+          mkdir -p data/pvpoke_runtime
+          for file in gamemaster.json Pokemon.js; do
+            docker run --rm --network none --entrypoint cat pokemoniv-party-ci "/app/data/pvpoke_runtime/$file" > "data/pvpoke_runtime/$file"
+          done
+          python - <<'PY'
+          import hashlib
+          from pvpoke_data_snapshot import FILES, SEED
+          for name, (_, expected) in FILES.items():
+              if hashlib.sha256((SEED / name).read_bytes()).hexdigest() != expected:
+                  raise SystemExit(f"Image snapshot mismatch: {name}")
+          PY
       - name: Syntax, 324-cell prechange parity, policy isolation, shared resources and API tests
         run: |
           python -m compileall -q pvpoke_party_core.py pvpoke_party_backend.py pvpoke_party_strategy.py pvpoke_party_ui.py pvpoke_web.py pvpoke_mcp_remote.py
@@ -121,9 +138,8 @@ jobs:
         run: |
           python -c 'import pvpoke_party_ui as p; from pathlib import Path; Path("/tmp/party-ui.js").write_text(p.HTML.split("<script>",1)[1].split("</script>",1)[0])'
           node --check /tmp/party-ui.js
-      - name: Build image and verify runtime strategy assets
+      - name: Verify runtime strategy assets
         run: |
-          docker build --target browser-check --tag pokemoniv-party-ci .
           docker run --rm --entrypoint python pokemoniv-party-ci -c "import pvpoke_party_ui, pvpoke_party_strategy; assert '詳細戦略' in pvpoke_party_ui.HTML"
       - name: AI spectator exact CP and authenticated Native replay
         run: |
@@ -206,9 +222,25 @@ jobs:
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --roles
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium -e TASK34_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --review-roles
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --hypothesis --finish-ko 390
+      - name: Synthetic match review integrity and reconnect (320px and 390px)
+        run: |
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --review-integrity
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --review-reconnect
       - name: Linked Quick save, private reconnect and exact replay
         run: |
           docker run --rm --network none -v "$PWD:/work:ro" -w /work -e STRATEGY_CHROMIUM_PATH=/usr/bin/chromium --entrypoint node pokemoniv-party-ci tests/browser_tournament_record_selection.cjs --linked-practice
+
+      - name: Saved practice favorite persistence and failure recovery
+        run: |
+          # The browser-check image runs as root. Keep Chrome sandboxed and use
+          # the unprivileged hosted runner for these loopback-only fixtures.
+          test "$(id -u)" -ne 0
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$STRATEGY_CHROMIUM_PATH"
+          "$STRATEGY_CHROMIUM_PATH" --version
+          node tests/browser_saved_practice_favorite.cjs
+          node tests/browser_saved_practice_recovery.cjs
+          docker run --rm --network none -v "$PWD:/work:ro" -w /work -e CHROME_BIN=/usr/bin/chromium -e TASK86_APPROVED_DATA_DIR=/app/data/pvpoke_runtime --entrypoint node pokemoniv-party-ci tests/browser_task86_shield_history.cjs
 
       - name: CP-constrained tournament analysis and anonymous copy
         run: |

@@ -23,7 +23,8 @@ def validate(payload):
     if type(payload) is not dict or set(payload) not in ({"stage"}, {"stage", "own_members", "opponent_members"}):
         raise battle.BattleRequestError(400, "Invalid comparison request")
     stage = payload["stage"]
-    if type(stage) is not str or stage not in b05.STAGES:
+    timings = b05.SELECTED_TIMINGS if "own_members" in payload else b05.STAGES
+    if type(stage) is not str or stage not in timings:
         raise battle.BattleRequestError(400, "Invalid comparison stage")
     return stage
 

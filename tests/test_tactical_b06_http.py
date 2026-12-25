@@ -59,3 +59,29 @@ class B06HTTPTests(unittest.TestCase):
                 self.assertNotIn("opponent_team", result)
             self.assertFalse(self.sessions._sessions)
             self.assertFalse(previous.history.HistoryStore(self.work).path.exists())
+
+    @unittest.skipUnless(os.environ.get("PINNED_GM"), "requires pinned approved battle data")
+    def test_later_selected_switch_matches_native_state_and_rejects_unbounded_input(self):
+        selected = previous.B05HTTPTests.selected()
+        stage = "opponent-switch-fast-6-v1"
+        comparison = {k: v for k, v in selected.items() if k != "tactical_problem"}
+        with mock.patch.dict(os.environ, {"PVP_TACTICAL_B06_ENABLED": "1"}):
+            self.assertEqual(self.request(b06.OPERATION, {"stage": stage})[0], 400)
+            for extra in ({"stage": "opponent-switch-fast-13-v1"}, {"stage": stage, "hp": 1}):
+                self.assertEqual(self.request(b06.OPERATION, {**comparison, **extra})[0], 400)
+                self.assertEqual(self.request("start", {**selected, **extra})[0], 400)
+            status, result = self.request(b06.OPERATION, {**comparison, "stage": stage})
+            self.assertEqual(status, 200, result)
+            self.assertFalse(self.sessions._sessions)
+            status, state = self.request("start", {**selected, "stage": stage})
+            self.assertEqual(status, 200, state)
+            self.battles.append((state["battle_id"], None))
+            view = state["observation"]
+            after = result["public_preview"]["after"]
+            own = view["own"]["team"][0]
+            self.assertEqual((view["turn"], own["hp"], own["energy_points"]),
+                             (after["turn"], after["hp"], after["energy"]))
+            self.assertGreater(after["energy"], 0)
+            self.assertLess(after["hp"], after["max_hp"])
+            self.assertNotIn("energy_points", view["opponent"])
+            self.assertEqual(result["completed_pairs"] + result["uncomputed_pairs"], 4)

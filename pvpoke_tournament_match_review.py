@@ -41,7 +41,7 @@ def _review(db, owner, row):
             ).fetchone()
             return json.loads(value[0]) if value else None
 
-        return dict(ref=ref, game=item.game, set_number=item.set_number, round_label=item.round_label,
+        return dict(ref=ref, review_slot=digest(["role-copy", ref]), game=item.game, set_number=item.set_number, round_label=item.round_label,
                     played_on=item.played_on, event_name=event[0] if event else None,
                     event_date=event[1] if event else None, observation=game,
                     own=json.loads(item.own) if item.own else None,
@@ -81,7 +81,7 @@ def _correct(db, registry, owner, ref, args):
     if "observed_picks" in observed:
         if game["lead"] is not None or game["bench"] != [None, None]:
             raise Denied("linked_match_selection", 422)
-        game.update({k: observed[k] for k in ("observed_picks", "observed_source", "source_match", "display_order") if k in observed})
+        game.update({k: observed[k] for k in ("observed_picks", "observed_source", "source_match", "display_order", "own_pgtm") if k in observed})
     if game == observed and own == row.own:
         return {"ref": ref}
     body = _json(game)
