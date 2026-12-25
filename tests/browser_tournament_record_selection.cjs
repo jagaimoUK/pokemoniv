@@ -220,6 +220,7 @@ async function scenario(width){
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
  const lostAnswers=new Set(), delayedHistory=new Set();let limitAnswer=false, holdHistory=false, priorFailure=0, delayedReply;
+ let onlyOpponent;
  let roleRequests=0,restoreRequests=0,rejectCopy=false;
  const reverseRequests=[],reflectionIds=[];
  const priorityCards=[
@@ -272,6 +273,7 @@ async function scenario(width){
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
     if(consultation&&params.responseStatusCode&&delayedHistory.delete(requestId)){
+     assert.equal(params.responseStatusCode,200);
      delayedReply=requestId;return;
     }
     if(consultation&&params.responseStatusCode&&lostAnswers.delete(requestId)){
@@ -283,6 +285,11 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(consultation&&action==='list-opponents'&&onlyOpponent){
+     const body=Buffer.from(JSON.stringify({opponents:[onlyOpponent]})).toString('base64');
+     onlyOpponent=null;
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+    }
     if(consultation&&action==='list-consultations'&&holdHistory){
      holdHistory=false;delayedHistory.add(requestId);
      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
@@ -520,6 +527,8 @@ async function scenario(width){
    const eventId=await js('document.getElementById("tourWorkflowEvent").value');
    const [recordsStatus,inventory]=await sideRequest({operation:'list-records',event_id:eventId,page_size:256});
    assert.equal(recordsStatus,200);
+   const [opponentsStatus,opponentList]=await sideRequest({operation:'list-opponents'});
+   assert.equal(opponentsStatus,200);
    const [savedStatus,parallel]=await sideRequest({operation:'save-consultation-answer',id:anon.consultation_id,
     version:anon.version,raw:'別タブの回答',request_id:'0'.repeat(32),previous_version:2});
    assert.equal(savedStatus,200);
@@ -598,6 +607,75 @@ async function scenario(width){
    assert.equal(realStarts.length,0);
    assert.equal(calls.filter(op=>op==='save-consultation-answer').length,5);
    assert.ok(!calls.some(op=>op.startsWith('run-')&&op.includes('vertex')));
+
+   // Linking a selected record changes its ref even without preparing the analysis.
+   await tap('.tabs [data-tab=selection]');
+   await select('#tourEventAnalysisScope',2);
+   const record='#tourRecordList article:first-child > details:first-of-type';
+   await tap(record+'> summary');await tap(record+' .tour-record-review-entry:first-of-type input');
+   await has('#tourRecordCount','1試合を選択中');
+   await has('#tourEventSummary','対象を選び');
+   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>{window.consultationCopy=t;window.consultationWrites=(window.consultationWrites||0)+1}}})');
+   const openRecordsIssue=async()=>{
+    await tap(box+'>summary');
+    if(!await js(find(box+' [data-consult-item=games]')+'.checked'))await tap(box+' [data-consult-item=games]');
+    await tap(command('issue'));await has(status,'コピーしました');
+    const packet=await copied();assert.equal(packet.matches.length,1);
+    return packet;
+   };
+   const assertClosed=async()=>{
+    assert.equal(await js(find(box)+'.open'),false,'old consultation must close immediately');
+    assert.equal(await js(find(box+' section')+'.hidden'),true);
+    assert.equal(await js(find(command('raw'))+'.value'),'');
+    assert.equal(await js(find(status)+'.textContent'),'');
+    assert.equal(await js('document.querySelectorAll('+JSON.stringify(command('read'))+').length'),0);
+   };
+   before=calls.length;
+   const picked=await openRecordsIssue();
+   await fill(command('raw'),'移動前の試合に対する下書き');
+   holdHistory=true;await tap(command('history'));
+   for(let i=0;i<100&&!delayedReply;i++)await sleep(50);
+   assert.ok(delayedReply);
+   await tap('#tourRecordPicker > details > summary');
+   const destinationB=await js('[...document.getElementById("tourRecordDestination").options].findIndex(o=>o.text.includes("Synthetic Cup B"))');
+   assert.ok(destinationB>0);
+   await select('#tourRecordDestination',destinationB);await tap('#tourLinkRecords');
+   await has('#tourRecordStatus','1試合の大会を設定');
+   await has('#tourRecordList','Synthetic Cup B');await has('#tourRecordCount','1試合を選択中');
+   await assertClosed();
+   await send('Fetch.continueResponse',{requestId:delayedReply});delayedReply=null;
+   await sleep(250);await assertClosed();
+   assert.deepEqual(calls.slice(before),['issue-consultation','list-consultations','link-records']);
+   assert.equal(await js('window.consultationWrites'),1);
+   await layout();await capture('scope-closed');
+
+   const moved=await openRecordsIssue();
+   assert.notEqual(moved.consultation_id,picked.consultation_id);
+   assert.notEqual(moved.version,picked.version);
+   const eventSelector=find('#tourWorkflowEvent');
+   const eventA=await js(eventSelector+'.selectedIndex');
+   // A silent programmatic selector change must also stop a command at entry.
+   for(const action of ['refresh','display','issue']){
+    await js(eventSelector+'.selectedIndex='+eventB);
+    before=calls.length;
+    const writes=await js('window.consultationWrites');
+    if(action==='display')await select(box+' select',1);
+    else await tap(command(action));
+    await assertClosed();
+    assert.deepEqual(calls.slice(before),[]);
+    assert.equal(await js('window.consultationWrites'),writes);
+    await select('#tourWorkflowEvent',eventA);
+    await openRecordsIssue();
+   }
+
+   const previousOpponent=await js(find('#tourOpponent')+'.value');
+   const nextOpponent=opponentList.opponents.find(o=>o.id!==previousOpponent);
+   assert.ok(nextOpponent);
+   onlyOpponent=nextOpponent;
+   await tap('#tourLoad');
+   await wait(find('#tourOpponent')+'.value==='+JSON.stringify(nextOpponent.id));
+   await assertClosed();
+   console.log(width,'PASS records-scope move without prepare, delayed history discarded, no stale request or copy, automatic opponent selection closes consultation');
    await layout();assert.deepEqual(errors,[]);
    console.log(width,'PASS consultation 6 opponents, 36 slots, 15 matches, named/anonymous, lost response, 429, safe raw, revisions, revisit and practice');
    return;

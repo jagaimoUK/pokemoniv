@@ -73,8 +73,10 @@ function mountTournamentConsultation(host, options) {
  };
  const syncScope=(force=false)=>{
   const next=scope();
-  if(force||(openScope!==undefined&&openScope!==next))closeScope();
+  const changed=force||(openScope!==undefined&&openScope!==next);
+  if(changed)closeScope();
   openScope=next;
+  return changed;
  };
  const reset=()=>{
   closeScope();openScope=undefined;
@@ -91,8 +93,7 @@ function mountTournamentConsultation(host, options) {
   stale_prior_consultation:'以前の相談と保存した試合・計算が一致しません。登録していません。',
  };
  const run=async(task,{mutation=false,saving=false,locate=false}={})=>{
-  syncScope();
-  if(working||!options.current())return;
+  if(syncScope()||working||!options.current())return;
   working=true;actions.disabled=true;
   const stamp=generation, target=openScope;
   const valid=()=>stamp===generation&&target===scope()&&host.isConnected&&options.current();
@@ -188,6 +189,7 @@ function mountTournamentConsultation(host, options) {
   if(valid()&&rolesOverLimit)status.textContent+=' うち上限外 '+rolesOverLimit+'試合。';
  };
  const issue=makeButton('相談を保存してコピー',()=>{
+  if(syncScope())return;
   top.after(status);
   const plan=options.plan(),items=[...fields].filter(([,box])=>box.checked).map(([item])=>item);
   if(!plan||!items.length){status.textContent='対象の大会か試合と、コピーする項目を選んでください。';return;}
@@ -201,6 +203,7 @@ function mountTournamentConsultation(host, options) {
   },{mutation:true,locate:true});
  },'issue');
  display.onchange=()=>{
+  if(syncScope())return;
   packetLabel.hidden=true;packetText.value='';
   if(!current)return;
   const packet={...current.packet};
@@ -220,6 +223,7 @@ function mountTournamentConsultation(host, options) {
   if(valid())status.textContent='';
  });
  const save=makeButton('回答を保存',()=>{
+  if(syncScope())return;
   if(!current||current.state!=='current'||!raw.value.trim()){
    status.textContent='回答原文を貼り付けてください。';return;
   }
@@ -1072,14 +1076,19 @@ function setupTournamentRegistry(){
  }
  function applyRecordLinks(refs,data,source,event_id){
   const updated=new Map(refs.map((ref,i)=>[ref,data.refs[i]]));
+  for(const [prior,next] of updated){
+   if(prior===next)continue;
+   consultationRoleSources.delete(prior);
+   if(selectedRefs.delete(prior))selectedRefs.add(next);
+  }
   for(const row of savedRecords){
    const next=updated.get(row.ref);if(!next)continue;
-   if(selectedRefs.delete(row.ref))selectedRefs.add(next);
    row.ref=next;
    if(!source)row.event_id=event_id;
    else if(data.material_id)row.materials[source.kind]=data.material_id;
    else delete row.materials[source.kind];
   }
+  eventConsultation.syncScope();
   if(source){
    materials=data.materials;
    if(source.material?.nonce===videoNonce)videoName.value=videoTime.value=videoNonce='';
@@ -1715,6 +1724,7 @@ function setupTournamentRegistry(){
    }
   });
   if(opponents.some(x=>x.id===preferred))who.value=preferred;
+  eventConsultation.syncScope();
   if(!keepScope)return chooseOpponent(preferredRoster);
  }
  async function refreshOpponents(preferred=who.value,preferredRoster=rosterSelect.value,confirmed=null){
