@@ -1,9 +1,15 @@
 // Restricted local MP4 reader for a single, unfragmented video track.
 // Track edits, frame order or codecs we cannot verify use the FFmpeg route.
-function readVideoSamples(buffer) {
+const videoAutoBytes=128*1024*1024;
+const videoRangeBytes=2*1024*1024*1024;
+const videoRangeUs=300000000;
+const videoRangeDecodeMs=60000;
+const videoFileMatchMs=180000;
+
+function readVideoSamples(buffer, externalMedia=null) {
   const bytes=new Uint8Array(buffer), view=new DataView(buffer);
   const check=ok=>{if(!ok)throw Error('unsupported_mp4');};
-  check(bytes.length>8&&bytes.length<=128*1024*1024);
+  check(bytes.length>8&&bytes.length<=(externalMedia?8*1024*1024:videoAutoBytes));
   const u32=p=>view.getUint32(p);
   const u64=p=>u32(p)*4294967296+u32(p+4);
   const tag=p=>String.fromCharCode(...bytes.subarray(p,p+4));
@@ -12,9 +18,9 @@ function readVideoSamples(buffer) {
     while(start<end){
       check(start+8<=end&&items.length<10000);
       let length=u32(start),head=8;
-      if(length===1){length=u64(start+8);head=16;}
+      if(length===1){check(start+16<=end);length=u64(start+8);head=16;}
       if(length===0)length=end-start;
-      check(length>=head&&start+length<=end);
+      check(Number.isSafeInteger(length)&&length>=head&&start+length<=end);
       items.push({name:tag(start+4),pos:start+head,end:start+length});
       start+=length;
     }
@@ -27,7 +33,7 @@ function readVideoSamples(buffer) {
     check(box.pos+skip<=box.end);
     return boxes(box.pos+skip,box.end);
   }
-  const root=boxes(0,bytes.length),meta=inside(one(root,'moov')),media=root.filter(b=>b.name==='mdat');
+  const root=boxes(0,bytes.length),meta=inside(one(root,'moov')),media=externalMedia??root.filter(b=>b.name==='mdat');
   check(media.length>0&&media.length<=8&&!root.some(b=>b.name==='moof'));
   const tracks=meta.filter(b=>b.name==='trak').map(t=>inside(t))
     .map(t=>[t,inside(one(t,'mdia'))]).filter(([,m])=>tag(one(m,'hdlr').pos+8)==='vide');
@@ -47,6 +53,7 @@ function readVideoSamples(buffer) {
     edit=view.getInt32(p+12);check(edit>=0&&u32(p+8)===trackTicks);
   }
   const table=inside(one(inside(one(stream,'minf')),'stbl'));
+  check(table.filter(b=>b.name==='stco'||b.name==='co64').length===1);
   const desc=one(table,'stsd');
   check(u32(desc.pos+4)===1);
   const entry=one(inside(desc,8),'avc1'),config=one(inside(entry,78),'avcC');
@@ -56,30 +63,35 @@ function readVideoSamples(buffer) {
   check(description.length>=7&&description[0]===1);
   const codec='avc1.'+Array.from(description.slice(1,4),x=>x.toString(16).padStart(2,'0')).join('');
   function records(box,stride,read){
+    check(box.end>=box.pos+8);
     const count=u32(box.pos+4);
     check(count>0&&count<=250000&&box.pos+8+count*stride===box.end);
     return Array.from({length:count},(_,i)=>read(box.pos+8+i*stride));
   }
-  const sizes=one(table,'stsz'),fixed=u32(sizes.pos+4),n=u32(sizes.pos+8);
+  const sizes=one(table,'stsz');
+  check(sizes.end>=sizes.pos+12);
+  const fixed=u32(sizes.pos+4),n=u32(sizes.pos+8);
   check(n>0&&n<=250000&&sizes.pos+12+(fixed?0:4*n)===sizes.end);
   const offsets=table.some(b=>b.name==='co64')?
     records(one(table,'co64'),8,u64):records(one(table,'stco'),4,u32);
   const map=records(one(table,'stsc'),12,p=>[u32(p),u32(p+4),u32(p+8)]);
   check(map[0][0]===1&&map.every(([index,count,desc],i)=>desc===1&&index<=offsets.length&&
     count>0&&count<=n&&(!i||map[i-1][0]<index)));
-  const sync=table.some(b=>b.name==='stss')?new Set(records(one(table,'stss'),4,u32)):null;
+  const sync=table.some(b=>b.name==='stss')?records(one(table,'stss'),4,u32):null;
+  if(sync)check(sync.every((value,i)=>value>=1&&value<=n&&(!i||sync[i-1]<value)));
+  const keys=sync&&new Set(sync);
   const samples=[];
   let previousEnd=0,chunk=0;
   for(const [j,start] of offsets.entries()){
     if(map[chunk+1]?.[0]===j+1)chunk++;
     let pos=start;
-    check(pos>=previousEnd);
+    check(Number.isSafeInteger(pos)&&pos>=previousEnd);
     for(let k=0;k<map[chunk][1];k++){
       const i=samples.length;
       check(i<n);
       const size=fixed||u32(sizes.pos+12+i*4);
       check(size>0&&size<=16*1024*1024&&media.some(m=>m.pos<=pos&&pos+size<=m.end));
-      samples.push({pos,size,key:!sync||sync.has(i+1)});pos+=size;
+      samples.push({pos,size,key:!keys||keys.has(i+1)});pos+=size;
     }
     previousEnd=pos;
   }
@@ -112,6 +124,38 @@ function readVideoSamples(buffer) {
     check(s.time<end&&(!i||s.time>ordered[i-1].time));
   }
   return {codec,width,height,description,samples,ordered,denom,end};
+}
+
+// Read headers without materializing mdat. Offsets in moov still address the
+// original file, including when moov is last or a top-level box uses largesize.
+async function readVideoFileIndex(file,active) {
+  if(!file.size||file.size>videoRangeBytes)throw Error('range_file');
+  const media=[];
+  let moov=null,at=0;
+  for(let count=0;at<file.size;count++){
+    if(!active())throw Error('cancel');
+    if(count>=256||file.size-at<8)throw Error('unsupported_mp4');
+    const bytes=await file.slice(at,Math.min(at+16,file.size)).arrayBuffer();
+    const view=new DataView(bytes);
+    const type=String.fromCharCode(...new Uint8Array(bytes,4,4));
+    const short=view.getUint32(0),head=short===1?16:8;
+    if(bytes.byteLength<head)throw Error('unsupported_mp4');
+    const size=short===1?Number(view.getBigUint64(8)):short||file.size-at;
+    if(!Number.isSafeInteger(size)||size<head||size>file.size-at||type==='moof')throw Error('unsupported_mp4');
+    if(type==='moov'){
+      if(moov||size>8*1024*1024)throw Error('unsupported_mp4');
+      moov=[at,at+size];
+    }else if(type==='mdat'){
+      media.push({pos:at+head,end:at+size});
+      if(media.length>8)throw Error('unsupported_mp4');
+    }
+    at+=size;
+  }
+  if(!moov||!media.length)throw Error('unsupported_mp4');
+  if(!active())throw Error('cancel');
+  const buffer=await file.slice(...moov).arrayBuffer();
+  if(!active())throw Error('cancel');
+  return readVideoSamples(buffer,media);
 }
 
 // Verify the horizontal outline as well as a consistent color run. Return
@@ -211,24 +255,71 @@ const videoFingerprint=async buffer=>videoHex(await crypto.subtle.digest('SHA-25
 async function streamAssetKey(raw,salt) {
   return salt+(await videoFingerprint(new TextEncoder().encode(salt+raw))).slice(0,32);
 }
-async function matchingStreamAsset(file,asset) {
-  const key=await streamAssetKey(await videoFingerprint(await file.arrayBuffer()),asset.slice(0,32));
-  return key===asset?asset:null;
+// A domain-separated, ordered digest of every 4 MiB block for large files.
+// The unsalted digest never leaves the tab. Small-file keys keep the original
+// whole-file SHA-256 contract, including for previously saved reviews.
+const videoFileDigests=new WeakMap();
+let videoMatchBusy=false;
+async function videoFileDigest(file,active,progress) {
+  if(!file.size||file.size>videoRangeBytes)throw Error('range_file');
+  if(!active())throw Error('cancel');
+  const previous=videoFileDigests.get(file);
+  if(previous)return previous;
+  if(videoMatchBusy)throw Error('match_busy');
+  const deadline=performance.now()+videoFileMatchMs;
+  const check=()=>{
+    if(!active())throw Error('cancel');
+    if(performance.now()>=deadline)throw Error('match_timeout');
+  };
+  videoMatchBusy=true;
+  try{
+    progress?.(0);
+    let raw;
+    if(file.size<=videoAutoBytes){
+      const buffer=await file.arrayBuffer();
+      check();
+      raw=await videoFingerprint(buffer);
+    }else{
+      const chunks=[],block=4*1024*1024;
+      let reported=0;
+      for(let i=0;i<file.size;i+=block){
+        check();
+        const end=Math.min(i+block,file.size);
+        const buffer=await file.slice(i,end).arrayBuffer();
+        check();
+        chunks.push(await videoFingerprint(buffer));
+        check();
+        const pct=Math.floor(20*end/file.size)*5;
+        if(pct>reported&&pct<100){reported=pct;progress?.(pct);}
+      }
+      raw='mp4-block-sha256-v1:'+await videoFingerprint(new TextEncoder().encode(
+        'pokemoniv-mp4-block-sha256-v1:'+file.size+':'+chunks.join('')));
+    }
+    check();
+    videoFileDigests.set(file,raw);
+    return raw;
+  }catch(e){
+    check();
+    throw e;
+  }finally{videoMatchBusy=false;}
 }
-async function streamAsset(buffer,knownAsset=null) {
-  const raw=await videoFingerprint(buffer);
+async function matchingStreamAsset(file,asset,active=()=>true,progress) {
+  const key=await streamAssetKey(await videoFileDigest(file,active,progress),asset.slice(0,32));
+  return active()&&key===asset?asset:null;
+}
+async function streamAssetFromDigest(raw,knownAsset) {
   if(typeof knownAsset==='string'&&/^[a-f0-9]{64}$/.test(knownAsset)&&
       await streamAssetKey(raw,knownAsset.slice(0,32))===knownAsset)return knownAsset;
   return streamAssetKey(raw,videoHex(crypto.getRandomValues(new Uint8Array(16))));
 }
+async function streamAsset(buffer,knownAsset=null) {
+  return streamAssetFromDigest(await videoFingerprint(buffer),knownAsset);
+}
 
-async function measureLocalStream(file,position,active,progress,knownAsset=null) {
+async function decodeVideoFrames(info,position,active,progress,read,range=null) {
   if(!window.VideoDecoder||!window.EncodedVideoChunk||!crypto.subtle)throw Error('decoder');
-  if(!file.size||file.size>128*1024*1024)throw Error('large');
-  const buffer=await file.arrayBuffer();
-  if(!active())throw Error('cancel');
-  const info=readVideoSamples(buffer);
-  const {width,height,denom,samples,ordered,end,codec,description}=info;
+  const {width,height,samples,ordered,codec,description}=info;
+  const [from,to]=range??[0,info.end];
   const config={codec,description,codedWidth:width,codedHeight:height};
   if(!(await VideoDecoder.isConfigSupported(config)).supported)throw Error('decoder');
   const cropWidth=Math.round(height*9/20);
@@ -237,14 +328,14 @@ async function measureLocalStream(file,position,active,progress,knownAsset=null)
   const canvas=document.createElement('canvas');canvas.width=360;canvas.height=800;
   const ctx=canvas.getContext('2d',{willReadFrequently:true});
   const frames=[];
-  let sent=0,seen=0,issue=null,next=0,gap=false;
+  let sent=0,seen=0,issue=null,next=from,gap=false;
   const decoder=new VideoDecoder({error:e=>{issue=e;},output:frame=>{
     try{
       if(issue||!active())return;
-      const s=ordered[seen++];
+      const previous=ordered[seen-1],s=ordered[seen++];
       if(!s||frame.timestamp!==s.time||frame.displayWidth!==width||frame.displayHeight!==height)throw Error('clock');
-      if(s.index&&s.time-ordered[s.index-1].time>150000)gap=true;
-      if(s.time<next)return;
+      if(previous&&previous.time>=from&&s.time-previous.time>150000)gap=true;
+      if(s.time<next||s.time>=to)return;
       ctx.drawImage(frame,left,0,cropWidth,height,0,0,360,800);
       const pixels=ctx.getImageData(0,0,360,800).data;
       frames.push([s.time,videoBar(pixels,310,542,14,149),videoBar(pixels,175,398,160,250),gap,s.index,s.pts,
@@ -259,19 +350,113 @@ async function measureLocalStream(file,position,active,progress,knownAsset=null)
     for(const s of samples){
       if(!active())throw Error('cancel');
       if(issue)throw issue;
-      decoder.decode(new EncodedVideoChunk({type:s.key?'key':'delta',timestamp:s.time,
-        data:new Uint8Array(buffer,s.pos,s.size)}));
+      const data=await read(s);
+      if(!active())throw Error('cancel');
+      decoder.decode(new EncodedVideoChunk({type:s.key?'key':'delta',timestamp:s.time,data}));
+      if(range)while(decoder.decodeQueueSize>4&&active()&&!issue)await new Promise(resolve=>setTimeout(resolve,8));
       if(++sent%30===0){
         await progress(Math.floor(100*sent/samples.length));
         while(decoder.decodeQueueSize>16&&active()&&!issue)await new Promise(resolve=>setTimeout(resolve,8));
         await new Promise(resolve=>setTimeout(resolve,0));
       }
     }
-    await decoder.flush();
+    if(!range)await decoder.flush();
+    else{
+      let finished=false;
+      const flushed=decoder.flush().then(()=>{finished=true;},e=>{issue=e;finished=true;});
+      while(!finished&&active())await new Promise(resolve=>setTimeout(resolve,8));
+      if(!active())throw Error('cancel');
+      await flushed;
+    }
     if(issue||seen!==ordered.length)throw Error('clock');
   }finally{if(decoder.state!=='closed')decoder.close();}
-  const asset=await streamAsset(buffer,knownAsset);
-  return {frames,denom,asset,end};
+  return frames;
 }
 
-if(typeof module!=='undefined'&&module.exports)module.exports={readVideoSamples,videoBar,videoGauge,streamAsset};
+async function measureLocalStream(file,position,active,progress,knownAsset=null) {
+  if(!file.size||file.size>videoAutoBytes)throw Error('large');
+  const buffer=await file.arrayBuffer();
+  if(!active())throw Error('cancel');
+  const info=readVideoSamples(buffer);
+  const frames=await decodeVideoFrames(info,position,active,progress,s=>new Uint8Array(buffer,s.pos,s.size));
+  const raw=await videoFingerprint(buffer);
+  if(!active())throw Error('cancel');
+  videoFileDigests.set(file,raw);
+  return {frames,denom:info.denom,asset:await streamAssetFromDigest(raw,knownAsset),end:info.end};
+}
+
+function videoMatchProgress(pct){
+  return pct?'元動画全体を端末内で照合中　'+pct+'%':'元動画全体を端末内で照合中…';
+}
+function videoMatchMessage(error){
+  return ({
+    match_timeout:'元動画全体の照合が制限時間内に終わりませんでした。元動画を端末本体に保存してから再試行できます。',
+    match_busy:'直前の照合を終了しています。少し待ってから再試行してください。'
+  })[error.message];
+}
+function videoRangeMessage(error){
+  if(error.message==='match_timeout')return videoMatchMessage(error)+' 動画を見ながら手動でも記録できます。';
+  if(error.message==='match_busy')return videoMatchMessage(error);
+  return ({
+    range_file:'区間解析に使える録画は2 GiBまでです。',
+    range_length:'動画内で開始と終了を指定してください。解析は1回に5分までです。',
+    range_budget:'この端末で処理できる量を超えました。区間を短くするか、時系列を手動で確認してください。',
+    range_timeout:'区間の解析が制限時間内に終わりませんでした。短い区間で再試行するか、動画を見ながら手動で記録してください。',
+    range_busy:'直前の解析を終了しています。少し待ってから選び直してください。',
+    decoder:'この端末では復号できません。',
+    layout:'対戦画面の横位置か動画の向きを確認してください。',
+    clock:'元の時刻を照合できません。',
+    empty:'この区間に観測できる映像フレームがありません。'
+  })[error.message]||'このMP4を区間解析できません。動画を見ながら手動で記録できます。';
+}
+
+let videoRangeBusy=false;
+async function measureLocalRange(file,from,to,position,active,progress,knownAsset=null) {
+  if(videoRangeBusy)throw Error('range_busy');
+  if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||from>=to||to-from>videoRangeUs)throw Error('range_length');
+  if(!window.VideoDecoder||!window.EncodedVideoChunk||!crypto.subtle)throw Error('decoder');
+  videoRangeBusy=true;
+  try{
+    const result=await decodeLocalRange(file,from,to,position,active,pct=>progress(pct,'range'));
+    const raw=await videoFileDigest(file,active,pct=>progress(pct,'match'));
+    const asset=await streamAssetFromDigest(raw,knownAsset);
+    if(!active())throw Error('cancel');
+    return {...result,asset};
+  }finally{videoRangeBusy=false;}
+}
+async function decodeLocalRange(file,from,to,position,active,progress) {
+  const deadline=performance.now()+videoRangeDecodeMs;
+  const running=()=>active()&&performance.now()<deadline;
+  try{
+    const info=await readVideoFileIndex(file,running);
+    if(to>info.end)throw Error('range_length');
+    if(info.width*info.height>3700000)throw Error('range_budget');
+    let first=info.samples.length,last=-1;
+    for(const [i,s] of info.samples.entries()){
+      if(s.time>=from&&s.time<to){if(first>i)first=i;last=i;}
+    }
+    if(last<0)throw Error('empty');
+    while(first>0&&!info.samples[first].key)first--;
+    if(from-info.samples[first].time>20000000||last-first>=20000)throw Error('range_budget');
+    const samples=info.samples.slice(first,last+1);
+    let bytes=0;
+    for(const s of samples){
+      bytes+=s.size;
+      if(s.size>4*1024*1024||bytes>videoAutoBytes)throw Error('range_budget');
+    }
+    const ordered=samples.slice().sort((a,b)=>a.time-b.time);
+    const frames=await decodeVideoFrames({...info,samples,ordered},position,running,progress,
+      s=>file.slice(s.pos,s.pos+s.size).arrayBuffer(),[from,to]);
+    if(!running())throw Error('cancel');
+    if(!frames.length)throw Error('empty');
+    return {frames,denom:info.denom,end:info.end};
+  }catch(e){
+    if(!active())throw Error('cancel');
+    if(!running())throw Error('range_timeout');
+    throw e;
+  }
+}
+
+if(typeof module!=='undefined'&&module.exports)module.exports={
+  readVideoSamples,readVideoFileIndex,videoBar,videoGauge,streamAsset,matchingStreamAsset,measureLocalRange
+};

@@ -68,3 +68,11 @@ jobs:
           TEST_VIDEO_ENTRY=after node tests/browser_tournament_record_selection.cjs
           TEST_VIDEO_ENTRY=empty node tests/browser_tournament_record_selection.cjs
           TEST_VIDEO_ENTRY=failures node tests/browser_tournament_record_selection.cjs
+      - name: Explicit local range over 128 MiB from the recording entry
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture_dir="$RUNNER_TEMP/battle-video-large"
+          PYTHONPATH=. python -B tests/make_battle_video_browser_fixtures.py "$fixture_dir" --large \
+            --landscape "$RUNNER_TEMP/battle-video-vfr.mp4"
+          node tests/battle_video_file_index.cjs "$fixture_dir/large.mp4"
+          TEST_VIDEO_LARGE="$fixture_dir" node tests/browser_tournament_record_selection.cjs

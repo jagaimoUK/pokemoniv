@@ -1,8 +1,10 @@
 """Generate synthetic, local-only R01 browser regression inputs."""
+import argparse
 import json
 from pathlib import Path
 import subprocess
-import sys
+import shutil
+import struct
 
 from test_battle_video_archive import review
 from test_battle_video_team import document
@@ -48,5 +50,50 @@ def main(folder):
     write_review(folder, "practice.json", team)
 
 
+def large(folder, wide):
+    folder.mkdir(exist_ok=True)
+    video = folder / "large.mp4"
+    filters = (
+        "drawbox=x=40:y=400:w=98:h=10:c=white:t=fill,"
+        "drawbox=x=41:y=401:w=90:h=8:c=0x14de8f:t=fill,"
+        "drawbox=x=180:y=240:w=98:h=10:c=white:t=fill,"
+        "drawbox=x=181:y=241:w=90:h=8:c=0x14de8f:t=fill"
+    )
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x505050:s=360x800:r=12:d=185",
+         "-vf", filters, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+         "-g", "24", "-bf", "0", "-b:v", "6500k", "-minrate", "6500k", "-maxrate", "6500k",
+         "-bufsize", "6500k", "-x264-params", "nal-hrd=cbr", "-video_track_timescale", "90000",
+         "-use_editlist", "0", str(video)], check=True)
+    if video.stat().st_size <= 128 * 1024 * 1024:
+        raise ValueError("The 185s synthesized MP4 did not exceed the original browser limit")
+    wrong = folder / "wrong.mp4"
+    shutil.copyfile(video, wrong)
+    # Same playable samples, different source bytes. This must fail the
+    # whole-file identity check even though the chosen interval is identical.
+    with wrong.open("ab") as changed:
+        changed.write(b"\0\0\0\x08free")
+    if wide is not None:
+        landscape = folder / "large-wide.mp4"
+        shutil.copyfile(wide, landscape)
+        # A valid free box exercises the large-file route while preserving
+        # the independently verified landscape fixture's exact VFR samples.
+        with landscape.open("r+b") as padded:
+            size = padded.seek(0, 2)
+            padding = 129 * 1024 * 1024 - size
+            if padding < 8:
+                raise ValueError("expected the small synthetic landscape fixture")
+            padded.write(struct.pack(">I4s", padding, b"free"))
+            padded.truncate(size + padding)
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--large", action="store_true")
+    parser.add_argument("--landscape", type=Path)
+    args = parser.parse_args()
+    if args.large:
+        large(args.folder, args.landscape)
+    else:
+        main(args.folder)
