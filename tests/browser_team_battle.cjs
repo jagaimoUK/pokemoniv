@@ -549,7 +549,7 @@ async function checkWidth(browser, origin, party, opponent, width, fullscreenMod
       assert((await page.evaluate(()=>window.hitAudio))>beforeEnemySound,'opponent-only audio plays on confirmed opponent attack');
     }
 
-    const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
+    const activeEnemy=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species);
     let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
     let sawOwnTempo=false, sawEnemyTempo=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
@@ -592,8 +592,11 @@ async function checkWidth(browser, origin, party, opponent, width, fullscreenMod
         if(timing.actor==='opponent') sawEnemyTempo=true;
       }
       const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
-      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
-        await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
+      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&activeEnemy(state)?.hp_bucket_5pct<activeEnemy(prior)?.hp_bucket_5pct){
+        await page.waitForFunction(({hp_bucket_5pct:hp,fainted})=>{
+          const value=document.getElementById('enemy-hp').value;
+          return hp===0&&!fainted?value>0&&value<5:value===hp*5;
+        },activeEnemy(state));
         sawFastDamage||=events.some(e=>e.kind==='fast');
         sawChargedDamage||=events.some(e=>e.kind==='charged');
       }
@@ -1523,6 +1526,73 @@ async function checkDisguiseBanner(browser,origin,width) {
   }finally{await context.close();}
 }
 
+// Play from full health. The same public bucket can describe a fainted teammate
+// and a living active opponent with a choice of actions.
+async function checkOpponentHealth(browser,origin){
+  const context=await browser.newContext({viewport:{width:320,height:790},isMobile:true,hasTouch:true});
+  try{
+    const login=await context.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(login.status(),200);
+    const page=await context.newPage();
+    await page.goto(origin+'/app/team-battle');
+    await page.waitForFunction(()=>loaded&&!busy);
+    const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...r})=>({...r,level_override:level}));
+    const frame=await page.evaluate(async rows=>{
+      let state=await api(route+'start',{quick_three:true,own_members:rows.slice(1,4),opponent_members:[rows[4],rows[5],rows[0]]});
+      for(let i=0;i<300&&state.status==='battle';i++){
+        const {battle_id,revision,observation:{opponent,legal_actions:legal}}=state;
+        const active=opponent.revealed.find(r=>r.species===opponent.active_species);
+        if(active?.hp_bucket_5pct===0&&active.fainted===false&&legal.length>1){
+          await syncState(battle_id);
+          pausedAt=performance.now();
+          render();
+          return current.observation;
+        }
+        const action=['shield_yes','charge_1','charge_0','fast','wait'].find(a=>legal.includes(a))||legal[0];
+        state=await api(route+'step',{battle_id,revision,action});
+      }
+    },rows);
+    assert(frame,'expected a living opponent rounded to zero');
+    const {active_species,revealed}=frame.opponent;
+    const fainted=revealed.find(r=>r.fainted&&r.hp_bucket_5pct===0);
+    assert(fainted);
+    assert.deepEqual(Object.keys(revealed.find(r=>r.species===active_species)).sort(),
+      ['fainted','hp_bucket_5pct','seen_moves','species']);
+    const bar=page.locator('#enemy-hp'),label=page.locator('#enemy-hp-number');
+    for(const width of [320,390]){
+      await page.setViewportSize({width,height:790});
+      for(const show of [true,false]){
+        for(const [state,text] of [['alive','HP 残りわずか'],['fainted','ひんし'],['missing','HP 不明'],['absent','HP 不明'],['normal','HP 約5%']]){
+          await page.evaluate(({frame,show,state,ko})=>{
+            const foe=frame.opponent,active=foe.revealed.find(r=>r.species===foe.active_species);
+            if(state==='fainted') foe.active_species=ko;
+            if(state==='missing') delete active.hp_bucket_5pct;
+            if(state==='absent') foe.revealed=foe.revealed.filter(r=>r!==active);
+            if(state==='normal') active.hp_bucket_5pct=1;
+            document.querySelector('[data-show=hp]').checked=show;
+            renderBattle(frame);
+          },{frame,show,state,ko:fainted.species});
+          assert.equal(await label.isVisible(),show);
+          assert.equal(await label.textContent(),text);
+          assert.equal(await bar.getAttribute('aria-valuetext'),text);
+          const team=await page.locator('#enemy-team').textContent();
+          if(show&&state!=='absent') assert(team.includes(text),team);
+          if(!show) assert(!team.includes('HP'));
+          const paint=await bar.evaluate(el=>({fill:parseFloat(el.style.getPropertyValue('--hp-fill')),
+            color:getComputedStyle(el).getPropertyValue('--hp-color'),striped:getComputedStyle(el).backgroundImage.includes('repeating-linear-gradient')}));
+          assert.equal(paint.striped,state==='missing'||state==='absent');
+          if(state==='alive'){
+            assert(paint.fill>0&&paint.fill<5);
+            assert.equal(paint.color.trim(),'#ef786a');
+          }else assert.equal(paint.fill,state==='normal'?5:0);
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        }
+      }
+      console.log(width+'px T'+frame.turn+' '+active_species+': public HP, fainted, unknown and aids on/off PASS');
+    }
+  }finally{await context.close();}
+}
+
 async function checkManualRosters(browser,origin,party,other,width){
   const context=await browser.newContext({viewport:{width,height:790},isMobile:true,hasTouch:true});
   const page=await context.newPage();
@@ -1738,6 +1808,10 @@ async function checkManualRosters(browser,origin,party,other,width){
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const hpOnly=process.argv.includes('--hp-only');
+    if(hpOnly||!process.argv.some(arg=>arg.endsWith('-only')))
+      await withNativeGateway(origin=>checkOpponentHealth(browser,origin));
+    if(hpOnly)return;
     const manualOnly=process.argv.includes('--manual-only');
     if(manualOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
       for(const width of [320,390])await withNativeGateway((origin,party,opponent)=>

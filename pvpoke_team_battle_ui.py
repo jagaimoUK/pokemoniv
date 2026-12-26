@@ -192,6 +192,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 @media (orientation: portrait) and (max-width: 600px) { #practice-shell[data-immersive=true] .field-hp-anchor{width:min(29vw,34%)} }
 .field-hp[data-health=low]{--hp-color:#ef786a}
 .field-hp[data-health=medium]{--hp-color:#edd16b}
+.field-hp[data-health=unknown]{background:repeating-linear-gradient(135deg,#47545a 0 4px,#bed0d1 4px 7px)}
 .field-hp::-webkit-meter-bar,.field-hp::-webkit-meter-optimum-value,
 .field-hp::-webkit-meter-suboptimum-value,.field-hp::-webkit-meter-even-less-good-value{
   background:transparent;border:0;box-shadow:none}
@@ -2526,6 +2527,15 @@ $('practice-language').addEventListener('change',()=>{
   applyLanguage();
   render();
 });
+function opponentHealth(row){
+  if(row?.fainted===true) return {value:0,label:t('ひんし','Fainted')};
+  const bucket=row?.hp_bucket_5pct;
+  if(row?.fainted!==false||!Number.isInteger(bucket)||bucket<0||bucket>20)
+    return {value:null,label:t('HP 不明','HP unknown')};
+  // A rounded zero can still be alive. Only the painted tick uses a minimum.
+  if(bucket===0) return {value:4,label:t('HP 残りわずか','HP very low')};
+  return {value:bucket*5,label:t('HP 約','HP ≈')+bucket*5+'%'};
+}
 function renderBattle(view){
   const {own, opponent}=view;
   const active=own.team[own.active_slot];
@@ -2541,17 +2551,21 @@ function renderBattle(view){
   $('active-own').textContent=name(active.species)+disguiseText(active.disguise)+gulpText(active.gulp_form);
   $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise)+gulpText(opponent.active_gulp_form);
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
-  const seen=opponent.revealed.find(row=>row.species===opponent.active_species);
-  $('enemy-hp').value=(seen?.hp_bucket_5pct||0)*5;
+  const revealed=opponent.revealed??[];
+  const seen=revealed.find(row=>row.species===opponent.active_species);
+  const health=opponentHealth(seen);
+  $('enemy-hp').value=health.value??0;
+  $('enemy-hp').setAttribute('aria-valuetext',health.label);
   for(const id of ['own-hp','enemy-hp']){
     const bar=$(id);
-    bar.dataset.health=bar.value<=20?'low':bar.value<=50?'medium':'high';
+    bar.dataset.health=id==='enemy-hp'&&health.value===null?'unknown':
+      bar.value<=20?'low':bar.value<=50?'medium':'high';
     bar.style.setProperty('--hp-fill',bar.value+'%');
   }
   $('own-hp-number').textContent='HP '+active.hp+' / '+active.max_hp;
-  $('enemy-hp-number').textContent=seen?t('HP 約','HP ≈')+seen.hp_bucket_5pct*5+'%':'';
+  $('enemy-hp-number').textContent=health.label;
   drawPips('own-remaining',own.team.filter(row=>row.hp>0).length,3,'自分の残りポケモン');
-  drawPips('enemy-remaining',3-opponent.revealed.filter(row=>row.fainted).length,3,'相手の残りポケモン');
+  drawPips('enemy-remaining',3-revealed.filter(row=>row.fainted===true).length,3,'相手の残りポケモン');
   drawPips('own-shields',own.shields,2,'自分の残りシールド');
   drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
   const presentedFastSeqs=updateFighters(view,active,seen);
@@ -2574,8 +2588,8 @@ function renderBattle(view){
   const showCounts=!fastCountExercise&&document.querySelector('[data-show="counts"]').checked;
   list('own-team',own.team.map((row,i)=>(i===own.active_slot?t('場：','Active: '):'')+name(row.species)+
     (showHp?' · HP '+row.hp+'/'+row.max_hp:'')+(showEnergy?t(' · ゲージ ',' · Energy ')+row.energy_points:'')+disguiseText(row.disguise)));
-  list('enemy-team',opponent.revealed.map(row=>(row.species===opponent.active_species?t('場：','Active: '):'')+
-    name(row.species)+(row.fainted?t(' · ひんし',' · Fainted'):showHp?t(' · HP 約',' · HP ≈')+row.hp_bucket_5pct*5+'%':'')+disguiseText(row.disguise)));
+  list('enemy-team',revealed.map(row=>(row.species===opponent.active_species?t('場：','Active: '):'')+
+    name(row.species)+(showHp||row.fainted===true?' · '+opponentHealth(row).label:'')+disguiseText(row.disguise)));
   renderLatestAttacks(view);
   const labels={shield_yes:t('シールドを使う','Use shield'),shield_no:t('使わない','No shield')};
   for(const [i,charged] of active.charged_moves.entries()){
