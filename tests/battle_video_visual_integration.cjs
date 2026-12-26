@@ -102,7 +102,7 @@ function reviewHarness(call) {
     static revokeObjectURL() {}
   }
   const battleVideoReview = vm.runInNewContext(scripts.join('\n;\n') + '\n;battleVideoReview', {
-    document, node, Option, URL: LocalURL, crypto: webcrypto, TextEncoder, clearTimeout, setTimeout,
+    document, node, Option, URL: LocalURL, crypto: webcrypto, TextEncoder, performance, clearTimeout, setTimeout,
   });
   const host = node('main');
   const choose = battleVideoReview({host, call, valid: () => true, caption: row => row.ref, fail: assert.fail});
