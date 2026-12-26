@@ -98,7 +98,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  timeLabel.append(timeline);topicLabel.append(topic);
  const advice=make('p','Advice'),evidence=make('details','Evidence'),source=make('p','Source');
  evidence.append(node('summary','元の時刻と計算条件'),source);
- const original=make('input','Original'),local=make('video','Player'),playback=make('p','Playback');
+ const original=make('input','Original'),originalCancel=make('button','OriginalCancel','照合を中止');
+ const local=make('video','Player'),playback=make('p','Playback');playback.setAttribute('role','status');
  const visualHost=make('div','Visual'),visualTime=make('p','VisualTime');
  const switches=make('details','SwitchHints');
  function showSwitchHints(){
@@ -213,6 +214,11 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  const originalLabel=node('label','元動画で確認（任意・端末内だけで再生）');
  original.type='file';original.accept='video/mp4';original.style.maxWidth='100%';originalLabel.append(original);
+ originalCancel.type='button';originalCancel.hidden=true;originalCancel.style.minHeight='44px';
+ originalCancel.onclick=()=>{
+  forgetMedia();
+  playback.textContent='元動画の照合を中止しました。元動画を選び直して再試行できます。';
+ };
  local.controls=true;local.playsInline=true;local.muted=true;local.hidden=true;
  local.style.cssText='width:100%;max-height:46vh;background:#101721';
  let videoURL='',mediaEpoch=0,stopTimer;
@@ -222,7 +228,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   ++mediaEpoch;local.pause();local.removeAttribute('src');local.load();local.hidden=true;
   if(videoURL)URL.revokeObjectURL(videoURL);
   ribbon?.update({mediaReady:false});
-  videoURL='';original.value='';playback.textContent='';
+  videoURL='';original.value='';original.disabled=false;originalCancel.hidden=true;playback.textContent='';
   align.hidden=true;save.disabled=busy;
  }
  function seek(){
@@ -316,17 +322,24 @@ function battleVideoReview({host,call,valid,caption,fail}){
  original.onchange=async()=>{
   const selected=original.files?.[0];if(!selected||!doc)return;
   forgetMedia();const id=mediaEpoch,token=doc.asset;
-  if(selected.size>128*1024*1024){playback.textContent='大きな動画は端末のプレイヤーで表示時刻を確認してください。';return;}
-  playback.textContent='この端末で元動画を照合中…';
+  if(selected.size>videoRangeBytes){playback.textContent='この端末で照合できる動画は2 GiBまでです。';return;}
+  original.disabled=true;originalCancel.hidden=false;
+  playback.textContent=videoMatchProgress(0);
   try{
-   const asset=await matchingStreamAsset(selected,token);
+   const asset=await matchingStreamAsset(selected,token,()=>id===mediaEpoch,pct=>{
+    if(id===mediaEpoch)playback.textContent=videoMatchProgress(pct);
+   });
    if(id!==mediaEpoch)return;
    if(!asset){playback.textContent='解析した動画とは異なります。';return;}
    videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
-  }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
+  }catch(e){
+   if(id===mediaEpoch)playback.textContent=videoMatchMessage(e)||'端末で元動画を照合できません。元動画を選び直してください。';
+  }finally{
+   if(id===mediaEpoch){original.disabled=false;originalCancel.hidden=true;}
+  }
  };
- details.append(timeLabel,summary,switches,originalLabel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
- const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),knownAsset:()=>savedReview?.review.asset,release:asset=>{
+ details.append(timeLabel,summary,switches,originalLabel,originalCancel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
+ const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset,release:asset=>{
   drafts.clear();
   if(!doc?.stream||doc.asset!==asset)return;
   forgetMedia();
@@ -347,7 +360,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   validateLocalBattleReview(data);
   const savedAsset=savedReview?.review.asset;
   if(media&&savedAsset&&data.asset!==savedAsset){
-   const asset=await matchingStreamAsset(media,savedAsset);
+   const asset=await matchingStreamAsset(media,savedAsset,()=>token===epoch&&active());
    if(token!==epoch||busy||record?.ref!==ref||!valid()||!active())return false;
    if(!asset){
     message.textContent='保存した試合の録画と異なります。試合と元動画を確認してください。';
@@ -368,7 +381,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  summary.after(stream.selected,stream.current);
  body.append(title,node('p','手元の解析ファイルか配信の区間を選びます。動画・音声・配信URLは送信しません。技や編成は仮定です。','note'),
    stream.box,label,message,details);
- const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,knownAsset:()=>savedReview?.review.asset}):null;
+ const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset}):null;
  section.append(open,body);host.append(section);
  let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};

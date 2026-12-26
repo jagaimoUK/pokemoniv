@@ -30,8 +30,8 @@ p{line-height:1.65;color:#b6cac4}a{color:#bbebd4}
 .party-page-heading,.party-library-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .party-page-heading h1,.party-library-heading h2{min-width:0;overflow-wrap:anywhere}
 #partyLibraryOpen{flex:none;min-height:44px;font-size:14px;padding:6px 10px}
-#partyLibrary{width:min(460px,calc(100% - 20px));max-height:calc(100dvh - 24px);padding:16px;overflow:auto;overscroll-behavior:contain;color:inherit;background:#203138;border:1px solid #699e8b;border-radius:16px}
-#partyLibrary::backdrop{background:#10191bd9}
+:is(#partyLibrary,#partyVideoPicker){width:min(460px,calc(100% - 20px));max-height:calc(100dvh - 24px);padding:16px;overflow:auto;overscroll-behavior:contain;color:inherit;background:#203138;border:1px solid #699e8b;border-radius:16px}
+:is(#partyLibrary,#partyVideoPicker)::backdrop{background:#10191bd9}
 .party-library-heading h2{margin:0}
 .party-library-heading button{flex:none;min-height:44px}
 #partyLibraryMessage{margin:8px 0;overflow-wrap:anywhere}
@@ -317,10 +317,15 @@ body:has(#selection:not([hidden]) #tourEventAnalysis[data-workflow-active])>foot
  .tour-consultation .tour-controls{display:flex;flex-wrap:wrap;gap:6px;margin-block:6px}
  .tour-consultation button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
  .tour-consultation .tour-consult-raw{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto}
+ #partyVideoOpen{display:block;min-height:44px;margin:0 0 8px;padding-inline:16px}
+ #partyVideoPicker{max-width:min(440px,calc(100% - 24px));max-height:85dvh;box-sizing:border-box}
+ #partyVideoMatches{display:grid;gap:6px;max-height:48vh;overflow:auto}
+ #partyVideoMatches button{min-height:44px;width:100%;white-space:normal;text-align:left;overflow-wrap:anywhere}
 </style></head><body><main><nav><a href="/app">← 個体値厳選</a><a href="/flashcards">フラッシュカード</a><!--TEAM_BATTLE_NAV--></nav>
 <div class="party-page-heading"><h1>パーティ構築</h1></div>
 <section id="auth"><h2>アプリに接続</h2><p>ログイン済みのブラウザでは自動接続します。</p><div class="tools"><input id="key" type="password" autocomplete="off" placeholder="接続キー"><button id="login">接続する</button></div></section>
 <div id="workspace" hidden>
+<button id="partyVideoOpen" type="button" aria-haspopup="dialog" aria-controls="partyVideoPicker">録画を分析</button>
 <div id="partyBanner">
  <strong id="partyCaption"></strong><div id="partySavedState" class="party-work-small">未保存</div>
  <button id="partyLibraryOpen" type="button" aria-controls="partyLibrary" aria-haspopup="dialog" hidden>切り替え・保存</button>

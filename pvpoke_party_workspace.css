@@ -4,7 +4,7 @@ body{min-height:100vh;background:linear-gradient(#394538,#434f3f 80px,#4e5a48 16
 main{max-width:900px;padding:10px 10px 100px;position:relative}
 body [hidden]{display:none!important}
 .party-page-heading h1{font:600 24px/1.35 "Yu Mincho","Hiragino Mincho ProN",serif;margin:5px 0 14px}
-#partyBanner,.party-work-panel,#partyGestures,#partyLibrary{
+#partyBanner,.party-work-panel,#partyGestures,#partyLibrary,#partyVideoPicker{
  color-scheme:light;background:#dbd9c8;color:#303c30;border:none;border-radius:5px;padding:10px;overflow-wrap:anywhere}
 #partyBanner{position:relative;min-height:76px;padding-right:130px}
 #partyCaption{display:block;font-size:14px}
@@ -15,7 +15,7 @@ body [hidden]{display:none!important}
 #workspace>.tabs{gap:4px;margin:8px 0}
 #workspace>.tabs button{flex:1;padding:5px 1px;min-height:38px;font-size:13px}
 button,nav a{border-radius:5px;min-height:42px;padding:7px 10px}
-#partyBanner button,#workspace>.tabs button,.party-work-panel button,#partyGestures button,#partyLibrary button,.party-back{
+#partyBanner button,#workspace>.tabs button,.party-work-panel button,#partyGestures button,#partyLibrary button,#partyVideoPicker button,.party-back{
  background:#c9cebb;border:1px solid #a8b098;color:#303c30;border-radius:4px}
 #workspace>.tabs button[data-tab=settings]{position:absolute;top:7px;right:10px;width:44px;height:44px;font-size:0;background:none;color:#ebe7d6;border:0}
 #workspace>.tabs button[data-tab=settings]::after{content:"⚙";font-size:22px}
