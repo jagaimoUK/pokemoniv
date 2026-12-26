@@ -39,8 +39,9 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 .slot-head strong{font-size:.95rem}
 .slot-resolved{display:block;color:#baf4c9;font-size:.82rem;min-height:1.2em;margin:-6px 0 8px}
 .slot-resolved.warn{color:#f8b8b8}
-.slot-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.slot-stats input{min-width:0;width:100%}
+.slot-stats{display:grid;grid-template-columns:minmax(5.25em,1fr) repeat(3,minmax(0,1fr));gap:6px}
+.slot-stats input{min-width:0;width:100%;padding-inline:6px;appearance:textfield}
+.slot-stats input::-webkit-inner-spin-button,.slot-stats input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .slot-search,.slot-species-results{min-width:0}
 .slot-species-results{max-height:144px;overflow:auto;overscroll-behavior:contain;margin:0 0 4px}
 .slot-species-results button{display:block;width:100%;text-align:left;min-height:44px;padding:5px 8px;margin:0 0 2px;overflow-wrap:anywhere}
@@ -871,7 +872,7 @@ function buildSpeciesCatalogIndex(){
       const baseId=sid.replace(/_shadow$/,'');
       const baseName=name(baseId);
       const region=baseId.match(/_(alolan|galarian|hisuian|paldean)$/)?.[1];
-      const marker={alolan:'a',galarian:'g',hisuian:'h',paldean:'p'}[region];
+      const prefixes={alolan:['a','アロ'],galarian:['g','ガラ'],hisuian:['h','ヒス'],paldean:['p','パル']}[region];
       const aliases=new Set([sid,entry.name,entry.name_ja,...(entry.aliases||[])].filter(Boolean).map(normQuery));
       if(shadow){
         for(const prefix of ['s','shadow','シャドウ']){
@@ -879,10 +880,9 @@ function buildSpeciesCatalogIndex(){
           aliases.add(normQuery(prefix+baseId));
         }
       }
-      if(marker){
+      if(prefixes){
         const root=name(baseId.replace(/_[^_]+$/,''));
-        const short=normQuery(marker+root);
-        aliases.add(shadow?'s'+short:short);
+        for(const prefix of prefixes) aliases.add(normQuery((shadow?'s':'')+prefix+root));
       }
       for(const alias of aliases) (speciesAliases[alias]??=[]).push(sid);
       const localized=entry.name_ja||entry.name||sid;

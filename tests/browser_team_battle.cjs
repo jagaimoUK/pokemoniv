@@ -42,6 +42,9 @@ try:
         test.catalog["quagsire"].update(name="Quagsire", name_ja="ヌオー")
         test.catalog["quagsire_shadow"] = {**test.catalog["quagsire"], "name": "Quagsire (Shadow)",
                                           "name_ja": "ヌオー（シャドウ）"}
+        test.catalog["farfetchd"] = {**test.catalog["quagsire"], "name": "Farfetch'd", "name_ja": "カモネギ"}
+        test.catalog["farfetchd_galarian"] = {**test.catalog["quagsire"], "name": "Farfetch'd (Galarian)",
+                                             "name_ja": "カモネギ（ガラル）"}
         test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
@@ -1556,6 +1559,9 @@ async function checkManualRosters(browser,origin,party,other,width){
     assert.equal(await species.inputValue(),'quagsire_shadow');
     assert(await species.evaluate(e=>document.activeElement===e));
     await page.evaluate(()=>delete window.visualViewport.height);
+    await species.fill('ガラカモ');
+    await page.getByRole('option',{name:/ガラル.*farfetchd_galarian/}).tap();
+    assert.equal(await species.inputValue(),'farfetchd_galarian');
 
     for(const [index,row] of rows.entries()){
       const card=own.nth(index), raw=card.locator('.slot-species');
@@ -1567,6 +1573,8 @@ async function checkManualRosters(browser,origin,party,other,width){
       await opponent.locator('[data-stat=cp]').fill(String(enemyCp[index]));
     }
     assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+    assert((await own.first().locator('[data-stat=cp]').boundingBox()).width>=80);
+    assert((await own.first().locator('[data-stat=atk]').boundingBox()).width>=36);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
     await own.first().locator('[data-stat=cp]').fill(String(rows[0].cp+1));
     await page.locator('#start').tap();
