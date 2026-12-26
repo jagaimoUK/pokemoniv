@@ -620,6 +620,18 @@ async function scenario(width){
     holdRecordingList=true;
     await tap('#partyVideoOpen');
     assert.ok(heldRecordingList);
+    await js(find('#auth')+'.hidden=false');
+    await has('#partyVideoPickStatus','アプリの接続を確認できません');
+    await countRows(0);
+    assert.ok(await js(find('#partyVideoPicker')+'.open && '+find(retry)+'.hidden'));
+    await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
+    await js(find('#auth')+'.hidden=true');
+    await failed('接続が切り替わりました');
+    await tap(retry);await countRows(15);await tap('#partyVideoClose');
+
+    holdRecordingList=true;
+    await tap('#partyVideoOpen');
+    assert.ok(heldRecordingList);
     await tap('#partyVideoClose');
     await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
     await wait('!'+find('#tourReadRecords')+'.disabled');
