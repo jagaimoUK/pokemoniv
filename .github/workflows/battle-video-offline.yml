@@ -69,6 +69,7 @@ jobs:
           TEST_VIDEO_ENTRY=after node tests/browser_tournament_record_selection.cjs
           TEST_VIDEO_ENTRY=empty node tests/browser_tournament_record_selection.cjs
           TEST_VIDEO_ENTRY=failures node tests/browser_tournament_record_selection.cjs
+          TEST_VIDEO_ENTRY=auth node tests/browser_tournament_record_selection.cjs
       - name: Explicit local range over 128 MiB from the recording entry
         run: |
           export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
