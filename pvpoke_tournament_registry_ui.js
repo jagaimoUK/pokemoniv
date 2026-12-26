@@ -2235,10 +2235,14 @@ function setupTournamentRegistry(){
  }
  function adoptRegistryKey(entered){
   if(entered===key)return;
-  resetRegistryIdentity(recordingPicker.open);
-  try{
-   sessionStorage.removeItem(selectionStore);sessionStorage.removeItem(eventSelectionStore);
-  }catch{}
+  // A cookie-only page can have local inputs but has no loaded registry owner.
+  // On first connection, selection hints are checked against authenticated results.
+  if(key||scopeKey){
+   resetRegistryIdentity(recordingPicker.open);
+   try{
+    sessionStorage.removeItem(selectionStore);sessionStorage.removeItem(eventSelectionStore);
+   }catch{}
+  }
   key=scopeKey=entered;
  }
  function autoRestore(){
