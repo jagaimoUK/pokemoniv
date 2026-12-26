@@ -3,6 +3,8 @@ from contextlib import closing
 from fractions import Fraction
 import json
 import re
+import secrets
+import time
 
 from pvpoke_tournament_ai import digest
 import pvpoke_battle_video_archive as archive
@@ -13,6 +15,7 @@ SUBJECTS = ("self", "opponent")
 ACTIONS = ("fast_start", "fast_hit", "fast_cancel", "switch", "shield")
 RESULTS = ("win", "loss", "draw", "interrupt", "unknown")
 MAX_VISUAL = 160
+SCENE_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 
 
 def check(ok):
@@ -223,6 +226,80 @@ def validate_visual(review, rows, previous_count=0):
                 check(shields[side] <= 2)
 
 
+def _saved_review(db, identity):
+    row = db.execute("""SELECT version,content FROM tournament_video_reviews_v1
+            WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
+    return (row[0], archive.unpacked(db, identity, *row)) if row else (None, None)
+
+
+def request_scene(registry, owner, args):
+    from pvpoke_tournament_event_analysis import _selected, _read_game
+    from pvpoke_tournament_registry import _keys
+
+    op = args["operation"]
+    reading = op == "read-video-scene"
+    missing = Denied("video_scene_unavailable", 404)
+    if reading:
+        _keys(args, ("id",))
+        if type(args["id"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", args["id"]):
+            raise missing
+    else:
+        _keys(args, ("ref", "version", "source_us"))
+        ref, version, source_us = (args[k] for k in ("ref", "version", "source_us"))
+        if (type(version) is not str or not re.fullmatch(r"[0-9a-f]{64}", version) or
+                type(source_us) is not int or not 0 <= source_us <= 86_400_000_000):
+            raise missing
+    with closing(registry._db()) as db, db:
+        db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
+        now = int(time.time())
+        if reading:
+            link = db.execute("""SELECT ref,version,source_us,expires FROM tournament_video_scenes_v1
+                                 WHERE owner=? AND id=?""", (owner, args["id"])).fetchone()
+            if link is None or link[3] <= now:
+                raise missing
+            ref, version, source_us, expires = link
+        try:
+            record, = _selected(db, owner, [ref])
+        except Denied as error:
+            if error.status in (404, 409):
+                raise missing from None
+            raise
+        if not _read_game(record):
+            raise missing
+        identity = (owner, record.roster, record.source)
+        current_version, saved = _saved_review(db, identity)
+        if not saved or version != current_version or source_us not in saved.get("viewer", {}).get("marks", []):
+            raise missing
+        review = saved["review"]
+        offset = review.get("stream", {}).get("offset_us", 0)
+        asset, _, start, end = _visual_interval(review)
+        file_us = source_us - offset
+        if not start <= file_us < end:
+            raise missing
+        if reading:
+            point = min(review["points"], key=lambda row: abs(start + row[2] - file_us))
+            return dict(asset=asset, file_us=file_us, source_us=source_us,
+                        observation_us=start + offset + point[2], observed=point[3:7], quality=point[7],
+                        broadcast=bool(offset), expires=expires)
+
+        key = (*identity, source_us)
+        if op == "revoke-video-scene":
+            db.execute("""DELETE FROM tournament_video_scenes_v1
+                          WHERE owner=? AND roster=? AND source_key=? AND source_us=?""", key)
+            return {"status": "revoked"}
+        db.execute("""DELETE FROM tournament_video_scenes_v1 WHERE owner=? AND roster=? AND source_key=?
+                      AND (ref<>? OR version<>? OR expires<=?)""", (*identity, ref, version, now))
+        existing = db.execute("""SELECT id,expires FROM tournament_video_scenes_v1
+                                 WHERE owner=? AND roster=? AND source_key=? AND source_us=?""", key).fetchone()
+        if existing:
+            return dict(id=existing[0], expires=existing[1])
+        scene_id = secrets.token_hex(16)
+        expires = now + SCENE_LIFETIME_SECONDS
+        db.execute("INSERT INTO tournament_video_scenes_v1 VALUES(?,?,?,?,?,?,?,?)",
+                   (*identity, ref, version, source_us, scene_id, expires))
+        return dict(id=scene_id, expires=expires)
+
+
 def request_review(registry, owner, args):
     from pvpoke_battle_video_team import history, match_record
     from pvpoke_tournament_event_analysis import _selected, _read_game
@@ -235,9 +312,7 @@ def request_review(registry, owner, args):
         record, = _selected(db, owner, [args["ref"]])
         # Stable across event moves, distinct across series, games, roster revisions and owners.
         identity = (owner, record.roster, record.source)
-        row = db.execute("""SELECT version,content FROM tournament_video_reviews_v1
-                WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
-        version, current = (row[0], archive.unpacked(db, identity, *row)) if row else (None, None)
+        version, current = _saved_review(db, identity)
         def response(version, saved):
             output = {"version": version, "saved": saved}
             if saved:

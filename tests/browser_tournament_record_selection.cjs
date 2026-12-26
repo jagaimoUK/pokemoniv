@@ -284,6 +284,7 @@ async function scenario(width){
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let recordingListFailure=0,holdRecordingList=false,heldRecordingList=null;
+ let sceneReadFailure=0,holdSceneRead=false,heldSceneRead=null,alternateSceneOwner=false;
  let holdRecordingOpponents=false,heldRecordingOpponents=null;
  let switchRecordingOwner=false;
  const recordingListRequests=[];
@@ -343,6 +344,22 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(process.env.TEST_VIDEO_SCENE&&action==='read-video-scene'){
+     if(holdSceneRead){holdSceneRead=false;heldSceneRead=requestId;return;}
+     if(sceneReadFailure){
+      const responseCode=sceneReadFailure;sceneReadFailure=0;
+      return void send('Fetch.fulfillRequest',{requestId,responseCode,body:''});
+     }
+     if(alternateSceneOwner){
+      alternateSceneOwner=false;
+      assert.equal(Object.entries(request.headers).find(([name])=>name.toLowerCase()==='authorization')?.[1],
+       'Bearer synthetic-alternate-owner');
+      const data={source_us:1250000,file_us:1250000,observation_us:1000000,quality:'ok',
+       asset:'0'.repeat(64),observed:[800,700,200,300],broadcast:false};
+      const body=Buffer.from(JSON.stringify(data)).toString('base64');
+      return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+     }
+    }
     if(videoEntry==='failures'&&action==='list-opponents'&&holdRecordingOpponents){
      holdRecordingOpponents=false;heldRecordingOpponents=requestId;return;
     }
@@ -1348,7 +1365,15 @@ async function scenario(width){
   assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
   if(videoR01){
    const runR01=require('./browser_battle_video_r01.cjs');
-   await runR01({width,fixtures:videoR01,folder,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});
+   await runR01({width,fixtures:videoR01,folder,conf,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1,
+    failSceneRead:code=>{sceneReadFailure=code;},
+    holdScene:()=>{holdSceneRead=true;},
+    closeHeldScene:async(code=502)=>{
+     for(let i=0;i<20&&!heldSceneRead;i++)await sleep(50);
+     assert.ok(heldSceneRead);
+     await send('Fetch.fulfillRequest',{requestId:heldSceneRead,responseCode:code,body:''});heldSceneRead=null;
+    },
+    switchSceneOwner:()=>{alternateSceneOwner=true;}});
    return;
   }
   if(process.env.TEST_VIDEO_STREAM){
