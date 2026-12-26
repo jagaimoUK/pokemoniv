@@ -48,7 +48,7 @@ function compare(a, b) {
 }
 
 function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, expected, decisionIndex,
-  includeHadFullSetup = false, budgetMs = 2400, practiceCramorant = false, cpuVersion = null}) {
+  includeHadFullSetup = false, budgetMs = 2400, practiceCramorant = false, cpuVersion = null, publicSpecies = []}) {
   const head = {schema: SCHEMA, mode: "retrospective", global_optimum: false,
     assumptions: "fixed_actual_simulation_setup_and_seed", information: "includes_hidden_setup_for_hypothetical_only"};
   if (includeHadFullSetup !== true) return {schema: SCHEMA, status: "disabled"};
@@ -68,7 +68,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
     if (cpuVersion === null) return {...team, current: chooseTeamCpu};
     const {PRACTICE_CPU_VERSION, createPracticeCpu} = require("./pvpoke_practice_cpu.js");
     if (cpuVersion !== PRACTICE_CPU_VERSION) throw Error("Unsupported practice CPU");
-    return {...team, current: createPracticeCpu()};
+    return {...team, current: createPracticeCpu(publicSpecies)};
   }
   function advance(team, action, decide) {
     function step(input) {

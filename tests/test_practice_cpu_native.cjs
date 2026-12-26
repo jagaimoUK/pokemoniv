@@ -56,7 +56,7 @@ test("hidden energy, IVs, moves, bench, and actual incoming choice cannot steer 
   const other = {...swap(rows[2]),level:43,atk:4,def:15,hp:13,cp:1499};
   const worlds = [[2,3,5],[other,1,4]].map((enemy, i) =>
     game({initial:[[],[{energy_points:i ? 63 : 100}]]}, [0,1,4], enemy));
-  const cpu = worlds.map(() => createPracticeCpu());
+  const cpu = worlds.map((_,i) => createPracticeCpu((i ? rows.slice().reverse() : rows).map(p=>p.species)));
   for (let i = 0; i < 2; i++) {
     const views = worlds.map(s => s.observe());
     assert.deepEqual(views[0],views[1]);
@@ -97,10 +97,10 @@ function runWorker(commands, cpu_version = PRACTICE_CPU_VERSION) {
 }
 
 test("ordinary worker resets chooser history, matches native steps, and reviews the versioned episode", () => {
-  const base = {gamemaster_path:master, handoff:handoff(), seed:31, web_ui:true};
+  const base = {gamemaster_path:master, handoff:handoff(), seed:31, web_ui:true, public_species:rows.map(r=>r.species)};
   const reset = {op:"team_reset", ...base, horizon:500};
   const team = createPracticeSession(base.handoff,
-    {gamemasterPath:master, seed:base.seed, practiceSwipe:true, practiceCramorant:true});
+    {gamemasterPath:master, publicSpecies:base.public_species, seed:base.seed, practiceSwipe:true, practiceCramorant:true});
   const actions = [], views = [];
   let r = team.response();
   while (r.observation) {
@@ -118,13 +118,119 @@ test("ordinary worker resets chooser history, matches native steps, and reviews 
   assert.deepEqual(replies.slice(0,views.length).map(x=>x.result.observation),views);
   const replay = replies[sequence.length-1].replay;
   assert.equal(replay.cpu_version,PRACTICE_CPU_VERSION);
+  assert.deepEqual(replay.public_species,base.public_species);
+  assert.equal(runWorker([{...reset,public_species:undefined}]).status,1);
   assert.deepEqual(replay.decisions,team.privateReplay().decisions);
   assert.equal(replies.at(-2).review.status,"complete");
   assert.deepEqual(runWorker([reset],"unknown").replies,[{ok:false,error:"invalid_or_unsupported_request"}]);
   const {analyzePracticeScenarios} = require("../pvpoke_team_battle_scenario_plan.js");
   const report = analyzePracticeScenarios({handoff:base.handoff,gamemasterPath:master,seed:base.seed,
     ownActions:actions,decisionIndex:actions.findIndex(a=>a.startsWith("shield_")),expected:r.info,
-    includeHadFullSetup:true,practiceCramorant:true,cpuVersion:PRACTICE_CPU_VERSION});
+    includeHadFullSetup:true,practiceCramorant:true,cpuVersion:PRACTICE_CPU_VERSION,publicSpecies:base.public_species});
   assert.equal(report.actual.outcome,r.info.outcome);
   assert.equal(report.patterns[0].shield_assumption,PRACTICE_CPU_VERSION);
+});
+
+test("shared shield buys a reachable action, not just one more HP", () => {
+  // Replay the v1 prefix from full health (commit 364ef6b). Earlier v2
+  // choices can change the matchup before the prompt under test.
+  const actions = ["wait","fast","charge_0","charge_1","switch_0","switch_1","switch_2","shield_yes","shield_no"];
+  const prefix = {
+    84: "101010101017010300101010180101030510101801010101010180102001010101010101010801010204101010102",
+    47: "1010101010180102061001001801001002001008010010010010",
+  };
+  function play(teams, seed, turn, forced) {
+    const t = game({seed,practiceCramorant:true,practiceSwipe:true}, ...teams);
+    const choose = createPracticeCpu(rows.map(r => r.species));
+    let r = t.response(), picked, index = 0;
+    while (r.observation) {
+      const v = t.observe(1);
+      let a = choose(v);
+      if (index < prefix[turn].length) a = actions[prefix[turn][index++]];
+      else if (!picked && v.turn === turn && v.legal_actions.includes("shield_yes")) {
+        const active = v.own.team[v.own.active_slot];
+        assert.deepEqual([active.hp, active.energy_points], turn === 84 ? [10,8] : [27,44]);
+        picked = a;
+        a = forced ?? picked;
+      }
+      r = t.step([chooseTeamCpu(r.observation), a]);
+    }
+    return [picked, r.info.outcome];
+  }
+  const spent = [[3,5,0],[0,4,1]], ready = [[3,2,0],[1,3,2]];
+  assert.deepEqual(play(spent,0,84), ["shield_no","opponent_ko_win"]);
+  assert.equal(play(spent,0,84,"shield_yes")[1], "self_ko_win");
+  assert.deepEqual(play(ready,31,47), ["shield_yes","opponent_ko_win"]);
+  assert.equal(play(ready,31,47,"shield_no")[1], "self_ko_win");
+});
+
+test("resolved, guaranteed defense drop lets the cheaper move finish", () => {
+  const t = game({shields:[0,0], initial:[[{energy_points:55}],[{hp_points:38,energy_points:55}]]},
+    [0,1,2],[4,3,5]);
+  const cpu = createPracticeCpu();
+  t.step(["wait","charge_1"]);
+  cpu(t.observe());
+  t.step(["wait","wait"]);
+  const v = t.observe();
+  assert.equal(act(v,cpu),"AQUA_TAIL");
+  t.step([cpu(v),"fast"]);
+  const [ours, enemy] = t.privateReplay().state.sides;
+  assert.equal(ours.team[0].energy_points,20);
+  assert.equal(enemy.team[0].hp,0);
+});
+
+test("public preview narrows 10 to 4 to 1 and counts a returning opponent only once", () => {
+  const {createForecast} = require("../pvpoke_practice_forecast.js");
+  const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
+  const t = game();
+  const roster = rows.map(r => r.species);
+  const tracker = createForecast(roster,createPublicEvaluator());
+  const v = t.observe();
+  assert.equal(tracker.outlook(v).branches.length,10);
+  const changed = t.step(["wait","switch_1"]).observation;
+  tracker.observe(changed);
+  const forecast = tracker.outlook(changed);
+  assert.equal(forecast.lockMs,45000);
+  assert.equal(forecast.response(changed.own.team[1],1000,-.2),0);
+  const later = {...changed, elapsed_ms: changed.elapsed_ms + 45000};
+  tracker.observe(later);
+  assert.equal(tracker.outlook(later).lockMs,0);
+  const response = elapsed => tracker.outlook({...changed,elapsed_ms: changed.elapsed_ms+elapsed})
+    .response(changed.own.team[1],45000,-.5);
+  assert.ok(response(45000) < 0);
+  assert.ok(response(22500) > response(45000));
+  const forcedEntry = structuredClone(changed);
+  for (const e of forcedEntry.recent_events) if (e.kind === "switch") e.forced=true;
+  const other = createForecast(roster,createPublicEvaluator());
+  other.observe(forcedEntry);
+  assert.equal(other.outlook(forcedEntry).lockMs,0);
+  const locked = forecast.branches;
+  assert.equal(locked.length,4);
+  assert.ok(locked.every(pair => pair.includes(rows[2].species)));
+  const forced = structuredClone(changed);
+  forced.opponent.revealed.push({species:rows[5].species,seen_moves:[],fainted:true,hp_bucket_5pct:0});
+  assert.deepEqual(tracker.outlook(forced).branches,[[rows[2].species]]);
+  assert.throws(() => createForecast([rows[1]],createPublicEvaluator()),/Invalid public/);
+});
+
+test("public counters deduplicate events, reset on switch and ignore chance-only stages", () => {
+  const {createForecast} = require("../pvpoke_practice_forecast.js");
+  const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
+  const t = game({},[0,1,2],[4,3,5]);
+  const tracker = createForecast([],createPublicEvaluator());
+  const v = t.observe(), initial = tracker.observe(v);
+  const event = {seq:1,actor:"opponent",species:"skarmory",kind:"charged",move_id:"BRAVE_BIRD"};
+  v.recent_events.push(event);
+  const reduced = tracker.observe(v);
+  assert.ok(reduced.defense < initial.defense);
+  assert.equal(tracker.observe(v).defense,reduced.defense);
+  v.recent_events.push({...event,seq:2,kind:"switch",species:"fearow"},
+    {...event,seq:3,kind:"switch"},{...event,seq:4,move_id:"NIGHT_SLASH"});
+  const restored = tracker.observe(v);
+  assert.equal(restored.defense,initial.defense);
+  assert.equal(restored.attack,initial.attack);
+  v.recent_events.push({...event,seq:5,kind:"fast",move_id:"STEEL_WING"});
+  const counted = tracker.observe(v).energy;
+  assert.ok(counted > 0);
+  assert.equal(tracker.observe(v).energy,counted);
 });

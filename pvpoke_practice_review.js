@@ -6,7 +6,8 @@ const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js")
 const {createPracticeCpu} = require("./pvpoke_practice_cpu.js");
 function createPracticeSession(handoff, options) {
   const team = createTeamSession(handoff, options);
-  return {...team, decide: createPracticeCpu()};
+  const preview = options.publicSpecies ?? [];
+  return {...team, preview, decide: createPracticeCpu(preview)};
 }
 
 const swipeAction = /^(charge_[0-2]):(0|[1-9]|1[0-9]|2[0-4])$/;
@@ -99,9 +100,9 @@ function armedCramorantSwitches(view, decision) {
   return view.legal_actions.filter(action => /^switch_[0-2]$/.test(action));
 }
 
-function review({handoff, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false, allowLoadedCramorantSwitches = false}) {
+function review({handoff, publicSpecies, gamemasterPath, seed, actions, expected, practiceCramorant = false, practiceSwipe = false, allowLoadedCramorantSwitches = false}) {
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > 900) throw Error("Invalid review transcript");
-  const start = () => createPracticeSession(handoff, {gamemasterPath, seed, practiceCramorant, practiceSwipe});
+  const start = () => createPracticeSession(handoff, {publicSpecies, gamemasterPath, seed, practiceCramorant, practiceSwipe});
   const original = start();
   const points = new Map(), loadedSwitches = [], counts = new Map();
   let view = original.observe(), result = original.response(), seen = 0, disguiseAdvice = null;

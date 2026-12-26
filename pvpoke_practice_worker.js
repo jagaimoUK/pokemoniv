@@ -29,13 +29,16 @@ async function main() {
       if (!input || typeof input.op !== "string") throw Error("Missing operation");
       if (input.op !== "close" && input.cpu_version !== PRACTICE_CPU_VERSION) throw Error("Invalid CPU version");
       delete input.cpu_version;
+      if (["team_reset", "team_review"].includes(input.op) &&
+          (!Array.isArray(input.public_species) || input.public_species.length !== 6))
+        throw Error("Missing public preview");
       if (input.op === "team_reset") {
-        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "horizon", "web_ui"]) ||
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "horizon", "web_ui", "public_species"]) ||
             input.web_ui !== true ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid team reset");
         team = createPracticeSession(input.handoff, {
           gamemasterPath: input.gamemaster_path, seed: input.seed, horizon: input.horizon,
-          practiceCramorant: true, practiceSwipe: true,
+          practiceCramorant: true, practiceSwipe: true, publicSpecies: input.public_species,
         });
         respond({ok: true, result: teamResult(team.response())});
       } else if (input.op === "team_step") {
@@ -44,17 +47,17 @@ async function main() {
         }
         respond({ok: true, result: teamResult(advance(team, input.action))});
       } else if (input.op === "team_review") {
-        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected", "web_ui", "allow_loaded_cramorant_switches"]) ||
+        if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "actions", "expected", "web_ui", "public_species", "allow_loaded_cramorant_switches"]) ||
             (input.allow_loaded_cramorant_switches !== undefined && typeof input.allow_loaded_cramorant_switches !== "boolean") ||
             input.web_ui !== true ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
         respond({ok: true, review: review({handoff: input.handoff, gamemasterPath: input.gamemaster_path,
-          seed: input.seed, actions: input.actions, expected: input.expected,
+          seed: input.seed, publicSpecies: input.public_species, actions: input.actions, expected: input.expected,
           practiceCramorant: input.web_ui === true, practiceSwipe: input.web_ui === true,
           allowLoadedCramorantSwitches: input.allow_loaded_cramorant_switches === true})});
       } else if (input.op === "team_replay") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid team replay");
-        respond({ok: true, replay: {...team.privateReplay(), cpu_version: PRACTICE_CPU_VERSION}});
+        respond({ok: true, replay: {...team.privateReplay(), public_species: team.preview, cpu_version: PRACTICE_CPU_VERSION}});
       } else if (input.op === "stats") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid stats request");
         respond({ok: true, rss_bytes: process.memoryUsage().rss,

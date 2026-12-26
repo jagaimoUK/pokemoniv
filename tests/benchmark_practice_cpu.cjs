@@ -9,7 +9,27 @@ const {loadMaster} = require("../pvpoke_node_matrix.js");
 const gamemasterPath = path.resolve(process.argv[2]);
 assert.equal(loadMaster(gamemasterPath), "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776");
 const {Pokemon, Battle} = require("node:vm").runInThisContext("({Pokemon, Battle})");
-const pool = `jumpluff FAIRY_WIND ACROBATICS ENERGY_BALL
+// Fresh species and fixed opponent policies, independent of either practice version.
+const acceptance = process.argv[3] === "--acceptance";
+const validation = acceptance || process.argv[3] === "--validation";
+const pool = (validation ? `guzzlord DRAGON_TAIL BRUTAL_SWING DRAGON_CLAW
+araquanid BUG_BITE BUBBLE_BEAM BUG_BUZZ
+gastrodon MUD_SLAP BODY_SLAM EARTH_POWER
+ninetales_alolan POWDER_SNOW WEATHER_BALL_ICE PSYSHOCK
+trevenant SHADOW_CLAW SEED_BOMB SHADOW_BALL
+typhlosion INCINERATE BLAST_BURN THUNDER_PUNCH
+hakamo_o DRAGON_TAIL BRICK_BREAK DRAGON_CLAW
+golisopod SHADOW_CLAW X_SCISSOR LIQUIDATION
+jellicent HEX SURF SHADOW_BALL
+carbink ROCK_THROW ROCK_SLIDE MOONBLAST
+corviknight SAND_ATTACK SKY_ATTACK IRON_HEAD
+tropius AIR_SLASH LEAF_BLADE BRUTAL_SWING
+bellibolt THUNDER_SHOCK DISCHARGE ZAP_CANNON
+pangoro KARATE_CHOP CLOSE_COMBAT NIGHT_SLASH
+marowak_alolan FIRE_SPIN BONE_CLUB SHADOW_BONE
+scrafty COUNTER POWER_UP_PUNCH FOUL_PLAY
+runerigus SHADOW_CLAW BRUTAL_SWING SHADOW_BALL
+zweilous BITE DRAGON_PULSE BODY_SLAM` : `jumpluff FAIRY_WIND ACROBATICS ENERGY_BALL
 charizard WING_ATTACK BLAST_BURN DRAGON_CLAW
 swampert MUD_SHOT HYDRO_CANNON EARTHQUAKE
 mandibuzz SNARL FOUL_PLAY AERIAL_ACE
@@ -26,7 +46,7 @@ stunfisk_galarian MUD_SHOT EARTHQUAKE ROCK_SLIDE
 abomasnow POWDER_SNOW ENERGY_BALL WEATHER_BALL_ICE
 medicham COUNTER ICE_PUNCH DYNAMIC_PUNCH
 serperior VINE_WHIP AERIAL_ACE FRENZY_PLANT
-walrein POWDER_SNOW ICICLE_SPEAR EARTHQUAKE`.split("\n").map(synthetic);
+walrein POWDER_SNOW ICICLE_SPEAR EARTHQUAKE`).split("\n").map(synthetic);
 
 function synthetic(line) {
   const [species, fast, charged1, charged2] = line.split(" ");
@@ -83,6 +103,10 @@ const opponents = {
     const a = chooseTeamCpu(v);
     return a.startsWith("switch_") && legal.includes("fast") ? "fast" : a;
   },
+  stay: () => v => {
+    const a = chooseTeamCpu(v);
+    return a.startsWith("switch_") && v.legal_actions.includes("fast") ? "fast" : a;
+  },
   practice: createPracticeCpu,
   pressure: () => v => {
     const p = v.own.team[v.own.active_slot];
@@ -103,7 +127,10 @@ function run(sides, seed, which, version, opponent) {
     own_team:sides[0].team, opponent_team:sides[1].team}, {gamemasterPath, seed,
     shields:sides.map(s => s.shields), initial:sides.map(s => s.initial),
     practiceCramorant:true, practiceSwipe:true});
-  const cpu = version ? createPracticeCpu() : chooseTeamCpu, other = opponents[opponent]();
+  // The draw creates an unordered public six. Bench identities only
+  // reach the policy through a species preview, never a selection bit.
+  const cpu = version ? createPracticeCpu(sides[1-which].preview) : chooseTeamCpu;
+  const other = opponents[opponent]();
   let r = t.response();
   while (r.observation) {
     const views = [t.observe(), t.observe(1)];
@@ -120,15 +147,16 @@ function run(sides, seed, which, version, opponent) {
 
 // Independent draw after checking the single-charge regression. Do not
 // combine this with the development run when reporting the candidate.
-const holdout = process.argv[3] === "--holdout";
-let state = holdout ? 0x26dec : 0x17a0bc0;
+const holdout = validation || process.argv[3] === "--holdout";
+let state = acceptance ? 0x27dec04 : validation ? 0x27dec03 : holdout ? 0x26dec : 0x17a0bc0;
 const rand = n => Math.floor(((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2**32) * n);
 const reports = {};
 for (let i = 0; i < 192; i++) {
   const deck = pool.slice();
-  const full = i % 2 === 0, seed = (holdout ? 57001 : 41001) + i;
+  const full = i % 2 === 0, seed = (acceptance ? 81001 : validation ? 79001 : holdout ? 57001 : 41001) + i;
   const policies = holdout ? ["legacy", "heavy", "conserve", "practice", "pressure", "patient"] :
     ["legacy", "heavy", "conserve", "practice"];
+  if (validation) policies[3] = "stay";
   const opponent = policies[Math.floor(i / 2) % policies.length];
   const sides = [0, 1].map(() => ({
     team:Array.from({length:3}, () => {
@@ -142,9 +170,13 @@ for (let i = 0; i < 192; i++) {
     shields:full ? 2 : rand(3),
     initial:full ? [] : Array.from({length:3}, () => ({hp_points:12 + rand(79), energy_points:rand(101)})),
   }));
-  // Both lineups play the tested policy, each in both engine seats. These
+  if (validation) sides.forEach((side,j) => {
+    side.preview = side.team.concat(deck.slice(3*j,3*j+3)).map(p => p.species).sort();
+  });
+  // In validation use each direction once, with no repeated mirror rows.
+  // In the original draws, both teams play in both seats. These
   // correlated pairs are a sensitivity check, not independent observations.
-  for (const order of [sides, sides.slice().reverse()]) for (const seat of [0, 1]) {
+  for (const order of validation ? [sides] : [sides, sides.slice().reverse()]) for (const seat of [0, 1]) {
     const results = [0, 1].map(version => run(order, seed, seat, version, opponent));
     for (const group of ["total", opponent, full ? "full" : "partial", "seat" + seat]) {
       const r = reports[group] ??= {};
