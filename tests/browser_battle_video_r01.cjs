@@ -132,7 +132,7 @@ module.exports = async function runR01({
  if(['voice-auth','voice-offset','voice-history'].includes(sceneMode)){
   const {checkVoiceAuth,checkVoiceOffset,checkVoiceHistory}=require('./browser_battle_video_voice_note.cjs');
   const check={'voice-auth':checkVoiceAuth,'voice-offset':checkVoiceOffset,'voice-history':checkVoiceHistory}[sceneMode];
-  await check({width,localFile,localSaved,videoRequests,errors,send,js,find,wait,tap,text,has,layout,stable,fill,
+  await check({width,localFile,localSaved,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,stable,fill,
    attach,openSaved,failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,conf});
   return;
  }

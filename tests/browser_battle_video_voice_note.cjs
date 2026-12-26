@@ -115,7 +115,7 @@ async function registeredRequest(js,conf,args){
 }
 
 module.exports.checkVoiceAuth=async function({
- width,localFile,localSaved,videoRequests,errors,send,js,find,wait,tap,has,layout,stable,fill,attach,openSaved,
+ width,localFile,localSaved,calls,videoRequests,errors,send,js,find,wait,tap,has,layout,stable,fill,attach,openSaved,
  failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,conf,
 }){
  const status='#tourVideoVoiceStatus',input=find('#tourVideoVoiceText'),saves=()=>
@@ -145,6 +145,11 @@ module.exports.checkVoiceAuth=async function({
  assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
  assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
  assert.equal(saves().length,2);
+ const afterRejection=calls.length;
+ await tap('#partyVideoOpen');
+ await has('#partyVideoPickStatus','接続キーを入力してください');
+ assert.equal(calls.length,afterRejection,'the rejected credential must not be reused by the recording entry');
+ await tap('#partyVideoClose');
 
  const reconnect=async()=>{
   await tap('#tourRegistryKey');

@@ -911,12 +911,18 @@ function setupTournamentRegistry(){
  }
  function recordError(e,writing=false,voiceDraft=false){
   if([401,403].includes(e?.status)){
+   if(voiceDraft){
+    rejectedRegistryKey=registryKey();scopeKey='';
+    resetRegistryIdentity(recordingPicker.open,true);
+    forgetRegistrySelection();
+   }else{
+    hideRegistryScope(recordingPicker.open);
+   }
    if(recordingPicker.open){
-    hideRegistryScope(true);
     showRecordingConnect('大会記録の接続キーを確認できません。入力して接続し直してください。');
     return;
    }
-   hideRegistryScope();connect.hidden=false;connectKey.value='';
+   connect.hidden=false;connectKey.value='';
    recordStatus.textContent=voiceDraft?
     '未保存の所感はこの画面に一時保持しました。再接続して同じ試合・録画版の場面を開いてください。':
     '再接続すると試合一覧だけを復元します。変更・分析・練習は再実行しません。';
