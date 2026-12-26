@@ -103,8 +103,6 @@ class PartyBuilder:
             db.execute("""CREATE TABLE IF NOT EXISTS parties(
                        id TEXT PRIMARY KEY, revision INTEGER NOT NULL, name TEXT NOT NULL,
                        content TEXT NOT NULL, updated INTEGER NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS practice_party_owners(
-                       party_id TEXT PRIMARY KEY, owner TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS runs(
                        id TEXT PRIMARY KEY, status TEXT NOT NULL, details TEXT NOT NULL,
                        updated INTEGER NOT NULL)""")
@@ -165,27 +163,27 @@ class PartyBuilder:
 
     @staticmethod
     def _practice_visibility(db, owner):
-        # Legacy parties retain the instance's existing visibility rules.
-        return (PartyBuilder._legacy_scope(db, "parties") +
-                " AND NOT EXISTS (SELECT 1 FROM practice_party_owners AS access "
-                "WHERE access.party_id=parties.id AND access.owner<>?)", owner or "")
+        legacy_scope = PartyBuilder._legacy_scope(db, "parties")
+        if not owner or legacy_scope == "1=1":
+            return legacy_scope, ()
+        return f"({legacy_scope} OR owner_scope=?)", (f"practice:{owner}",)
 
     def list_parties(self, *, owner=None):
         with self._db() as db:
-            scope, principal = self._practice_visibility(db, owner)
+            scope, owner_params = self._practice_visibility(db, owner)
             return {"items": [{"id": x[0], "revision": x[1], "name": x[2], "member_count": x[3]}
                               for x in db.execute(
                                   f"SELECT id,revision,name,json_array_length(content, '$.members') "
                                   f"FROM parties WHERE {scope} ORDER BY updated DESC LIMIT ?",
-                                  (principal, MAX_PARTIES))]}
+                                  (*owner_params, MAX_PARTIES))]}
 
     def get_party(self, pid, *, owner=None):
         if not isinstance(pid, str) or len(pid) > 64:
             raise ValueError("パーティIDが不正です")
         with self._db() as db:
-            scope, principal = self._practice_visibility(db, owner)
+            scope, owner_params = self._practice_visibility(db, owner)
             row = db.execute(f"SELECT revision,name,content FROM parties WHERE id=? AND {scope}",
-                             (pid, principal)).fetchone()
+                             (pid, *owner_params)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
         from pvpoke_party_instance_binding import without_private_fields
@@ -239,30 +237,37 @@ class PartyBuilder:
         serialized = serialized_content()
         with self._lock, self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            scope, principal = self._practice_visibility(db, owner)
+            if practice_opponent and self._legacy_scope(db, "parties") == "1=1":
+                # Older releases already filter this existing schema shape.
+                # Keep practice records out of their legacy namespace on rollback.
+                db.execute("ALTER TABLE parties ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
+            scope, owner_params = self._practice_visibility(db, owner)
             current = db.execute(f"SELECT revision,content,name FROM parties WHERE id=? AND {scope}",
-                                 (pid, principal)).fetchone()
+                                 (pid, *owner_params)).fetchone()
             if practice_opponent:
+                practice_scope = f"practice:{owner}"
                 if current is not None:
                     if (current == (1, serialized, name.strip()) and
-                            db.execute("SELECT owner FROM practice_party_owners WHERE party_id=?", (pid,)).fetchone() == (owner,)):
+                            db.execute("SELECT owner_scope FROM parties WHERE id=?", (pid,)).fetchone() == (practice_scope,)):
                         return {"id": pid, "revision": 1, "saved": True}
                     raise RuntimeError("保存競合: 同じ保存番号がすでに使われています")
-                names = db.execute(f"SELECT name FROM parties WHERE {scope}", (principal,)).fetchall()
+                names = db.execute(f"SELECT name FROM parties WHERE {scope}", owner_params).fetchall()
                 if any(saved_name.casefold() == name.strip().casefold() for saved_name, in names):
                     raise RuntimeError("同じ名前のパーティがあります")
             if current is None:
                 if rev != 0:
                     raise ValueError("保存先が存在しません。新規作成してください")
-                if db.execute(f"SELECT count(*) FROM parties WHERE {scope}", (principal,)).fetchone()[0] >= MAX_PARTIES:
+                if db.execute(f"SELECT count(*) FROM parties WHERE {scope}", owner_params).fetchone()[0] >= MAX_PARTIES:
                     raise ValueError("保存できるパーティは最大32件です")
                 try:
-                    db.execute("INSERT INTO parties(id,revision,name,content,updated) VALUES(?,?,?,?,?)",
-                               (pid, 1, name.strip(), serialized, int(time.time())))
+                    fields = (pid, 1, name.strip(), serialized, int(time.time()))
+                    if practice_opponent:
+                        db.execute("INSERT INTO parties(id,revision,name,content,updated,owner_scope) VALUES(?,?,?,?,?,?)",
+                                   (*fields, practice_scope))
+                    else:
+                        db.execute("INSERT INTO parties(id,revision,name,content,updated) VALUES(?,?,?,?,?)", fields)
                 except sqlite3.IntegrityError as exc:
                     raise ValueError("保存先を利用できません。新規作成してください") from exc
-                if practice_opponent:
-                    db.execute("INSERT INTO practice_party_owners VALUES(?,?)", (pid, owner))
                 rev = 1
             else:
                 if current[0] != rev:
@@ -274,7 +279,7 @@ class PartyBuilder:
                         serialized = serialized_content()
                 result = db.execute(
                     f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
-                    (rev + 1, name.strip(), serialized, int(time.time()), pid, rev, principal))
+                    (rev + 1, name.strip(), serialized, int(time.time()), pid, rev, *owner_params))
                 if result.rowcount != 1:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
                 rev += 1
@@ -312,10 +317,10 @@ class PartyBuilder:
 
     def party_instance_status(self, pid, *, inventory, owner=None):
         with self._db() as db:
-            scope, principal = self._practice_visibility(db, owner)
+            scope, owner_params = self._practice_visibility(db, owner)
             row = db.execute(f"""SELECT parties.revision, parties.content, b.protection_enabled,b.links
                 FROM parties LEFT JOIN party_instance_bindings_v1 b ON b.party_id=parties.id
-                AND b.party_revision=parties.revision WHERE parties.id=? AND {scope}""", (pid, principal)).fetchone()
+                AND b.party_revision=parties.revision WHERE parties.id=? AND {scope}""", (pid, *owner_params)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
         members = json.loads(row[1])["members"]
@@ -339,10 +344,10 @@ class PartyBuilder:
         # Read one party snapshot. A legacy unlinked party or a stale observation
         # conservatively protects its group (form + exact IV), not a guessed copy.
         with self._db() as db:
-            scope, principal = self._practice_visibility(db, None)
+            scope = self._legacy_scope(db, "parties")
             rows = db.execute(f"""SELECT parties.id,parties.revision,parties.content,
                 b.protection_enabled,b.links FROM parties LEFT JOIN party_instance_bindings_v1 b
-                ON b.party_id=parties.id AND b.party_revision=parties.revision WHERE {scope}""", (principal,)).fetchall()
+                ON b.party_id=parties.id AND b.party_revision=parties.revision WHERE {scope}""").fetchall()
         ledger = inventory.revision()
         versions, groups, identities = [], [], set()
         for pid, rev, content, protection, raw in rows:
@@ -377,8 +382,8 @@ class PartyBuilder:
                     if group not in groups:
                         groups.append(group)
         with self._db() as db:
-            scope, principal = self._practice_visibility(db, None)
-            after = db.execute(f"SELECT id,revision FROM parties WHERE {scope}", (principal,)).fetchall()
+            scope = self._legacy_scope(db, "parties")
+            after = db.execute(f"SELECT id,revision FROM parties WHERE {scope}").fetchall()
         if sorted(after) != sorted(versions) or inventory.revision()!=ledger:
             raise RuntimeError("保護対象が更新されました")
         return {"ledger_revision":ledger,"party_revisions":versions,"protected_groups":groups,

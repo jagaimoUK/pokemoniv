@@ -1191,6 +1191,11 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(party("save", payload), (200, saved))
         self.assertEqual(party("save", {**payload, "id": "2" * 32})[0], 409)
         self.assertEqual(self.store.get_party(self.party["id"]), original)
+        # The previous release queries the default owner_scope only.
+        self.assertNotIn(saved["id"], {p["id"] for p in self.store.list_parties()["items"]})
+        with self.store._db() as db:
+            self.assertEqual(db.execute("SELECT owner_scope FROM parties WHERE id=?", (saved["id"],)).fetchone(),
+                             ("practice:instance",))
 
         code, read = party("get", {"id": saved["id"]})
         self.assertEqual(code, 200, read)
