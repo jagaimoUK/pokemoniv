@@ -198,6 +198,10 @@ test("public preview narrows 10 to 4 to 1 and counts a returning opponent only o
   const response = elapsed => tracker.outlook({...changed,elapsed_ms: changed.elapsed_ms+elapsed})
     .response(changed.own.team[1],45000,-.5);
   assert.ok(response(45000) < 0);
+  // The same revealed switch expires ten seconds sooner after a charge.
+  assert.equal(forecast.response(changed.own.team[1],40000,-.5),0);
+  assert.ok(forecast.response(changed.own.team[1],40000,-.5,10000)<0);
+  assert.equal(forecast.response(changed.own.team[1],45000,-.5,10000),response(10000));
   assert.ok(response(22500) > response(45000));
   const open = tracker.outlook(later);
   const score = tempo => open.response(changed.own.team[1],45000,tempo);

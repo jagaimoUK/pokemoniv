@@ -115,9 +115,10 @@ function createForecast(preview, evaluator) {
     // Value of attracting a counter versus being trapped by it. Each legal
     // lineup can decline, respond immediately, or respond one fast move later.
     // Allow a follow-up by our remaining team only at a discount (switch lock).
-    function response(member, windowMs, tempo) {
+    function response(member, windowMs, tempo, delayMs = 0) {
+      const remaining = Math.max(0,lockMs - delayMs);
       const i = live.findIndex(p => p.species === member.species);
-      if (lockMs > windowMs || i < 0 || !cells.size) return 0;
+      if (remaining > windowMs || i < 0 || !cells.size) return 0;
       const scores = branches.map(ids => {
         const replies = ids.map(id => {
           const rs = cells.get(id);
@@ -134,7 +135,7 @@ function createForecast(preview, evaluator) {
       });
       // An opponent locked for most of this window has less time to
       // punish our entry. Forced replacements never restart the lock.
-      const freedom = clamp(1 - lockMs/Math.max(1,windowMs));
+      const freedom = clamp(1 - remaining/Math.max(1,windowMs));
       return freedom * (mean(scores) + Math.min(0,...scores)) / 2;
     }
     return {branches, lockMs, response, value:p => values.get(p.species) ?? 0,

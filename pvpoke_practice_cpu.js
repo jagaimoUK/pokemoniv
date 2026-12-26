@@ -94,15 +94,32 @@ function createPracticeCpu(preview = []) {
     if (!foe.blocked && lethal.length) return lethal[0].action;
     if (foe.protected && ready.length) return ready.sort(cheap)[0].action;
 
-    // Compare banking with throwing now, not only on turns with no legal charge.
-    // A switch buys a fresh entry but locks the matchup and consumes a turn.
+    // Price the same move we would actually throw. A useful bank can
+    // justify staying for coverage, even with a cheaper move already ready.
+    const current = reserve(here,foe);
+    let shot, build, protect = 0;
+    if (ready.length) {
+      const value = clamp(.5 + .5 * forecast.cover + .25 * foe.energy/100 - .25 * current.band);
+      protect = foe.blocked ? .25 + .5 * value : 0;
+      const rate = c => (1-protect) * c.efficiency + protect * foe.maxHp * .14 / c.cost;
+      const urgent = member.hp <= Math.max(fastHit, incoming(here,fast.turns)) ||
+        (!own.shields && possibleKo) || time < 2 * CHARGE_MS;
+      shot = ready.sort((a,b) => (urgent ? b.damage-a.damage : rate(b)-rate(a)) || cheap(a,b))[0];
+      build = charges.filter(c => c.turns > 0 && safe(c.turns) && time >= c.turns * TURN_MS + CHARGE_MS &&
+        ((!foe.blocked && c.damage + fastDamage * c.turns / fast.turns >= foe.hp) ||
+          (!urgent && rate(c) > 1.15 * rate(shot)))).sort((a,b) => rate(b)-rate(a) || cheap(a,b))[0];
+    }
+    const stay = build ? "fast" : shot?.action ?? (canFast ? "fast" : "wait");
     if (bench.length && time > TURN_MS) {
-      const current = reserve(here,foe);
       const reach = Math.min(...charges.map(c => c.turns));
       const dying = member.hp <= incoming(here,reach || fast.turns) || (!own.shields && possibleKo);
-      const pressure = Math.max(0,...ready.map(c => Math.min(c.damage,foe.hp)/foe.maxHp));
-      const now = utility(current) + pressure * (foe.blocked ? .35 : 1) +
-        (ready.length && dying ? .35 : 0);
+      // A shield spent also opens the next teammate's attacks. Weight two
+      // outcomes, without claiming to know the opponent's shield decision.
+      const impact = c => (1-protect) * Math.min(c.damage,foe.hp)/foe.maxHp +
+        protect * (.14 + .14 / Math.max(1,view.opponent.shields));
+      const pressure = build ? impact(build) + fastDamage * build.turns / fast.turns / foe.maxHp -
+        incoming(here,build.turns)/member.max_hp : shot ? impact(shot) : 0;
+      const now = utility(current) + pressure + (shot && dying ? .35 : 0);
       const carry = forecast.value(member) + member.energy_points/100;
       const observed = view.opponent.revealed.some(r =>
         r.species === foe.p.speciesId && r.seen_moves.length);
@@ -116,7 +133,24 @@ function createPracticeCpu(preview = []) {
       // Compare equal windows, up to the next decision to throw.
       const span = Math.min(reach || fast.turns, time / TURN_MS);
       const give = farmCost(here,Math.min(span,reach));
-      let best = now, pick;
+      // Native charge takes 10 s off both clocks, not 20 fast turns.
+      // One fast hit can slip through, or a public charge threat can
+      // contest priority. Neither the queue nor the enemy input is known.
+      const after = time - CHARGE_MS;
+      let throwDelta;
+      if (shot && after > TURN_MS && own.switch_timer_ms <= CHARGE_MS + TURN_MS) {
+        const hit = Math.min(member.hp,fastHit);
+        const energy = Math.min(100-foe.energy,Math.max(0,...foe.fast.map(m => m.energyGain)));
+        const exposure = hit/member.max_hp + .35 * energy/100;
+        const threat = Math.max(0,...here.threats.map(c => c.damage_upper));
+        const contest = Math.min(threat/member.max_hp,own.shields ? .28 : hp(member));
+        const risk = threat ? (exposure + contest)/2 : exposure;
+        // Spending banked energy costs more when this member is still
+        // healthy and uniquely covers a plausible backline.
+        const saved = shot.cost / 100 * (.24 + hp(member) * forecast.value(member));
+        throwDelta = impact(shot) - saved - risk;
+      }
+      let best = now, pick = stay;
       for (const next of bench) {
         const lock = .18 + .1 * forecast.value(next.member);
         // Compare the fast damage taken over a common window. A healthy
@@ -137,33 +171,26 @@ function createPracticeCpu(preview = []) {
         // spending the switch lock: coverage, a finisher or a banked role.
         const reason = observed || next.finish || next.band > current.band ||
           forecast.value(member) * member.energy_points / 100 > lock;
-        if (reason && swap > best && next.member.hp > next.h.fastHit &&
-            (ready.length === 0 || !dying)) {
+        if (!reason || next.member.hp <= n.fastHit) continue;
+        if (swap > best) {
           best = swap;
           pick = next.action;
         }
+        if (throwDelta !== undefined) {
+          // Keep the same entry option after a throw. Reprice the
+          // opponent's immediate / delayed counters as its lock expires.
+          // No switch is queued: the next observation decides again.
+          const later = forecast.response(next.member,Math.min(after,45000),tempo,CHARGE_MS);
+          const launch = swap + throwDelta + .25 * (later-response);
+          if (launch > best) {
+            best = launch;
+            pick = shot.action;
+          }
+        }
       }
-      if (pick) return pick;
+      return pick;
     }
-    if (ready.length) {
-      if (!foe.blocked && charges.some(c => c.turns > 0 && safe(c.turns) &&
-          c.turns * TURN_MS + CHARGE_MS <= time &&
-          c.damage + fastDamage * c.turns / fast.turns >= foe.hp)) return "fast";
-      const urgent = member.hp <= Math.max(fastHit, incoming(here,fast.turns)) ||
-        (!own.shields && possibleKo) || time < 2 * CHARGE_MS;
-      if (urgent) return ready.sort((a,b) => b.damage-a.damage || cheap(a,b))[0].action;
-      // Two hypotheses (shield / take the hit), not a learned probability.
-      // A valuable active facing poor substitutes is more worth protecting.
-      const value = clamp(.5 + .5 * forecast.cover + .25 * foe.energy/100 -
-        .25 * reserve(here,foe).band);
-      const protect = foe.blocked ? .25 + .5 * value : 0;
-      const rate = c => (1-protect) * c.efficiency + protect * foe.maxHp * .14 / c.cost;
-      const best = ready.sort((a,b) => rate(b)-rate(a) || cheap(a,b))[0];
-      if (charges.some(c => c.turns > 0 && safe(c.turns) &&
-          time >= c.turns * TURN_MS + CHARGE_MS && rate(c) > 1.15 * rate(best))) return "fast";
-      return best.action;
-    }
-    return canFast ? "fast" : "wait";
+    return stay;
   };
 }
 
