@@ -1,0 +1,64 @@
+name: Offline battle video
+on:
+  pull_request:
+    paths:
+      - "pvpoke_battle_video_*"
+      - "tests/battle_video_*"
+      - "tests/browser_battle_video_*"
+      - "tests/browser_tournament_record_selection.cjs"
+      - "tests/make_battle_video_browser_fixtures.py"
+      - "tests/make_visual_review_fixture.py"
+      - "tools/battle_video_*"
+      - "tests/test_battle_video_*"
+      - ".github/workflows/battle-video-offline.yml"
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install distribution FFmpeg if absent
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
+          ffmpeg -version
+      - name: Require local media tools and run synthetic fixtures
+        run: |
+          command -v ffmpeg
+          command -v ffprobe
+          node tests/battle_video_reconstruction.cjs
+          node tests/battle_video_visual_contract.cjs
+          node tests/battle_video_visual_integration.cjs
+          node tests/battle_video_stream_gauge.cjs
+          python -m unittest discover -s tests -p 'test_battle_video_*.py' -v
+      - name: Authenticated R01 and Android JSON in the browser at four widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture_dir="$RUNNER_TEMP/battle-video-browser"
+          PYTHONPATH=. python -B tests/make_battle_video_browser_fixtures.py "$fixture_dir"
+          TEST_VIDEO_R01="$fixture_dir" node tests/browser_tournament_record_selection.cjs
+      - name: Embedded 153-turn review at four widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture="$RUNNER_TEMP/embedded-battle-video.json"
+          python -B tests/make_visual_review_fixture.py "$fixture"
+          TEST_VIDEO_STREAM="$fixture" TEST_VIDEO_TURNS=1 node tests/browser_tournament_record_selection.cjs
+      - name: Landscape VFR timestamps, local seek and restore at four widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          fixture="$RUNNER_TEMP/battle-video-vfr"
+          EXPORT_SYNTHETIC_WIDE="$fixture.mp4" PYTHONPATH=.:tests python -B -m unittest \
+            test_battle_video_stream.StreamTests.test_right_hand_picture_vfr_and_interleaved_audio
+          TEST_VIDEO_STREAM="$fixture.json" TEST_VIDEO_WIDE=1 node tests/browser_tournament_record_selection.cjs

@@ -626,12 +626,14 @@ class Handler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def html_policy(self, data):
+        # The record viewer can play an in-memory file selected on this device only.
+        media = "media-src blob:; " if self.path == "/app/party" else ""
         scripts = re.findall(rb'<script[^>]*>(.*?)</script\s*>', data, re.S | re.I)
         hashes = ' '.join("'sha256-" + base64.b64encode(hashlib.sha256(x).digest()).decode() + "'" for x in scripts)
         self.send_header('Content-Security-Policy',
                          "default-src 'none'; script-src " + (hashes or "'none'") +
                          "; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
-                         "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'")
+                         + media + "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'")
 
     def send_rate_limited(self):
         self.send_response(429)
@@ -1414,9 +1416,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size=int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= tournament_gateway.BODY_LIMIT:
+            if not 0 < size <= tournament_gateway.VIDEO_BODY_LIMIT:
                 return self.respond(413, {"error":"invalid_input","manual_available":True})
-            args=tournament_gateway.decode(self.read_body(size))
+            args=tournament_gateway.decode(self.read_body(size), video=True)
             operation=args.get("operation")
             private_alias=validate_alias(args.pop("private_opponent_alias","")) if operation==tournament_gateway.REVIEW_OP else ""
             private_roster=args.pop("private_roster_id",None) if operation==tournament_gateway.REVIEW_OP else None

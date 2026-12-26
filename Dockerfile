@@ -54,6 +54,11 @@ COPY pvpoke_b05_step_worker.js pvpoke_rl_step_worker.js pvpoke_rl_stateful_nativ
 COPY pvpoke_party_continuity.js pvpoke_party_cpu.js pvpoke_party_native.js pvpoke_switch_catch_observer.js pvpoke_opponent_paired_analysis.cjs pvpoke_deliberate_wait_sample.cjs pvpoke_party_spectator.js /app/
 RUN node -e "if(require('./pvpoke_battle_policy.js').SCHEMA !== 'strategy-detail-v1') process.exit(1)"
 COPY flashcards.html flashcards_core.js flashcards_ui.js /app/
+COPY pvpoke_battle_video_projection.js pvpoke_battle_video_timeline.js pvpoke_battle_video_local.js /app/
+COPY pvpoke_battle_video_visual.js pvpoke_battle_video_review_ui.js /app/
+COPY pvpoke_battle_video_team.cjs pvpoke_battle_video_team_ui.js /app/
+COPY pvpoke_battle_video_consult.cjs pvpoke_battle_video_consult_ui.js /app/
+COPY pvpoke_battle_video_stream.js pvpoke_battle_video_stream_ui.js pvpoke_battle_video_mp4.js /app/
 COPY practice/fast-count/index.html practice/fast-count/practice.css practice/fast-count/practice.js /app/practice/fast-count/
 COPY pvpoke_party_field.js pvpoke_party_scenarios.js pvpoke_party_workspace.js pvpoke_party_workspace.css pvpoke_party_stock.js pvpoke_party_report.js pvpoke_party_changes.js /app/
 COPY pvpoke_party_quality_ui.js pvpoke_party_strategy_ui.js pvpoke_party_input.js pvpoke_tournament_export.js pvpoke_tournament_registry_ui.js pvpoke_tournament_document_ui.js pvpoke_tournament_rehearsal_ui.js pvpoke_tournament_pgtm_ui.js pvpoke_party_spectator_ui.js pvpoke_party_lines_ui.js /app/

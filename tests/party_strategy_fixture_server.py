@@ -25,8 +25,14 @@ from pvpoke_ownership import Ownership
 import pvpoke_meta_live as meta_live
 import pvpoke_meta_presets as meta_presets
 
-workspace = tempfile.TemporaryDirectory()
-work = Path(workspace.name)
+if os.name == "nt" and os.environ.get("PARTY_TEST_WINDOWS_WORK"):
+    # Use a fresh subdirectory of the browser harness's temporary profile.
+    workspace = None
+    work = Path(os.environ["PARTY_TEST_WINDOWS_WORK"])
+    work.mkdir()
+else:
+    workspace = tempfile.TemporaryDirectory()
+    work = Path(workspace.name)
 # Keep test login cookies in a writable, disposable fixture database.
 gateway.BROWSER_LOGIN = BrowserLogin(gateway.API_KEY, store=CredentialStore(work / "auth.sqlite3"))
 approved = os.environ.get("TASK34_APPROVED_DATA_DIR") if NATIVE else None
@@ -263,4 +269,5 @@ finally:
     if genuine is not None:
         genuine.shutdown()
         genuine.server_close()
-    workspace.cleanup()
+    if workspace:
+        workspace.cleanup()

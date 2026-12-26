@@ -18,6 +18,12 @@ const cpEvidence=process.argv.includes('--cp-evidence');
 const hypothesis=process.argv.includes('--hypothesis');
 const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
+const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
+const videoR01=process.env.TEST_VIDEO_R01;
+const videoWide=!!process.env.TEST_VIDEO_WIDE;
+const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS||videoWide;
+if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!videoWide,
+ 'TEST_VIDEO_VISUAL requires TEST_VIDEO_STREAM pointing to the synthetic two-game playlist');
 const browserPath=process.env.STRATEGY_CHROMIUM_PATH||(process.platform==='win32'?
  'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/chromium');
 const fixture=String.raw`
@@ -54,6 +60,8 @@ names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
     from pvpoke_mega import compute_cp
+    if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
+        return str(row["cp"])
     if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
         return str(1480+i)
     if row["species"]=="cramorant":
@@ -69,6 +77,9 @@ for i in range(2):
 outcomes=["loss","win","win" if os.environ.get("PARTY_TEST_MATCH_REVIEW")=="1" else "draw","?"]
 games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 and not (i==0 and j==0 and os.environ.get("PARTY_TEST_UNKNOWN_LEAD")=="1") else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
+if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
+    games="\n".join(",".join([names[i],str(i+1),str(j+1),*[rows[k]["species"] for k in (2,3,5)],"loss"])
+                    for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
     assert call("import-games",csv=games,preview=False)["counts"]["valid"]==15
 event_b=call("save-event",name="Synthetic Cup B",date="2026-12-12")["event"]["event_id"]
@@ -113,7 +124,40 @@ if os.environ.get("PARTY_TEST_CONSULTATION")=="1":
     gateway.RATE_BUDGET=BrowserBudget()
 runpy.run_path("tests/party_strategy_fixture_server.py",run_name="__main__")
 `;
+// Some Windows hosts deny Node's named pipes. Capture just the startup
+// handshake through an unlinked temporary file on these hosts.
+function launch(folder,program,args,options){
+ if(!videoVisual||process.platform!=='win32')return spawn(program,args,options);
+ const name=path.join(folder,'startup-'+options.stdio.indexOf('pipe'));
+ const fd=fs.openSync(name,'wx+');
+ try{
+  fs.unlinkSync(name);
+  const child=spawn(program,args,{...options,stdio:options.stdio.map(s=>s==='pipe'?fd:s)});
+  child.startupFd=fd;
+  return child;
+ }catch(e){fs.closeSync(fd);throw e;}
+}
 function firstLine(stage,child,stream,re){
+ if(child.startupFd!==undefined)return (async()=>{
+  const buffer=Buffer.alloc(65536);
+  let failed;
+  child.once('error',e=>{failed=e;});
+  try{
+   const until=Date.now()+20000;
+   while(Date.now()<until){
+    if(failed)throw failed;
+    const n=fs.readSync(child.startupFd,buffer,0,buffer.length,0);
+    const m=buffer.toString('utf8',0,n).match(re);
+    if(m)return m[1];
+    if(child.exitCode!==null){
+     const diagnostics=stage==='Browser'?buffer.toString('utf8',0,n).match(/[\w.-]+\.cc[:(]\d+|0x[0-9a-f]+/gi):[];
+     throw Error(stage+' startup exit '+child.exitCode+' '+(diagnostics||[]).slice(-8).join(' '));
+    }
+    await sleep(50);
+   }
+   throw Error(stage+' startup timeout');
+  }finally{fs.closeSync(child.startupFd);}
+ })();
  return new Promise((resolve,reject)=>{
   let buf='';
   const timer=setTimeout(()=>reject(Error(stage+' startup timeout')),20000);
@@ -157,7 +201,8 @@ async function reviewIntegrity(conf,folder,width){
   const open=async()=>{
    const rows=loc('#tourRecordList article:first-child details').first();
    if(!await rows.evaluate(e=>e.open))await rows.locator('summary').first().tap();
-   await rows.locator('.tour-record-review-entry button').nth(1).tap();
+   await rows.locator('.tour-record-review-entry').nth(1)
+    .getByRole('button',{name:/振り返りを開く$/}).tap();
    await loc('#tourReviewConsult').filter({hasText:'2戦目'}).waitFor();
   };
   const run=async()=>{
@@ -222,7 +267,8 @@ async function scenario(width){
   ...(linked?{PVP_QUICK_POSITION_HISTORY_ENABLED:'1',PVP_TACTICAL_TRIAL_ENABLED:'0',PVP_TACTICAL_FIXED_LESSONS_ENABLED:'0'}:{})};
  env.PARTY_TEST_INTEGRITY=integrity?'1':'0';
  env.PARTY_TEST_CONSULTATION=consultation?'1':'0';
- const server=spawn('python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
+ if(videoVisual)env.PARTY_TEST_WINDOWS_WORK=path.join(folder,'strategy');
+ const server=launch(folder,'python',['-X','utf8','-B','-c',fixture],{env,windowsHide:true,stdio:['ignore','pipe','inherit']});
  let browser,ws,send,session,fault=false,shortPage=p1,denyBudget=false,limitWhole=false;
  const mockedRuns=[], lostCorrectionResponses=new Set();
  const lostAnswers=new Set(), delayedHistory=new Set();let limitAnswer=false, holdHistory=false, priorFailure=0, delayedReply;
@@ -234,20 +280,20 @@ async function scenario(width){
   {match_id:'M999',opponent:'範囲外ダミー',game:3,issues:['switch_timing']},
  ];
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
- const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[];
+ const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let closing=false;
  try{
   const conf=JSON.parse(await firstLine('Python fixture',server,server.stdout,/^(\{.*\})\r?\n/));
   assert.match(conf.url,/^http:\/\/127\.0\.0\.1:\d+$/);
   console.log(width,'Python fixture ready');
   if(integrity)return await reviewIntegrity(conf,folder,width);
-  browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
+  browser=launch(folder,browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
    ...(process.platform==='win32'?[]:['--no-sandbox']),'--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter',
    '--disable-background-networking','--disable-sync','--disable-component-update','--disable-extensions',
    '--disable-default-apps','--blink-settings=imagesEnabled=false','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1',
    '--remote-debugging-port=0','--user-data-dir='+path.join(folder,'profile'),'about:blank'],
    {windowsHide:true,stdio:['ignore','ignore','pipe']});
-  browser.stderr.on('data',chunk=>{
+  browser.stderr?.on('data',chunk=>{
    for(const m of String(chunk).matchAll(/(ERROR|FATAL):[^\]\n]*?([\w.-]+\.cc:\d+)\]/g))startup.add(m[2]);
   });
   const endpoint=await firstLine('Browser',browser,browser.stderr,/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[a-f0-9-]+)\s/);
@@ -328,6 +374,11 @@ async function scenario(width){
      lostCorrectionResponses.add(requestId);
      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
     }
+    if(action==='video-consult'||action==='video-team'||action==='save-video-review')videoRequests.push(payload);
+    if(action==='video-consult'&&fault){
+     const code=fault===429?429:502;
+     fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:code,body:''});
+    }
     if(p1&&action==='list-records'&&limitWhole&&payload.page_size===256){
      limitWhole=false;return void send('Fetch.continueRequest',{requestId,postData:Buffer.from(JSON.stringify({...payload,page_size:4})).toString('base64')});
     }
@@ -366,8 +417,9 @@ async function scenario(width){
   };
   const target=await send('Target.createTarget',{url:'about:blank'});
   session=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
-  await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:true});
-  await send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const touch=!wideVideo||width<550;
+  await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:touch});
+  await send('Emulation.setTouchEmulationEnabled',{enabled:touch});
   await send('Runtime.enable');await send('Network.enable');await send('Fetch.enable');
   const js=async(expression)=>{
    const x=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
@@ -386,8 +438,13 @@ async function scenario(width){
    await sleep(80);
    const point=await js('(()=>{const e='+el+',r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return e.contains(document.elementFromPoint(x,y))?{x,y}:null})()');
    assert.ok(point,'not tappable '+s);
-   await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
-   await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   if(touch){
+    await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+   }else{
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+   }
    await sleep(90);
   };
   const select=async(s,i)=>{
@@ -397,8 +454,9 @@ async function scenario(width){
   const text=s=>js(find(s)+'.innerText');
   const has=(s,needle)=>wait(find(s)+'?.innerText.includes('+JSON.stringify(needle)+')');
   const layout=async()=>{
-   const size=await js('[innerWidth,document.documentElement.scrollWidth]');
-   assert.deepEqual(size,[width,width]);
+   const [viewport,content,documentWidth]=await js('[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth]');
+   assert.equal(viewport,width);
+   assert.equal(documentWidth,content);
   };
   const showTimeline=async()=>{
    if(!await js(find('#tourRecordTimeline')+'?.open'))await tap('#tourRecordTimeline > summary');
@@ -1051,6 +1109,441 @@ async function scenario(width){
   await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
   assert.equal(await js('document.querySelectorAll("#tourRecordList article").length'),6);
   assert.match(await text('#tourRecordList'),/未紐づけ/);
+  // R01 is mounted while hidden, so this also covers the default CI path.
+  assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
+  if(videoR01){
+   const runR01=require('./browser_battle_video_r01.cjs');
+   await runR01({width,fixtures:videoR01,folder,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});
+   return;
+  }
+  if(process.env.TEST_VIDEO_STREAM){
+   const first='#tourRecordList article:first-child details',source=process.env.TEST_VIDEO_CASE||'https://www.youtube.com/live/synthetic00?si=discard';
+   const data=path.resolve(process.env.TEST_VIDEO_STREAM),mp4=data.replace(/\.json$/,'.mp4');
+   const choose=async()=>{await tap(first+' summary');await tap(first+' label input');await tap('#tourVideoOpen');};
+   const fill=async(selector,value)=>js('(()=>{const e='+find(selector)+';e.value='+JSON.stringify(value)+';e.dispatchEvent(new Event("input",{bubbles:true}))})()');
+   const attach=async(selector,file)=>{
+    const root=(await send('DOM.getDocument')).root.nodeId;
+    const input=await send('DOM.querySelector',{nodeId:root,selector});
+    await send('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[file]});
+   };
+   const allowed=async()=>{await fill('#tourVideoUrl',source);await tap('#tourVideoStreamPermission');};
+   await choose();await has('#tourVideoMessage','まだ振り返りはありません');
+   if(process.env.TEST_VIDEO_ANDROID){
+    // Synthetic output of the Android instrumentation fixture only.
+    const file=path.resolve(process.env.TEST_VIDEO_ANDROID);
+    const doc=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.deepEqual(doc.clock,[1,1000000,0,1105000]);
+    assert.equal(doc.stream.end_us,2800000);
+    assert.equal(doc.points[0][1],1200000);
+    await attach('#tourVideoImport',file);await has('#tourVideoMessage','未保存');
+    await has('#tourVideoR01','観測時刻');
+    await select('#tourVideoTimeline',doc.points.length-1);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    const saved=videoRequests.at(-1);
+    assert.deepEqual(saved.review,doc);assert.equal(saved.viewer.position,doc.points.at(-1)[1]);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');
+    assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),doc.points.length-1);
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS Android synthetic export, source PTS, private save and reload');return;
+   }
+   if(process.env.TEST_VIDEO_TURNS){
+    // A display contract, not an inference accuracy test. Extra observations
+    // make the payload exercise the large review-specific route.
+    const doc={schema:'battle_video_review_v2',asset:'b'.repeat(64),clock:[1,1000,0,32000000],
+     method:'portrait',sampled:true,engine:['a'.repeat(64),'c'.repeat(64),true],
+     points:Array.from({length:761},(_,i)=>[i,32000+i*100,i*100000,980-i,990-i,null,null,'partial']),
+     events:[[200,'opponent','switch'],[320,'self','switch']],windows:[],
+     reconstruction:{anchors:Array.from({length:153},(_,i)=>[i*5,i+1]),spans:[]}};
+    for(const [from,to] of [[1,40],[40,64],[64,110],[110,153]]){
+     const a=(from-1)*5,b=(to-1)*5,n=to-from;
+     const s=['unresolved',[0,1],[70,80],[['BUBBLE',3,11,[3,5]]]];
+     doc.windows.push([a,b,[n,n],s,s]);
+     const side={count:[0,1],energy:[70,80],fast:['BUBBLE',3],startTurns:[],hitTurns:[],cancelTurns:[]};
+     const actions=from===1?[{turn:8,side:'self',type:'charge',move:'AQUA_TAIL',shielded:true}]:[];
+     doc.reconstruction.spans.push({a,b,result:{status:'ok',rules:'current',turns:n,self:side,opponent:side},actions});
+    }
+    const file=path.join(folder,'synthetic-turns.json');
+    fs.writeFileSync(file,JSON.stringify(doc));await attach('#tourVideoImport',file);
+    await has('#tourVideoMessage','未保存');
+    const turns='#tourVideoR01 .vr-time-button';
+    const readTurns=()=>js('[...document.querySelectorAll('+JSON.stringify(turns)+')].map(b=>b.innerText)');
+    const rows=await readTurns();
+    assert.equal(rows.length,153);assert.match(rows[0],/T1.*00:32.0/s);assert.match(rows.at(-1),/T153.*01:48.0/s);
+    assert.equal(await js('document.querySelectorAll("#tourVideoR01 .vr-match").length'),3);
+    await has('#tourVideoR01','70〜80');
+    assert.ok(await js('['+['button','.vr-action','.vr-metric','.vr-move'].map(s=>find('#tourVideoR01 '+s)).join(',')+
+     '].every(el=>el?.getClientRects().length)'));
+    const {checkAppearance}=require('./browser_battle_video_r01.cjs');
+    await checkAppearance({js,find,layout,width});
+    // Check the app's actual cascade, including the workspace theme.
+    const palette=await js(`['.video-review-timeline','.vr-box','.vr-match','.vr-match-pin','.vr-time-button','.vr-summary strong'].map(s=>{
+     const el=document.querySelector('#tourVideoR01 '+s);
+     const css=getComputedStyle(el);
+     return [css.backgroundColor,css.color];
+    })`);
+    assert.deepEqual(palette.slice(0,4).map(pair=>pair[0]),[
+     'rgb(238, 236, 227)','rgb(249, 248, 242)','rgb(240, 241, 238)','rgb(240, 241, 238)']);
+    assert.ok(palette.slice(4).every(pair=>pair[1]==='rgb(57, 70, 58)'));
+    assert.ok(await js(find('#tourVideoR01 .vr-footer')+'.getClientRects().length>0'));
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    assert.deepEqual(videoRequests.at(-1).review,doc);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');assert.deepEqual(await readTurns(),rows);
+    await checkAppearance({js,find,layout,width});assert.deepEqual(errors,[]);
+    console.log(width,'PASS embedded 153 turns, three matchups, original timestamps, E range and 761 observations');return;
+   }
+   if(process.env.TEST_VIDEO_LOCAL){
+    const count=calls.length;
+    await tap('#tourVideoLocal > summary');
+    await attach('#tourVideoLocalFile',mp4);
+    await has('#tourVideoLocalStatus','試合候補');
+    await fill('#tourVideoLocalStart','1.25');await fill('#tourVideoLocalEnd','10');
+    await tap('#tourVideoLocalOpen');
+    await has('#tourVideoMessage','未保存');
+    await wait(find('#tourVideoPlayer')+'.readyState>0 && !'+find('#tourVideoPlayer')+'.seeking');
+    await layout();
+    const mark='#tourVideoR01 .vr-support button';
+    await tap(mark);await has(mark,'外す');
+    await tap('#tourVideoR01 .vr-attention button');
+    const edit='#tourVideoR01 dialog[open]';
+    await fill(edit+' input','0');await tap(edit+' .vr-primary');
+    await has('#tourVideoR01 .vr-correction','E 0');
+    assert.equal(calls.length,count);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.schema,'battle_video_review_v2');
+    assert.equal(saved.review.clock[3],1250000);
+    assert.equal(saved.review.stream.end_us,10000000);
+    assert.deepEqual(saved.viewer.marks,[1500000]);
+    assert.deepEqual(saved.viewer.edits,[[1500000,'self',0]]);
+    assert.doesNotMatch(JSON.stringify(videoRequests),/\.mp4|youtube|data:video|blob:|file:|source_identity/);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返り');await has(mark,'外す');
+    await has('#tourVideoR01 .vr-correction','E 0');
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS local MP4, original PTS, R01 bookmark, private save and reload');return;
+   }
+   await tap('#tourVideoStream > summary');
+   const count=calls.length;
+   await fill('#tourVideoUrl','https://www.youtube.com.other.invalid/live/synthetic00');
+   assert.ok(await js(find('#tourVideoStreamLink')+'.hidden'));
+   await fill('#tourVideoUrl',source);await fill('#tourVideoStreamSecond','73.5');
+   await has('#tourVideoStreamStatus','許諾を確認できない場合');
+   const link=await js(find('#tourVideoStreamLink')+'.href');
+   assert.ok(link.startsWith('https://www.youtube.com/watch?v=')&&link.endsWith('&t=73s')&&!link.includes('si='));
+   assert.ok(await js(find('#tourVideoStreamScan')+'.disabled && '+find('#tourVideoStreamFile')+'.disabled'));
+   if(process.env.TEST_VIDEO_GAP){
+    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+    await has('#tourVideoStreamGame1','00:00:00 〜 00:00:05');
+    await has('#tourVideoStreamList','判定不能　00:00:05 〜 00:00:15');
+    await has('#tourVideoStreamGame2','00:00:15 〜 00:00:20');
+    await tap('#tourVideoStreamGame2');await has('#tourVideoPlayback','照合済み');
+    await layout();assert.equal(calls.length,count);
+    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.points.length,10);
+    assert.deepEqual(saved.review.points[0].slice(0,4),[150,153600,0,898]);
+    assert.ok(saved.review.points.every(p=>p[0]>=150&&p[0]<200));
+    assert.deepEqual(errors,[]);
+    console.log(width,'PASS 10s interruption without full HP; only 10 observations in game two saved');return;
+   }
+   if(videoWide){
+    await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',mp4);
+    await tap('#tourVideoStream > details > summary');
+    await fill('#tourVideoStreamOffset','3600.123');
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','自動判定できません');
+    await has('#tourVideoStreamList','判定不能');
+    assert.equal(await js('document.querySelectorAll("#tourVideoStreamList button").length'),0);
+    await fill('#tourVideoStreamPosition','100');
+    // A cancelled scan is never allowed to replace a later one.
+    await js(find('#tourVideoStreamScan')+'.click();'+find('#tourVideoStreamCancel')+'.click()');
+    await has('#tourVideoStreamStatus','解析を中止しました');
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+    // 33 ticks at 90 kHz add 367 µs. Stream labels retain that precision;
+    // the advice uses milliseconds and the player uses the local file clock.
+    assert.equal(await text('#tourVideoStreamGame1'),'第1試合候補　01:00:02.123367 〜 01:00:05.123367');
+    assert.equal(await text('#tourVideoStreamGame2'),'第2試合候補　01:00:15.123367 〜 01:00:17.123367');
+    await has('#tourVideoStreamList','判定不能　01:00:05.123367 〜 01:00:15.123367');
+    await layout();await captureP1('stream-wide');
+    await tap('#tourVideoStreamGame2');await has('#tourVideoPlayback','照合済み');
+    await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 1350033 × 1/90000');
+    await select('#tourVideoTimeline',2);await has('#tourVideoAdvice','3616.123秒');
+    const player=find('#tourVideoPlayer'),mark='#tourVideoR01 .vr-support button';
+    await wait(player+'.paused && !'+player+'.seeking && Math.round('+player+'.currentTime*1e6)===16000367');
+    await has('#tourVideoStreamSelected','元配信 01:00:16.123367 ／ 試合内 00:00:01');
+    assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=3616s")'));
+    assert.equal(calls.length,count);
+    await tap(mark);await has(mark,'外す');
+    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const saved=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(saved.review.schema,'battle_video_review_v2');
+    assert.equal(saved.review.stream.offset_us,3600123000);
+    assert.deepEqual(saved.review.clock,[1,90000,0,15000367]);
+    assert.equal(saved.review.stream.end_us,17000367);
+    assert.deepEqual(saved.review.points[0].slice(0,3),[180,1350033,0]);
+    assert.deepEqual(saved.review.points[saved.focus].slice(0,3),[192,1440033,1000000]);
+    assert.equal(saved.viewer.position,3616123367);
+    assert.deepEqual(saved.viewer.marks,[3616123367]);
+    assert.ok(saved.review.points.every(p=>p[5]===null&&p[6]===null));
+    assert.equal(saved.review.points.length,4);
+    assert.doesNotMatch(JSON.stringify(videoRequests),/\.mp4|youtube|data:video|blob:|file:|source_identity/);
+    await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','保存した振り返りを開きました');
+    await has(mark,'外す');
+    assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),saved.focus);
+    assert.equal(await js(find('#tourVideoStreamSecond')+'.value'),'3616.123367');
+    await attach('#tourVideoOriginal',mp4);await has('#tourVideoPlayback','照合済み');
+    await wait(player+'.paused && !'+player+'.seeking && Math.round('+player+'.currentTime*1e6)===16000367');
+
+    // A fractional 90 kHz clip near midnight exercises display carry without
+    // creating a long MP4. A rounded observation must not advance the link.
+    const review=structuredClone(saved.review),a=86396999900,b=86398999900;
+    review.stream.offset_us=a-review.clock[3];
+    const playlist=path.join(folder,'late-stream.json');
+    fs.writeFileSync(playlist,JSON.stringify({schema:'battle_video_playlist_us_v1',segments:[['match',a,b]],reviews:[review]}));
+    if(!await js(find('#tourVideoStream')+'.open'))await tap('#tourVideoStream > summary');
+    await allowed();await attach('#tourVideoStreamFile',playlist);
+    await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 1件');
+    assert.equal(await text('#tourVideoStreamGame1'),'第1試合候補　23:59:56.9999 〜 23:59:58.9999');
+    await tap('#tourVideoStreamGame1');await has('#tourVideoStreamSelected','元配信 23:59:56.9999');
+    await has('#tourVideoAdvice','86397.000秒');
+    assert.equal(await js(find('#tourVideoStreamSecond')+'.value'),'86396.9999');
+    assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=86396s")'));
+    assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
+    await layout();assert.deepEqual(errors,[]);
+    console.log(width,'PASS landscape 90 kHz VFR, exact labels, local seek, saved bookmark/PTS and late-stream display carry');return;
+   }
+   await tap('#tourVideoStreamPermission');await attach('#tourVideoStreamFile',data);
+   await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+   await has('#tourVideoStreamList','対戦外の候補');await has('#tourVideoStreamGame1','00:01:02');
+   await tap('#tourVideoStreamGame1');await has('#tourVideoStreamSelected','元配信 00:01:02');
+   await has('#tourVideoAdvice','62.000秒');
+   await attach('#tourVideoOriginal',mp4);await has('#tourVideoPlayback','照合済み');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-2)<0.06');
+   // Native controls must not leave the selected match on screen when
+   // seeking past its end, scrubbing back, or playing into the next gap.
+   const player=find('#tourVideoPlayer');
+   await js(player+'.currentTime=12');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
+   await js(player+'.currentTime=0');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
+   await js('(()=>{const e='+player+';e.currentTime=6.8;return e.play().then(()=>true)})()');
+   await wait(player+'.paused && Math.abs('+player+'.currentTime-2)<0.06');
+   await tap('#tourVideoStreamGame2');await has('#tourVideoStreamSelected','元配信 00:01:11');
+   await tap('#tourVideoEvidence > summary');await has('#tourVideoSource','PTS 112640');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11)<0.06');
+   if(videoVisual){
+    const runVisualReview=require('./browser_battle_video_visual_review.cjs');
+    await runVisualReview({width,conf,first,mp4,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,attach});
+    return;
+   }
+   if(process.env.TEST_VIDEO_COMPARE){
+    await js(player+'.currentTime=12.5');await has('#tourVideoStreamSelected','元配信 00:01:12.500');
+    await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-12.5)<0.06');
+    await has('#tourVideoFocus','自分 命中');await has('#tourVideoFocus','相手 命中');
+    await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    const written=videoRequests.find(r=>r.operation==='save-video-review');
+    assert.equal(written.focus,15);assert.equal(written.review.points[written.focus][1],128000);
+    await tap('#tourVideoTeamInspect');await has('#tourVideoTeamStatus','候補 1件');
+    await has('#tourVideoTeamOptions','エネルギー 9');await tap('#tourVideoTeamStart0');
+    await tap('#tourVideoTeamMoveswitch_1');await has('#tourVideoTeamBoard','交代まで 45秒');
+    await tap('#tourVideoTeamFinish');await has('#tourVideoTeamBoard','試算結果');
+    await tap('#tourVideoTeamSave');await has('#tourVideoTeamStatus','練習を保存しました');
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','72.500秒');
+    await has('#tourVideoConsultFindings','20組×先発3通り');
+    await select('#tourVideoConsultQuestion',7);await tap('#tourVideoConsultAsk');
+    await tap('#tourVideoConsultSave');await has('#tourVideoConsultStatus','相談を保存しました');
+    await tap('#tourDeselectAllRecords');await send('Page.reload');
+    await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+    await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
+    await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
+    await tap('#tourVideoConsultHistory summary');await tap('#tourVideoConsultHistory0');
+    await has('#tourVideoConsultFindings','保存した練習');await has('#tourVideoConsultFindings','72.500秒');
+    await tap('#tourVideoConsultTrypracticefast');await has('#tourVideoTeamBoard','自分の手　通常技');
+    await has('#tourVideoTeamStatus','72.500秒からの試算');await layout();await captureP1('stream-practice');
+    assert.ok(!JSON.stringify(videoRequests).includes(new URL(link).searchParams.get('v')));
+    assert.deepEqual(errors,[]);
+    console.log(width,'PASS stream match 2 -> source 72.500s -> annotated native 3v3 -> consultation -> replay');return;
+   }
+   await select('#tourVideoTimeline',5);await has('#tourVideoAdvice','71.500秒');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-11.5)<0.06');
+   await tap('#tourVideoStreamPermission');
+   assert.ok(await js(player+'.hidden && !'+player+'.hasAttribute("src") && '+find('#tourVideoDetails')+'.hidden'));
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.hidden && !'+find('#tourVideoStreamList')+'.childElementCount'));
+   await allowed();
+   await tap('#tourVideoStream > details > summary');
+   await fill('#tourVideoStreamOffset','60');await attach('#tourVideoStreamFile',mp4);
+   await tap('#tourVideoStreamScan');await has('#tourVideoStreamStatus','試合候補 2件');
+   await has('#tourVideoStreamGame1','00:01:02 〜 00:01:07');await has('#tourVideoStreamGame2','00:01:11 〜 00:01:16.500');
+   await layout();await captureP1('stream-candidates');
+   await tap('#tourVideoStreamManual > summary');await fill('#tourVideoStreamFrom','2');await fill('#tourVideoStreamTo','7');
+   await tap('#tourVideoStreamRange');await has('#tourVideoStreamSelected','手動区間');
+   await tap('#tourVideoStreamGame2');await has('#tourVideoStreamSelected','自動検出の候補');
+   await has('#tourVideoPlayback','照合済み');await has('#tourVideoSource','PTS 112640');
+   await js(player+'.currentTime=12.17');
+   await has('#tourVideoAlign','72.170秒');
+   assert.ok(await js(find('#tourVideoSave')+'.disabled'));
+   await tap('#tourVideoUseTimeline');await wait('Math.abs('+player+'.currentTime-11)<0.06');
+   await js(player+'.currentTime=12.17');await has('#tourVideoAlign','72.170秒');
+   await tap('#tourVideoUseNearest');await has('#tourVideoAdvice','72.000秒');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-12)<0.06');
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.href.endsWith("&t=72s")'));
+   assert.equal(calls.length,count);
+   await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+   const saved=videoRequests.find(r=>r.operation==='save-video-review');
+   assert.equal(saved.review.clock[3],11000000);
+   assert.equal(saved.focus,2);assert.equal(saved.review.points[saved.focus][1],122880);
+   assert.equal(saved.review.stream.offset_us,60000000);assert.equal(saved.review.stream.end_us,16500000);
+   assert.equal(saved.review.points[0][1],112640);assert.equal(saved.review.points.length,11);
+   await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','72.000秒');
+   await has('#tourVideoConsultFindings','計算なし');
+   await tap('#tourVideoConsultSave');await has('#tourVideoConsultStatus','相談を保存しました');
+   await fill('#tourVideoUrl','https://youtu.be/synthetic02');
+   assert.ok(await js(player+'.hidden && !'+player+'.hasAttribute("src") && !'+find('#tourVideoDetails')+'.hidden'));
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.hidden && !'+find('#tourVideoStreamPermission')+'.checked'));
+   await has('#tourVideoStreamSelected','配信URLは保存していません');
+   await tap('#tourDeselectAllRecords');await send('Page.reload');
+   await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+   await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
+   await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
+   await has('#tourVideoStreamSelected','元配信 00:01:12');
+   assert.equal(await js(find('#tourVideoUrl')+'.value'),'');
+   assert.ok(await js(find('#tourVideoStreamCurrent')+'.hidden'));
+   await tap('#tourVideoConsultHistory summary');await tap('#tourVideoConsultHistory0');
+   await has('#tourVideoConsultFindings','72.000秒');await has('#tourVideoConsultStatus','保存時の相談');
+   await layout();await captureP1('stream-reloaded');
+   const posted=JSON.stringify(videoRequests);
+   assert.ok(!posted.includes(new URL(link).searchParams.get('v')));
+   assert.doesNotMatch(posted,/stream\d*\.mp4|youtube|data:video|blob:|file:|source_identity|segments|reviews/);
+   assert.deepEqual(errors,[]);
+   console.log(width,'PASS manual link, permission, playlist + MP4, two source ranges, PTS, consult, reload and local-only media');return;
+  }
+  if(process.env.TEST_VIDEO_REVIEW){
+   const first='#tourRecordList article:first-child details';
+   const choose=async()=>{await tap(first+' summary');await tap(first+' label input');await tap('#tourVideoOpen');};
+   await choose();await has('#tourVideoMessage','まだ振り返りはありません');
+   await has('#tourVideoGame','大会未設定');
+   const root=(await send('DOM.getDocument')).root.nodeId;
+   const input=await send('DOM.querySelector',{nodeId:root,selector:'#tourVideoImport'});
+   await send('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW)]});
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   const fixture=JSON.parse(fs.readFileSync(process.env.TEST_VIDEO_REVIEW,'utf8'));
+   const replacePreview=async edit=>{
+    const d=JSON.parse(JSON.stringify(fixture));edit(d);
+    await js(`(()=>{const el=document.querySelector('#tourVideoImport'),dt=new DataTransfer();
+     dt.items.add(new File([${JSON.stringify(JSON.stringify(d))}],"review.json",{type:"application/json"}));
+     el.files=dt.files;el.dispatchEvent(new Event("change"));})()`);
+   };
+   await replacePreview(d=>{d.windows[0][3][1]=[40];d.metadata='unexpected';});
+   await has('#tourVideoMessage','形式を確認');
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   await replacePreview(d=>{delete d.practice;d.events=[[30,'self','switch']];d.points[30][3]=50;});
+   await has('#tourVideoFocus','連続性は未確認');
+   assert.doesNotMatch(await text('#tourVideoAdvice'),/ポイント減少/);
+   assert.doesNotMatch(await text('#tourVideoTimeline'),/HP低下/);
+   await select('#tourVideoTopic',2);assert.doesNotMatch(await text('#tourVideoAdvice'),/WATER_GUN/);
+   await replacePreview(d=>{d.events=[[3,'opponent','fast_hit'],[20,'opponent','fast_hit']];});
+   await has('#tourVideoMessage','形式を確認');
+   await replacePreview(()=>{});
+   await has('#tourVideoFocus','自分の通常技命中候補 3回');
+   const player=await send('DOM.querySelector',{nodeId:root,selector:'#tourVideoOriginal'});
+   await send('DOM.setFileInputFiles',{nodeId:player.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW)]});
+   await has('#tourVideoPlayback','異なります');
+   await send('DOM.setFileInputFiles',{nodeId:player.nodeId,files:[path.resolve(process.env.TEST_VIDEO_REVIEW.replace(/\.json$/,'.mp4'))]});
+   await has('#tourVideoPlayback','照合済み');
+   await wait('Math.abs(document.querySelector("#tourVideoPlayer").currentTime-1.5)<0.06');
+   await select('#tourVideoTopic',2);await has('#tourVideoAdvice','WATER_GUN');
+   if(fixture.practice){
+    await tap('#tourVideoDrill');await has('#tourVideoAdvice','47ターン');
+    await select('#tourVideoTopic',5);await has('#tourVideoAdvice','盾を使わず37ターン');
+   }
+   await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+   if(fixture.team){
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','計算なし');
+    await has('#tourVideoConsultFindings','候補を選んでから');
+    await select('#tourVideoTeamPoint',1);await tap('#tourVideoTeamInspect');
+    await has('#tourVideoTeamStatus','候補 2件');
+    await has('#tourVideoTeamOptions','エネルギー 3');await layout();
+    await select('#tourVideoTeamPoint',3);await tap('#tourVideoTeamInspect');
+    await has('#tourVideoTeamStatus','候補 1件');
+    await has('#tourVideoTeamOptions','エネルギー 9');
+    await captureP1('video-team-candidate');
+    await tap('#tourVideoTeamStart0');await has('#tourVideoTeamBoard','自分 quagsire');
+    await tap('#tourVideoTeamMoveswitch_1');await has('#tourVideoTeamBoard','自分 clodsire');
+    await has('#tourVideoTeamBoard','交代まで 45秒');
+    await tap('#tourVideoTeamFinish');await has('#tourVideoTeamBoard','試算結果');
+    await tap('#tourVideoTeamSave');await has('#tourVideoTeamStatus','練習を保存しました');
+    await has('#tourVideoTeamHistory','交代 → clodsire');await layout();
+    await has('#tourVideoConsultBasis','保存した3対3の練習');
+    fault=429;await tap('#tourVideoConsultStart');await has('#tourVideoConsultStatus','自動再送はしません');
+    fault=true;await tap('#tourVideoConsultStart');await has('#tourVideoConsultStatus','通信できません');
+    assert.equal(await text('#tourVideoConsultFindings'),'');
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','敗因の候補');
+    await has('#tourVideoConsultFindings','1.500秒');await has('#tourVideoConsultFindings','20組×先発3通り');
+    await has('#tourVideoConsultFindings','保存した練習');await captureP1('video-findings');
+    await select('#tourVideoConsultQuestion',1);await tap('#tourVideoConsultAsk');
+    await select('#tourVideoConsultLineup',59);await has('#tourVideoConsultLineupResult','wigglytuff');
+    await tap('#tourVideoConsultInput');await send('Input.insertText',{text:'abcdef'});
+    await tap('#tourVideoConsultAsk');await has('#tourVideoConsultStatus','分類できません');
+    await select('#tourVideoConsultQuestion',4);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','盾の選択はできません');
+    await tap('#tourVideoConsultInput');await send('Input.insertText',{text:'相手の意図は？'});
+    await tap('#tourVideoConsultAsk');await has('#tourVideoConsultResponse','相手の意図は仮説');
+    await select('#tourVideoConsultQuestion',7);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','同じ局面で1手');await layout();
+    await tap('#tourVideoConsultSave');await has('#tourVideoConsultStatus','相談を保存しました');
+    await has('#tourVideoConsultHistory','保存した相談（1件）');
+   }
+   await layout();await tap('#tourDeselectAllRecords');
+   assert.ok(await js('document.querySelector("#tourVideoReview").hidden'));
+   await send('Page.reload');await tap('.tabs [data-tab=selection]');await tap('#tourContinueAnalysis');await tap('#tourReadRecords');
+   await tap('#tourRegistryKey');await send('Input.insertText',{text:conf.key});await tap('#tourRegistryReconnect button');
+   await choose();await has('#tourVideoMessage','保存した振り返りを開きました');
+   if(fixture.team){
+    await has('#tourVideoTeamHistory','交代 → clodsire');
+    await tap('#tourVideoTeamHistory1');await has('#tourVideoTeamBoard','試算結果');
+    await has('#tourVideoTeamStatus','1.500秒からの試算');await layout();
+    await tap('#tourVideoConsultHistory summary');await tap('#tourVideoConsultHistory0');
+    await has('#tourVideoConsultStatus','保存時の相談');await has('#tourVideoConsultResponse','相手の意図は仮説');
+    assert.equal(await js('document.querySelector("#tourVideoConsultLineup").selectedIndex'),59);
+    await has('#tourVideoConsultLineupResult','wigglytuff');
+    await has('#tourVideoConsultFindings','保存した練習');
+    await tap('#tourVideoConsultTrypracticefast');await has('#tourVideoTeamBoard','自分の手　通常技');
+    await has('#tourVideoTeamStatus','1.500秒からの試算');await layout();
+    assert.doesNotMatch(JSON.stringify(videoRequests),/相手の意図|review\.json|youtube\.com|data:video|blob:/);
+    assert.equal(videoRequests.filter(r=>r.operation==='video-consult'&&r.confirm).length,1);
+    assert.equal(videoRequests.filter(r=>r.operation==='video-team'&&r.save).length,1);
+    assert.ok(!calls.some(action=>action.includes('vertex')));
+   }
+   await has('#tourVideoAdvice',fixture.practice?'盾を使わず37ターン':'WATER_GUN');await select('#tourVideoTopic',3);
+   await has('#tourVideoAdvice','ダメージ 0');await layout();
+   if(fixture.team){
+    // A different synthetic game has only a shield prompt and its resolution.
+    await tap(first+' label input');
+    const other='#tourRecordList article:nth-child(2) details';
+    await tap(other+' summary');await tap(other+' label input');await tap('#tourVideoOpen');
+    await has('#tourVideoMessage','まだ振り返りはありません');
+    assert.equal(await text('#tourVideoConsultHistory'),'');
+    await replacePreview(d=>{
+     delete d.practice;
+     Object.assign(d,{asset:'f'.repeat(64),clock:[1,1000,0,0],engine:null,windows:[],
+       points:[0,500,10000].map((t,i)=>[i,t,t*1000,null,null,null,null,'partial']),events:[[2,'self','shield']]});
+     d.team.teams[1][0][10]=60;d.team.shields=[2,2];d.team.reserves=[];
+     d.team.steps=[[1,'wait','charge_0'],[2,'shield_yes','wait']];
+    });
+    await has('#tourVideoMessage','未保存です');
+    await select('#tourVideoTimeline',2);await tap('#tourVideoSave');await has('#tourVideoMessage','振り返りを保存しました');
+    await tap('#tourVideoTeamInspect');await tap('#tourVideoTeamStart0');await has('#tourVideoTeamBoard','自分 quagsire');
+    await tap('#tourVideoConsultStart');await has('#tourVideoConsultFindings','敗因の候補');
+    await select('#tourVideoConsultQuestion',4);await tap('#tourVideoConsultAsk');
+    await has('#tourVideoConsultResponse','直前の判断前の盾は2枚');
+    await has('#tourVideoConsultResponse','盾を使わない');await has('#tourVideoConsultResponse','盾を使う');
+    await layout();await captureP1('video-shield');
+   }
+   assert.deepEqual(errors,[]);console.log(width,'PASS video import, timeline, alternative, save and reload');return;
+  }
   if(linked){
    const fixtureRows=JSON.parse(fs.readFileSync('tests/fixtures/strategy_rows.json','utf8')).slice(0,6)
     .map(({species,fast,charged1,charged2,atk,def,hp,level})=>({species,fast,charged1,charged2,atk,def,hp,level_override:level}));
@@ -1497,7 +1990,7 @@ async function scenario(width){
   console.log(width,'PASS 6/36/15 -> 2/4, copy, 502, timeline, practice x2 + review, link/move/unlink, event regression, no overflow',calls.length);
  }catch(e){
   console.error(width,e.message,errors,calls,'browser exit',browser?.exitCode,'diagnostics',[...startup]);
-  if(ws?.readyState===1&&calls.length)console.error((await send('Runtime.evaluate',{expression:'[...document.querySelectorAll("#status,#tourRecordStatus,#tourEventAnalysisStatus,#tourNotice,#tourReviewRoles [role=status],.tour-match-review>[role=status],#tourEventPracticeCards [role=status]")].map(e=>e.innerText).slice(0,6)',returnByValue:true})).result.value);
+  if(ws?.readyState===1&&calls.length)console.error((await send('Runtime.evaluate',{expression:'[...document.querySelectorAll("#status,#tourRecordStatus,#tourEventAnalysisStatus,#tourNotice,#tourVideoConsultStatus,#tourVideoTeamStatus,#tourVideoStreamStatus,#tourVideoMessage,#tourReviewRoles [role=status],.tour-match-review>[role=status],#tourEventPracticeCards [role=status]")].map(e=>e.innerText).slice(0,6)',returnByValue:true})).result.value);
   throw e;
  }finally{
   // A final page navigation can leave an intercepted icon or stylesheet in
@@ -1513,6 +2006,7 @@ async function scenario(width){
 }
 (async()=>{
  const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko'&&x!=='--consultation');
- assert.ok(!selected.length||selected.length===1&&(consultation?['320','390','720','1280']:['320','390']).includes(selected[0]));
- for(const width of selected.length?selected.map(Number):[320,390])await scenario(width);
+ const widths=wideVideo||consultation?[320,390,720,1280]:[320,390];
+ assert.ok((!consultation||selected.length<=1)&&selected.every(x=>widths.includes(Number(x))));
+ for(const width of selected.length?selected.map(Number):wideVideo?widths:[320,390])await scenario(width);
 })().catch(e=>{console.error(e);process.exitCode=1;});

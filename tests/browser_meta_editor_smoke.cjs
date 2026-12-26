@@ -7,7 +7,10 @@ const {chromium}=require('playwright');
 const ROOT=path.resolve(__dirname,'..');
 const pyEnv={...process.env,PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8'};
 const appHtml=execFileSync('python',['-c','import pvpoke_app_ui; print(pvpoke_app_ui.HTML)'],{cwd:ROOT,encoding:'utf8',env:pyEnv}).replace('<!--MISSING_ANALYSIS_NAV-->','<a href="/app/missing">不足<br>分析</a>');
-const partyHtml=execFileSync('python',['-c','import pvpoke_party_ui; print(pvpoke_party_ui.HTML)'],{cwd:ROOT,encoding:'utf8',env:pyEnv});
+// This page embeds both the match review and the party comparison scripts.
+const partyHtml=execFileSync('python',['-c','import pvpoke_party_ui; print(pvpoke_party_ui.HTML)'],{
+ cwd:ROOT,encoding:'utf8',env:pyEnv,maxBuffer:2*1024*1024,
+});
 
 const clefable={species:'clefable',fast:'FAIRY_WIND',charged1:'MYSTICAL_FIRE',charged2:'MOONBLAST'};
 const corviknight={species:'corviknight',fast:'SAND_ATTACK',charged1:'IRON_HEAD',charged2:'AIR_CUTTER'};
