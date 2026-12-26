@@ -1,5 +1,5 @@
 // Unlinked footage stays in this tab. Choosing an interval never writes a record.
-function localBattleVideo({host,make,valid,accept,knownAsset}){
+function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
  const box=make('details','Local'),input=make('input','LocalFile'),movie=make('video','Preview');
  const state=make('p','LocalStatus'),list=make('div','LocalList'),range=make('div','LocalRange');
  const button=(key,text,run)=>{
@@ -7,12 +7,13 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
   b.style.cssText='max-width:100%;white-space:normal;min-height:44px;margin:3px';
   return b;
  };
- const start=make('input','LocalStart'),end=make('input','LocalEnd');
+ const start=make('input','LocalStart'),end=make('input','LocalEnd'),position=make('input','LocalPosition');
  for(const el of [start,end]){
   el.type='number';el.step='0.000001';el.min='0';el.style.width='8em';
  }
  const label=(text,el)=>{const l=node('label',text);l.append(el);return l;};
- let ticket=0,data=null,file=null,url='',paused=false,ready=false,unpause=null;
+ let ticket=0,data=null,file=null,url='',paused=false,ready=false,unpause=null,measuring=false;
+ const large=()=>!!file&&file.size>videoAutoBytes;
  const resume=()=>{paused=false;unpause?.();unpause=null;pause.textContent='一時停止';};
  const pause=button('Pause','一時停止',()=>{
   if(paused)resume();
@@ -25,12 +26,18 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
   url='';
  }
  function reset(){
-  ticket++;resume();file=data=null;list.replaceChildren();
+  ticket++;resume();file=data=null;measuring=false;range.inert=false;
+  cancel.textContent='録画を閉じる';list.replaceChildren();
   range.hidden=pause.hidden=cancel.hidden=true;
   closePreview();
   input.value=state.textContent='';
  }
- const cancel=button('Cancel','録画を閉じる',reset);
+ const cancel=button('Cancel','録画を閉じる',()=>{
+  if(!measuring){reset();return;}
+  ticket++;
+  measuring=false;range.inert=false;cancel.textContent='録画を閉じる';
+  state.textContent='解析を中止しました。区間を選び直せます。';
+ });
  async function choose(a,b,kind){
   if(!data||!valid())return;
   start.value=String(a/1e6);end.value=String(b/1e6);
@@ -46,13 +53,51 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
    }
   }catch(e){if(active())state.textContent=e.message==='empty'?'この区間に観測はありません。':'この区間を開けません。試合ごとに開始・終了を指定してください。';}
  }
+ async function chooseLarge(a,b){
+  if(!ready){state.textContent='保存した試合を1つ選んでください。';return;}
+  if(measuring||!valid())return;
+  const id=++ticket,ref=recordRef();
+  const active=()=>id===ticket&&valid()&&recordRef()===ref;
+  const media=file;
+  movie.pause();measuring=true;range.inert=true;cancel.textContent='解析を中止';
+  state.textContent='選んだ区間を端末内で確認中…';
+  try{
+   const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,pct=>{
+    if(active())state.textContent=pct===null?'元動画を端末内で照合中…':'選んだ区間を解析中　'+pct+'%';
+   },knownAsset());
+   if(!active())return;
+   const doc=videoStreamReview(result,a,b,0,'manual',true);
+   if(await accept(doc,media,active)&&active()){
+    closePreview();state.textContent='区間を開きました。試合を確認し、保存してください。';
+   }else if(active())state.textContent='試合と元動画を確認してください。';
+  }catch(e){if(active())state.textContent=videoRangeMessage(e);}
+  finally{
+   if(id===ticket){
+    if(!active())state.textContent='試合が変更されました。区間を選び直してください。';
+    measuring=false;range.inert=false;cancel.textContent='録画を閉じる';
+   }
+  }
+ }
  const manual=button('Open','この区間を開く',()=>{
   if(![start,end].every(x=>Number.isFinite(x.valueAsNumber)&&x.validity.valid)){
    state.textContent='開始と終了を秒数で入力してください。';return;
   }
-  choose(Math.round(start.valueAsNumber*1e6),Math.round(end.valueAsNumber*1e6),'manual');
+  const a=Math.round(start.valueAsNumber*1e6),b=Math.round(end.valueAsNumber*1e6);
+  if(large())void chooseLarge(a,b);
+  else void choose(a,b,'manual');
  });
- range.append(label('開始（秒）',start),label(' 終了（秒）',end),manual);
+ const timeButton=(id,text,input)=>button(id,text,()=>{
+  if(movie.readyState)input.value=String(Math.round(movie.currentTime*1e6)/1e6);
+ });
+ const capture=node('div');
+ capture.append(timeButton('SetStart','再生位置を開始にする',start),timeButton('SetEnd','再生位置を終了にする',end));
+ position.type='number';position.min='0';position.max='100';position.value='50';position.style.width='5em';
+ const crop=label('横長動画での対戦画面の位置（左0・中央50・右100）',position);
+ range.append(label('開始（秒）',start),label(' 終了（秒）',end),capture,crop,manual);
+ movie.onloadedmetadata=()=>{
+  if(large()&&Number.isFinite(movie.duration)&&!end.value)end.value=String(Math.floor(Math.min(120,movie.duration)*1e6)/1e6);
+ };
+ movie.onerror=()=>{if(large()&&url)state.textContent='この端末では動画を再生できません。時刻が分かる場合は秒数を指定できます。';};
  input.type='file';input.accept='video/mp4,.mp4';input.style.maxWidth='100%';
  movie.controls=movie.playsInline=movie.muted=true;movie.style.cssText='width:100%;max-height:46vh';
  state.setAttribute('role','status');
@@ -63,6 +108,15 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
   reset();const id=ticket;file=selected;
   const active=()=>id===ticket&&valid();
   url=URL.createObjectURL(file);movie.src=url;movie.hidden=pause.hidden=cancel.hidden=false;
+  capture.hidden=crop.hidden=!large();
+  manual.textContent=large()?'この区間を解析する':'この区間を開く';
+  if(large()){
+   pause.hidden=true;
+   if(file.size>videoRangeBytes){state.textContent='この動画は再生できます。端末内の区間解析は2 GiBまでです。';return;}
+   start.value='0';end.value='';position.value='50';range.hidden=false;
+   state.textContent='録画を再生し、試合の開始・終了を選んでください。1回に5分まで解析できます。';
+   return;
+  }
   state.textContent='端末内で解析中…';
   try{
    const measured=await measureLocalStream(file,50,active,async pct=>{
@@ -81,8 +135,8 @@ function localBattleVideo({host,make,valid,accept,knownAsset}){
    state.textContent=(ready?'':'未紐付け。')+'試合候補 '+count+'件。開始・終了は手動で修正できます。技・ターンは観測だけでは確定しません。';
   }catch(e){
    if(!active())return;
-   state.textContent=({large:'128 MiBを超える録画は試合ごとに切り出してください。',decoder:'この端末では復号できません。',clock:'元の時刻を確認できません。',layout:'対応する縦画面ではありません。'}[e.message]||'このMP4には対応していません。')+' 動画を見ながら手動で記録するか、解析ファイルを開いてください。';
+   state.textContent=({decoder:'この端末では復号できません。',clock:'元の時刻を確認できません。',layout:'対応する縦画面ではありません。'}[e.message]||'このMP4には対応していません。')+' 動画を見ながら手動で記録するか、解析ファイルを開いてください。';
   }finally{if(id===ticket)pause.hidden=true;}
  };
- return {reset,select(value){ready=value;},lock(value){range.inert=list.inert=input.disabled=value;}};
+ return {reset,select(value){ready=value;},lock(value){range.inert=value||measuring;list.inert=input.disabled=value;}};
 }

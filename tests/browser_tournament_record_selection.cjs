@@ -20,6 +20,7 @@ const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
 const videoR01=process.env.TEST_VIDEO_R01;
+const videoLarge=process.env.TEST_VIDEO_LARGE;
 const videoWide=!!process.env.TEST_VIDEO_WIDE;
 const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS||videoWide;
 if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!videoWide,
@@ -60,7 +61,7 @@ names=["Synthetic "+str(i+1) for i in range(6)]
 def cp_label(row,i):
     import re
     from pvpoke_mega import compute_cp
-    if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
+    if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01") or os.environ.get("TEST_VIDEO_LARGE"):
         return str(row["cp"])
     if os.environ.get("PARTY_TEST_CP_EVIDENCE")!="1":
         return str(1480+i)
@@ -77,7 +78,7 @@ for i in range(2):
 outcomes=["loss","win","win" if os.environ.get("PARTY_TEST_MATCH_REVIEW")=="1" else "draw","?"]
 games="\n".join(",".join([names[i],str(i+1),str(j+1),rows[i]["species"] if i!=1 and not (i==0 and j==0 and os.environ.get("PARTY_TEST_UNKNOWN_LEAD")=="1") else "?",
     rows[(i+1)%6]["species"],rows[(i+2)%6]["species"],outcomes[(i+j)%4]]) for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
-if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01"):
+if os.environ.get("TEST_VIDEO_REVIEW") or os.environ.get("TEST_VIDEO_STREAM") or os.environ.get("TEST_VIDEO_R01") or os.environ.get("TEST_VIDEO_LARGE"):
     games="\n".join(",".join([names[i],str(i+1),str(j+1),*[rows[k]["species"] for k in (2,3,5)],"loss"])
                     for i,n in enumerate([3,3,3,2,2,2]) for j in range(n))
 for i in range(2):
@@ -1111,6 +1112,11 @@ async function scenario(width){
   assert.match(await text('#tourRecordList'),/未紐づけ/);
   // R01 is mounted while hidden, so this also covers the default CI path.
   assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
+  if(videoLarge){
+   const verify=require('./browser_battle_video_large.cjs');
+   await verify({width,directory:videoLarge,calls,videoRequests,errors,send,js,find,wait,tap,has,layout});
+   return;
+  }
   if(videoR01){
    const runR01=require('./browser_battle_video_r01.cjs');
    await runR01({width,fixtures:videoR01,folder,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});

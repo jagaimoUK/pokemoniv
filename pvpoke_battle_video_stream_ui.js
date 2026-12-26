@@ -42,7 +42,7 @@ function videoStreamReview(measured,start,end,offset,boundary,v2=false) {
   return doc;
 }
 
-function videoStreamPanel({make,accept,valid,release,knownAsset}) {
+function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
   const box=make('details','Stream'), status=make('p','StreamStatus'),list=make('div','StreamList');
   const url=make('input','Url'),second=make('input','StreamSecond'),link=make('a','StreamLink','この時刻を動画で開く');
   const file=make('input','StreamFile'),permission=make('input','StreamPermission');
@@ -50,6 +50,9 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
   const start=make('input','StreamFrom'),end=make('input','StreamTo');
   const selected=make('p','StreamSelected'),current=make('a','StreamCurrent','配信のこの場面を開く');
   const manual=make('details','StreamManual');
+  const preview=make('video','StreamPreview');
+  preview.controls=preview.muted=preview.playsInline=true;
+  preview.hidden=true;preview.style.cssText='width:100%;max-height:46vh';
   const field=(name,el)=>{
     const label=node('label',name);
     label.style.cssText='display:block;margin:7px 0';
@@ -85,14 +88,34 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
     field('縦画面の横位置（左0・中央50・右100）',position),
     node('p','高さ全体を使う縦9対20の範囲を調べます。解析済みJSONはファイル内の時刻を使います。','note'));
   const inspect=button('Scan','端末内で試合を探す',()=>scan());
-  const cancel=button('Cancel','解析を中止',()=>{clear();status.textContent='解析を中止しました。';});
+  const cancel=button('Cancel','解析を中止',()=>{
+    if(rangePending){nonce++;pending=rangePending=false;drawLink();}
+    else clear();
+    status.textContent='解析を中止しました。';
+  });
   const openRange=button('Range','この区間を振り返る',()=>manualRange());
-  manual.append(node('summary','手元のMP4で区間を指定'),field('ファイル内の開始秒',start),field('終了秒',end),openRange);
+  const capture=node('div');
+  for(const [id,label,input] of [['SetStart','再生位置を開始にする',start],['SetEnd','再生位置を終了にする',end]]){
+    capture.append(button(id,label,()=>{
+      if(preview.readyState)input.value=(Math.floor(preview.currentTime*1000)/1000).toFixed(3);
+    }));
+  }
+  manual.append(node('summary','手元のMP4で区間を指定'),preview,capture,field('ファイル内の開始秒',start),field('終了秒',end),openRange);
   status.setAttribute('role','status');
   box.append(node('summary','YouTube配信を振り返る'),field('配信のURL',url),field('見たい時刻（配信の秒数）',second),link,
     node('p','URLだけなら時刻リンクを使えます。動画の取得や外部への送信は行いません。','note'),
     approval,field('許諾済みMP4 または手元で作った playlist.json',file),settings,inspect,cancel,status,list,manual);
   let nonce=0,pending=false,measured=null,media=null,chosen=null,selectedUrl='',shift=0,shownUs=null;
+  let previewUrl='',rangePending=false;
+  preview.onloadedmetadata=()=>{
+    if(previewUrl&&Number.isFinite(preview.duration)&&!end.value)end.value=(Math.floor(Math.min(120,preview.duration)*1000)/1000).toFixed(3);
+  };
+  function closePreview(){
+    if(previewUrl){
+      preview.pause();preview.removeAttribute('src');preview.load();URL.revokeObjectURL(previewUrl);previewUrl='';
+    }
+    preview.hidden=capture.hidden=true;
+  }
   function route(el,source,t){
     el.hidden=true;el.removeAttribute('href');
     if(!source||!Number.isFinite(t)||t<0||t>86400)return;
@@ -105,13 +128,16 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
     inspect.disabled=file.disabled||!file.files?.[0];
     offset.disabled=position.disabled=pending;
     cancel.hidden=!pending;
+    openRange.disabled=pending;
+    inspect.textContent=file.files?.[0]?.size>videoAutoBytes&&!/\.json$/i.test(file.files[0].name)?
+      '端末内で区間を選ぶ':'端末内で試合を探す';
     if(!pending&&!source)status.textContent=url.value?'YouTubeの配信URLを確認してください。':'URLを入力すると時刻リンクを作れます。';
     else if(!pending&&!permission.checked)status.textContent='許諾を確認できない場合は時刻リンクをご利用ください。';
     else if(!pending&&!file.files?.length)status.textContent='元のMP4か、解析した試合一覧を選んでください。';
   }
   function clear(){
     const activeAsset=chosen;
-    nonce++;pending=false;measured=null;media=null;chosen=null;selectedUrl='';
+    nonce++;pending=rangePending=false;measured=null;media=null;chosen=null;selectedUrl='';closePreview();
     list.replaceChildren();manual.hidden=true;manual.open=false;start.value=end.value='';
     status.textContent='';route(current,null,0);drawLink();
     if(activeAsset)release(activeAsset);
@@ -153,11 +179,35 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
       if(active())status.textContent='この区間を開けません。試合と元動画を確認してください。';
       return;
     }
+    closePreview();
     status.textContent='選択した区間を開きました。試合と時刻を確認してから保存してください。';
     selected.scrollIntoView({block:'center'});
   }
-  function manualRange(){
+  async function manualRange(){
+    if(pending)return;
     const from=start.valueAsNumber,to=end.valueAsNumber;
+    if(media?.size>videoAutoBytes){
+      if(![start,end].every(el=>el.validity.valid&&Number.isFinite(el.valueAsNumber))){
+        status.textContent='ファイル内の開始秒と終了秒を確認してください。';return;
+      }
+      const source=videoStreamUrl(url.value),ticket=++nonce,ref=recordRef();
+      const active=()=>ticket===nonce&&valid()&&recordRef()===ref&&permission.checked&&source===videoStreamUrl(url.value);
+      const a=Math.round(from*1e6),b=Math.round(to*1e6);
+      if(shift+b>864e8){status.textContent='配信の時刻を確認してください。';return;}
+      preview.pause();pending=rangePending=true;drawLink();
+      status.textContent='選んだ区間を端末内で確認中…';
+      try{
+        const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,pct=>{
+          if(active())status.textContent=pct===null?'元動画を端末内で照合中…':'選んだ区間を解析中　'+pct+'%';
+        },knownAsset?.());
+        if(!active())return;
+        const doc=videoStreamReview(result,a,b,shift,'manual',true);
+        pending=rangePending=false;drawLink();
+        await open(doc,source);
+      }catch(e){if(active())status.textContent=videoRangeMessage(e);}
+      finally{if(ticket===nonce){pending=rangePending=false;drawLink();}}
+      return;
+    }
     if(!measured||!start.validity.valid||!end.validity.valid||!(from>=0&&from<to&&to*1e6<=measured.end)){
       status.textContent='ファイル内の開始秒と終了秒を確認してください。';return;
     }
@@ -182,6 +232,13 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
       }else{
         if(!offset.validity.valid||!Number.isFinite(offset.valueAsNumber)||!position.validity.valid)throw Error('layout');
         shift=Math.round(offset.valueAsNumber*1e6);
+        if(input.size>videoAutoBytes){
+          if(input.size>videoRangeBytes)throw Error('range_file');
+          media=input;previewUrl=URL.createObjectURL(input);preview.src=previewUrl;
+          preview.hidden=capture.hidden=manual.hidden=false;manual.open=true;start.value='0';
+          status.textContent='録画を再生し、試合の開始・終了を選んでください。1回に5分まで解析できます。';
+          return;
+        }
         const data=await measureLocalStream(input,position.valueAsNumber,active,pct=>{
           if(active())status.textContent='MP4を端末内で解析中　'+pct+'%';
         },knownAsset?.());
@@ -206,7 +263,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset}) {
         '試合を自動判定できません。時刻リンクか手動区間を使用してください。';
     }catch(e){
       if(!active())return;
-      const messages={too_long:'試合ごとに区間を短くしてください。',large:'MP4の上限は128 MiBです。',decoder:'端末がこのデコーダーに対応していません。',
+      const messages={too_long:'試合ごとに区間を短くしてください。',range_file:'区間解析に使える録画は2 GiBまでです。',decoder:'端末がこのデコーダーに対応していません。',
         layout:'配信の時刻か画面位置を確認してください。',clock:'元の時刻を照合できません。',playlist:'試合一覧と各区間の形式を確認してください。'};
       status.textContent=(messages[e.message]||'このファイルを解析できません。')+' 時刻リンクか、手元のFFmpegで作った試合一覧を使えます。';
     }finally{if(ticket===nonce){pending=false;drawLink();}}

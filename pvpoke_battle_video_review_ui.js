@@ -316,17 +316,17 @@ function battleVideoReview({host,call,valid,caption,fail}){
  original.onchange=async()=>{
   const selected=original.files?.[0];if(!selected||!doc)return;
   forgetMedia();const id=mediaEpoch,token=doc.asset;
-  if(selected.size>128*1024*1024){playback.textContent='大きな動画は端末のプレイヤーで表示時刻を確認してください。';return;}
+  if(selected.size>videoRangeBytes){playback.textContent='この端末で照合できる動画は2 GiBまでです。';return;}
   playback.textContent='この端末で元動画を照合中…';
   try{
-   const asset=await matchingStreamAsset(selected,token);
+   const asset=await matchingStreamAsset(selected,token,()=>id===mediaEpoch);
    if(id!==mediaEpoch)return;
    if(!asset){playback.textContent='解析した動画とは異なります。';return;}
    videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
   }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
  };
  details.append(timeLabel,summary,switches,originalLabel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
- const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),knownAsset:()=>savedReview?.review.asset,release:asset=>{
+ const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset,release:asset=>{
   drafts.clear();
   if(!doc?.stream||doc.asset!==asset)return;
   forgetMedia();
@@ -347,7 +347,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   validateLocalBattleReview(data);
   const savedAsset=savedReview?.review.asset;
   if(media&&savedAsset&&data.asset!==savedAsset){
-   const asset=await matchingStreamAsset(media,savedAsset);
+   const asset=await matchingStreamAsset(media,savedAsset,()=>token===epoch&&active());
    if(token!==epoch||busy||record?.ref!==ref||!valid()||!active())return false;
    if(!asset){
     message.textContent='保存した試合の録画と異なります。試合と元動画を確認してください。';
@@ -368,7 +368,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  summary.after(stream.selected,stream.current);
  body.append(title,node('p','手元の解析ファイルか配信の区間を選びます。動画・音声・配信URLは送信しません。技や編成は仮定です。','note'),
    stream.box,label,message,details);
- const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,knownAsset:()=>savedReview?.review.asset}):null;
+ const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset}):null;
  section.append(open,body);host.append(section);
  let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
