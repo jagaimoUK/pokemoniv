@@ -1547,8 +1547,10 @@ async function checkManualRosters(browser,origin,party,other,width){
     });
     assert.equal(cookie.status(),200);
     const original=await page.evaluate(id=>api('party/get',{id}),other);
+    await page.selectOption('#own',party);
     await page.selectOption('#own-source','custom');
     await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent',other);
     await page.selectOption('#opponent-source','custom');
     const own=page.locator('#own-custom-slots .builder-slot'), cpu=page.locator('#cpu-custom-slots .builder-slot');
     const species=own.first().locator('.slot-species');
@@ -1637,11 +1639,20 @@ async function checkManualRosters(browser,origin,party,other,width){
         assert.equal(list.status(),200);
         assert(!(await list.json()).items.some(p=>p.name==='Manual practice opponent'));
         assert.equal(writes.length,before);
+        const denied=page.waitForResponse(response=>response.url().endsWith('/app-api/party/list')&&response.status()===401);
+        await connect('invalid-synthetic-credential');
+        await denied;
+        await page.waitForFunction(()=>!document.querySelector('#login button').disabled);
+        assert(await page.locator('#setup').isHidden());
+        assert.equal(await page.locator('#opponent option').count(),1);
+        assert.equal(writes.length,before);
         await connect();
       }else await page.locator('#reconnect-opponent-owner').tap();
       await page.locator('#login').waitFor({state:'hidden'});
       assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
       assert.equal(await name.inputValue(),'Manual practice opponent');
+      assert.equal(await page.locator('#own').inputValue(),party);
+      assert.equal(await page.locator('#opponent').inputValue(),other);
     }
     await save.tap();
     await page.waitForFunction(()=>document.querySelector('#opponent-save-status').textContent.includes('新しいパーティとして保存しました'));

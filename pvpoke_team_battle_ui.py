@@ -575,7 +575,7 @@ const learningRoot=$('tactical-learning');
 const learning=learningRoot?createTacticalLearning(learningRoot,
   $('banked-charge-start')?()=>$('banked-charge-start').click():null):null;
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
-let reconnectOpponentSave=false, practicePartyOwner=null;
+let reconnectOpponentSave=false, practicePartyOwner=null, suspendedPartySelection=null;
 let recall;
 
 // Optional, failure-isolated adapter. Never pass raw API responses, identifiers,
@@ -3117,9 +3117,12 @@ function focusSavedPractice(){
   });
   return true;
 }
-function showSavedParties(items){
-  const ownId=$('own').value, opponentId=$('opponent').value, quickId=$('quick-saved').value;
-  const checked=new Set([...$('quick-draw-parties').querySelectorAll(':checked')].map(node=>node.value));
+function savedPartySelection(){
+  return {ownId:$('own').value,opponentId:$('opponent').value,quickId:$('quick-saved').value,
+    checked:new Set([...$('quick-draw-parties').querySelectorAll(':checked')].map(node=>node.value))};
+}
+function showSavedParties(items,selection=savedPartySelection()){
+  const {ownId,opponentId,quickId,checked}=selection;
   savedPartyRevisions.clear();
   for(const party of items){
     const revision=livePartyRevision(party);
@@ -3150,7 +3153,8 @@ async function loadParties(selectionPractice=null,credential=key){
   if(key!==credential) learning?.reset();
   key=credential;
   practicePartyOwner=verified?data.practice_owner:null;
-  showSavedParties(data.items);
+  showSavedParties(data.items,suspendedPartySelection??undefined);
+  suspendedPartySelection=null;
   if(reconnectOpponentSave){
     reconnectOpponentSave=false;
     message('元の所有者への接続を確認しました。保存は入力を確認してから押してください。');
@@ -3313,6 +3317,7 @@ $('save-opponent').addEventListener('click',()=>perform(async()=>{
     status.textContent='保存を確認できませんでした。入力を保持しています。'+error.message;
     if(!error.status||error.status===401||error.status===403||error.status>=500){
       reconnectOpponentSave=true;
+      suspendedPartySelection=savedPartySelection();
       showSavedParties([]);
       message('保存を確認できません。下書きは保持しています。元の所有者への接続を確認してください。');
     }
