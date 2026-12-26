@@ -9,6 +9,7 @@ require('./test_battle_move_feedback.js');
 require('./test_fast_hit_packets.js');
 
 const key = 'browser-test-' + 'x'.repeat(32);
+const otherPracticeToken='synthetic-other-practice-owner';
 const fixture = String.raw`
 import os, sys
 from unittest.mock import patch
@@ -32,6 +33,25 @@ try:
         test.catalog["mimikyu"] = {key: mimi[key] for key in ("fastMoves", "chargedMoves")}
         test.master.write_text(json.dumps(test.gm))
         test.enterContext(patch.object(battle.secrets, "randbits", return_value=0))
+    if os.environ.get("TEST_MANUAL_ROSTERS") == "1":
+        import json
+        test.enterContext(patch.object(gateway, "AUTH0_ENABLED", True))
+        test.enterContext(patch.object(gateway, "AUTH0_ISSUER", "https://fixture.invalid/"))
+        test.enterContext(patch.object(gateway, "AUTH0_ALLOWED_SUB", "synthetic-other"))
+        test.enterContext(patch.object(gateway, "oauth_token_valid",
+                          side_effect=lambda bearer, **_: bearer == "Bearer synthetic-other-practice-owner"))
+        original = test.species["quagsire"]
+        shadow = {**original, "speciesId": "quagsire_shadow", "speciesName": "Quagsire (Shadow)",
+                  "tags": [*original.get("tags", []), "shadow"]}
+        test.species[shadow["speciesId"]] = shadow
+        test.gm["pokemon"].append(shadow)
+        test.catalog["quagsire"].update(name="Quagsire", name_ja="ヌオー")
+        test.catalog["quagsire_shadow"] = {**test.catalog["quagsire"], "name": "Quagsire (Shadow)",
+                                          "name_ja": "ヌオー（シャドウ）"}
+        test.catalog["farfetchd"] = {**test.catalog["quagsire"], "name": "Farfetch'd", "name_ja": "カモネギ"}
+        test.catalog["farfetchd_galarian"] = {**test.catalog["quagsire"], "name": "Farfetch'd (Galarian)",
+                                             "name_ja": "カモネギ（ガラル）"}
+        test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
     test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
@@ -529,7 +549,7 @@ async function checkWidth(browser, origin, party, opponent, width, fullscreenMod
       assert((await page.evaluate(()=>window.hitAudio))>beforeEnemySound,'opponent-only audio plays on confirmed opponent attack');
     }
 
-    const hpOf=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species)?.hp_bucket_5pct;
+    const activeEnemy=frame=>frame.observation?.opponent.revealed.find(r=>r.species===frame.observation.opponent.active_species);
     let sawPrompt=false, sawCharge=false, pausedPrompt=false, sawFastDamage=false, sawChargedDamage=false;
     let sawOwnTempo=false, sawEnemyTempo=false;
     for (let i = 0; i < 220 && state.status === 'battle'; i++) {
@@ -572,8 +592,11 @@ async function checkWidth(browser, origin, party, opponent, width, fullscreenMod
         if(timing.actor==='opponent') sawEnemyTempo=true;
       }
       const events=state.observation?.recent_events.filter(e=>e.seq>maxSeq&&e.actor==='self')??[];
-      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&hpOf(state)<hpOf(prior)){
-        await page.waitForFunction(hp=>document.getElementById('enemy-hp').value===hp,hpOf(state)*5);
+      if(prior.observation.opponent.active_species===state.observation?.opponent.active_species&&activeEnemy(state)?.hp_bucket_5pct<activeEnemy(prior)?.hp_bucket_5pct){
+        await page.waitForFunction(({hp_bucket_5pct:hp,fainted})=>{
+          const value=document.getElementById('enemy-hp').value;
+          return hp===0&&!fainted?value>0&&value<5:value===hp*5;
+        },activeEnemy(state));
         sawFastDamage||=events.some(e=>e.kind==='fast');
         sawChargedDamage||=events.some(e=>e.kind==='charged');
       }
@@ -1194,10 +1217,10 @@ async function checkChargedCenter(browser,origin,width,swipe,full){
  }finally{await ctx.close();}
 }
 
-async function withNativeGateway(check,charged='',disguise=false) {
+async function withNativeGateway(check,charged='',disguise=false,manual=false) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: ['.', 'tests'].join(require('node:path').delimiter), PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged,
-      TEST_DISGUISE_BANNER: disguise?'1':''},
+      TEST_DISGUISE_BANNER: disguise?'1':'',TEST_MANUAL_ROSTERS:manual?'1':''},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -1503,9 +1526,298 @@ async function checkDisguiseBanner(browser,origin,width) {
   }finally{await context.close();}
 }
 
+// Play from full health. The same public bucket can describe a fainted teammate
+// and a living active opponent with a choice of actions.
+async function checkOpponentHealth(browser,origin){
+  const context=await browser.newContext({viewport:{width:320,height:790},isMobile:true,hasTouch:true});
+  try{
+    const login=await context.request.post(origin+'/app-api/session',{headers:{Authorization:'Bearer '+key},data:{}});
+    assert.equal(login.status(),200);
+    const page=await context.newPage();
+    await page.goto(origin+'/app/team-battle');
+    await page.waitForFunction(()=>loaded&&!busy);
+    const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...r})=>({...r,level_override:level}));
+    const frame=await page.evaluate(async rows=>{
+      let state=await api(route+'start',{quick_three:true,own_members:rows.slice(1,4),opponent_members:[rows[4],rows[5],rows[0]]});
+      for(let i=0;i<300&&state.status==='battle';i++){
+        const {battle_id,revision,observation:{opponent,legal_actions:legal}}=state;
+        const active=opponent.revealed.find(r=>r.species===opponent.active_species);
+        if(active?.hp_bucket_5pct===0&&active.fainted===false&&legal.length>1){
+          await syncState(battle_id);
+          pausedAt=performance.now();
+          render();
+          return current.observation;
+        }
+        const action=['shield_yes','charge_1','charge_0','fast','wait'].find(a=>legal.includes(a))||legal[0];
+        state=await api(route+'step',{battle_id,revision,action});
+      }
+    },rows);
+    assert(frame,'expected a living opponent rounded to zero');
+    const {active_species,revealed}=frame.opponent;
+    const fainted=revealed.find(r=>r.fainted&&r.hp_bucket_5pct===0);
+    assert(fainted);
+    assert.deepEqual(Object.keys(revealed.find(r=>r.species===active_species)).sort(),
+      ['fainted','hp_bucket_5pct','seen_moves','species']);
+    const bar=page.locator('#enemy-hp'),label=page.locator('#enemy-hp-number');
+    for(const width of [320,390]){
+      await page.setViewportSize({width,height:790});
+      for(const show of [true,false]){
+        for(const [state,text] of [['alive','HP 残りわずか'],['fainted','ひんし'],['missing','HP 不明'],['absent','HP 不明'],['normal','HP 約5%']]){
+          await page.evaluate(({frame,show,state,ko})=>{
+            const foe=frame.opponent,active=foe.revealed.find(r=>r.species===foe.active_species);
+            if(state==='fainted') foe.active_species=ko;
+            if(state==='missing') delete active.hp_bucket_5pct;
+            if(state==='absent') foe.revealed=foe.revealed.filter(r=>r!==active);
+            if(state==='normal') active.hp_bucket_5pct=1;
+            document.querySelector('[data-show=hp]').checked=show;
+            renderBattle(frame);
+          },{frame,show,state,ko:fainted.species});
+          assert.equal(await label.isVisible(),show);
+          assert.equal(await label.textContent(),text);
+          assert.equal(await bar.getAttribute('aria-valuetext'),text);
+          const team=await page.locator('#enemy-team').textContent();
+          if(show&&state!=='absent') assert(team.includes(text),team);
+          if(!show) assert(!team.includes('HP'));
+          const paint=await bar.evaluate(el=>({fill:parseFloat(el.style.getPropertyValue('--hp-fill')),
+            color:getComputedStyle(el).getPropertyValue('--hp-color'),striped:getComputedStyle(el).backgroundImage.includes('repeating-linear-gradient')}));
+          assert.equal(paint.striped,state==='missing'||state==='absent');
+          if(state==='alive'){
+            assert(paint.fill>0&&paint.fill<5);
+            assert.equal(paint.color.trim(),'#ef786a');
+          }else assert.equal(paint.fill,state==='normal'?5:0);
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        }
+      }
+      console.log(width+'px T'+frame.turn+' '+active_species+': public HP, fainted, unknown and aids on/off PASS');
+    }
+  }finally{await context.close();}
+}
+
+async function checkManualRosters(browser,origin,party,other,width){
+  const context=await browser.newContext({viewport:{width,height:790},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  page.on("pageerror",error=>console.error(error));
+  page.setDefaultTimeout(8000);
+  try{
+    const rows=JSON.parse(readFileSync(join(__dirname,'fixtures','strategy_rows.json'),'utf8'));
+    const base=JSON.parse(readFileSync(join(__dirname,'fixtures','strategy_gamemaster.json'),'utf8')).pokemon;
+    const enemyCp=rows.map(({species})=>{
+      const stats=base.find(p=>p.speciesId===species).baseStats;
+      return Math.max(10,Math.floor(stats.atk*Math.sqrt(stats.def)*Math.sqrt(stats.hp)*0.29024988**2/10));
+    });
+    const connect=async(credential=key)=>{
+      await page.locator('#key').fill(credential);
+      await page.getByRole('button',{name:'接続',exact:true}).click();
+    };
+    await page.goto(origin+'/app/team-battle');
+    await connect();
+    await page.locator('#setup').waitFor();
+    const cookie=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{}
+    });
+    assert.equal(cookie.status(),200);
+    const original=await page.evaluate(id=>api('party/get',{id}),other);
+    await page.selectOption('#own',party);
+    await page.selectOption('#own-source','custom');
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent',other);
+    await page.selectOption('#opponent-source','custom');
+    const own=page.locator('#own-custom-slots .builder-slot'), cpu=page.locator('#cpu-custom-slots .builder-slot');
+    const species=own.first().locator('.slot-species');
+    await species.tap();
+    await species.fill('Ｓぬおー');
+    await page.evaluate(()=>{
+      const viewport=window.visualViewport;
+      Object.defineProperty(viewport,'height',{configurable:true,get:()=>330});
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    const shadow=page.getByRole('option',{name:/シャドウ.*quagsire_shadow/});
+    assert.equal(await shadow.count(),1);
+    assert.equal(await page.getByRole('option',{name:'ヌオー · quagsire',exact:true}).count(),0);
+    await page.waitForFunction(()=>{
+      const row=document.querySelector('#own-custom-slots .slot-species-results button');
+      return row&&row.getBoundingClientRect().top>=0&&row.getBoundingClientRect().bottom<=330;
+    });
+    await shadow.tap();
+    assert.equal(await species.inputValue(),'quagsire_shadow');
+    assert(await species.evaluate(e=>document.activeElement===e));
+    await page.evaluate(()=>delete window.visualViewport.height);
+    await species.fill('ガラカモ');
+    await page.getByRole('option',{name:/ガラル.*farfetchd_galarian/}).tap();
+    assert.equal(await species.inputValue(),'farfetchd_galarian');
+
+    for(const [index,row] of rows.entries()){
+      const card=own.nth(index), raw=card.locator('.slot-species');
+      await raw.fill(row.species);
+      await card.locator('[data-stat=cp]').fill(String(row.cp));
+      for(const field of ['atk','def','hp']) await card.locator('[data-stat='+field+']').fill(String(row[field]));
+      const opponent=cpu.nth(rows.length-1-index);
+      await opponent.locator('.slot-species').fill(row.species);
+      await opponent.locator('[data-stat=cp]').fill(String(enemyCp[index]));
+    }
+    assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+    assert((await own.first().locator('[data-stat=cp]').boundingBox()).width>=80);
+    assert((await own.first().locator('[data-stat=atk]').boundingBox()).width>=36);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
+    await own.first().locator('[data-stat=cp]').fill(String(rows[0].cp+1));
+    await page.locator('#start').tap();
+    await page.waitForFunction(()=>/指定CP/.test(document.querySelector('#status').textContent));
+    await own.first().locator('[data-stat=cp]').fill(String(rows[0].cp));
+
+    const save=page.locator('#save-opponent'), name=page.locator('#opponent-save-name');
+    await name.fill('Manual practice opponent');
+    const writes=[];
+    page.on('request',request=>{
+      if(request.url().endsWith('/app-api/party/save')) writes.push(request.postDataJSON());
+    });
+    for(const status of [401,403,'network',502]){
+      await page.route('**/app-api/party/save',async route=>{
+        if(status===502) assert((await route.fetch()).ok(),'save committed before the reply was lost');
+        if(status==='network') await route.abort();
+        else await route.fulfill({status,json:{error:'fixture '+status}});
+      },{times:1});
+      await save.tap();
+      await page.locator('#login').waitFor({state:'visible'});
+      assert(await page.locator('#setup').isHidden());
+      assert.equal(await page.locator('#opponent option').count(),1);
+      assert.equal(await name.inputValue(),'Manual practice opponent');
+      assert.equal(await cpu.first().locator('[data-stat=cp]').inputValue(),String(enemyCp.at(-1)));
+
+      if(status===401){
+        const before=writes.length;
+        let release, reached;
+        const received=new Promise(resolve=>{reached=resolve;});
+        const pause=new Promise(resolve=>{release=resolve;});
+        await page.route('**/app-api/party/list',async route=>{
+          reached();
+          await pause;
+          await route.continue();
+        },{times:1});
+        try{
+          await connect(otherPracticeToken);
+          await received;
+          assert(await page.locator('#setup').isHidden());
+          assert(await save.isDisabled());
+          assert.equal(await page.locator('#opponent option').count(),1);
+        }finally{release();}
+        await page.waitForFunction(()=>/所有者/.test(document.querySelector('#status').textContent));
+        assert(await page.locator('#setup').isHidden());
+        assert.equal(await page.locator('#opponent option').count(),1);
+        const list=await context.request.post(origin+'/app-api/party/list',{
+          headers:{Authorization:'Bearer '+otherPracticeToken},data:{}
+        });
+        assert.equal(list.status(),200);
+        assert(!(await list.json()).items.some(p=>p.name==='Manual practice opponent'));
+        assert.equal(writes.length,before);
+        const denied=page.waitForResponse(response=>response.url().endsWith('/app-api/party/list')&&response.status()===401);
+        await connect('invalid-synthetic-credential');
+        await denied;
+        await page.waitForFunction(()=>!document.querySelector('#login button').disabled);
+        assert(await page.locator('#setup').isHidden());
+        assert.equal(await page.locator('#opponent option').count(),1);
+        assert.equal(writes.length,before);
+        await connect();
+      }else await page.locator('#reconnect-opponent-owner').tap();
+      await page.locator('#login').waitFor({state:'hidden'});
+      assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+      assert.equal(await name.inputValue(),'Manual practice opponent');
+      assert.equal(await page.locator('#own').inputValue(),party);
+      assert.equal(await page.locator('#opponent').inputValue(),other);
+    }
+    await save.tap();
+    await page.waitForFunction(()=>document.querySelector('#opponent-save-status').textContent.includes('新しいパーティとして保存しました'));
+    const id=await page.locator('#opponent').inputValue();
+    assert(id&&id!==other&&id!==party);
+    assert.equal(new Set(writes.map(r=>r.id)).size,1);
+    assert.equal(new Set(writes.map(r=>r.practice_owner)).size,1);
+    assert.deepEqual(await page.evaluate(id=>api('party/get',{id}),other),original);
+    const saved=await page.evaluate(id=>api('party/get',{id}),id);
+    assert.deepEqual(saved.members.map(r=>r.observed_cp),enemyCp.slice().reverse());
+    assert.equal(await page.evaluate(async()=>(await api('party/list')).items.filter(p=>p.name==='Manual practice opponent').length),1);
+
+    await page.reload();
+    await page.locator('#setup').waitFor();
+    await page.selectOption('#own',party);
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','saved');
+    await page.selectOption('#opponent',id);
+    if(width===390)await page.selectOption('#series-format','bo3');
+    await page.locator('#start').tap();
+    await page.locator('#preview').waitFor();
+    const preview=await page.evaluate(()=>current.observation);
+    assert.equal(preview.opponent_public_six[0].species,rows.at(-1).species);
+    const pick=async indices=>{
+      const checks=page.locator('#picks input');
+      for(const index of indices)await checks.nth(index).check();
+      await page.locator('#select-three').tap();
+      await page.locator('#battle').waitFor();
+    };
+    await pick([0,1,3]);
+    // Advance the real native session without waiting through every visual cue.
+    const finish=()=>page.evaluate(async()=>{
+      stopBattleClock();
+      const opening=current.observation;
+      for(let i=0;i<500&&current.status==='battle';i++){
+        const {battle_id,revision,observation}=current, legal=observation.legal_actions;
+        const action=['shield_yes','charge_1','charge_0','fast'].find(a=>legal.includes(a))||legal[0];
+        current=await api(route+'step',{battle_id,revision,action});
+      }
+      render();
+      return {opening,result:current.result};
+    });
+    const first=await finish();
+    assert.equal(first.result?.outcome,'self_ko_win');
+    await page.locator('#end').waitFor();
+    if(width===390){
+      await page.getByRole('button',{name:'次の試合へ',exact:true}).tap();
+    }else{
+      const repeat=page.getByRole('button',{name:'同じ相手でもう一度',exact:true});
+      await repeat.tap();
+      await page.locator('#battle').waitFor();
+      assert.equal(await page.locator('#preview').isHidden(),true);
+      const restarted=await page.evaluate(()=>current.observation);
+      for(const [a,b] of [[restarted.own.team,first.opening.own.team],[restarted.opponent,first.opening.opponent]]){
+        assert.deepEqual(a,b);
+      }
+      await finish();
+      await page.getByRole('button',{name:'選出を変えてもう一度',exact:true}).tap();
+      await page.locator('#preview').waitFor();
+      assert.deepEqual(await page.evaluate(()=>current.observation),preview);
+      await pick([0,1,4]);
+      assert.notDeepEqual(await page.evaluate(()=>current.observation.own.team.map(r=>r.species)),
+                          first.opening.own.team.map(r=>r.species));
+      console.log(width+'px: manual CP/IV, Shadow and IME viewport, save errors, reload and both rematches PASS');
+      return;
+    }
+    await page.locator('#preview').waitFor();
+    assert.deepEqual(await page.evaluate(()=>current.observation),preview);
+    assert(await page.getByText(/BO3 第2試合/).isVisible());
+    await pick([0,1,4]);
+    assert.notDeepEqual(await page.evaluate(()=>current.observation.own.team.map(r=>r.species)),
+                        first.opening.own.team.map(r=>r.species));
+    await finish();
+    assert(await page.getByText(/BO3終了.*2–0/).isVisible());
+    assert(await page.locator('#next-series-game').isHidden());
+    await page.reload();
+    await page.locator('#end').waitFor();
+    assert.equal(await page.locator('#series-games li').count(),2);
+    console.log(width+'px: manual CP/IV, Shadow and IME viewport, save errors, reload and next-game reselection PASS');
+  }finally{await context.close();}
+}
+
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const hpOnly=process.argv.includes('--hp-only');
+    if(hpOnly||!process.argv.some(arg=>arg.endsWith('-only')))
+      await withNativeGateway(origin=>checkOpponentHealth(browser,origin));
+    if(hpOnly)return;
+    const manualOnly=process.argv.includes('--manual-only');
+    if(manualOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
+      for(const width of [320,390])await withNativeGateway((origin,party,opponent)=>
+        checkManualRosters(browser,origin,party,opponent,width),'',false,true);
+    }
+    if(manualOnly)return;
     const disguiseOnly=process.argv.includes('--disguise-only');
     if(disguiseOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
       for(const width of [320,390])await withNativeGateway(origin=>checkDisguiseBanner(browser,origin,width),'',true);
