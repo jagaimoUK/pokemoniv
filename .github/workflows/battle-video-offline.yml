@@ -62,3 +62,9 @@ jobs:
           EXPORT_SYNTHETIC_WIDE="$fixture.mp4" PYTHONPATH=.:tests python -B -m unittest \
             test_battle_video_stream.StreamTests.test_right_hand_picture_vfr_and_interleaved_audio
           TEST_VIDEO_STREAM="$fixture.json" TEST_VIDEO_WIDE=1 node tests/browser_tournament_record_selection.cjs
+      - name: Recording entry on the party page at phone widths
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          TEST_VIDEO_ENTRY=after node tests/browser_tournament_record_selection.cjs
+          TEST_VIDEO_ENTRY=empty node tests/browser_tournament_record_selection.cjs
+          TEST_VIDEO_ENTRY=failures node tests/browser_tournament_record_selection.cjs
