@@ -1224,7 +1224,7 @@ async function scenario(width){
   assert.equal(await js('getComputedStyle('+find('#tourVideoR01 .vr-box')+').backgroundColor'),'rgb(249, 248, 242)');
   if(videoR01){
    const runR01=require('./browser_battle_video_r01.cjs');
-   await runR01({width,fixtures:videoR01,folder,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});
+   await runR01({width,fixtures:videoR01,folder,conf,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1});
    return;
   }
   if(process.env.TEST_VIDEO_STREAM){

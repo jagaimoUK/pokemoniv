@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 from unittest import TestCase
+from unittest.mock import patch
 
 from pvpoke_battle_video_review import MAX_VISUAL, validate, validate_visual
 from pvpoke_tournament_budget import Denied
@@ -133,3 +134,70 @@ class ArchiveTests(SavedGame, TestCase):
         with self.assertRaises(ValueError):
             validate_visual(doc, legacy)
         validate_visual(doc, legacy, len(legacy))
+
+
+class SceneLinks(SavedGame, TestCase):
+    def saved_scene(self, index=0, mark=750000):
+        receipt = self.save(review(8), index=index, viewer=dict(marks=[mark], edits=[], position=None))
+        return dict(ref=receipt["ref"], version=receipt["version"], source_us=mark)
+
+    def unavailable(self, operation, actor=None, **args):
+        with self.assertRaises(Denied) as failure:
+            self.call(operation, actor, **args)
+        self.assertEqual((failure.exception.status, failure.exception.reason),
+                         (404, "video_scene_unavailable"))
+
+    def test_exact_revisit_is_owner_scoped_and_idempotent(self):
+        scene = self.saved_scene()
+        issue = self.call("issue-video-scene", **scene)
+        self.assertEqual(self.call("issue-video-scene", **scene), issue)
+        other_scene = self.saved_scene(index=1)
+        self.assertNotEqual(self.call("issue-video-scene", **other_scene)["id"], issue["id"])
+        read = self.call("read-video-scene", id=issue["id"])
+        self.assertEqual(read, dict(asset="f"*64, source_us=750000, file_us=750000,
+                                    observation_us=500000, quality="ok", observed=[700,900,300,200],
+                                    broadcast=False, expires=issue["expires"]))
+        self.unavailable("read-video-scene", self.other, id=issue["id"])
+        self.unavailable("issue-video-scene", self.other, **scene)
+        self.unavailable("revoke-video-scene", self.other, **scene)
+        self.unavailable("issue-video-scene", **dict(scene, source_us=500000))
+        self.unavailable("issue-video-scene", **dict(scene, ref=other_scene["ref"]))
+        self.assertEqual(self.call("read-video-review", ref=scene["ref"])["version"], scene["version"])
+
+    def test_expiry_revocation_and_reissue(self):
+        scene = self.saved_scene()
+        with patch("pvpoke_battle_video_review.time.time", return_value=2000000000):
+            issue = self.call("issue-video-scene", **scene)
+        self.assertEqual(issue["expires"], 2000000000 + 7*86400)
+        with patch("pvpoke_battle_video_review.time.time", return_value=issue["expires"]):
+            self.unavailable("read-video-scene", id=issue["id"])
+            changed = self.call("issue-video-scene", **scene)
+            self.assertNotEqual(issue["id"], changed["id"])
+            self.assertEqual(self.call("revoke-video-scene", **scene), {"status":"revoked"})
+            self.unavailable("read-video-scene", id=changed["id"])
+
+    def test_record_changes_and_removed_saved_marks_invalidate(self):
+        scene = self.saved_scene()
+        issued = self.call("issue-video-scene", **scene)
+        current = self.save(review(8), previous=scene["version"], viewer=dict(marks=[], edits=[], position=None))
+        self.unavailable("read-video-scene", id=issued["id"])
+        self.unavailable("issue-video-scene", **dict(scene, version=current["version"]))
+        current = self.save(review(8), previous=current["version"],
+                            viewer=dict(marks=[scene["source_us"]], edits=[], position=None))
+        new = self.call("issue-video-scene", **dict(scene, version=current["version"]))
+        self.unavailable("read-video-scene", id=issued["id"])
+        event = self.call("save-event", name="Synthetic date", date="2026-12-26")["event"]["event_id"]
+        self.call("link-records", refs=[scene["ref"]], event_id=event)
+        self.unavailable("read-video-scene", id=new["id"])
+        moved = self.call("list-records", event_id=event)["records"][0]["ref"]
+        moved_link = self.call("issue-video-scene", **dict(scene, ref=moved, version=current["version"]))
+        with closing(self.store._db()) as db, db:
+            db.execute("DELETE FROM tournament_video_reviews_v1")
+        self.unavailable("read-video-scene", id=moved_link["id"])
+
+    def test_deleted_game_cannot_be_reopened_by_its_owner(self):
+        scene = self.saved_scene()
+        issue = self.call("issue-video-scene", **scene)
+        with closing(self.store._db()) as db, db:
+            self.assertGreater(db.execute("DELETE FROM tournament_games_v1").rowcount, 0)
+        self.unavailable("read-video-scene", id=issue["id"])

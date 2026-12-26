@@ -545,12 +545,16 @@ function setupTournamentRegistry(){
  const recordingMatches=node('div');recordingMatches.id='partyVideoMatches';
  const recordingMore=makeButton('partyVideoMore','次の試合を読み込む');
  const recordingRetry=makeButton('partyVideoRetry','試合一覧を再読込');
- let recordingAttempt=0;
+ let recordingAttempt=0,openedSceneHash='',sceneDialog=false;
+ const sceneViewer=battleVideoSceneViewer();
  const recordingAll=makeButton('partyVideoAll','すべての試合を見る');
  const recordingAdd=makeButton('partyVideoAdd','試合を記録する');
  recordingAdd.onclick=()=>{recordingPicker.close();tab('selection');go($('tourStepRecordTitle'));};
  const recordingHead=node('div',null,'party-library-heading');recordingHead.append(recordingTitle,recordingClose);
- recordingPicker.append(recordingHead,recordingStatus,recordingMatches,recordingRetry,recordingMore,recordingAll,recordingAdd);
+ recordingPicker.append(recordingHead,recordingStatus,recordingMatches,recordingRetry,recordingMore,recordingAll,recordingAdd,sceneViewer.panel);
+ recordingPicker.addEventListener('close',()=>{
+  if(!recordingPicker.open){sceneDialog=false;sceneViewer.reset();}
+ });
  recordingEntry.after(recordingPicker);
 
  const picker=node('div');picker.id='tourRecordPicker';picker.hidden=true;
@@ -885,6 +889,7 @@ function setupTournamentRegistry(){
  function clearRecordScope(){
   recordingAttempt++;
   if(recordingPicker.open)recordingPicker.close();
+  sceneViewer.reset();
   recordingMatches.replaceChildren();
   showVideo.reset?.();
   showVideo(null);
@@ -1246,8 +1251,35 @@ function setupTournamentRegistry(){
   }
   paintRecordingPicker(confirmed);
  }
- recordingEntry.onclick=()=>{
+ async function openSceneLink(){
+  const hash=location.hash;
+  if(!hash.startsWith('#scene=')||hash===openedSceneHash||!scopeValid(scopeKey)||recordingPicker.open)return false;
+  openedSceneHash=hash;
+  const attempt=++recordingAttempt,credential=scopeKey;
+  const current=()=>recordingPicker.open&&attempt===recordingAttempt&&scopeValid(credential)&&location.hash===hash;
+  recordingMatches.replaceChildren();sceneViewer.reset();
+  recordingMore.hidden=recordingAll.hidden=recordingAdd.hidden=recordingRetry.hidden=true;
+  sceneDialog=true;recordingPicker.showModal();
+  const unavailable='この場面のリンクは開けません。';
+  const match=/^#scene=([0-9a-f]{32})$/.exec(hash);
+  if(!match){recordingStatus.textContent=unavailable;return true;}
+  const read=()=>request('read-video-scene',{id:match[1]},credential);
+  recordingStatus.textContent='保存した場面を照合中…';
+  try{
+   const data=await read();
+   if(!current())return true;
+   if(!data.asset)throw Error();
+   recordingStatus.textContent='';
+   sceneViewer.show(data,read,current);
+  }catch{
+   if(current())recordingStatus.textContent=unavailable;
+  }
+  return true;
+ }
+ recordingEntry.onclick=async()=>{
   if(recordingPicker.open)return;
+  if(await openSceneLink()||recordingPicker.open)return;
+  sceneDialog=false;sceneViewer.reset();
   recordingMatches.replaceChildren();recordingPicker.showModal();
   void readForRecording();
  };
@@ -2141,6 +2173,7 @@ function setupTournamentRegistry(){
    }
    autoStarted=false;scopeKey=active?key:undefined;
   }
+  if(active)void openSceneLink();
   if(!selectable()||autoStarted)return;
   autoStarted=true;void readOpponents();
  }
@@ -2149,6 +2182,13 @@ function setupTournamentRegistry(){
   [selection,workspace,auth].forEach(el=>observer.observe(el,{attributes:true,attributeFilter:['hidden']}));
   autoRestore();
  }
+ window.addEventListener('hashchange',()=>{
+  if(sceneDialog||(recordingPicker.open&&location.hash.startsWith('#scene='))){
+   recordingPicker.close();sceneViewer.reset();
+  }
+  openedSceneHash='';
+  void openSceneLink();
+ });
  load.onclick=()=>work(readOpponents);
  who.onchange=()=>{void chooseOpponent();};
  rosterSelect.onchange=()=>{void chooseRoster();};

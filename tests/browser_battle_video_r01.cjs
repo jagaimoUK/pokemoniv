@@ -39,7 +39,7 @@ async function checkAppearance({js, find, layout, width}) {
 }
 
 module.exports = async function runR01({
- width, fixtures, folder, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
+ width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -118,6 +118,7 @@ module.exports = async function runR01({
  await stable();
  await tap(mark);
  await has(mark, '外す');
+ assert.ok(await js(find('#tourVideoSceneControls')+'.hidden'),'an unsaved mark cannot be shared');
  const localSaved = await save();
  assert.equal(localSaved.viewer.position, 2210000);
  assert.deepEqual(localSaved.viewer.marks, [2210000]);
@@ -125,6 +126,60 @@ module.exports = async function runR01({
  await openSaved();
  await has(mark, '外す');
  assert.equal(await js(find(slider) + '.value'), '2210000');
+ if(process.env.TEST_VIDEO_SCENE){
+  await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>window.sceneText=value}})');
+  await tap('#tourVideoSceneCopy');
+  await has('#tourVideoSceneStatus','時刻と場面リンクをコピーしました');
+  const [time,url]=String(await js('window.sceneText')).split('\n');
+  assert.equal(time,'元動画 2.210秒');
+  const link=new URL(url);
+  assert.equal(link.pathname,'/app/party');
+  assert.equal(link.search,'');
+  assert.match(link.hash,/^#scene=[0-9a-f]{32}$/);
+  assert.ok(!url.includes(localSaved.ref),'the link contains only the opaque selector');
+  await js(find('#enemy')+'.value="UNSAVED SYNTHETIC LINEUP";location.hash='+JSON.stringify(link.hash));
+  await has('#partyVideoScene','元動画 2.210秒');
+  await has('#partyVideoScene','近い観測 2.000秒');
+  const scenePlayer=find('#partyVideoScenePlayer');
+  assert.ok(await js(scenePlayer+'.hidden'));
+  await attach('#partyVideoSceneOriginal',path.join(fixtures,'different.mp4'));
+  await has('#partyVideoSceneStatus','元動画と異なります');
+  assert.ok(await js(scenePlayer+'.hidden'));
+  await attach('#partyVideoSceneOriginal',localFile);
+  await wait('!'+scenePlayer+'.hidden && !'+scenePlayer+'.seeking && Math.abs('+scenePlayer+'.currentTime-2.21)<.002');
+  await tap('#partyVideoClose');
+  assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
+  assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
+  await send('Page.navigate',{url:new URL('/health',link).href});
+  await wait('location.pathname==="/health" && document.readyState==="complete"');
+  await send('Network.clearBrowserCookies');
+  const count=calls.length;
+  await send('Page.navigate',{url});
+  await wait(find('#auth')+'?.hidden===false && document.readyState==="complete"');
+  assert.equal(calls.length,count,'the fragment does not read a scene before authentication');
+  const unauthorized=await js(`fetch('/app-api/tournament-analysis',{method:'POST',credentials:'omit',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'read-video-scene',id:${JSON.stringify(link.hash.slice(7))}})})
+   .then(response=>response.status)`);
+  assert.ok([401,403].includes(unauthorized));
+  await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
+  await has('#partyVideoScene','元動画 2.210秒');
+  assert.ok(await js(scenePlayer+'.hidden'),'a fresh browser has no original');
+  await tap('#partyVideoClose');
+  await tap('#partyVideoOpen');
+  await has('#partyVideoPickStatus','試合を1つ選んでください');
+  await tap('#partyVideoMatches button:first-child');
+  await has('#tourVideoMessage','保存した振り返りを開きました');
+  await tap('#tourVideoSceneRevoke');
+  await has('#tourVideoSceneStatus','リンクを無効にしました');
+  await js('location.hash=""');
+  await js('location.hash='+JSON.stringify(link.hash));
+  await has('#partyVideoPickStatus','この場面のリンクは開けません');
+  assert.ok(await js(find('#partyVideoScene')+'.hidden'));
+  assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
+  await layout();assert.deepEqual(errors,[]);
+  console.log(width,'PASS saved scene link, exact original and seek, lineup preservation, authentication and revocation');
+  return;
+ }
 
  // Reanalyse before selecting the saved game. The same bytes must recover
  // the saved asset, even when the unlinked scan assigned another salt.
