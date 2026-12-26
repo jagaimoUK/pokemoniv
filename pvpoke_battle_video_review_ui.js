@@ -130,7 +130,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  voiceText.maxLength=300;voiceClipboard.readOnly=true;voiceClipboard.hidden=true;
  voiceClipboard.setAttribute('aria-label','コピーする時刻と確定した所感');
  const voiceLabel=(title,input)=>{const label=node('label',title);label.append(input);return label;};
- const voiceSave=make('button','VoiceSave','所感を保存'),voiceDelete=make('button','VoiceDelete','所感を削除');
+ const voiceSave=make('button','VoiceSave','所感を保存'),voiceDelete=make('button','VoiceDelete','所感と訂正履歴を削除');
  const voiceReload=make('button','VoiceReload','保存した所感を確認'),voiceClose=make('button','VoiceClose','所感を閉じる');
  const voiceCopy=make('button','VoiceCopy','時刻と確定した所感をコピー');
  const voiceJump=make('button','VoiceJump','発言開始へ移動');
@@ -141,6 +141,22 @@ function battleVideoReview({host,call,valid,caption,fail}){
   voiceLabel('発言終了（元時刻の秒）',voiceEnd),voiceLabel('聞き取った内容や本人の所感',voiceText),
   voiceSave,voiceDelete,voiceReload,voiceJump,voiceCopy,voiceClose,voiceStatus,voiceStored,voiceClipboard);
  let voiceTarget=null,voiceData=null,voiceBusy=false,voiceReadRequired=false;
+ let rejectedVoiceDraft=null;
+ const history=make('details','VoiceHistory'),historyStatus=make('p','VoiceHistoryStatus');
+ const historyList=make('div','VoiceHistoryList');
+ const historyRead=make('button','VoiceHistoryRead','履歴を読み直す');
+ const historyPrevious=make('button','VoiceHistoryPrevious','前の履歴');
+ const historyNext=make('button','VoiceHistoryNext','続きの履歴');
+ for(const button of [historyRead,historyPrevious,historyNext]){
+  button.type='button';button.style.cssText='max-width:100%;min-height:44px;white-space:normal';
+ }
+ historyPrevious.hidden=historyNext.hidden=true;
+ historyStatus.setAttribute('role','status');
+ history.append(node('summary','この試合の所感の履歴'),
+  node('p','旧版と訂正前の本文も確認できます。場面ごとに本文と訂正履歴を削除できます。'),
+  historyStatus,historyList,historyRead,historyPrevious,historyNext);
+ let historyRequest=0,historyPage=0,historyOffsets=[0],historyBusy=false;
+
  const title=make('h4','Game'),details=make('div','Details'),summary=make('p','Focus');
  const file=make('input','Import');file.type='file';file.accept='.json,application/json';file.style.maxWidth='100%';
  const label=node('label','解析ファイルを開く（JSON）');label.append(file);
@@ -438,7 +454,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  summary.after(stream.selected,stream.current);
  body.append(title,node('p','手元の解析ファイルか配信の区間を選びます。動画・音声・配信URLは送信しません。技や編成は仮定です。','note'),
-   stream.box,label,message,details);
+   stream.box,label,message,history,details);
  const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset}):null;
  section.append(open,body);host.append(section);
  let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
@@ -463,7 +479,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  if(typeof battleVideoTimeline!=='undefined'&&typeof battleReviewRows==='function'){
   const slot=make('div','R01');details.prepend(slot);
   ribbon=battleVideoTimeline.mount(slot,{media:local,onSeek:goVisual,
-   onBack:()=>{local.pause();body.hidden=true;closeVoice();open.focus();},
+   onBack:()=>{local.pause();body.hidden=true;closeVoice();closeHistory();open.focus();},
    onEdit:({sourceUs,side,energy})=>{
     if(busy||viewer.edits.length>=512){message.textContent='修正履歴をこれ以上追加できません。';return false;}
     viewer.edits.push([sourceUs,side,energy]);refresh();paint();
@@ -553,6 +569,9 @@ function battleVideoReview({host,call,valid,caption,fail}){
   const target=voiceTarget;
   if(!voiceCurrent(target)||voiceBusy||busy||(write&&(!voiceMediaReady()||!voiceData||voiceReadRequired)))return;
   const preserveDraft=!write&&!!voiceData,fromMedia=mediaEpoch;
+  const draft=write&&note&&voiceData.draft_scope?
+   {scope:voiceData.draft_scope,ref:target.args.ref,version:target.args.version,
+    text:voiceText.value,start:voiceStart.value,end:voiceEnd.value}:null;
   voiceBusy=true;voiceClipboard.hidden=true;voiceStored.hidden=true;
   voiceStatus.textContent=write?'所感を保存しています…':'所感を確認しています…';
   paintVoiceControls();
@@ -560,23 +579,34 @@ function battleVideoReview({host,call,valid,caption,fail}){
    const data=await call(write?'save-video-scene-note':'read-video-scene-note',
     write?{...target.args,previous:voiceData.revision,note}:target.args);
    if(!voiceCurrent(target))return;
-   if(!Number.isSafeInteger(data.revision)||!Object.hasOwn(data,'note'))throw Error();
+   if(!Number.isSafeInteger(data.revision)||!Object.hasOwn(data,'note')||!write&&!/^[0-9a-f]{64}$/.test(data.draft_scope))throw Error();
    if(write&&fromMedia!==mediaEpoch){
     voiceReadRequired=true;
     voiceStatus.textContent='元動画が変わりました。保存した所感を確認してください。';
     return;
    }
-   voiceData=data;voiceReadRequired=false;
-   if(!preserveDraft)fillVoice(data.note);
-   voiceStored.hidden=!preserveDraft;
-   voiceStored.textContent=!preserveDraft?'':data.note?
+   const recover=!write&&rejectedVoiceDraft?.scope===data.draft_scope?rejectedVoiceDraft:null;
+   if(!write)rejectedVoiceDraft=null;
+   voiceData={...data,draft_scope:data.draft_scope??voiceData?.draft_scope};voiceReadRequired=false;
+   if(recover){
+    voiceText.value=recover.text;voiceStart.value=recover.start;voiceEnd.value=recover.end;
+   }else if(!preserveDraft)fillVoice(data.note);
+   const showStored=preserveDraft||!!recover;
+   voiceStored.hidden=!showStored;
+   voiceStored.textContent=!showStored?'':data.note?
     '現在保存されている所感\n'+videoVoiceTimes(data.note)+'\n'+data.note.text:'現在保存されている所感はありません。';
    voiceStatus.textContent=write?(note?'所感を保存しました。':'所感を削除しました。'):
+    recover?'未保存の入力を戻しました。元動画を照合し、内容を確認してから保存してください。':
     preserveDraft?'保存された版を確認しました。入力は残しています。':
     data.note?'保存した所感を表示しています。':'発言の時刻が不明でも所感を手入力できます。';
+   if(write)closeHistory();
   }catch(e){
    if(!voiceCurrent(target))return;
-   if([401,403].includes(e.status)){fail(e);return;}
+   if([401,403].includes(e.status)){
+    if(draft&&fromMedia===mediaEpoch)rejectedVoiceDraft=draft;
+    fail(e,!!rejectedVoiceDraft);return;
+   }
+   if(e.status===404)rejectedVoiceDraft=null;
    if([404,409].includes(e.status)||write&&(!e.status||e.status>=500))voiceReadRequired=true;
    voiceStatus.textContent=e.status===400?'本文と発言時刻を確認してください。':
     e.status===409?'別の画面で所感が更新されました。入力を残しました。保存した所感を確認してください。':
@@ -585,6 +615,74 @@ function battleVideoReview({host,call,valid,caption,fail}){
     '入力を残しました。保存した所感を確認してから試してください。';
   }finally{if(voiceTarget===target){voiceBusy=false;paintVoiceControls();}}
  }
+ function closeHistory(){
+  history.open=false;historyRequest++;historyBusy=false;historyPage=0;historyOffsets=[0];
+  historyStatus.textContent='';historyList.replaceChildren();
+  historyRead.disabled=false;historyPrevious.hidden=historyNext.hidden=true;
+ }
+ async function loadHistory(page=0,entry=null){
+  if(!record||!valid()||body.hidden||!history.open||busy||voiceBusy||historyBusy)return;
+  const ref=record.ref,ticket=++historyRequest;
+  const current=()=>ticket===historyRequest&&history.open&&!body.hidden&&valid()&&record?.ref===ref;
+  historyBusy=true;historyRead.disabled=true;historyPrevious.hidden=historyNext.hidden=true;
+  historyList.replaceChildren();
+  historyStatus.textContent=entry?'所感と訂正履歴を削除しています…':'所感の履歴を読み込んでいます…';
+  try{
+   if(entry){
+    const {saved_ref,version,source_us,previous}=entry;
+    await call('delete-video-scene-note-history',{ref,saved_ref,version,source_us,previous});
+    if(!current())return;
+    if(voiceCurrent(voiceTarget)&&voiceTarget.args.ref===saved_ref&&voiceTarget.args.version===version&&
+       voiceTarget.args.source_us===source_us){
+     voiceReadRequired=true;voiceStored.hidden=true;voiceStored.textContent='';
+     voiceClipboard.value='';voiceClipboard.hidden=true;
+     voiceStatus.textContent='所感と訂正履歴を削除しました。保存した所感を確認してください。';
+     paintVoiceControls();
+    }
+    historyOffsets=[0];
+   }
+   const data=await call('list-video-scene-note-history',{ref,offset:historyOffsets[page]});
+   if(!current())return;
+   historyPage=page;historyOffsets.length=page+1;
+   if(data.next_offset!==null)historyOffsets.push(data.next_offset);
+   for(const item of data.entries){
+    const latest=item.previous===item.revision;
+    const row=node('article');
+    const scene=battleVideoVisual.seconds(item.source_us);
+    const generation=item.current_review?'現行の録画版':'旧版 '+item.version.slice(0,8);
+    const title=node('h5',scene+' ｜ '+generation+' ｜ '+(latest?'最新の所感':'訂正前の所感'));
+    const edited=item.edited_at_ms===null?'不明':new Date(item.edited_at_ms).toLocaleString();
+    const note=node('p',item.note.text);note.style.whiteSpace='pre-wrap';
+    row.append(title,node('p','所感の更新 '+item.revision+' ｜ 記録・訂正日時 '+edited),
+     node('p',videoVoiceTimes(item.note)),note);
+    if(latest){
+     const remove=node('button','この場面の所感と訂正履歴を削除');remove.type='button';
+     remove.style.cssText='max-width:100%;min-height:44px;white-space:normal';
+     remove.onclick=()=>{
+      if(current()&&!historyBusy&&confirm(scene+'の所感と訂正履歴を削除しますか？'))void loadHistory(0,item);
+     };
+     row.append(remove);
+    }
+    historyList.append(row);
+   }
+   historyPrevious.hidden=page===0;historyNext.hidden=data.next_offset===null;
+   historyStatus.textContent=entry?'所感と訂正履歴を削除しました。':data.entries.length?'':'表示できる所感はありません。';
+  }catch(e){
+   if(!current())return;
+   if([401,403].includes(e.status)){fail(e);return;}
+   historyStatus.textContent=e.status===409?'試合または所感が更新されました。一覧を読み直してください。':
+    '履歴を確認できませんでした。読み直して確認してください。';
+  }finally{
+   if(current()){historyBusy=false;historyRead.disabled=false;}
+  }
+ }
+ history.ontoggle=()=>{
+  if(history.open)void loadHistory();
+  else closeHistory();
+ };
+ historyRead.onclick=()=>{historyOffsets=[0];void loadHistory();};
+ historyPrevious.onclick=()=>void loadHistory(historyPage-1);
+ historyNext.onclick=()=>void loadHistory(historyPage+1);
  voiceOpen.onclick=()=>{
   const args=sceneArgs();
   if(!args||busy||!savedReview||interval(doc)!==interval(savedReview.review))return;
@@ -799,7 +897,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  async function sync(write){
   if(!record||busy||(write&&(!doc||!alignPosition())))return;
-  closeVoice();
+  closeVoice();closeHistory();
   const token=++epoch;lock(true);message.textContent=write?'保存中…':'読み込み中…';
   try{
    const args={ref:record.ref};
@@ -814,6 +912,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    if(token!==epoch||!valid())return;
    if(data.errors?.length){message.textContent=data.errors[0].message;return;}
    loaded=true;version=data.version;
+   if(rejectedVoiceDraft&&rejectedVoiceDraft.version!==version)rejectedVoiceDraft=null;
    if(!data.saved)savedReview=null;
    if(ribbon){
     record.video_saved=!!data.saved;
@@ -837,7 +936,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }
   return reading;
  }
- open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;closeVoice();return;}body.hidden=false;if(!doc)readReview();};
+ open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;closeVoice();closeHistory();return;}body.hidden=false;if(!doc)readReview();};
  save.onclick=()=>sync(true);
  file.onchange=async()=>{
   const selected=file.files?.[0];file.value='';if(!selected||busy)return;
@@ -861,7 +960,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  const selectRecord=row=>{
   importer?.select(!!row);
   if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
-  closeVoice();
+  closeVoice();closeHistory();
+  if(row&&rejectedVoiceDraft?.ref!==row.ref)rejectedVoiceDraft=null;
   drafts.clear();viewDrafts.clear();loaded=false;reading=null;savedReview=null;
   ribbon?.update({doc:null,rows:null});
   epoch++;forgetMedia();resetVisual();record=row;doc=null;version=null;lock(false);
@@ -873,6 +973,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   stream.reset();
  };
  selectRecord.reset=()=>importer?.reset();
+ selectRecord.forgetVoiceDraft=()=>{rejectedVoiceDraft=null;};
  selectRecord.open=()=>{if(body.hidden)open.click();section.scrollIntoView({block:'start'});};
  return selectRecord;
 }

@@ -215,6 +215,19 @@ class SceneVoiceNotes(SavedGame, TestCase):
     def store_note(self, target, note, previous=0, actor=None):
         return self.call("save-video-scene-note", actor, **target, note=note, previous=previous)
 
+    def read_note(self, target):
+        data = self.call("read-video-scene-note", **target)
+        self.assertRegex(data.pop("draft_scope"), r"^[0-9a-f]{64}$")
+        return data
+
+    def history(self, target, offset=0):
+        return self.call("list-video-scene-note-history", ref=target["ref"], offset=offset)
+
+    def remove_history(self, target, previous, *, current=None, actor=None):
+        return self.call("delete-video-scene-note-history", actor, ref=(current or target)["ref"],
+                         saved_ref=target["ref"], version=target["version"], source_us=target["source_us"],
+                         previous=previous)
+
     def denied(self, status, operation, actor=None, **args):
         with self.assertRaises(Denied) as error:
             self.call(operation, actor, **args)
@@ -229,7 +242,7 @@ class SceneVoiceNotes(SavedGame, TestCase):
         note = dict(text="交代を見直す\n次は時刻を確認", speech_start_us=offset+1300000,
                     speech_end_us=offset+1800000)
         self.assertEqual(self.store_note(target, note), dict(revision=1, note=note))
-        self.assertEqual(self.call("read-video-scene-note", **target), dict(revision=1, note=note))
+        self.assertEqual(self.read_note(target), dict(revision=1, note=note))
         scene = self.call("read-video-scene", id=link["id"])
         self.assertEqual(scene["source_us"], offset + 750000)
         self.assertEqual(scene["file_us"], 750000)
@@ -246,7 +259,7 @@ class SceneVoiceNotes(SavedGame, TestCase):
 
     def test_silence_missing_times_and_conflicting_edits_or_deletion(self):
         target = self.target()
-        self.assertEqual(self.call("read-video-scene-note", **target), dict(revision=0, note=None))
+        self.assertEqual(self.read_note(target), dict(revision=0, note=None))
         note = dict(text="無音の録画から手動で追記", speech_start_us=None, speech_end_us=None)
         self.assertEqual(self.store_note(target, note), dict(revision=1, note=note))
         update = dict(note, text="聞き取れた終わりだけ記録", speech_end_us=2400000)
@@ -254,7 +267,7 @@ class SceneVoiceNotes(SavedGame, TestCase):
         self.denied(409, "save-video-scene-note", **target, previous=1, note=note)
         self.assertEqual(self.store_note(target, None, 2), dict(revision=3, note=None))
         self.denied(409, "save-video-scene-note", **target, previous=2, note=update)
-        self.assertEqual(self.call("read-video-scene-note", **target), dict(revision=3, note=None))
+        self.assertEqual(self.read_note(target), dict(revision=3, note=None))
         for bad in [dict(note, text=" \n "), dict(note, text="x"*301), dict(note, speech_start_us=True),
                     dict(note, speech_start_us=1600000, speech_end_us=1500000), dict(note, speech_end_us=4000001),
                     dict(note, speech_start_us=4000000), dict(note, audio="base64")]:
@@ -274,5 +287,94 @@ class SceneVoiceNotes(SavedGame, TestCase):
                             viewer=dict(marks=[target["source_us"]], edits=[], position=None))
         self.denied(404, "read-video-scene-note", **target)
         self.denied(404, "save-video-scene-note", **target, previous=1, note=note)
-        self.assertEqual(self.call("read-video-scene-note", **dict(target, version=changed["version"])),
-                         dict(revision=0, note=None))
+        self.assertEqual(self.read_note(dict(target, version=changed["version"])), dict(revision=0, note=None))
+
+    def test_history_preserves_original_body_and_unknown_date_then_deletes_old_version(self):
+        target = self.target()
+        before = dict(text="初回の本人の所感", speech_start_us=None, speech_end_us=1400000)
+        after = dict(text="訂正した本人の所感", speech_start_us=1100000, speech_end_us=None)
+        binding = self.call("read-video-scene-note", **target)["draft_scope"]
+        self.store_note(target, before)
+        # A legacy current row has no logged edit date.
+        with closing(self.store._db()) as db, db:
+            db.execute("DELETE FROM tournament_video_scene_note_history_v1")
+        self.assertIsNone(self.history(target)["entries"][0]["edited_at_ms"])
+        with patch("pvpoke_battle_video_review.time.time_ns", return_value=1_800_000_000_001_000_000):
+            self.store_note(target, after, 1)
+        newest, oldest = self.history(target)["entries"]
+        self.assertEqual((newest["note"], oldest["note"]), (after, before))
+        self.assertEqual((newest["edited_at_ms"], oldest["edited_at_ms"]), (1800000000001, None))
+        self.assertEqual((newest["revision"], oldest["revision"]), (2, 1))
+        self.assertTrue(all(row["current_review"] for row in (newest, oldest)))
+        self.assertEqual(self.call("read-video-scene-note", **target)["draft_scope"], binding)
+
+        other = self.target(index=1)
+        self.assertNotEqual(self.call("read-video-scene-note", **other)["draft_scope"], binding)
+        self.assertEqual(self.history(other)["entries"], [])
+        self.denied(404, "list-video-scene-note-history", self.other, ref=target["ref"], offset=0)
+        for current, actor in [(other, self.actor), (target, self.other)]:
+            with self.assertRaises(Denied) as error:
+                self.remove_history(target, 2, current=current, actor=actor)
+            self.assertEqual(error.exception.status, 404)
+
+        changed = self.save(review(9), previous=target["version"],
+                            viewer=dict(marks=[target["source_us"]], edits=[], position=None))
+        current = dict(target, version=changed["version"])
+        self.assertNotEqual(self.call("read-video-scene-note", **current)["draft_scope"], binding)
+        self.denied(404, "read-video-scene-note", **target)
+        self.assertTrue(all(not row["current_review"] for row in self.history(current)["entries"]))
+        self.store_note(current, after)
+        self.denied(409, "delete-video-scene-note-history", ref=current["ref"],
+                    saved_ref=target["ref"], version=target["version"], source_us=target["source_us"], previous=1)
+        self.assertEqual(self.remove_history(target, 2, current=current), dict(revision=3, note=None))
+        self.assertEqual([row["version"] for row in self.history(current)["entries"]], [current["version"]])
+        with closing(self.store._db()) as db, db:
+            row = db.execute("SELECT revision,content FROM tournament_video_scene_notes_v1 WHERE version=?",
+                             (target["version"],)).fetchone()
+            self.assertEqual(row, (3, None))
+            self.assertFalse(db.execute("SELECT 1 FROM tournament_video_scene_note_history_v1 WHERE version=?",
+                                        (target["version"],)).fetchone())
+
+    def test_history_remains_owner_manageable_after_record_ref_changes(self):
+        target = self.target()
+        note = dict(text="大会を変更する前の所感", speech_start_us=None, speech_end_us=None)
+        self.store_note(target, note)
+        event = self.call("save-event", name="合成大会")["event"]["event_id"]
+        self.call("link-records", event_id=event, refs=[target["ref"]])
+        current_ref, = [r["ref"] for r in self.call("list-records")["records"] if r["event_id"] == event]
+        self.assertNotEqual(current_ref, target["ref"])
+        current = dict(target, ref=current_ref)
+        self.denied(409, "list-video-scene-note-history", ref=target["ref"], offset=0)
+        entry, = self.history(current)["entries"]
+        self.assertFalse(entry["current_review"])
+        self.assertEqual(entry["note"], note)
+        self.assertEqual(self.remove_history(target, 1, current=current), dict(revision=2, note=None))
+        self.assertEqual(self.history(current)["entries"], [])
+
+    def test_history_pages_and_simultaneous_correction_and_deletion(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        target = self.target()
+        before = dict(text="本人の所感", speech_start_us=None, speech_end_us=None)
+        for i in range(13):
+            self.store_note(target, dict(before, text=f"所感 {i}"), i)
+        first = self.history(target)
+        second = self.history(target, first["next_offset"])
+        self.assertEqual([row["revision"] for row in first["entries"] + second["entries"]], list(range(13, 0, -1)))
+        self.assertIsNone(second["next_offset"])
+
+        barrier = Barrier(2)
+        def attempt(action):
+            barrier.wait(timeout=5)
+            try:
+                return action()["revision"]
+            except Denied as error:
+                return error.status
+        with ThreadPoolExecutor(2) as pool:
+            modify = pool.submit(attempt, lambda: self.store_note(target, before, 13))
+            remove = pool.submit(attempt, lambda: self.remove_history(target, 13))
+            self.assertCountEqual([modify.result(), remove.result()], [14, 409])
+        self.remove_history(target, 14)
+        self.assertEqual(self.history(target)["entries"], [])
+        self.denied(409, "save-video-scene-note", **target, previous=13, note=before)

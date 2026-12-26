@@ -613,7 +613,7 @@ function setupTournamentRegistry(){
  editRecords.onclick=()=>go(readRecords);
  picker.append(recordFilters,count,bulkSections,recordList,more,runRecords,recordStatus,links,sources);
  const showVideo=battleVideoReview({host:picker,call:(operation,args)=>request(operation,args),
-  valid:()=>scopeValid(scopeKey),fail:e=>recordError(e),
+  valid:()=>scopeValid(scopeKey),fail:(e,draft)=>recordError(e,false,draft),
   caption:r=>[recordRosters.get(r.roster_id)?.name,recordEventText(r),r.played_on,r.round_label,
     r.set_number?'セット '+r.set_number:'',
     r.game?'第'+r.game+'試合':'セット未確定',resultLabel(r.outcome)].filter(Boolean).join(' ｜ ')});
@@ -909,7 +909,7 @@ function setupTournamentRegistry(){
   materials=[];videoName.value=videoTime.value=videoNonce='';sourceSelect.replaceChildren();materialHint.textContent='';
   dropPrepared();
  }
- function recordError(e,writing=false){
+ function recordError(e,writing=false,voiceDraft=false){
   if([401,403].includes(e?.status)){
    if(recordingPicker.open){
     hideRegistryScope(true);
@@ -917,9 +917,12 @@ function setupTournamentRegistry(){
     return;
    }
    hideRegistryScope();connect.hidden=false;connectKey.value='';
-   recordStatus.textContent='再接続すると試合一覧だけを復元します。変更・分析・練習は再実行しません。';
+   recordStatus.textContent=voiceDraft?
+    '未保存の所感はこの画面に一時保持しました。再接続して同じ試合・録画版の場面を開いてください。':
+    '再接続すると試合一覧だけを復元します。変更・分析・練習は再実行しません。';
    if(picking()){recordStatus.after(connect);go(connectKey);}
-   else{notice.after(connect);notice.textContent='大会記録を復元するには再接続してください。';}
+   else{notice.after(connect);notice.textContent=voiceDraft?recordStatus.textContent:
+    '大会記録を復元するには再接続してください。';}
    return;
   }
   if(e?.status===429){recordStatus.textContent=rateNotice;return;}
@@ -2278,6 +2281,7 @@ function setupTournamentRegistry(){
    if(prepared&&!eqPlan(prepared.stamp))dropPrepared('自分のパーティまたは分析対象が変わりました。集計し直してください。');
   }
   const active=!workspace?.hidden&&auth?.hidden===true;
+  if(!active)showVideo.forgetVoiceDraft();
   if(!active||scopeKey!==registryKey()){
    if(scopeKey!==undefined){
     const keepRecording=recordingPicker.open;

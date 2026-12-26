@@ -41,6 +41,7 @@ async function checkAppearance({js, find, layout, width}) {
 module.exports = async function runR01({
  width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
  failSceneRead,holdScene,closeHeldScene,switchSceneOwner,holdVoice,releaseVoice,
+ failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -63,7 +64,7 @@ module.exports = async function runR01({
  })()`);
  const stable = () => wait(player + '.readyState>0 && !' + player + '.seeking && ' + player + '.paused');
  const openSaved = async () => {
-  await tap('#tourDeselectAllRecords');
+  if (!await js(find('#tourDeselectAllRecords') + '.disabled')) await tap('#tourDeselectAllRecords');
   if (!await js(find(first) + '.open')) await tap(first + ' summary');
   await tap(entry);
   await has('#tourVideoMessage', '保存した振り返りを開きました');
@@ -127,6 +128,14 @@ module.exports = async function runR01({
  await openSaved();
  await has(mark, '外す');
  assert.equal(await js(find(slider) + '.value'), '2210000');
+ const sceneMode=process.env.TEST_VIDEO_SCENE;
+ if(['voice-auth','voice-offset','voice-history'].includes(sceneMode)){
+  const {checkVoiceAuth,checkVoiceOffset,checkVoiceHistory}=require('./browser_battle_video_voice_note.cjs');
+  const check={'voice-auth':checkVoiceAuth,'voice-offset':checkVoiceOffset,'voice-history':checkVoiceHistory}[sceneMode];
+  await check({width,localFile,localSaved,videoRequests,errors,send,js,find,wait,tap,text,has,layout,stable,fill,
+   attach,openSaved,failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,conf});
+  return;
+ }
  if(process.env.TEST_VIDEO_SCENE){
   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>window.sceneText=value}})');
   await tap('#tourVideoSceneCopy');
@@ -333,7 +342,7 @@ module.exports = async function runR01({
  // Reanalyse before selecting the saved game. The same bytes must recover
  // the saved asset, even when the unlinked scan assigned another salt.
  const scanUnlinked = async file => {
-  await tap('#tourDeselectAllRecords');
+  if (!await js(find('#tourDeselectAllRecords') + '.disabled')) await tap('#tourDeselectAllRecords');
   await attach('#tourVideoLocalFile', file);
   await has('#tourVideoLocalStatus', '試合候補 1件');
   if (!await js(find(first) + '.open')) await tap(first + ' summary');

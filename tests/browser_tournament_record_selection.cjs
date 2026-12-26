@@ -285,7 +285,8 @@ async function scenario(width){
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let recordingListFailure=0,holdRecordingList=false,heldRecordingList=null;
  let sceneReadFailure=0,holdSceneRead=false,heldSceneRead=null,alternateSceneOwner=false;
- let holdVoiceRead=false,heldVoiceRead=null;
+ let holdVoiceRead=false,heldVoiceRead=null,voiceSaveFault=0,holdVoiceSave=false,heldVoiceSave=null;
+ let changeDraftBinding=false,bindingReply=null,confirmVoiceDelete=false;
  let holdRecordingOpponents=false,heldRecordingOpponents=null;
  let switchRecordingOwner=false;
  const recordingListRequests=[];
@@ -320,10 +321,15 @@ async function scenario(width){
    });
    ws.send(JSON.stringify({id,method,params,sessionId:sessionId||undefined}));
   });
-  ws.onmessage=({data})=>{
+  ws.onmessage=async({data})=>{
    const {id,method,params,...msg}=JSON.parse(data);
    if(id){pending.get(id)?.(msg);pending.delete(id);return;}
    if(method==='Inspector.targetCrashed'||method==='Target.detachedFromTarget')console.log(method);
+   if(method==='Page.javascriptDialogOpening'&&confirmVoiceDelete){
+    confirmVoiceDelete=false;
+    assert.equal(params.type,'confirm');
+    return void send('Page.handleJavaScriptDialog',{accept:true});
+   }
    if(method==='Runtime.exceptionThrown')errors.push(params.exceptionDetails.exception?.description);
    if(method==='Network.responseReceived'&&params.response.url.endsWith('/app-api/tournament-analysis'))http.push(params.response.status);
    if(method!=='Fetch.requestPaused'||closing)return;
@@ -343,6 +349,15 @@ async function scenario(width){
     if(matchReview&&params.responseStatusCode&&lostCorrectionResponses.delete(requestId)){
      assert.equal(params.responseStatusCode,200);
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
+    }
+    if(bindingReply===requestId&&params.responseStatusCode){
+     bindingReply=null;
+     assert.equal(params.responseStatusCode,200);
+     const result=await send('Fetch.getResponseBody',{requestId});
+     const data=JSON.parse(result.base64Encoded?Buffer.from(result.body,'base64').toString():result.body);
+     data.draft_scope='9'.repeat(64);
+     const body=Buffer.from(JSON.stringify(data)).toString('base64');
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
     if(process.env.TEST_VIDEO_SCENE&&action==='read-video-scene'){
@@ -426,6 +441,17 @@ async function scenario(width){
      holdVoiceRead=false;heldVoiceRead=requestId;return;
     }
     if(['video-consult','video-team','save-video-review','save-video-scene-note'].includes(action))videoRequests.push(payload);
+    if(action==='read-video-scene-note'&&changeDraftBinding){
+     changeDraftBinding=false;bindingReply=requestId;
+     return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+    }
+    if(action==='save-video-scene-note'){
+     if(holdVoiceSave){holdVoiceSave=false;heldVoiceSave=requestId;return;}
+     if(voiceSaveFault){
+      const responseCode=voiceSaveFault;voiceSaveFault=0;
+      return void send('Fetch.fulfillRequest',{requestId,responseCode,body:''});
+     }
+    }
     if(action==='video-consult'&&fault){
      const code=fault===429?429:502;
      fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:code,body:''});
@@ -471,7 +497,7 @@ async function scenario(width){
   const touch=!wideVideo||width<550;
   await send('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:touch});
   await send('Emulation.setTouchEmulationEnabled',{enabled:touch});
-  await send('Runtime.enable');await send('Network.enable');await send('Fetch.enable');
+  await send('Page.enable');await send('Runtime.enable');await send('Network.enable');await send('Fetch.enable');
   const js=async(expression)=>{
    const x=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
    if(x.exceptionDetails)throw Error(x.exceptionDetails.exception.description);
@@ -1379,6 +1405,16 @@ async function scenario(width){
     },
     switchSceneOwner:()=>{alternateSceneOwner=true;},
     holdVoice:()=>{holdVoiceRead=true;},
+    failVoiceSave:code=>{voiceSaveFault=code;},
+    holdVoiceSave:()=>{holdVoiceSave=true;},
+    releaseVoiceSave:async(responseCode)=>{
+     for(let i=0;i<20&&!heldVoiceSave;i++)await sleep(50);
+     assert.ok(heldVoiceSave);
+     await send('Fetch.fulfillRequest',{requestId:heldVoiceSave,responseCode,body:''});heldVoiceSave=null;
+    },
+    changeVoiceBinding:()=>{changeDraftBinding=true;},
+    confirmVoiceHistoryDelete:()=>{confirmVoiceDelete=true;},
+
     releaseVoice:async()=>{
      for(let i=0;i<20&&!heldVoiceRead;i++)await sleep(50);
      assert.ok(heldVoiceRead);
