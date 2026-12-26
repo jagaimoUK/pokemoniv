@@ -59,14 +59,18 @@ function tournamentBo3(options){
    const read={};
    for(const [key,label] of [['own','自分'],['enemy','相手']]){
     const section=details(label+'の戦術');form.append(section);
-    const none=choice(section,'分類',{'':'未確認',known:'確認済み（該当なしを含む）'});
-    if(note[key])none.value='known';
+    section.append(node('p','確認できた項目だけ選びます。未確認の項目はその割合に含めません。'));
     const inputs=Object.entries(tags).map(([tag,title])=>{
-     const input=field(section,title,node('input'));input.type='checkbox';input.value=tag;
-     input.checked=!!note[key]?.includes(tag);input.onchange=()=>{none.value='known';};return input;
+     const input=choice(section,title,{'':'未確認',yes:'該当',no:'非該当'});
+     input.dataset.tag=tag;
+     const value=note[key]?.[tag];
+     input.value=value==null?'':value?'yes':'no';
+     return input;
     });
-    none.onchange=()=>{if(!none.value)for(const input of inputs)input.checked=false;};
-    read[key]=()=>none.value?inputs.filter(x=>x.checked).map(x=>x.value):null;
+    read[key]=()=>{
+     const checked=inputs.filter(x=>x.value);
+     return checked.length?Object.fromEntries(checked.map(x=>[x.dataset.tag,x.value==='yes'])):null;
+    };
    }
    const error=node('p');error.setAttribute('role','status');
    url.oninput=time.oninput=()=>{error.textContent='';};
@@ -99,7 +103,12 @@ function tournamentBo3(options){
      const t=s['g'+g.game]?.[view];
      box.append(node('strong',label+(t?' ｜ '+changes[t.change]+(t.restored?'・復帰':''):'')),
       node('p','先発 '+(team.lead?options.display(team.lead):'不明')+' ／ '+(team.lead?'控え':'確認した選出')+'（順不同） '+(rest.join('・')||'不明')+(team.picks.length<3?'（情報不足）':'')));
-     if(g.note?.[key])box.append(node('p','仮説　'+(g.note[key].map(k=>tags[k]).join('・')||'該当なし')));
+     if(g.note?.[key]){
+      for(const state of [true,false]){
+       const names=Object.keys(tags).filter(k=>g.note[key][k]===state).map(k=>tags[k]);
+       if(names.length)box.append(node('p',(state?'仮説　':'非該当　')+names.join('・')));
+      }
+     }
     }
     if(g.note?.video_id){
      const a=node('a','YouTubeで見る（'+g.note.seconds+'秒から）');
@@ -110,6 +119,7 @@ function tournamentBo3(options){
     edit(box,g);
     const controls=node('div',null,'tour-controls');
     controls.append(button('記録を確認・訂正',b=>options.review(g.ref,b),'bo3-review'),
+     button('先発と控えの役割を試算',b=>options.review(g.ref,b,true),'bo3-roles'),
      button('録画を確認',()=>options.video(g.ref,g.note),'bo3-video'),
      button('選出を練習',b=>options.practice(g.ref,b),'bo3-practice'));
     box.append(controls);d.append(box);
@@ -183,8 +193,15 @@ function tournamentBo3(options){
     for(const [k,row] of Object.entries(record.leads))
      show(leads,{kept:'先発維持',changed:'先発変更',unknown:'先発不明'}[k],row,t=>t.lead===k);
     const labels=details(label+'の構築・戦術別（仮説）');section.append(labels);
-    labels.append(node('p','手動で確認した '+record.labels.ABB.frequency.n+'件が対象です。複数の仮説が重なります。'));
-    for(const [k,row] of Object.entries(record.labels))show(labels,tags[k],row,t=>t.tags?.includes(k));
+    labels.append(node('p','手動の仮説ごとに該当と非該当を比較します。未確認は除きます。複数の仮説が重なるため、件数は合算できません。試算は集計に入りません。'));
+    for(const [k,row] of Object.entries(record.labels)){
+     const f=row.frequency;
+     const group=details(tags[k]+' ｜ 該当 '+f.k+'件・非該当 '+(f.n-f.k)+'件・未確認 '+f.u+'件','bo3-tag');
+     labels.append(group);
+     if(!f.n){group.append(node('p','確認済みの記録がありません。'));continue;}
+     show(group,'該当',row,t=>t.tags?.[k]===true);
+     show(group,'非該当',row.negative,t=>t.tags?.[k]===false);
+    }
    }
    const pairs=details('双方の組み合わせ ｜ G1勝者 × G1敗者','bo3-pairs');block.append(pairs);
    pairs.append(node('p','観測できた組み合わせをすべて表示します。他の組み合わせは確認できた例が0件です。片側だけで条件から外れる場合も、その条件の分母に含めます。'));

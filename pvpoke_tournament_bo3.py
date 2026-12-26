@@ -26,6 +26,10 @@ def validate_note(value):
         raise Denied("invalid_input", 400)
     for key in ("own", "enemy"):
         tags = value[key]
+        if type(tags) is dict:
+            if not tags or any(k not in TAGS or type(v) is not bool for k, v in tags.items()):
+                raise Denied("invalid_input", 400)
+            continue
         if tags is not None and (type(tags) is not list or len(tags) > len(TAGS)
                                  or not all(tag in TAGS for tag in tags) or len(set(tags)) != len(tags)):
             raise Denied("invalid_input", 400)
@@ -77,6 +81,12 @@ def _game(db, owner, row, rows):
             raise ValueError()
         stored = json.loads(item[0])
         note = validate_note(stored["note"])
+        for side in ("own", "enemy"):
+            # Legacy checked boxes prove positives, not review of other boxes.
+            # An empty confirmed list was the explicit "none" option.
+            tags = note[side]
+            if type(tags) is list:
+                note[side] = {tag: True for tag in tags} if tags else dict.fromkeys(TAGS, False)
         if stored["basis"] != context and (note["own"] is not None or note["enemy"] is not None):
             stale = True
             note.update(own=None, enemy=None)
@@ -235,9 +245,12 @@ def _summary(sets, stage, membership):
         if stage == "g3":
             rows["return"] = row(view, [s for s in sample if s[stage][view]["restored"]],
                                  [s for s in sample if s[stage][view]["restored"] is not None])
-        tagged = [s for s in sample if s[stage][view]["tags"] is not None]
-        labels = {tag: row(view, [s for s in tagged if tag in s[stage][view]["tags"]], tagged)
-                  for tag in TAGS}
+        labels = {}
+        for tag in TAGS:
+            tagged = [s for s in sample if tag in (s[stage][view]["tags"] or {})]
+            yes = [s for s in tagged if s[stage][view]["tags"][tag]]
+            no = [s for s in tagged if not s[stage][view]["tags"][tag]]
+            labels[tag] = dict(row(view, yes, tagged), negative=row(view, no))
         leads_known = [s for s in sample if s[stage][view]["lead"] != "unknown"]
         leads = {key: row(view, [s for s in sample if s[stage][view]["lead"] == key],
                           leads_known if key != "unknown" else None) for key in ("kept", "changed", "unknown")}

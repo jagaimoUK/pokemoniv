@@ -733,6 +733,14 @@ function mountTournamentMatchReview(host, options) {
   packet=value;selected=packet.matches.find(x=>x.ref===options.ref);
   if(!selected)throw Object.assign(Error(),{status:409});
   reset();show('review');
+  if(options.compareRoles){
+   const panel=host.querySelector('#tourReviewRoles');
+   if(panel){
+    panel.open=true;
+    panel.querySelector('summary').focus();
+    panel.scrollIntoView({block:'start'});
+   }
+  }
  }).catch(error=>{
   if(current()) {announce.textContent=failure(error);host.append(button('一覧に戻る',dismiss));}
  });

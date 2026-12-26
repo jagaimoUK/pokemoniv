@@ -487,3 +487,24 @@ class TournamentBo3Tests(TestCase):
             self.assertIs(observed["restored"], expected, (first, middle, last))
         complete = games[frozenset("abc")]
         self.assertIs(_transition(dict(complete), complete, None, "own")["restored"], False)
+
+    def test_labels_have_separate_denominators_and_counterexamples(self):
+        refs = []
+        for i, (outcome, own) in enumerate((("win", {"ABB": True, "back": False}),
+                                            ("loss", {"ABB": False, "stable": True}),
+                                            ("win", {"stable": False}),
+                                            ("win", ["back"]))):
+            pair = self.add_set(("win", outcome))
+            pair[1] = self.annotate(pair, seconds=90+i, own=own, enemy=None)
+            refs.extend(pair)
+        result = self.report(refs)["g2"]
+        labels = result["winner"]["labels"]
+        for key in ("ABB", "stable", "back"):
+            self.assert_counts(labels[key]["frequency"], 1, 2, 4)
+        self.assert_counts(labels["ABB"]["win"], 1, 1, 1)
+        self.assert_counts(labels["ABB"]["negative"]["win"], 0, 1, 1)
+        self.assert_counts(labels["ACC"]["frequency"], 0, 0, 4)
+        self.assert_counts(result["loser"]["labels"]["ABB"]["frequency"], 0, 0, 4)
+        for invalid in ({"ABB": 1}, {"back": None}, {"unknown": False}, {}):
+            with self.assertRaises(Denied):
+                self.annotate(refs[:2], own=invalid)

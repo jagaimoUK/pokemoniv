@@ -1022,7 +1022,7 @@ function setupTournamentRegistry(){
   if(!chosen)throw Object.assign(Error(),{status:409,code:'stale_consultation'});
   if(current())await practiceReviewedMatch(packet,chosen,false,status,current,credential);
  }
- function openMatchReview(ref,trigger){
+ function openMatchReview(ref,trigger,compareRoles=false){
   closeMatchReview();
   const credential=registryKey(), focus=trigger||document.activeElement;
   const host=node('dialog',null,'tour-match-review');
@@ -1033,7 +1033,7 @@ function setupTournamentRegistry(){
   host.showModal();
   const current=()=>matchReview===host&&scopeValid(credential);
   reviewInputs=mountTournamentMatchReview(host,{
-   ref,current,request:(op,args)=>request(op,args,credential),
+   ref,current,compareRoles,request:(op,args)=>request(op,args,credential),
    own:()=>wholePlan().own,builds:cpOwn,rule:cpRule,practiceLinks:practiceLinksAvailable,
    close:()=>{closeMatchReview();go(focus?.isConnected?focus:readRecords);},
    consultationInvalidated:prior=>{
