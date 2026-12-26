@@ -232,25 +232,155 @@ def _saved_review(db, identity):
     return (row[0], archive.unpacked(db, identity, *row)) if row else (None, None)
 
 
+SCENE_NOTE_SCOPE = "owner=? AND roster=? AND source_key=? AND ref=? AND version=? AND source_us=?"
+SCENE_NOTE_HISTORY_PAGE = 12
+
+
+def _scene_note(db, key):
+    row = db.execute(f"""SELECT revision,content FROM tournament_video_scene_notes_v1
+        WHERE {SCENE_NOTE_SCOPE}""", key).fetchone()
+    return dict(revision=row[0], note=json.loads(row[1]) if row[1] is not None else None) if row else dict(revision=0, note=None)
+
+
+def _read_scene_note(db, key, asset):
+    data = _scene_note(db, key)
+    cleared_revision = data["revision"]
+    if data["note"] is not None:
+        # A deletion removes all earlier edits. A dated first entry follows
+        # the last empty revision; a legacy row with no edit date cannot prove a deletion.
+        first = db.execute(f"""SELECT revision,edited_at_ms FROM tournament_video_scene_note_history_v1
+            WHERE {SCENE_NOTE_SCOPE} ORDER BY revision LIMIT 1""", key).fetchone()
+        cleared_revision = first[0] - 1 if first and first[1] is not None else 0
+    return dict(data, cleared_revision=cleared_revision,
+                draft_scope=digest(["video-scene-note-draft-v1", *key, asset]))
+
+
+def _save_scene_note(db, key, args, start, end):
+    previous, note = args["previous"], args["note"]
+    try:
+        check(archive.integer(previous, 0, 2**31 - 2))
+        if note is not None:
+            check(type(note) is dict and set(note) == {"speech_start_us", "speech_end_us", "text"})
+            first, last, text = (note[name] for name in ("speech_start_us", "speech_end_us", "text"))
+            check(first is None or archive.integer(first, start, end - 1))
+            check(last is None or archive.integer(last, start, end))
+            check(first is None or last is None or first < last)
+            check(type(text) is str and 0 < len(text) <= 300 and text.strip() and
+                  not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", text))
+            note = dict(note, text=text.replace("\r\n", "\n").replace("\r", "\n").strip())
+    except ValueError:
+        raise Denied("invalid_video_scene_note", 400) from None
+    return _write_scene_note(db, key, previous, note)
+
+
+def _write_scene_note(db, key, previous, note):
+    current = _scene_note(db, key)
+    if previous != current["revision"]:
+        raise Denied("stale_video_scene_note", 409)
+    if note == current["note"]:
+        return current
+    revision = previous + 1
+    content = None if note is None else json.dumps(note, separators=(",", ":"))
+    if note is None:
+        db.execute(f"DELETE FROM tournament_video_scene_note_history_v1 WHERE {SCENE_NOTE_SCOPE}", key)
+    else:
+        if current["note"] is not None:
+            # Databases created before correction history have no trustworthy edit date.
+            db.execute("""INSERT OR IGNORE INTO tournament_video_scene_note_history_v1
+                VALUES(?,?,?,?,?,?,?,?,NULL)""",
+                       (*key, previous, json.dumps(current["note"], separators=(",", ":"))))
+        db.execute("""INSERT INTO tournament_video_scene_note_history_v1 VALUES(?,?,?,?,?,?,?,?,?)""",
+                   (*key, revision, content, time.time_ns() // 1_000_000))
+    # Keep a revision on deletion so another tab cannot replay an old write.
+    db.execute("""INSERT INTO tournament_video_scene_notes_v1 VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(owner,roster,source_key,ref,version,source_us)
+        DO UPDATE SET revision=excluded.revision,content=excluded.content""", (*key, revision, content))
+    return dict(revision=revision, note=note)
+
+
+def request_scene_note_history(registry, owner, args):
+    from pvpoke_tournament_event_analysis import _selected, _read_game
+    from pvpoke_tournament_registry import _keys
+
+    deleting = args["operation"] == "delete-video-scene-note-history"
+    if deleting:
+        _keys(args, ("ref", "saved_ref", "version", "source_us", "previous"))
+        ref, version, source_us, previous = (args[name] for name in ("saved_ref", "version", "source_us", "previous"))
+        if not (type(ref) is str and re.fullmatch(r"[a-zA-Z0-9_-]{64}", ref) and
+                type(version) is str and re.fullmatch(r"[0-9a-f]{64}", version) and
+                archive.integer(source_us, 0, 86_400_000_000) and archive.integer(previous, 1, 2**31 - 2)):
+            raise Denied("invalid_video_scene_note", 400)
+    else:
+        _keys(args, ("ref", "offset"))
+        if not archive.integer(args["offset"], 0, 2**31 - 1):
+            raise Denied("invalid_input", 400)
+
+    with closing(registry._db()) as db, db:
+        db.execute("BEGIN IMMEDIATE" if deleting else "BEGIN")
+        record, = _selected(db, owner, [args["ref"]])
+        if not _read_game(record):
+            raise Denied("video_scene_unavailable", 404)
+        identity = (owner, record.roster, record.source)
+        if deleting:
+            key = (*identity, ref, version, source_us)
+            current = _scene_note(db, key)
+            if not current["revision"]:
+                raise Denied("video_scene_unavailable", 404)
+            return _write_scene_note(db, key, previous, None)
+
+        version_row = db.execute("""SELECT version FROM tournament_video_reviews_v1
+            WHERE owner=? AND roster=? AND source_key=? ORDER BY rowid DESC LIMIT 1""", identity).fetchone()
+        # Read saved groups only. A tombstone retains the CAS revision without retaining past text.
+        rows = db.execute("""SELECT n.ref,n.version,n.source_us,n.revision,n.revision,n.content,h.edited_at_ms
+            FROM tournament_video_scene_notes_v1 n
+            LEFT JOIN tournament_video_scene_note_history_v1 h ON
+                (h.owner,h.roster,h.source_key,h.ref,h.version,h.source_us,h.revision) =
+                (n.owner,n.roster,n.source_key,n.ref,n.version,n.source_us,n.revision)
+            WHERE n.owner=? AND n.roster=? AND n.source_key=? AND n.content IS NOT NULL
+            UNION ALL
+            SELECT n.ref,n.version,n.source_us,n.revision,h.revision,h.content,h.edited_at_ms
+            FROM tournament_video_scene_notes_v1 n
+            JOIN tournament_video_scene_note_history_v1 h ON
+                (h.owner,h.roster,h.source_key,h.ref,h.version,h.source_us) =
+                (n.owner,n.roster,n.source_key,n.ref,n.version,n.source_us)
+            WHERE n.owner=? AND n.roster=? AND n.source_key=? AND n.content IS NOT NULL AND h.revision < n.revision
+            ORDER BY 3,2,1,5 DESC LIMIT ? OFFSET ?""",
+                          (*identity, *identity, SCENE_NOTE_HISTORY_PAGE + 1, args["offset"])).fetchall()
+        return dict(entries=[
+            dict(saved_ref=ref, version=version, source_us=source_us, previous=previous,
+                 revision=revision, note=json.loads(content), edited_at_ms=edited,
+                 current_review=ref == args["ref"] and version_row == (version,))
+            for ref, version, source_us, previous, revision, content, edited in rows[:SCENE_NOTE_HISTORY_PAGE]
+        ], next_offset=args["offset"] + SCENE_NOTE_HISTORY_PAGE if len(rows) > SCENE_NOTE_HISTORY_PAGE else None)
+
+
+
 def request_scene(registry, owner, args):
     from pvpoke_tournament_event_analysis import _selected, _read_game
     from pvpoke_tournament_registry import _keys
 
     op = args["operation"]
     reading = op == "read-video-scene"
+    read_note = op == "read-video-scene-note"
+    save_note = op == "save-video-scene-note"
     missing = Denied("video_scene_unavailable", 404)
     if reading:
         _keys(args, ("id",))
         if type(args["id"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", args["id"]):
             raise missing
     else:
-        _keys(args, ("ref", "version", "source_us"))
+        fields = ("ref", "version", "source_us")
+        if read_note or save_note:
+            fields += ("asset",)
+        if save_note:
+            fields += ("previous", "note")
+        _keys(args, fields)
         ref, version, source_us = (args[k] for k in ("ref", "version", "source_us"))
         if (type(version) is not str or not re.fullmatch(r"[0-9a-f]{64}", version) or
                 type(source_us) is not int or not 0 <= source_us <= 86_400_000_000):
             raise missing
     with closing(registry._db()) as db, db:
-        db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
+        db.execute("BEGIN" if reading or read_note else "BEGIN IMMEDIATE")
         now = int(time.time())
         if reading:
             link = db.execute("""SELECT ref,version,source_us,expires FROM tournament_video_scenes_v1
@@ -276,11 +406,22 @@ def request_scene(registry, owner, args):
         file_us = source_us - offset
         if not start <= file_us < end:
             raise missing
+        note_key = (*identity, ref, version, source_us)
+        if read_note or save_note:
+            if args["asset"] != asset:
+                raise missing
+            if read_note:
+                return _read_scene_note(db, note_key, asset)
+            return _save_scene_note(db, note_key, args, start + offset, end + offset)
         if reading:
             point = min(review["points"], key=lambda row: abs(start + row[2] - file_us))
-            return dict(asset=asset, file_us=file_us, source_us=source_us,
-                        observation_us=start + offset + point[2], observed=point[3:7], quality=point[7],
-                        broadcast=bool(offset), expires=expires)
+            result = dict(asset=asset, file_us=file_us, source_us=source_us,
+                          observation_us=start + offset + point[2], observed=point[3:7], quality=point[7],
+                          broadcast=bool(offset), expires=expires)
+            note = _scene_note(db, note_key)["note"]
+            if note is not None:
+                result["voice_note"] = note
+            return result
 
         key = (*identity, source_us)
         if op == "revoke-video-scene":

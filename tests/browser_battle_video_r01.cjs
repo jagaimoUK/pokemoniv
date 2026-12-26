@@ -40,7 +40,8 @@ async function checkAppearance({js, find, layout, width}) {
 
 module.exports = async function runR01({
  width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
- failSceneRead,holdScene,closeHeldScene,switchSceneOwner,
+ failSceneRead,holdScene,closeHeldScene,switchSceneOwner,holdVoice,releaseVoice,
+ failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,deferVoice,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -63,7 +64,7 @@ module.exports = async function runR01({
  })()`);
  const stable = () => wait(player + '.readyState>0 && !' + player + '.seeking && ' + player + '.paused');
  const openSaved = async () => {
-  await tap('#tourDeselectAllRecords');
+  if (!await js(find('#tourDeselectAllRecords') + '.disabled')) await tap('#tourDeselectAllRecords');
   if (!await js(find(first) + '.open')) await tap(first + ' summary');
   await tap(entry);
   await has('#tourVideoMessage', '保存した振り返りを開きました');
@@ -127,6 +128,14 @@ module.exports = async function runR01({
  await openSaved();
  await has(mark, '外す');
  assert.equal(await js(find(slider) + '.value'), '2210000');
+ const sceneMode=process.env.TEST_VIDEO_SCENE;
+ if(['voice-auth','voice-offset','voice-history','voice-delete','voice-delete-auth'].includes(sceneMode)){
+  const {checkVoiceAuth,checkVoiceOffset,checkVoiceHistory,checkVoiceDelete,checkVoiceDeleteAuth}=require('./browser_battle_video_voice_note.cjs');
+  const check={'voice-auth':checkVoiceAuth,'voice-offset':checkVoiceOffset,'voice-history':checkVoiceHistory,'voice-delete':checkVoiceDelete,'voice-delete-auth':checkVoiceDeleteAuth}[sceneMode];
+  await check({width,localFile,localSaved,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,stable,fill,
+   attach,openSaved,failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,deferVoice,conf});
+  return;
+ }
  if(process.env.TEST_VIDEO_SCENE){
   await js('Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>window.sceneText=value}})');
   await tap('#tourVideoSceneCopy');
@@ -138,6 +147,12 @@ module.exports = async function runR01({
   assert.equal(link.search,'');
   assert.match(link.hash,/^#scene=[0-9a-f]{32}$/);
   assert.ok(!url.includes(localSaved.ref),'the link contains only the opaque selector');
+  if(process.env.TEST_VIDEO_SCENE==='voice'){
+   const checkVoice=require('./browser_battle_video_voice_note.cjs');
+   await checkVoice({width,fixtures,localFile,link,calls,videoRequests,errors,send,js,find,wait,
+    tap,text,has,layout,stable,fill,attach,holdVoice,releaseVoice,screenshot,conf});
+   return;
+  }
   if(process.env.TEST_VIDEO_SCENE==='auth'){
    const beforeAuth=calls.length;
    const scenePlayer=find('#partyVideoScenePlayer');
@@ -184,7 +199,9 @@ module.exports = async function runR01({
     await tap('#partyVideoClose');
    }
    await tap('#tourLoad');await wait(opponentCount+'>1');
-   await reopenHash();await has('#partyVideoScene','元動画 2.210秒');
+   await reopenHash();
+   await wait('!'+find('#partyVideoScene')+'.hidden && '+find('#partyVideoPicker')+'.open');
+   await has('#partyVideoScene','元動画 2.210秒');
    failSceneRead(403);
    await attach('#partyVideoSceneOriginal',localFile);
    await has('#partyVideoPickStatus','接続キーを確認できません');
@@ -325,7 +342,7 @@ module.exports = async function runR01({
  // Reanalyse before selecting the saved game. The same bytes must recover
  // the saved asset, even when the unlinked scan assigned another salt.
  const scanUnlinked = async file => {
-  await tap('#tourDeselectAllRecords');
+  if (!await js(find('#tourDeselectAllRecords') + '.disabled')) await tap('#tourDeselectAllRecords');
   await attach('#tourVideoLocalFile', file);
   await has('#tourVideoLocalStatus', '試合候補 1件');
   if (!await js(find(first) + '.open')) await tap(first + ' summary');
