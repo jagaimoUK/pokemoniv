@@ -131,7 +131,7 @@ function tournamentBo3(options){
   }
   if(!data.sets.length){panel.append(node('p','G1の勝敗が分かるセットを、試合を省かずに選んでください。'));return;}
   const caveats=details('集計方法と読み方');
-  caveats.append(node('p','記録上の勝ち数または該当数 K ／ 確認できた数 N。対象 R のうち不明 U＝R−N は分母から除き、全件を含む最小〜最大も示します。引分は欠測と区別し、勝敗の割合から除きます。G2が引分でも3戦で2勝すればセット勝ちに含め、1勝1敗からのG3には含めません。選出頻度の上限は既知の選出と両立しない区分を除いた参考値です。'),
+  caveats.append(node('p','記録上の勝ち数または該当数 K ／ 確認できた数 N。対象 R のうち不明 U＝R−N は分母から除き、全件を含む最小〜最大も示します。引分は欠測と区別し、勝敗の割合から除きます。G2が引分でも3戦で2勝すればセット勝ちに含め、1勝1敗からのG3には含めません。選出頻度の分母は条件ごとに異なります。一部しか見えなくても、その条件に当てはまらないと分かれば分母に含めます。割合の合計は100%にならない場合があります。'),
    node('p','棒は独立を仮定したWilsonの95%区間です。双方は同一セットで、同じ選手や大会の繰り返しもあり、区間は参考値です。各分母に複数の大会や相手がある場合は、1大会・1人ずつ除いたときの割合の幅も示します。大会が未設定なら大会別の幅は出しません。相手の強さ・地域・時期・ルール・配信や記録の偏りは未調整です。'),
    node('p','選択した記録での探索的な比較です。多数の区分を比べると偶然の差も出ます。最善手や因果、実戦全体の勝率は判断できません。後の大会・別選手での検証は別に必要です。別登録の重複は元の記録で確認してください。地域は同じセットで一致した指定を使い、指定なし・矛盾は不明です。'));
   panel.append(node('p','同じセットを両側から見た記録です。試算は含みません。勝率の差は参考値です。','note'),caveats);
@@ -176,7 +176,7 @@ function tournamentBo3(options){
     const breakdown=details(label+'の選出別');section.append(breakdown);
     for(const [k,row] of Object.entries(record.rows))
      show(breakdown,changes[k],row,t=>k==='return'?t.restored:t.change===k);
-    breakdown.append(node('p','入替数の分かるセットでの観測割合です。先発不明は独立の区分にしています。'+
+    breakdown.append(node('p','頻度はその条件に該当するか判断できたセットでの割合です。先発不明は独立の区分にしています。'+
      (second?'':'復帰はG2で入れ替えてG1の3体に戻した内数です。'),'note'));
     const leads=details(label+'の先発別（入替数を問わず）');section.append(leads);
     leads.append(node('p','先発が片方でも不明なら、同じ先発があり得ないときだけ変更に含めます。ポケモン名は補いません。','note'));
@@ -187,7 +187,7 @@ function tournamentBo3(options){
     for(const [k,row] of Object.entries(record.labels))show(labels,tags[k],row,t=>t.tags?.includes(k));
    }
    const pairs=details('双方の組み合わせ ｜ G1勝者 × G1敗者','bo3-pairs');block.append(pairs);
-   pairs.append(node('p','観測できた組み合わせをすべて表示します。他の組み合わせは0件です。'));
+   pairs.append(node('p','観測できた組み合わせをすべて表示します。他の組み合わせは確認できた例が0件です。片側だけで条件から外れる場合も、その条件の分母に含めます。'));
    for(const pair of group.pairs){
     const d=details(pair.changes.map(k=>changes[k]).join(' × ')+' ｜ '+pair.winner.count+'件');
     if(pair.winner.frequency)d.append(stat('組み合わせの頻度',pair.winner.frequency));

@@ -106,12 +106,14 @@ def _transition(first, previous, current, side):
     elif delta == 0:
         change = {"kept": "same", "changed": "lead", "unknown": "same_set"}[lead]
     restored = None
-    if previous is not first and b:
+    if previous is not first:
+        # Returning requires one common G1/G3 trio different from G2. Even
+        # partial G1/G3 can force that only common trio to be exactly G2.
         original = first[side]
-        if (delta == 0 or _delta(original, a) == 0
-                or len(set(original["picks"]) | set(b["picks"])) > 3):
+        common = set(original["picks"]) | set(b["picks"] if b else [])
+        if len(common) > 3 or (len(common) == 3 and common == set(a["picks"])):
             restored = False
-        elif _delta(original, b) == 0 and len(set(a["picks"]) | set(b["picks"])) > 3:
+        elif _delta(original, b) == 0 and len(set(a["picks"]) | common) > 3:
             restored = True
     # Conservative upper bounds on categories compatible with partial observations.
     possible = [change]
@@ -183,19 +185,17 @@ def _summary(sets, stage, membership):
     sample = [s for s in sets if stage in s]
     total = len(sample)
 
-    def metric(decisions, eligible, *, draws=0, possible=None):
+    def metric(decisions, eligible, *, draws=0):
         k = sum(hit for _, hit in decisions)
         result = _rate(k, len(decisions), eligible)
         result["draws"] = draws
-        if possible is not None and eligible:
-            result["best"] = possible/eligible
         for field, keys in membership.items():
             spread = _sensitivity(decisions, keys)
             if spread:
                 result[field] = spread
         return result
 
-    def row(view, subset, known=None, possible=None):
+    def row(view, subset, known=None):
         def wins(final):
             decisions, draws = [], 0
             for s in subset:
@@ -211,24 +211,27 @@ def _summary(sets, stage, membership):
         if known is not None:
             matches = {s["index"] for s in subset}
             trials = [(s["index"], s["index"] in matches) for s in known]
-            frequency = metric(trials, total, possible=possible)
+            frequency = metric(trials, total)
         return dict(count=len(subset), frequency=frequency, win=wins(False), final=wins(True))
 
     pairs = defaultdict(list)
     for s in sample:
         pairs[tuple(s[stage][v]["change"] for v in VIEWS)].append(s)
-    paired = [s for key, items in pairs.items() if "unknown" not in key for s in items]
+    def identifiable(condition):
+        # Denominators are specific to the question. A known contradiction
+        # on either side is a definite negative, even if the other is missing.
+        if "unknown" in condition.values():
+            return None
+        return [s for s in sample if all(s[stage][v]["change"] == k for v, k in condition.items())
+                or any(k not in s[stage][v]["possible"] for v, k in condition.items())]
+
     summary = dict(pairs=[])
     for key, items in sorted(pairs.items()):
-        known = paired if "unknown" not in key else None
-        possible = sum(all(category in s[stage][v]["possible"] for v, category in zip(VIEWS, key))
-                       for s in sample)
-        summary["pairs"].append(dict(changes=key, **{v: row(v, items, known, possible) for v in VIEWS}))
+        known = identifiable(dict(zip(VIEWS, key)))
+        summary["pairs"].append(dict(changes=key, **{v: row(v, items, known) for v in VIEWS}))
     for view in VIEWS:
-        known = [s for s in sample if s[stage][view]["change"] != "unknown"]
         rows = {key: row(view, [s for s in sample if s[stage][view]["change"] == key],
-                         known if key != "unknown" else None, sum(key in s[stage][view]["possible"] for s in sample))
-                for key in CHANGES}
+                         identifiable({view: key})) for key in CHANGES}
         if stage == "g3":
             rows["return"] = row(view, [s for s in sample if s[stage][view]["restored"]],
                                  [s for s in sample if s[stage][view]["restored"] is not None])

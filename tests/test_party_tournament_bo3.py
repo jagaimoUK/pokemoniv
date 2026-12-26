@@ -103,7 +103,7 @@ class TournamentBo3Tests(TestCase):
         self.assert_counts(loser["rows"]["swap2"]["win"], 0, 0, 0)
         pairs = {tuple(pair["changes"]): pair for pair in g2["pairs"]}
         self.assertEqual(sum(pair["winner"]["count"] for pair in pairs.values()), 7)
-        self.assert_counts(pairs[("same", "swap3")]["winner"]["frequency"], 1, 6, 7)
+        self.assert_counts(pairs[("same", "swap3")]["winner"]["frequency"], 1, 7, 7)
         self.assert_counts(pairs[("same", "swap3")]["winner"]["win"], 1, 1, 1)
         self.assert_counts(pairs[("same", "swap3")]["loser"]["win"], 0, 1, 1)
         balanced = winner["rows"]["same"]["win"]
@@ -426,10 +426,12 @@ class TournamentBo3Tests(TestCase):
 
     def test_pair_bounds_respect_the_other_side_and_drop_whole_opponents(self):
         refs = self.add_set(("win", "win"))
+        self.roster = self.make_roster()
         refs += self.add_set(("win", "win"), own_g2=(0, 1, 3), enemy_g2=(0, None, None))
         report = self.report(refs)
         pair = next(p for p in report["g2"]["pairs"] if tuple(p["changes"]) == ("same", "same"))
-        self.assert_counts(pair["winner"]["frequency"], 1, 1, 2)
+        self.assert_counts(pair["winner"]["frequency"], 1, 2, 2)
+        self.assertEqual(pair["winner"]["frequency"]["by_opponent"], dict(groups=2, low=0, high=1))
         self.assertEqual(pair["winner"]["frequency"]["best"], .5)
         self.assertEqual(pair["loser"]["frequency"]["best"], .5)
         self.assertEqual(report["g2"]["loser"]["rows"]["swap3"]["frequency"]["best"], 0)
@@ -459,3 +461,29 @@ class TournamentBo3Tests(TestCase):
         view = self.report(refs)["g2"]["winner"]
         for rate in (view["overall"]["win"], view["rows"]["same"]["frequency"]):
             self.assertEqual(rate["by_opponent"], dict(groups=3, low=.5, high=1))
+
+    def test_known_negatives_are_in_the_denominator_only_for_ruled_out_rows(self):
+        refs = self.add_set(("win", "win"))
+        refs += self.add_set(("win", "win"), enemy_g2=(3, None, None))
+        rows = self.report(refs)["g2"]["loser"]["rows"]
+        self.assert_counts(rows["same"]["frequency"], 1, 2, 2)
+        self.assert_counts(rows["swap1"]["frequency"], 0, 1, 2)
+        for row in rows.values():
+            rate = row["frequency"]
+            if rate and rate["n"]:
+                self.assertLessEqual(rate["worst"], rate["rate"])
+                self.assertLessEqual(rate["rate"], rate["best"])
+
+    def test_all_partial_trios_agree_with_legal_completions_for_restoration(self):
+        from itertools import combinations, product
+        from pvpoke_tournament_bo3 import _transition
+        teams = [frozenset(c) for n in range(4) for c in combinations("abcdef", n)]
+        games = {t: dict(own=dict(picks=sorted(t), lead=None), note=None) for t in teams}
+        options = {t: [x for x in teams if len(x) == 3 and t <= x] for t in teams}
+        for first, middle, last in product(teams, repeat=3):
+            outcomes = {a == c and a != b for a, b, c in product(options[first], options[middle], options[last])}
+            expected = outcomes.pop() if len(outcomes) == 1 else None
+            observed = _transition(dict(games[first]), games[middle], games[last], "own")
+            self.assertIs(observed["restored"], expected, (first, middle, last))
+        complete = games[frozenset("abc")]
+        self.assertIs(_transition(dict(complete), complete, None, "own")["restored"], False)
