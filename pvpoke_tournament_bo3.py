@@ -97,20 +97,41 @@ def _transition(first, previous, current, side):
     lead = "unknown"
     if b and a["lead"] and b["lead"]:
         lead = "kept" if a["lead"] == b["lead"] else "changed"
+    elif b and (delta == 3 or any(x["lead"] and len(y["picks"]) == 3 and x["lead"] not in y["picks"]
+                                   for x, y in ((a, b), (b, a)))):
+        lead = "changed"  # Logical exclusion, never assign an unseen lead.
     change = "unknown"
     if delta:
         change = "swap" + str(delta)
     elif delta == 0:
         change = {"kept": "same", "changed": "lead", "unknown": "same_set"}[lead]
     restored = None
-    if previous is not first and delta is not None and _delta(first[side], b) is not None:
-        restored = bool(delta and first[side]["picks"] == b["picks"])
-    return dict(change=change, lead=lead, delta=delta, restored=restored,
+    if previous is not first and b:
+        original = first[side]
+        if (delta == 0 or _delta(original, a) == 0
+                or len(set(original["picks"]) | set(b["picks"])) > 3):
+            restored = False
+        elif _delta(original, b) == 0 and len(set(a["picks"]) | set(b["picks"])) > 3:
+            restored = True
+    # Conservative upper bounds on categories compatible with partial observations.
+    possible = [change]
+    if change == "unknown":
+        left, right = set(a["picks"]), set(b["picks"] if b else [])
+        minimum, maximum = max(0, len(left | right)-3), 3-len(left & right)
+        possible = ["swap"+str(i) for i in range(max(1, minimum), maximum+1)]
+        if not minimum:
+            if lead != "changed":
+                possible.append("same")
+            if lead != "kept":
+                possible.append("lead")
+            if lead == "unknown":
+                possible.append("same_set")
+    return dict(change=change, possible=possible, lead=lead, delta=delta, restored=restored,
                 tags=(current and current["note"] or {}).get(side))
 
 
 def _winning_side(game):
-    return {"win": "own", "loss": "enemy"}.get(game and game["outcome"])
+    return {"win": "own", "loss": "enemy", "draw": "draw"}.get(game and game["outcome"])
 
 
 def _series(games):
@@ -125,8 +146,13 @@ def _series(games):
         return None, "after_sweep"
     if third and not next_winner:
         return None, "unresolved_g2"
-    tied = bool(next_winner and next_winner != winner)
+    tied = next_winner in ("own", "enemy") and next_winner != winner
     final = _winning_side(third) if tied else next_winner
+    if next_winner == "draw":
+        # A third game can complete two wins after a draw. It was not played
+        # from 1-1, so it never enters the deciding-game cohort.
+        last = _winning_side(third)
+        final = last if last in (winner, None) else "draw"
     item = dict(games=games, g1=winner, final=final)
     for stage, previous, current in (("g2", first, second), ("g3", second, third)):
         if stage == "g3" and not tied:
@@ -146,7 +172,7 @@ def _sensitivity(decisions, membership):
         if key is None:
             return None  # Do not invent independent events for undated/unattached sets.
         groups[key].append(won)
-    if len(groups) < 2 or len(groups) == len(decisions):
+    if len(groups) < 2:
         return None
     k = sum(won for _, won in decisions)
     rates = [(k-sum(group))/(len(decisions)-len(group)) for group in groups.values()]
@@ -157,44 +183,62 @@ def _summary(sets, stage, membership):
     sample = [s for s in sets if stage in s]
     total = len(sample)
 
-    def row(view, subset, known):
+    def metric(decisions, eligible, *, draws=0, possible=None):
+        k = sum(hit for _, hit in decisions)
+        result = _rate(k, len(decisions), eligible)
+        result["draws"] = draws
+        if possible is not None and eligible:
+            result["best"] = possible/eligible
+        for field, keys in membership.items():
+            spread = _sensitivity(decisions, keys)
+            if spread:
+                result[field] = spread
+        return result
+
+    def row(view, subset, known=None, possible=None):
         def wins(final):
-            decisions = []
+            decisions, draws = [], 0
             for s in subset:
                 outcome = s["final"] if final else s[stage]["result"]
-                if outcome is not None:
+                if outcome == "draw":
+                    draws += 1
+                elif outcome is not None:
                     won = (outcome == s["g1"]) == (view == "winner")
                     decisions.append((s["index"], won))
-            result = _rate(sum(won for _, won in decisions), len(decisions), len(subset))
-            for field, keys in membership.items():
-                spread = _sensitivity(decisions, keys)
-                if spread:
-                    result[field] = spread
-            return result
+            return metric(decisions, len(subset)-draws, draws=draws)
 
-        return dict(count=len(subset), frequency=_rate(len(subset), known, total) if known is not None else None,
-                    win=wins(False), final=wins(True))
+        frequency = None
+        if known is not None:
+            matches = {s["index"] for s in subset}
+            trials = [(s["index"], s["index"] in matches) for s in known]
+            frequency = metric(trials, total, possible=possible)
+        return dict(count=len(subset), frequency=frequency, win=wins(False), final=wins(True))
 
     pairs = defaultdict(list)
     for s in sample:
         pairs[tuple(s[stage][v]["change"] for v in VIEWS)].append(s)
-    paired_n = sum(len(items) for key, items in pairs.items() if "unknown" not in key)
-    summary = dict(pairs=[dict(changes=key, **{v: row(v, items, paired_n if "unknown" not in key else None)
-                                               for v in VIEWS}) for key, items in sorted(pairs.items())])
+    paired = [s for key, items in pairs.items() if "unknown" not in key for s in items]
+    summary = dict(pairs=[])
+    for key, items in sorted(pairs.items()):
+        known = paired if "unknown" not in key else None
+        possible = sum(all(category in s[stage][v]["possible"] for v, category in zip(VIEWS, key))
+                       for s in sample)
+        summary["pairs"].append(dict(changes=key, **{v: row(v, items, known, possible) for v in VIEWS}))
     for view in VIEWS:
-        known = sum(s[stage][view]["change"] != "unknown" for s in sample)
+        known = [s for s in sample if s[stage][view]["change"] != "unknown"]
         rows = {key: row(view, [s for s in sample if s[stage][view]["change"] == key],
-                         known if key != "unknown" else None) for key in CHANGES}
+                         known if key != "unknown" else None, sum(key in s[stage][view]["possible"] for s in sample))
+                for key in CHANGES}
         if stage == "g3":
             rows["return"] = row(view, [s for s in sample if s[stage][view]["restored"]],
-                                 sum(s[stage][view]["restored"] is not None for s in sample))
+                                 [s for s in sample if s[stage][view]["restored"] is not None])
         tagged = [s for s in sample if s[stage][view]["tags"] is not None]
-        labels = {tag: row(view, [s for s in tagged if tag in s[stage][view]["tags"]], len(tagged))
+        labels = {tag: row(view, [s for s in tagged if tag in s[stage][view]["tags"]], tagged)
                   for tag in TAGS}
-        lead_n = sum(s[stage][view]["lead"] != "unknown" for s in sample)
+        leads_known = [s for s in sample if s[stage][view]["lead"] != "unknown"]
         leads = {key: row(view, [s for s in sample if s[stage][view]["lead"] == key],
-                          lead_n if key != "unknown" else None) for key in ("kept", "changed", "unknown")}
-        summary[view] = dict(overall=row(view, sample, total), rows=rows, labels=labels, leads=leads)
+                          leads_known if key != "unknown" else None) for key in ("kept", "changed", "unknown")}
+        summary[view] = dict(overall=row(view, sample, sample), rows=rows, labels=labels, leads=leads)
     summary["draws"] = sum(g["outcome"] == "draw" for s in sample for g in s["games"]
                            if g["game"] == (2 if stage == "g2" else 3))
     return summary

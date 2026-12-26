@@ -17,17 +17,18 @@ function tournamentBo3(options){
  };
  const percent=n=>(n*100).toFixed(1)+'%';
  const stat=(title,x)=>{
-  const p=node('p',title+'　'+(x.n?x.k+'/'+x.n+'（'+percent(x.rate)+'）':'— '+(x.r?'結果不明':'対象なし')));
+  const p=node('p',title+'　'+(x.n?x.k+'/'+x.n+'（'+percent(x.rate)+'）':'— '+(x.r?'確認できた件数なし':'対象なし')));
   if(x.n){
    const bar=node('span');bar.setAttribute('aria-hidden','true');
    Object.assign(bar.style,{display:'block',margin:'5px 0',height:'6px',background:'currentColor',
     opacity:'.75',width:percent(x.high-x.low),marginLeft:percent(x.low)});
-   p.append(bar,node('small','95%区間 '+percent(x.low)+'〜'+percent(x.high)));
+   p.append(bar,node('small','参考95%区間 '+percent(x.low)+'〜'+percent(x.high)));
   }
+  if(x.draws)p.append(node('br'),node('small','引分・2勝未達の確定分 '+x.draws+'件を分母から除外'));
   if(x.u)p.append(node('br'),node('small','対象 '+x.r+'・不明 '+x.u+'件を含めた範囲 '+percent(x.worst)+'〜'+percent(x.best)));
   for(const [key,label] of [['by_event','大会'],['by_opponent','相手']]){
    const span=x[key];if(!span)continue;
-   p.append(node('br'),node('small',label+span.groups+(key==='by_event'?'件から1大会':'人から1人')+'ずつ除いた勝率 '+percent(span.low)+'〜'+percent(span.high)));
+   p.append(node('br'),node('small',label+span.groups+(key==='by_event'?'件から1大会':'人から1人')+'ずつ除いた割合 '+percent(span.low)+'〜'+percent(span.high)));
   }
   return p;
  };
@@ -82,8 +83,9 @@ function tournamentBo3(options){
   };
  }
  function card(s){
-  const score=s.final?(s.g3?s.final===s.g1?'2–1':'1–2':'2–0'):s.g3?'1–1 → 未確定':'未確定';
-  const final=s.final?'セット勝者 '+(s.final==='own'?'自分':'相手'):'セット未確定';
+  const noWinner=s.final==='draw';
+  const score=noWinner?'2勝なし':s.g2.result==='draw'?(s.final?'2勝・1分':'G2引分'):s.final?(s.g3?s.final===s.g1?'2–1':'1–2':'2–0'):s.g3?'1–1 → 未確定':'未確定';
+  const final=noWinner?'勝者未決':s.final?'セット勝者 '+(s.final==='own'?'自分':'相手'):'セット未確定';
   const d=details(options.caption(s.games[0].ref)+' ｜ '+regions[s.region]+' ｜ G1勝者 '+(s.g1==='own'?'自分':'相手')+' '+score+' ｜ '+final,'bo3-set');
   d.ontoggle=()=>{
    if(!d.open||d.children.length>1)return;
@@ -129,8 +131,8 @@ function tournamentBo3(options){
   }
   if(!data.sets.length){panel.append(node('p','G1の勝敗が分かるセットを、試合を省かずに選んでください。'));return;}
   const caveats=details('集計方法と読み方');
-  caveats.append(node('p','記録上の勝ち数または該当数 K ／ 確認できた数 N。対象 R のうち不明 U＝R−N は分母から除き、全件を含む最小〜最大も示します。引分は勝敗不明に含めます。先発が不明でも3体が分かれば入替数を数えます。'),
-   node('p','棒は独立を仮定したWilsonの95%区間です。双方は同一セットで、同じ選手や大会の繰り返しもあり、区間は参考値です。勝敗が分かる試合に複数の大会や相手があり、同じ大会や相手が繰り返し登場した場合は、1大会・1人ずつ除いたときの勝率の幅も示します。大会が未設定なら大会別の幅は出しません。相手の強さ・地域・時期・ルール・配信や記録の偏りは未調整です。'),
+  caveats.append(node('p','記録上の勝ち数または該当数 K ／ 確認できた数 N。対象 R のうち不明 U＝R−N は分母から除き、全件を含む最小〜最大も示します。引分は欠測と区別し、勝敗の割合から除きます。G2が引分でも3戦で2勝すればセット勝ちに含め、1勝1敗からのG3には含めません。選出頻度の上限は既知の選出と両立しない区分を除いた参考値です。'),
+   node('p','棒は独立を仮定したWilsonの95%区間です。双方は同一セットで、同じ選手や大会の繰り返しもあり、区間は参考値です。各分母に複数の大会や相手がある場合は、1大会・1人ずつ除いたときの割合の幅も示します。大会が未設定なら大会別の幅は出しません。相手の強さ・地域・時期・ルール・配信や記録の偏りは未調整です。'),
    node('p','選択した記録での探索的な比較です。多数の区分を比べると偶然の差も出ます。最善手や因果、実戦全体の勝率は判断できません。後の大会・別選手での検証は別に必要です。別登録の重複は元の記録で確認してください。地域は同じセットで一致した指定を使い、指定なし・矛盾は不明です。'));
   panel.append(node('p','同じセットを両側から見た記録です。試算は含みません。勝率の差は参考値です。','note'),caveats);
   for(const stage of ['g2','g3']){
@@ -144,8 +146,8 @@ function tournamentBo3(options){
     const list=details('勝ち例・負け例と未確定の記録（'+subset.length+'）','bo3-examples');
     list.ontoggle=()=>{
      if(!list.open||list.children.length>1)return;
-     for(const [title,win] of [['G1勝者が勝利',true],['G1敗者が勝利',false],['未確定',null]]){
-      const cases=subset.filter(s=>(s[stage].result?s[stage].result===s.g1:null)===win);
+     for(const [title,win] of [['G1勝者が勝利',true],['G1敗者が勝利',false],['引分','draw'],['未確定',null]]){
+      const cases=subset.filter(s=>(s[stage].result==='draw'?'draw':s[stage].result?s[stage].result===s.g1:null)===win);
       list.append(node('p',stage.toUpperCase()+' ｜ '+title+' '+cases.length+'件'));
       for(const s of cases)list.append(card(s));
      }
@@ -162,8 +164,12 @@ function tournamentBo3(options){
     const section=node('article');block.append(section);section.append(node('strong',label));
     scores(section,record.overall);
     const show=(host,text,row,match)=>{
-     if(!row.count){host.append(node('p',text+'　0件'));return;}
-     const entry=details(text+' ｜ '+row.count+'件・'+title+' '+(row.win.n?row.win.k+'/'+row.win.n:'未確定'),'bo3-row');
+     if(!row.count){
+      if(row.frequency?.r)host.append(stat(text+'　0件',row.frequency));
+      else host.append(node('p',text+'　0件'));
+      return;
+     }
+     const entry=details(text+' ｜ '+row.count+'件・'+title+' '+(row.win.n?row.win.k+'/'+row.win.n:row.win.draws===row.count?'引分':'未確定'),'bo3-row');
      if(row.frequency)entry.append(stat('選出頻度',row.frequency));
      scores(entry,row);examples(entry,data.sets.filter(s=>s[stage]&&match(s[stage][view])));host.append(entry);
     };
@@ -173,6 +179,7 @@ function tournamentBo3(options){
     breakdown.append(node('p','入替数の分かるセットでの観測割合です。先発不明は独立の区分にしています。'+
      (second?'':'復帰はG2で入れ替えてG1の3体に戻した内数です。'),'note'));
     const leads=details(label+'の先発別（入替数を問わず）');section.append(leads);
+    leads.append(node('p','先発が片方でも不明なら、同じ先発があり得ないときだけ変更に含めます。ポケモン名は補いません。','note'));
     for(const [k,row] of Object.entries(record.leads))
      show(leads,{kept:'先発維持',changed:'先発変更',unknown:'先発不明'}[k],row,t=>t.lead===k);
     const labels=details(label+'の構築・戦術別（仮説）');section.append(labels);

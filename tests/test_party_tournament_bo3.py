@@ -159,7 +159,8 @@ class TournamentBo3Tests(TestCase):
         self.assertEqual(result["g2"]["draws"], 1)
         self.assertEqual(sorted(len(series["games"]) for series in result["sets"]), [1, 2, 2])
         for side in ("winner", "loser"):
-            self.assert_counts(result["g2"][side]["overall"]["win"], 0, 0, 3)
+            self.assert_counts(result["g2"][side]["overall"]["win"], 0, 0, 2)
+            self.assertEqual(result["g2"][side]["overall"]["win"]["draws"], 1)
             self.assert_counts(result["g2"][side]["overall"]["final"], 0, 0, 3)
             self.assert_counts(result["g3"][side]["overall"]["win"], 0, 0, 0)
 
@@ -171,8 +172,9 @@ class TournamentBo3Tests(TestCase):
         self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 1, 1)
         self.assert_counts(result["g2"]["loser"]["overall"]["win"], 1, 1, 1)
         for side in ("winner", "loser"):
-            self.assert_counts(result["g2"][side]["overall"]["final"], 0, 0, 1)
-            self.assert_counts(result["g3"][side]["overall"]["win"], 0, 0, 1)
+            self.assert_counts(result["g2"][side]["overall"]["final"], 0, 0, 0)
+            self.assert_counts(result["g3"][side]["overall"]["win"], 0, 0, 0)
+            self.assertEqual(result["g3"][side]["overall"]["win"]["draws"], 1)
 
     def test_ambiguous_sets_and_unassigned_rows_do_not_inflate_rates(self):
         refs = self.add_set(("win", "win", "loss"))
@@ -403,3 +405,57 @@ class TournamentBo3Tests(TestCase):
         self.assertNotIn("by_event", report["g2"]["winner"]["overall"]["final"])
         extra = self.add_set(("win", "win"))
         self.assertNotIn("by_event", self.report(refs+extra)["g2"]["winner"]["overall"]["win"])
+
+    def test_known_draw_cannot_inflate_missing_upper_bound_or_create_a_split(self):
+        refs = self.add_set(("win", "draw", "win"))
+        refs += self.add_set(("loss", "draw", "win"))
+        refs += self.add_set(("win", "loss", "draw"))
+        report = self.report(refs)
+        self.assertEqual(len(report["sets"]), 3)
+        second = report["g2"]["winner"]["overall"]
+        self.assert_counts(second["win"], 0, 1, 1)
+        self.assertEqual(second["win"]["draws"], 2)
+        self.assert_counts(second["final"], 1, 1, 1)
+        self.assertEqual(second["final"]["draws"], 2)
+        self.assertEqual(report["g3"]["winner"]["overall"]["count"], 1)
+        for side in ("winner", "loser"):
+            rate = report["g3"][side]["overall"]["win"]
+            self.assertEqual(rate["draws"], 1)
+            self.assertEqual(rate["u"], 0)
+            self.assertIsNone(rate["best"])
+
+    def test_pair_bounds_respect_the_other_side_and_drop_whole_opponents(self):
+        refs = self.add_set(("win", "win"))
+        refs += self.add_set(("win", "win"), own_g2=(0, 1, 3), enemy_g2=(0, None, None))
+        report = self.report(refs)
+        pair = next(p for p in report["g2"]["pairs"] if tuple(p["changes"]) == ("same", "same"))
+        self.assert_counts(pair["winner"]["frequency"], 1, 1, 2)
+        self.assertEqual(pair["winner"]["frequency"]["best"], .5)
+        self.assertEqual(pair["loser"]["frequency"]["best"], .5)
+        self.assertEqual(report["g2"]["loser"]["rows"]["swap3"]["frequency"]["best"], 0)
+
+    def test_lead_change_can_be_certain_without_guessing_the_next_lead(self):
+        from pvpoke_tournament_bo3 import _transition
+        def team(lead, choices):
+            return {"note": None, "own": dict(lead=lead, picks=list(choices))}
+        first = team("a", "abc")
+        for previous, current in [(first, team(None, "bcd")), (team(None, "bcd"), first),
+                                  (team(None, "abc"), team(None, "def"))]:
+            self.assertEqual(_transition(previous, previous, current, "own")["lead"], "changed")
+        self.assertEqual(_transition(first, first, team(None, "bc"), "own")["lead"], "unknown")
+        incomplete, other = team(None, ""), team(None, "abd")
+        self.assertIs(_transition(first, incomplete, other, "own")["restored"], False)
+        self.assertIs(_transition(incomplete, other, other, "own")["restored"], False)
+        self.assertIsNone(_transition(first, incomplete, first, "own")["restored"])
+
+    def test_sensitivity_for_frequency_includes_singleton_groups(self):
+        refs = []
+        for i in range(3):
+            roster = self.make_roster()
+            series, first = self.add_game(1, "win", roster=roster)
+            _, second = self.add_game(2, "win" if i < 2 else "loss", roster=roster, series=series,
+                                      own=DEFAULT_PICKS if i < 2 else (0, 1, 3))
+            refs.extend([first, second])
+        view = self.report(refs)["g2"]["winner"]
+        for rate in (view["overall"]["win"], view["rows"]["same"]["frequency"]):
+            self.assertEqual(rate["by_opponent"], dict(groups=3, low=.5, high=1))
