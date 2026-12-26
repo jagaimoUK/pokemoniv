@@ -20,6 +20,7 @@ const roles=reviewRoles||process.argv.includes('--roles');
 const evidence=roles||process.argv.includes('--evidence')||hypothesis||cpEvidence;
 const videoVisual=!!process.env.TEST_VIDEO_VISUAL;
 const videoR01=process.env.TEST_VIDEO_R01;
+const videoEntry=process.env.TEST_VIDEO_ENTRY;
 const videoWide=!!process.env.TEST_VIDEO_WIDE;
 const wideVideo=videoR01||process.env.TEST_VIDEO_TURNS||videoWide;
 if(videoVisual)assert.ok(process.env.TEST_VIDEO_STREAM&&!process.env.TEST_VIDEO_GAP&&!videoWide,
@@ -337,6 +338,10 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
+    if(videoEntry==='empty'&&action==='list-records'){
+     const body=Buffer.from(JSON.stringify({records:[],rosters:[],events:[],more:false})).toString('base64');
+     return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+    }
     if(consultation&&action==='list-opponents'&&onlyOpponent){
      const body=Buffer.from(JSON.stringify({opponents:[onlyOpponent]})).toString('base64');
      onlyOpponent=null;
@@ -470,6 +475,41 @@ async function scenario(width){
   };
   await send('Page.navigate',{url:conf.url+'/app/party'});
   await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
+  if(videoEntry){
+   await wait('!'+find('#workspace')+'.hidden');
+   const screenshot=async phase=>{
+    const out=process.env.VIDEO_ENTRY_SCREENSHOTS;
+    if(!out)return;
+    const image=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+    fs.writeFileSync(path.join(out,phase+'-'+width+'.png'),Buffer.from(image.data,'base64'));
+   };
+   if(videoEntry==='before'){
+    assert.ok(await js('!document.querySelector("#partyVideoOpen")'));
+    await screenshot('before');return;
+   }
+   const entry=find('#partyVideoOpen');
+   assert.ok(await js(`scrollY===0 && ${entry}.getBoundingClientRect().top>=0 &&
+    ${entry}.getBoundingClientRect().bottom<=innerHeight && !${find('#compose')}.hidden`));
+   await layout();await screenshot('after');
+   const initial=calls.length;
+   await tap('#partyVideoOpen');
+   if(videoEntry==='empty'){
+    await has('#partyVideoPickStatus','保存された試合はまだありません');
+    await tap('#partyVideoAdd');
+    assert.ok(await js('!'+find('#selection')+'.hidden && document.activeElement.id==="tourStepRecordTitle"'));
+    assert.deepEqual(calls.slice(initial).filter(op=>op!=='list-opponents'),['list-records']);
+    console.log(width,'PASS top recording entry with no saved games');return;
+   }
+   await has('#partyVideoPickStatus','試合を1つ選んでください');
+   await screenshot('pick');
+   await tap('#partyVideoMatches button:first-child');
+   await has('#tourVideoMessage','まだ振り返りはありません');
+   assert.ok(await js('!'+find('#tourVideoPanel')+'.hidden && !!'+find('#tourVideoLocal')+' && !!'+find('#tourVideoStream')));
+   assert.deepEqual(calls.slice(initial).filter(op=>op!=='list-opponents'),['list-records','read-video-review']);
+   assert.ok(await js('document.querySelectorAll("[data-video-ref]").length===15'));
+   await screenshot('review');await layout();assert.deepEqual(errors,[]);
+   console.log(width,'PASS visible top recording entry, saved game chooser, local MP4 and permission-gated stream');return;
+  }
   await tap('#partyLibraryOpen');
   const party=(evidence||reviewSwitch)?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
   assert.ok(party>0);await select('#saved',party);await tap('#load');
