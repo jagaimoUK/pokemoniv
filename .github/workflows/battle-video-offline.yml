@@ -51,6 +51,7 @@ jobs:
           TEST_VIDEO_R01="$fixture_dir" node tests/browser_tournament_record_selection.cjs
           TEST_VIDEO_R01="$fixture_dir" TEST_VIDEO_SCENE=1 node tests/browser_tournament_record_selection.cjs 320 390
           TEST_VIDEO_R01="$fixture_dir" TEST_VIDEO_SCENE=auth node tests/browser_tournament_record_selection.cjs 320 390
+          TEST_VIDEO_R01="$fixture_dir" TEST_VIDEO_SCENE=voice node tests/browser_tournament_record_selection.cjs 320 390
       - name: Embedded 153-turn review at four widths
         run: |
           export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"

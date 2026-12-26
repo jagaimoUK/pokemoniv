@@ -285,6 +285,7 @@ async function scenario(width){
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let recordingListFailure=0,holdRecordingList=false,heldRecordingList=null;
  let sceneReadFailure=0,holdSceneRead=false,heldSceneRead=null,alternateSceneOwner=false;
+ let holdVoiceRead=false,heldVoiceRead=null;
  let holdRecordingOpponents=false,heldRecordingOpponents=null;
  let switchRecordingOwner=false;
  const recordingListRequests=[];
@@ -421,7 +422,10 @@ async function scenario(width){
      lostCorrectionResponses.add(requestId);
      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
     }
-    if(action==='video-consult'||action==='video-team'||action==='save-video-review')videoRequests.push(payload);
+    if(action==='read-video-scene-note'&&holdVoiceRead){
+     holdVoiceRead=false;heldVoiceRead=requestId;return;
+    }
+    if(['video-consult','video-team','save-video-review','save-video-scene-note'].includes(action))videoRequests.push(payload);
     if(action==='video-consult'&&fault){
      const code=fault===429?429:502;
      fault=false;return void send('Fetch.fulfillRequest',{requestId,responseCode:code,body:''});
@@ -1373,7 +1377,13 @@ async function scenario(width){
      assert.ok(heldSceneRead);
      await send('Fetch.fulfillRequest',{requestId:heldSceneRead,responseCode:code,body:''});heldSceneRead=null;
     },
-    switchSceneOwner:()=>{alternateSceneOwner=true;}});
+    switchSceneOwner:()=>{alternateSceneOwner=true;},
+    holdVoice:()=>{holdVoiceRead=true;},
+    releaseVoice:async()=>{
+     for(let i=0;i<20&&!heldVoiceRead;i++)await sleep(50);
+     assert.ok(heldVoiceRead);
+     await send('Fetch.continueRequest',{requestId:heldVoiceRead});heldVoiceRead=null;
+    }});
    return;
   }
   if(process.env.TEST_VIDEO_STREAM){

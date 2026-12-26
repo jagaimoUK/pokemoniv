@@ -232,25 +232,67 @@ def _saved_review(db, identity):
     return (row[0], archive.unpacked(db, identity, *row)) if row else (None, None)
 
 
+def _scene_note(db, key):
+    row = db.execute("""SELECT revision,content FROM tournament_video_scene_notes_v1
+        WHERE owner=? AND roster=? AND source_key=? AND ref=? AND version=? AND source_us=?""", key).fetchone()
+    return dict(revision=row[0], note=json.loads(row[1]) if row[1] is not None else None) if row else dict(revision=0, note=None)
+
+
+def _save_scene_note(db, key, args, start, end):
+    previous, note = args["previous"], args["note"]
+    try:
+        check(archive.integer(previous, 0, 2**31 - 2))
+        if note is not None:
+            check(type(note) is dict and set(note) == {"speech_start_us", "speech_end_us", "text"})
+            first, last, text = (note[name] for name in ("speech_start_us", "speech_end_us", "text"))
+            check(first is None or archive.integer(first, start, end - 1))
+            check(last is None or archive.integer(last, start, end))
+            check(first is None or last is None or first < last)
+            check(type(text) is str and 0 < len(text) <= 300 and text.strip() and
+                  not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", text))
+            note = dict(note, text=text.replace("\r\n", "\n").replace("\r", "\n").strip())
+    except ValueError:
+        raise Denied("invalid_video_scene_note", 400) from None
+    current = _scene_note(db, key)
+    if previous != current["revision"]:
+        raise Denied("stale_video_scene_note", 409)
+    if note == current["note"]:
+        return current
+    revision = previous + 1
+    content = None if note is None else json.dumps(note, separators=(",", ":"))
+    # Keep a revision on deletion so another tab cannot replay an old write.
+    db.execute("""INSERT INTO tournament_video_scene_notes_v1 VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(owner,roster,source_key,ref,version,source_us)
+        DO UPDATE SET revision=excluded.revision,content=excluded.content""", (*key, revision, content))
+    return dict(revision=revision, note=note)
+
+
 def request_scene(registry, owner, args):
     from pvpoke_tournament_event_analysis import _selected, _read_game
     from pvpoke_tournament_registry import _keys
 
     op = args["operation"]
     reading = op == "read-video-scene"
+    read_note = op == "read-video-scene-note"
+    save_note = op == "save-video-scene-note"
     missing = Denied("video_scene_unavailable", 404)
     if reading:
         _keys(args, ("id",))
         if type(args["id"]) is not str or not re.fullmatch(r"[0-9a-f]{32}", args["id"]):
             raise missing
     else:
-        _keys(args, ("ref", "version", "source_us"))
+        fields = ("ref", "version", "source_us")
+        if read_note or save_note:
+            fields += ("asset",)
+        if save_note:
+            fields += ("previous", "note")
+        _keys(args, fields)
         ref, version, source_us = (args[k] for k in ("ref", "version", "source_us"))
         if (type(version) is not str or not re.fullmatch(r"[0-9a-f]{64}", version) or
                 type(source_us) is not int or not 0 <= source_us <= 86_400_000_000):
             raise missing
     with closing(registry._db()) as db, db:
-        db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
+        db.execute("BEGIN" if reading or read_note else "BEGIN IMMEDIATE")
         now = int(time.time())
         if reading:
             link = db.execute("""SELECT ref,version,source_us,expires FROM tournament_video_scenes_v1
@@ -276,11 +318,22 @@ def request_scene(registry, owner, args):
         file_us = source_us - offset
         if not start <= file_us < end:
             raise missing
+        note_key = (*identity, ref, version, source_us)
+        if read_note or save_note:
+            if args["asset"] != asset:
+                raise missing
+            if read_note:
+                return _scene_note(db, note_key)
+            return _save_scene_note(db, note_key, args, start + offset, end + offset)
         if reading:
             point = min(review["points"], key=lambda row: abs(start + row[2] - file_us))
-            return dict(asset=asset, file_us=file_us, source_us=source_us,
-                        observation_us=start + offset + point[2], observed=point[3:7], quality=point[7],
-                        broadcast=bool(offset), expires=expires)
+            result = dict(asset=asset, file_us=file_us, source_us=source_us,
+                          observation_us=start + offset + point[2], observed=point[3:7], quality=point[7],
+                          broadcast=bool(offset), expires=expires)
+            note = _scene_note(db, note_key)["note"]
+            if note is not None:
+                result["voice_note"] = note
+            return result
 
         key = (*identity, source_us)
         if op == "revoke-video-scene":

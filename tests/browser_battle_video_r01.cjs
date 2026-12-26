@@ -40,7 +40,7 @@ async function checkAppearance({js, find, layout, width}) {
 
 module.exports = async function runR01({
  width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
- failSceneRead,holdScene,closeHeldScene,switchSceneOwner,
+ failSceneRead,holdScene,closeHeldScene,switchSceneOwner,holdVoice,releaseVoice,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -138,6 +138,12 @@ module.exports = async function runR01({
   assert.equal(link.search,'');
   assert.match(link.hash,/^#scene=[0-9a-f]{32}$/);
   assert.ok(!url.includes(localSaved.ref),'the link contains only the opaque selector');
+  if(process.env.TEST_VIDEO_SCENE==='voice'){
+   const checkVoice=require('./browser_battle_video_voice_note.cjs');
+   await checkVoice({width,fixtures,localFile,link,calls,videoRequests,errors,send,js,find,wait,
+    tap,text,has,layout,stable,fill,attach,holdVoice,releaseVoice,screenshot,conf});
+   return;
+  }
   if(process.env.TEST_VIDEO_SCENE==='auth'){
    const beforeAuth=calls.length;
    const scenePlayer=find('#partyVideoScenePlayer');

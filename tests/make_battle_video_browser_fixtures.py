@@ -33,6 +33,11 @@ def main(folder):
                     "-bf", "0", "-use_editlist", "0", str(folder / "local.mp4")], check=True)
     media = (folder / "local.mp4").read_bytes()
     (folder / "different.mp4").write_bytes(media + b"\0\0\0\x08free")
+    # Remove the first two source seconds; this is a different file, even
+    # when its relative timeline overlaps the selected original scene.
+    subprocess.run(["ffmpeg", "-v", "error", "-ss", "2", "-i", str(folder / "local.mp4"),
+                    "-t", "5", "-an", "-c:v", "libx264", "-threads", "1", "-bf", "0",
+                    "-use_editlist", "0", str(folder / "trimmed.mp4")], check=True)
 
     # Match the Android instrumentation fixture's source PTS and frame
     # indices. The 4096-point extension exercises only the file-size limit.

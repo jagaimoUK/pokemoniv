@@ -23,7 +23,8 @@ OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-ga
                         "read-match-review", "correct-match-review", "save-match-reflection",
                         "save-selection-reflection", "list-selection-reflections",
                         "read-video-review", "save-video-review", "video-team", "video-consult",
-                        "issue-video-scene", "read-video-scene", "revoke-video-scene"})
+                        "issue-video-scene", "read-video-scene", "revoke-video-scene",
+                        "read-video-scene-note", "save-video-scene-note"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
 MAX_OPPONENTS, MAX_ROSTERS, MAX_SERIES = 64, 12, 64
@@ -724,6 +725,11 @@ class TournamentRegistry:
                 ref TEXT NOT NULL,version TEXT NOT NULL,source_us INTEGER NOT NULL,
                 id TEXT NOT NULL,expires INTEGER NOT NULL,
                 PRIMARY KEY(owner,roster,source_key,source_us),UNIQUE(owner,id));
+              CREATE TABLE IF NOT EXISTS tournament_video_scene_notes_v1(
+                owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,
+                ref TEXT NOT NULL,version TEXT NOT NULL,source_us INTEGER NOT NULL,
+                revision INTEGER NOT NULL,content TEXT,
+                PRIMARY KEY(owner,roster,source_key,ref,version,source_us));
               CREATE TABLE IF NOT EXISTS tournament_video_exercises_v1(
                 owner TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,content TEXT NOT NULL,
                 PRIMARY KEY(owner,scope,kind,id));
@@ -942,7 +948,8 @@ class TournamentRegistry:
             if op in ("read-video-review", "save-video-review"):
                 from pvpoke_battle_video_review import request_review
                 return request_review(self, owner, args)
-            if op in ("issue-video-scene", "read-video-scene", "revoke-video-scene"):
+            if op in ("issue-video-scene", "read-video-scene", "revoke-video-scene",
+                      "read-video-scene-note", "save-video-scene-note"):
                 from pvpoke_battle_video_review import request_scene
                 return request_scene(self, owner, args)
             if op == "list-practice-positions":

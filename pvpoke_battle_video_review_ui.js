@@ -78,6 +78,19 @@ function validateLocalBattleReview(d){
  }
 }
 
+function videoVoiceTimes(note){
+ const time=us=>us===null?'不明':battleVideoVisual.seconds(us);
+ return '発言の時刻 '+time(note.speech_start_us)+' 〜 '+time(note.speech_end_us);
+}
+
+function videoVoiceInput(value){
+ const text=value.trim();
+ if(!text)return null;
+ if(!/^\d{1,5}(?:\.\d{1,6})?$/.test(text))throw Error();
+ const [seconds,fraction='']=text.split('.');
+ return Number(seconds)*1e6+Number(fraction.padEnd(6,'0'));
+}
+
 // Local preview. Only a deliberate save sends a compact note to this owner's registry.
 function battleVideoReview({host,call,valid,caption,fail}){
  const section=node('section');section.id='tourVideoReview';section.hidden=true;
@@ -87,17 +100,45 @@ function battleVideoReview({host,call,valid,caption,fail}){
  const message=make('p','Message');message.setAttribute('role','status');
  const sceneControls=make('div','SceneControls'),sceneCopy=make('button','SceneCopy','場面リンクをコピー');
  const sceneRevoke=make('button','SceneRevoke','この場面のリンクを無効にする');
+ const voiceOpen=make('button','VoiceOpen','この場面の所感を開く');
  const sceneText=make('textarea','SceneText'),sceneStatus=make('p','SceneStatus');
  sceneText.readOnly=true;sceneText.hidden=true;sceneText.rows=3;
  sceneText.setAttribute('aria-label','コピーする場面リンクと時刻');
  sceneText.style.cssText='width:100%;max-width:100%;box-sizing:border-box';
  sceneStatus.setAttribute('role','status');
- for(const button of [sceneCopy,sceneRevoke]){
+ for(const button of [sceneCopy,sceneRevoke,voiceOpen]){
   button.type='button';button.style.cssText='max-width:100%;white-space:normal;min-height:44px';
  }
  sceneControls.hidden=true;
  sceneControls.append(node('p','本人のログインが必要です。有効期間は7日です。再生には同じ元動画を選んでください。'),
-  sceneCopy,sceneRevoke,sceneText,sceneStatus);
+  sceneCopy,sceneRevoke,voiceOpen,sceneText,sceneStatus);
+ const voicePanel=make('section','VoicePanel'),voiceHeading=make('h4','VoiceHeading','本人の所感');
+ const voiceTargetTime=make('p','VoiceTargetTime'),voiceStatus=make('p','VoiceStatus');
+ const voiceMediaHint=node('p','編集するには同じ元動画を照合してください。');
+ voicePanel.hidden=true;voicePanel.setAttribute('aria-labelledby',voiceHeading.id);
+ voiceStatus.setAttribute('role','status');
+ const voiceStart=make('input','VoiceStart'),voiceEnd=make('input','VoiceEnd');
+ const voiceText=make('textarea','VoiceText'),voiceClipboard=make('textarea','VoiceClipboard');
+ for(const input of [voiceStart,voiceEnd]){
+  input.inputMode='decimal';input.maxLength=12;input.placeholder='不明なら空欄';
+ }
+ for(const area of [voiceText,voiceClipboard]){
+  area.rows=3;area.style.cssText='width:100%;box-sizing:border-box';
+ }
+ voiceText.maxLength=300;voiceClipboard.readOnly=true;voiceClipboard.hidden=true;
+ voiceClipboard.setAttribute('aria-label','コピーする時刻と確定した所感');
+ const voiceLabel=(title,input)=>{const label=node('label',title);label.append(input);return label;};
+ const voiceSave=make('button','VoiceSave','所感を保存'),voiceDelete=make('button','VoiceDelete','所感を削除');
+ const voiceReload=make('button','VoiceReload','保存した所感を確認'),voiceClose=make('button','VoiceClose','所感を閉じる');
+ const voiceCopy=make('button','VoiceCopy','時刻と確定した所感をコピー');
+ const voiceJump=make('button','VoiceJump','発言開始へ移動');
+ for(const button of [voiceSave,voiceDelete,voiceReload,voiceClose,voiceCopy,voiceJump]){
+  button.type='button';button.style.cssText='max-width:100%;white-space:normal;min-height:44px';
+ }
+ voicePanel.append(voiceHeading,voiceTargetTime,voiceMediaHint,voiceLabel('発言開始（元時刻の秒）',voiceStart),
+  voiceLabel('発言終了（元時刻の秒）',voiceEnd),voiceLabel('聞き取った内容や本人の所感',voiceText),
+  voiceSave,voiceDelete,voiceReload,voiceJump,voiceCopy,voiceClose,voiceStatus,voiceClipboard);
+ let voiceTarget=null,voiceData=null,voiceBusy=false,voiceReadRequired=false;
  const title=make('h4','Game'),details=make('div','Details'),summary=make('p','Focus');
  const file=make('input','Import');file.type='file';file.accept='.json,application/json';file.style.maxWidth='100%';
  const label=node('label','解析ファイルを開く（JSON）');label.append(file);
@@ -244,6 +285,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   ribbon?.update({mediaReady:false});
   videoURL='';original.value='';original.disabled=false;originalCancel.hidden=true;playback.textContent='';
   align.hidden=true;save.disabled=busy;
+  paintVoiceControls();
  }
  function seek(){
   if(!videoURL||!local.readyState||!doc)return;
@@ -326,7 +368,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  local.ontimeupdate=local.onratechange=keepInMatch;
  local.onseeking=local.onplaying=()=>{keepInMatch();alignPosition();};
  local.onseeked=local.onpause=()=>{keepInMatch();alignPosition(true);};
- local.onloadedmetadata=()=>{seek();ribbon?.update({mediaReady:!!videoURL});};
+ local.onloadedmetadata=()=>{seek();ribbon?.update({mediaReady:!!videoURL});paintVoiceControls();};
  local.onerror=()=>{
   if(!videoURL)return;
   forgetMedia();
@@ -352,7 +394,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    if(id===mediaEpoch){original.disabled=false;originalCancel.hidden=true;}
   }
  };
- details.append(timeLabel,summary,switches,originalLabel,originalCancel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save,sceneControls);
+ details.append(timeLabel,summary,switches,originalLabel,originalCancel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save,sceneControls,voicePanel);
  const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset,release:asset=>{
   drafts.clear();
   if(!doc?.stream||doc.asset!==asset)return;
@@ -419,7 +461,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  if(typeof battleVideoTimeline!=='undefined'&&typeof battleReviewRows==='function'){
   const slot=make('div','R01');details.prepend(slot);
   ribbon=battleVideoTimeline.mount(slot,{media:local,onSeek:goVisual,
-   onBack:()=>{local.pause();body.hidden=true;open.focus();},
+   onBack:()=>{local.pause();body.hidden=true;closeVoice();open.focus();},
    onEdit:({sourceUs,side,energy})=>{
     if(busy||viewer.edits.length>=512){message.textContent='修正履歴をこれ以上追加できません。';return false;}
     viewer.edits.push([sourceUs,side,energy]);refresh();paint();
@@ -465,7 +507,123 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }
   sceneControls.hidden=!args;
   sceneCopy.disabled=sceneRevoke.disabled=sceneBusy||busy;
+  voiceOpen.disabled=busy;
+  paintVoiceControls();
  }
+ function voiceCurrent(target){
+  return !!target&&voiceTarget===target&&target.epoch===epoch&&valid()&&!body.hidden&&!preview&&
+   record?.ref===target.args.ref&&version===target.args.version&&doc?.asset===target.args.asset&&
+   viewer.marks.includes(target.args.source_us);
+ }
+ function closeVoice(){
+  voiceTarget=voiceData=null;voiceBusy=voiceReadRequired=false;voicePanel.hidden=true;
+  voiceStart.value=voiceEnd.value=voiceText.value=voiceStatus.textContent='';
+  voiceClipboard.value='';voiceClipboard.hidden=true;
+ }
+ function voiceMediaReady(){return !!videoURL&&!!local.readyState&&!local.error;}
+ function paintVoiceControls(){
+  if(!voiceTarget)return;
+  if(!voiceCurrent(voiceTarget)){closeVoice();return;}
+  const blocked=busy||voiceBusy,mediaReady=voiceMediaReady();
+  const editable=!blocked&&mediaReady&&voiceData&&!voiceReadRequired;
+  for(const input of [voiceStart,voiceEnd,voiceText])input.readOnly=!editable;
+  voiceMediaHint.hidden=mediaReady;
+  voiceSave.disabled=!editable;
+  voiceDelete.disabled=!editable||!voiceData.note;
+  voiceJump.disabled=blocked||!mediaReady||voiceReadRequired||voiceData?.note?.speech_start_us==null;
+  voiceCopy.disabled=blocked||voiceReadRequired||!voiceDraftIsConfirmed();
+  voiceReload.disabled=blocked;
+ }
+ const inputTime=us=>us==null?'':String(us/1e6);
+ function voiceDraftIsConfirmed(){
+  const note=voiceData?.note;
+  return !!note&&voiceText.value===note.text&&voiceStart.value===inputTime(note.speech_start_us)&&
+   voiceEnd.value===inputTime(note.speech_end_us);
+ }
+ function fillVoice(note){
+  voiceText.value=note?.text||'';
+  voiceStart.value=inputTime(note?.speech_start_us);
+  voiceEnd.value=inputTime(note?.speech_end_us);
+ }
+ for(const input of [voiceStart,voiceEnd,voiceText])input.oninput=paintVoiceControls;
+ async function requestVoice(write=false,note=null){
+  const target=voiceTarget;
+  if(!voiceCurrent(target)||voiceBusy||busy||(write&&(!voiceMediaReady()||!voiceData||voiceReadRequired)))return;
+  const preserveDraft=!write&&!!voiceData,fromMedia=mediaEpoch;
+  voiceBusy=true;voiceClipboard.hidden=true;voiceStatus.textContent=write?'所感を保存しています…':'所感を確認しています…';
+  paintVoiceControls();
+  try{
+   const data=await call(write?'save-video-scene-note':'read-video-scene-note',
+    write?{...target.args,previous:voiceData.revision,note}:target.args);
+   if(!voiceCurrent(target))return;
+   if(!Number.isSafeInteger(data.revision)||!Object.hasOwn(data,'note'))throw Error();
+   if(write&&fromMedia!==mediaEpoch){
+    voiceReadRequired=true;
+    voiceStatus.textContent='元動画が変わりました。保存した所感を確認してください。';
+    return;
+   }
+   voiceData=data;voiceReadRequired=false;
+   if(!preserveDraft)fillVoice(data.note);
+   voiceStatus.textContent=write?(note?'所感を保存しました。':'所感を削除しました。'):
+    preserveDraft?'保存された版を確認しました。入力は残しています。':
+    data.note?'保存した所感を表示しています。':'発言の時刻が不明でも所感を手入力できます。';
+  }catch(e){
+   if(!voiceCurrent(target))return;
+   if([401,403].includes(e.status)){fail(e);return;}
+   if([404,409].includes(e.status)||write&&(!e.status||e.status>=500))voiceReadRequired=true;
+   voiceStatus.textContent=e.status===400?'本文と発言時刻を確認してください。':
+    e.status===409?'別の画面で所感が更新されました。入力を残しました。保存した所感を確認してください。':
+    e.status===404?'録画の版か場面が変わりました。保存済みの場面を開き直してください。':
+    e.status===429?'操作が集中しています。入力を残しました。少し待ってから試してください。':
+    '入力を残しました。保存した所感を確認してから試してください。';
+  }finally{if(voiceTarget===target){voiceBusy=false;paintVoiceControls();}}
+ }
+ voiceOpen.onclick=()=>{
+  const args=sceneArgs();
+  if(!args||busy||!savedReview||interval(doc)!==interval(savedReview.review))return;
+  if(voiceTarget&&voiceCurrent(voiceTarget)&&voiceTarget.args.source_us===args.source_us){
+   voicePanel.scrollIntoView({block:'nearest'});return;
+  }
+  closeVoice();
+  voiceTarget={args:{...args,asset:doc.asset},epoch};
+  voicePanel.hidden=false;
+  voiceTargetTime.textContent='対象場面 '+battleVideoVisual.seconds(args.source_us)+
+   (doc.stream?.offset_us?'（元配信）':'（元動画）');
+  voicePanel.scrollIntoView({block:'nearest'});
+  void requestVoice();
+ };
+ voiceSave.onclick=()=>{
+  if(voiceSave.disabled||!voiceCurrent(voiceTarget))return;
+  const text=voiceText.value.trim();
+  if(!text){voiceStatus.textContent='所感を入力してください。';return;}
+  let start,end;
+  try{start=videoVoiceInput(voiceStart.value);end=videoVoiceInput(voiceEnd.value);}
+  catch{voiceStatus.textContent='発言の時刻は秒で入力してください。例 2.210';return;}
+  const offset=doc.stream?.offset_us||0,min=doc.clock[3]+offset,max=endOfReview(doc)+offset;
+  if((start!==null&&(start<min||start>=max))||(end!==null&&(end<min||end>max))||(start!==null&&end!==null&&end<=start)){
+   voiceStatus.textContent='発言時刻は保存済み区間内に入力してください。終了は開始より後です。';return;
+  }
+  void requestVoice(true,{speech_start_us:start,speech_end_us:end,text});
+ };
+ voiceDelete.onclick=()=>void requestVoice(true,null);
+ voiceReload.onclick=()=>void requestVoice();
+ voiceClose.onclick=closeVoice;
+ voiceJump.onclick=()=>{
+  if(!voiceJump.disabled&&voiceCurrent(voiceTarget))goVisual(voiceData.note.speech_start_us);
+ };
+ voiceCopy.onclick=async()=>{
+  const target=voiceTarget,note=voiceData?.note;
+  if(!voiceCurrent(target)||voiceCopy.disabled)return;
+  const text='本人の所感\n'+voiceTargetTime.textContent+'\n'+videoVoiceTimes(note)+'\n'+note.text;
+  try{
+   await navigator.clipboard.writeText(text);
+   if(voiceCurrent(target))voiceStatus.textContent='時刻と確定した所感をコピーしました。';
+  }catch{
+   if(!voiceCurrent(target))return;
+   voiceClipboard.value=text;voiceClipboard.hidden=false;voiceClipboard.focus();voiceClipboard.select();
+   voiceStatus.textContent='表示された時刻と所感をコピーしてください。';
+  }
+ };
  async function changeScene(revoke){
   const args=sceneArgs();
   if(!args||sceneBusy||busy)return;
@@ -634,6 +792,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  async function sync(write){
   if(!record||busy||(write&&(!doc||!alignPosition())))return;
+  closeVoice();
   const token=++epoch;lock(true);message.textContent=write?'保存中…':'読み込み中…';
   try{
    const args={ref:record.ref};
@@ -671,7 +830,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   }
   return reading;
  }
- open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;return;}body.hidden=false;if(!doc)readReview();};
+ open.onclick=()=>{if(!body.hidden){local.pause();body.hidden=true;closeVoice();return;}body.hidden=false;if(!doc)readReview();};
  save.onclick=()=>sync(true);
  file.onchange=async()=>{
   const selected=file.files?.[0];file.value='';if(!selected||busy)return;
@@ -695,6 +854,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  const selectRecord=row=>{
   importer?.select(!!row);
   if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
+  closeVoice();
   drafts.clear();viewDrafts.clear();loaded=false;reading=null;savedReview=null;
   ribbon?.update({doc:null,rows:null});
   epoch++;forgetMedia();resetVisual();record=row;doc=null;version=null;lock(false);
@@ -713,21 +873,24 @@ function battleVideoReview({host,call,valid,caption,fail}){
 // The link viewer does not select or modify the current tournament analysis.
 function battleVideoSceneViewer(){
  const panel=node('section'),time=node('p'),observation=node('p'),status=node('p');
+ const voice=node('p');voice.id='partyVideoSceneVoice';voice.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+ const voiceJump=node('button','発言開始へ移動');voiceJump.type='button';voiceJump.id='partyVideoSceneVoiceJump';
+ voiceJump.style.minHeight='44px';
  const label=node('label','再生する元動画を選ぶ（端末内のみ）');
  const input=node('input'),player=node('video');
  panel.id='partyVideoScene';status.id='partyVideoSceneStatus';status.setAttribute('role','status');
  input.id='partyVideoSceneOriginal';input.type='file';input.accept='.mp4,video/mp4';input.style.maxWidth='100%';
  player.id='partyVideoScenePlayer';player.controls=player.muted=player.playsInline=true;
  player.style.cssText='width:100%;max-height:46vh';
- label.append(input);panel.append(time,observation,label,status,player);
+ label.append(input);panel.append(time,observation,voice,voiceJump,label,status,player);
  let ticket=0,url='';
  function clearPlayer(){
-  player.pause();player.hidden=true;player.removeAttribute('src');player.load();
+  player.pause();player.hidden=true;voiceJump.hidden=true;player.removeAttribute('src');player.load();
   if(url)URL.revokeObjectURL(url);
   url='';
  }
  function reset(){
-  ticket++;panel.hidden=true;input.value='';input.disabled=false;
+  ticket++;panel.hidden=true;voice.hidden=true;voice.textContent='';input.value='';input.disabled=false;
   input.onchange=player.onloadedmetadata=player.onerror=null;
   clearPlayer();
  }
@@ -739,6 +902,11 @@ function battleVideoSceneViewer(){
   panel.hidden=false;
   time.textContent=(data.broadcast?'元配信 ':'元動画 ')+seconds(data.source_us)+' ／ 保存した場面';
   const percent=value=>value===null?'不明':(value/10).toFixed(1)+'%';
+  const paintNote=note=>{
+   voice.hidden=!note;
+   voice.textContent=note?'本人の所感\n'+videoVoiceTimes(note)+'\n'+note.text:'';
+  };
+  paintNote(data.voice_note);
   const [own,other]=data.observed;
   const quality={gap:'観測に間隔があります。',partial:'一部は不明です。',excluded:'対象外の観測です。'}[data.quality]||'';
   observation.textContent='近い観測 '+seconds(data.observation_us)+'　HP 自分 '+percent(own)+' ／ 相手 '+percent(other)+
@@ -758,6 +926,9 @@ function battleVideoSceneViewer(){
     const confirmed=await read();
     if(!current())return;
     if(confirmed.asset!==data.asset||confirmed.file_us!==data.file_us)throw Error();
+    paintNote(confirmed.voice_note);
+    const speech=confirmed.voice_note?.speech_start_us;
+    const speechFileUs=speech==null?null:speech-(data.source_us-data.file_us);
     player.onloadedmetadata=()=>{
      if(!current()||!url)return;
      if(!Number.isFinite(player.duration)||data.file_us/1e6>player.duration+.001){
@@ -765,6 +936,8 @@ function battleVideoSceneViewer(){
      }
      player.currentTime=Math.min(player.duration,data.file_us/1e6);
      player.hidden=false;status.textContent='元動画と照合しました。保存した時刻から再生できます。';
+     voiceJump.hidden=speechFileUs===null||speechFileUs<0||speechFileUs/1e6>player.duration;
+     voiceJump.onclick=()=>{if(current()&&!voiceJump.hidden)player.currentTime=speechFileUs/1e6;};
     };
     player.onerror=()=>{
      if(current()&&url){clearPlayer();status.textContent='この端末では元動画を再生できません。';}
