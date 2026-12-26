@@ -1,0 +1,48 @@
+{
+  "scenarios": {
+    "synthetic": {
+      "source": "synthetic protocol fixture only",
+      "conditions": "not a battle simulation",
+      "opponent_orders": [
+        "A-B-C",
+        "A-C-B",
+        "B-A-C",
+        "B-C-A",
+        "C-A-B",
+        "C-B-A"
+      ],
+      "outcomes": {
+        "X-Y-Z": "WWWWLL",
+        "U-V-W": "LLLLLL"
+      },
+      "observed": {
+        "same_trio": {
+          "count": 2,
+          "opportunities": 2
+        },
+        "lead_known": {
+          "count": 0,
+          "opportunities": 2
+        },
+        "lead_A": {
+          "count": 0,
+          "opportunities": 0
+        }
+      },
+      "exercise": {
+        "question": "What does 4/6 mean here?",
+        "options": {
+          "first": "Four tested arrangements won",
+          "second": "Actual win probability is 67%"
+        },
+        "key": "first",
+        "feedback": {
+          "first": "Counts describe only this fixture.",
+          "second": "No future probability can be inferred."
+        },
+        "skill_tag": "evidence_vs_probability",
+        "source": "synthetic fixture"
+      }
+    }
+  }
+}
