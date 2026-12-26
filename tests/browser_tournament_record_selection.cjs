@@ -287,6 +287,11 @@ async function scenario(width){
  let sceneReadFailure=0,holdSceneRead=false,heldSceneRead=null,alternateSceneOwner=false;
  let holdVoiceRead=false,heldVoiceRead=null,voiceSaveFault=0,holdVoiceSave=false,heldVoiceSave=null;
  let changeDraftBinding=false,bindingReply=null,confirmVoiceDelete=false;
+ const voiceRequestPauses=new Map(),voiceResponsePauses=new Map(),voiceAwaitedResponses=new Map();
+ const deferVoice=(operation,stage)=>{
+  const pauses=stage==='response'?voiceResponsePauses:voiceRequestPauses;
+  return new Promise(resolve=>{pauses.set(operation,resolve);});
+ };
  let holdRecordingOpponents=false,heldRecordingOpponents=null;
  let switchRecordingOwner=false;
  const recordingListRequests=[];
@@ -338,6 +343,13 @@ async function scenario(width){
     errors.push('non-local request');return void send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});
    }
    if(request.url.endsWith('/app-api/tournament-analysis')){
+    if(params.responseStatusCode&&voiceAwaitedResponses.has(requestId)){
+     voiceAwaitedResponses.get(requestId)({
+      status:params.responseStatusCode,resume:()=>send('Fetch.continueResponse',{requestId}),
+     });
+     voiceAwaitedResponses.delete(requestId);
+     return;
+    }
     if(consultation&&params.responseStatusCode&&delayedHistory.delete(requestId)){
      assert.equal(params.responseStatusCode,200);
      delayedReply=requestId;return;
@@ -444,6 +456,14 @@ async function scenario(width){
     if(action==='read-video-scene-note'&&changeDraftBinding){
      changeDraftBinding=false;bindingReply=requestId;
      return void send('Fetch.continueRequest',{requestId,interceptResponse:true});
+    }
+    const pauseRequest=voiceRequestPauses.get(action),pauseResponse=voiceResponsePauses.get(action);
+    if(pauseRequest||pauseResponse){
+     voiceRequestPauses.delete(action);voiceResponsePauses.delete(action);
+     if(pauseResponse)voiceAwaitedResponses.set(requestId,pauseResponse);
+     const resume=()=>send('Fetch.continueRequest',{requestId,interceptResponse:!!pauseResponse});
+     if(pauseRequest){pauseRequest({resume});return;}
+     return void resume();
     }
     if(action==='save-video-scene-note'){
      if(holdVoiceSave){holdVoiceSave=false;heldVoiceSave=requestId;return;}
@@ -1413,7 +1433,7 @@ async function scenario(width){
      await send('Fetch.fulfillRequest',{requestId:heldVoiceSave,responseCode,body:''});heldVoiceSave=null;
     },
     changeVoiceBinding:()=>{changeDraftBinding=true;},
-    confirmVoiceHistoryDelete:()=>{confirmVoiceDelete=true;},
+    confirmVoiceHistoryDelete:()=>{confirmVoiceDelete=true;},deferVoice,
 
     releaseVoice:async()=>{
      for(let i=0;i<20&&!heldVoiceRead;i++)await sleep(50);

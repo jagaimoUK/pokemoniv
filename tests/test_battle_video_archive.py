@@ -204,12 +204,12 @@ class SceneLinks(SavedGame, TestCase):
 
 
 class SceneVoiceNotes(SavedGame, TestCase):
-    def target(self, index=0, offset=0):
+    def target(self, index=0, offset=0, extra_marks=()):
         doc = review(8)
         doc["stream"] = dict(schema="battle_video_stream_position_v1", boundary="manual",
                              offset_us=offset, end_us=4000000)
         mark = offset + 750000
-        saved = self.save(doc, index=index, viewer=dict(marks=[mark], edits=[], position=None))
+        saved = self.save(doc, index=index, viewer=dict(marks=[mark, *extra_marks], edits=[], position=None))
         return dict(ref=saved["ref"], version=saved["version"], source_us=mark, asset=doc["asset"])
 
     def store_note(self, target, note, previous=0, actor=None):
@@ -218,6 +218,7 @@ class SceneVoiceNotes(SavedGame, TestCase):
     def read_note(self, target):
         data = self.call("read-video-scene-note", **target)
         self.assertRegex(data.pop("draft_scope"), r"^[0-9a-f]{64}$")
+        data.pop("cleared_revision")
         return data
 
     def history(self, target, offset=0):
@@ -350,6 +351,28 @@ class SceneVoiceNotes(SavedGame, TestCase):
         self.assertEqual(entry["note"], note)
         self.assertEqual(self.remove_history(target, 1, current=current), dict(revision=2, note=None))
         self.assertEqual(self.history(current)["entries"], [])
+
+    def test_deletion_boundary_survives_new_writes_only_for_the_same_scene(self):
+        target = self.target(extra_marks=[1250000])
+        other = dict(target, source_us=1250000)
+        note = dict(text="本人の所感", speech_start_us=None, speech_end_us=None)
+
+        def boundary(scene):
+            return self.call("read-video-scene-note", **scene)["cleared_revision"]
+
+        self.assertEqual(boundary(target), 0)
+        self.store_note(other, note)
+        self.store_note(target, note)
+        self.store_note(target, dict(note, text="訂正"), 1)
+        self.assertEqual(boundary(target), 0)
+        self.assertEqual(self.remove_history(target, 2), dict(revision=3, note=None))
+        self.assertEqual(boundary(target), 3)
+        self.denied(409, "save-video-scene-note", **target, previous=2, note=note)
+        self.store_note(target, dict(note, text="新規入力"), 3)
+        self.store_note(target, dict(note, text="新規入力の訂正"), 4)
+        self.assertEqual(boundary(target), 3)
+        self.assertEqual(boundary(other), 0)
+        self.assertEqual(self.read_note(other), dict(revision=1, note=note))
 
     def test_history_pages_and_simultaneous_correction_and_deletion(self):
         from concurrent.futures import ThreadPoolExecutor

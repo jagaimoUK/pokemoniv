@@ -242,6 +242,19 @@ def _scene_note(db, key):
     return dict(revision=row[0], note=json.loads(row[1]) if row[1] is not None else None) if row else dict(revision=0, note=None)
 
 
+def _read_scene_note(db, key, asset):
+    data = _scene_note(db, key)
+    cleared_revision = data["revision"]
+    if data["note"] is not None:
+        # A deletion removes all earlier edits. A dated first entry follows
+        # the last empty revision; a legacy row with no edit date cannot prove a deletion.
+        first = db.execute(f"""SELECT revision,edited_at_ms FROM tournament_video_scene_note_history_v1
+            WHERE {SCENE_NOTE_SCOPE} ORDER BY revision LIMIT 1""", key).fetchone()
+        cleared_revision = first[0] - 1 if first and first[1] is not None else 0
+    return dict(data, cleared_revision=cleared_revision,
+                draft_scope=digest(["video-scene-note-draft-v1", *key, asset]))
+
+
 def _save_scene_note(db, key, args, start, end):
     previous, note = args["previous"], args["note"]
     try:
@@ -398,8 +411,7 @@ def request_scene(registry, owner, args):
             if args["asset"] != asset:
                 raise missing
             if read_note:
-                return dict(_scene_note(db, note_key),
-                            draft_scope=digest(["video-scene-note-draft-v1", *note_key, asset]))
+                return _read_scene_note(db, note_key, asset)
             return _save_scene_note(db, note_key, args, start + offset, end + offset)
         if reading:
             point = min(review["points"], key=lambda row: abs(start + row[2] - file_us))

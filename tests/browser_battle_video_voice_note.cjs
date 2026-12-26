@@ -265,6 +265,11 @@ module.exports.checkVoiceHistory=async function({
   ref:localSaved.ref,version,source_us:2210000});
  assert.equal(stale.status,404);
  await openSaved();
+ await attach('#tourVideoOriginal',localFile);await stable();
+ await tap('#tourVideoVoiceOpen');
+ await wait('!'+find('#tourVideoVoiceSave')+'.disabled');
+ await fill('#tourVideoVoiceText','現行版の未保存入力');
+ await fill('#tourVideoVoiceStart','2.100');
  await tap('#tourVideoVoiceHistory > summary');
  await has(history,'旧版の訂正後');
  await has(history,'訂正前の本文');
@@ -275,9 +280,117 @@ module.exports.checkVoiceHistory=async function({
  await tap(history+' button');
  await has('#tourVideoVoiceHistoryStatus','所感と訂正履歴を削除しました');
  assert.doesNotMatch(await text(history),/旧版の訂正後|訂正前の本文/);
- await tap('#tourVideoVoiceHistory > summary');
- await tap('#tourVideoVoiceHistory > summary');
- await has('#tourVideoVoiceHistoryStatus','表示できる所感はありません');
+ assert.equal(await js(find('#tourVideoVoiceText')+'.value'),'現行版の未保存入力');
+ assert.equal(await js(find('#tourVideoVoiceStart')+'.value'),'2.100');
+ assert.ok(await js('!'+find('#tourVideoVoiceSave')+'.disabled'));
  await layout();assert.deepEqual(errors,[]);
- console.log(width,'PASS current/old version correction history, dated revisions, unknown speech end and explicit full deletion');
+ console.log(width,'PASS dated correction history, old version deletion, and preservation of the current unsaved draft');
+};
+
+module.exports.checkVoiceDelete=async function({
+ width,localFile,videoRequests,errors,js,find,wait,tap,has,layout,stable,fill,attach,confirmVoiceHistoryDelete,deferVoice,conf,
+}){
+ const status='#tourVideoVoiceStatus',historyStatus='#tourVideoVoiceHistoryStatus';
+ const input='#tourVideoVoiceText',start='#tourVideoVoiceStart',end='#tourVideoVoiceEnd';
+ const save='#tourVideoVoiceSave';
+ const writes=()=>videoRequests.filter(r=>r.operation==='save-video-scene-note');
+ const values=()=>js(`[${find(input)}.value,${find(start)}.value,${find(end)}.value]`);
+ await attach('#tourVideoOriginal',localFile);await stable();
+ await tap('#tourVideoVoiceOpen');
+ await wait('!'+find(save)+'.disabled');
+ const deleted='旧'.repeat(285);
+ await fill(input,deleted);
+ await fill(start,'1.100');await fill(end,'1.600');
+ await tap(save);await has(status,'所感を保存しました');
+ await tap('#tourVideoVoiceHistory > summary');
+ await has('#tourVideoVoiceHistoryList',deleted);
+ const remove='delete-video-scene-note-history';
+ const deletion=deferVoice(remove,width===320?'request':'response');
+ confirmVoiceHistoryDelete();
+ await tap('#tourVideoVoiceHistoryList button');
+ const pausedDelete=await waitForVoicePause(deletion);
+ assert.ok(await js(find(save)+'.disabled'),'block writes based on the memo awaiting deletion');
+ if(width===320){
+  const staleReply=deferVoice('read-video-scene-note','response');
+  await tap('#tourVideoVoiceReload');
+  const reply=await waitForVoicePause(staleReply);
+  assert.equal(reply.status,200);
+  await pausedDelete.resume();
+  await has(historyStatus,'所感と訂正履歴を削除しました');
+  assert.deepEqual(await values(),['','',''],'history deletion must clear the editor even with an old read pending');
+  await reply.resume();
+  const stale=await registeredRequest(js,conf,{...writes()[0],previous:1});
+  assert.equal(stale.status,409,'a stale save must lose to a committed deletion');
+  assert.deepEqual(await values(),['','',''],'a delayed successful read must not restore the deleted fields');
+ }else{
+  assert.equal(pausedDelete.status,200);
+  await tap('#tourVideoVoiceHistory > summary');
+ }
+ const earlierWrites=writes().length;
+ await tap('#tourVideoVoiceReload');
+ await wait('!'+find(save)+'.disabled');
+ assert.deepEqual(await values(),['','',''],'reload must not preserve the deleted form');
+ await tap(save);await has(status,'所感を入力してください');
+ assert.equal(writes().length,earlierWrites,'empty save must not send the deleted body');
+ await fill(input,'削除後に入力した新しい所感');
+ await fill(start,'2.000');
+ if(width===390){
+  await pausedDelete.resume();
+  await js('new Promise(resolve=>setTimeout(resolve,100))');
+  assert.deepEqual(await values(),['削除後に入力した新しい所感','2.000',''],'a late receipt must leave fresh input alone');
+ }
+ await tap(save);await has(status,'所感を保存しました');
+ assert.equal(writes().at(-1).previous,2);
+ assert.deepEqual(writes().at(-1).note,{text:'削除後に入力した新しい所感',speech_start_us:2000000,speech_end_us:null});
+ await tap('#tourVideoVoiceClose');
+ await tap('#tourVideoVoiceOpen');
+ await has(status,'保存した所感を表示しています');
+ assert.deepEqual(await values(),['削除後に入力した新しい所感','2','']);
+ await layout();assert.deepEqual(errors,[]);
+ console.log(width,'PASS history deletion, late response, empty reload and authorized new input');
+};
+
+async function waitForVoicePause(pending){
+ const value=await Promise.race([pending,new Promise(resolve=>setTimeout(resolve,5000))]);
+ assert.ok(value,'expected a deferred note request or response');
+ return value;
+}
+
+module.exports.checkVoiceDeleteAuth=async function({
+ width,localFile,localSaved,calls,videoRequests,errors,send,js,find,wait,tap,has,layout,stable,fill,attach,openSaved,
+ failVoiceSave,conf,
+}){
+ const status='#tourVideoVoiceStatus',save='#tourVideoVoiceSave';
+ const values=()=>js(`[${find('#tourVideoVoiceText')}.value,${find('#tourVideoVoiceStart')}.value,${find('#tourVideoVoiceEnd')}.value]`);
+ await attach('#tourVideoOriginal',localFile);await stable();
+ await tap('#tourVideoVoiceOpen');
+ await wait('!'+find(save)+'.disabled');
+ await fill('#tourVideoVoiceText','削除される確定メモ');
+ await fill('#tourVideoVoiceStart','1.100');await fill('#tourVideoVoiceEnd','1.600');
+ await tap(save);await has(status,'所感を保存しました');
+ const write=videoRequests.find(r=>r.operation==='save-video-scene-note');
+ assert.equal(write.previous,0);
+ await fill('#tourVideoVoiceText','削除前の未保存入力');
+ failVoiceSave(width===320?401:403);
+ await tap(save);await has('#tourRecordStatus','未保存の所感はこの画面に一時保持');
+
+ const deleted=await registeredRequest(js,conf,{operation:'delete-video-scene-note-history',
+  ref:localSaved.ref,saved_ref:write.ref,version:write.version,source_us:write.source_us,previous:1});
+ assert.deepEqual(deleted,{status:200,data:{revision:2,note:null}});
+ if(width===390){
+  const added=await registeredRequest(js,conf,{...write,previous:2,note:{...write.note,text:'別の画面で新しく保存',speech_start_us:null}});
+  assert.equal(added.status,200);
+ }
+
+ const beforeReconnect=calls.filter(op=>op==='save-video-scene-note').length;
+ await tap('#tourRegistryKey');
+ await send('Input.insertText',{text:conf.key});
+ await tap('#tourRegistryReconnect button');
+ await has('#tourRecordStatus','保存した試合を復元しました');
+ await openSaved();await tap('#tourVideoVoiceOpen');
+ await has(status,width===320?'手入力できます':'保存した所感を表示しています');
+ assert.deepEqual(await values(),width===320?['','','']:['別の画面で新しく保存','','1.6']);
+ assert.equal(calls.filter(op=>op==='save-video-scene-note').length,beforeReconnect);
+ await layout();assert.deepEqual(errors,[]);
+ console.log(width,'PASS reconnect discards drafts from before deletion and does not resend them');
 };

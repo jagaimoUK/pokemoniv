@@ -41,7 +41,7 @@ async function checkAppearance({js, find, layout, width}) {
 module.exports = async function runR01({
  width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
  failSceneRead,holdScene,closeHeldScene,switchSceneOwner,holdVoice,releaseVoice,
- failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,
+ failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,deferVoice,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -129,11 +129,11 @@ module.exports = async function runR01({
  await has(mark, '外す');
  assert.equal(await js(find(slider) + '.value'), '2210000');
  const sceneMode=process.env.TEST_VIDEO_SCENE;
- if(['voice-auth','voice-offset','voice-history'].includes(sceneMode)){
-  const {checkVoiceAuth,checkVoiceOffset,checkVoiceHistory}=require('./browser_battle_video_voice_note.cjs');
-  const check={'voice-auth':checkVoiceAuth,'voice-offset':checkVoiceOffset,'voice-history':checkVoiceHistory}[sceneMode];
+ if(['voice-auth','voice-offset','voice-history','voice-delete','voice-delete-auth'].includes(sceneMode)){
+  const {checkVoiceAuth,checkVoiceOffset,checkVoiceHistory,checkVoiceDelete,checkVoiceDeleteAuth}=require('./browser_battle_video_voice_note.cjs');
+  const check={'voice-auth':checkVoiceAuth,'voice-offset':checkVoiceOffset,'voice-history':checkVoiceHistory,'voice-delete':checkVoiceDelete,'voice-delete-auth':checkVoiceDeleteAuth}[sceneMode];
   await check({width,localFile,localSaved,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,stable,fill,
-   attach,openSaved,failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,conf});
+   attach,openSaved,failVoiceSave,holdVoiceSave,releaseVoiceSave,changeVoiceBinding,confirmVoiceHistoryDelete,deferVoice,conf});
   return;
  }
  if(process.env.TEST_VIDEO_SCENE){
