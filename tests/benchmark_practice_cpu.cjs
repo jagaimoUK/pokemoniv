@@ -10,12 +10,17 @@ const gamemasterPath = path.resolve(process.argv[2]);
 assert.equal(loadMaster(gamemasterPath), "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776");
 const {Pokemon, Battle} = require("node:vm").runInThisContext("({Pokemon, Battle})");
 // Fresh species and fixed opponent policies, independent of either practice version.
+const timing = process.argv[3] === "--timing";
 const entry = process.argv[3] === "--entry";
+const timingCases = new Map([
+  [83080,[0,2,"wait","switch_1"]],
+  [83165,[1,43,"switch_2","wait"]],
+]);
 const extraLineups = process.argv[3] === "--post-charge-extra";
 const resourceCheck = extraLineups || process.argv[3] === "--post-charge";
 const chargedStart = resourceCheck || process.argv[3] === "--entry-pressure";
 const fresh = chargedStart || process.argv[3] === "--entry-holdout";
-const followUp = entry || fresh || process.argv[3] === "--switch-check";
+const followUp = timing || entry || fresh || process.argv[3] === "--switch-check";
 const acceptance = followUp || process.argv[3] === "--acceptance";
 const validation = acceptance || process.argv[3] === "--validation";
 const pool = (extraLineups ? `ariados INFESTATION CROSS_POISON MEGAHORN
@@ -248,7 +253,7 @@ function comparePlans(sides, seed, opponent) {
   console.log(JSON.stringify(report));
 }
 const sample = [[], []];
-function run(sides, seed, which, version, opponent) {
+function run(sides, seed, which, version, opponent, probe) {
   const t = createTeamSession({schema:"rl-private-3v3-handoff-v1", ruleset_id:"cp1500-lv50-v1",
     own_team:sides[0].team, opponent_team:sides[1].team}, {gamemasterPath, seed,
     shields:sides.map(s => s.shields), initial:sides.map(s => s.initial),
@@ -263,7 +268,14 @@ function run(sides, seed, which, version, opponent) {
     const v = views[which], start = performance.now();
     if (chargedStart && version && v.turn===1 && v.phase==="turn")
       assert.ok(v.legal_actions.some(a=>a.startsWith("charge_")));
-    const pick = cpu(v);
+    let pick = cpu(v);
+    if (probe && v.turn === probe.turn && v.phase === "turn" && !probe.seen) {
+      assert.equal(v.legal_actions.includes("fast"),false);
+      assert.ok(v.legal_actions.includes("wait"));
+      assert.equal(pick,probe.expected);
+      probe.seen = true;
+      if (probe.force) pick = probe.force;
+    }
     sample[version].push((performance.now() - start) * 1000);
     assert.ok(v.legal_actions.includes(pick));
     const reply = other(views[1 - which]);
@@ -308,6 +320,23 @@ for (let i = 0; i < (resourceCheck ? 12 : chargedStart ? 24 : fresh ? 36 : 192);
   if (validation) sides.forEach((side,j) => {
     side.preview = side.team.concat(deck.slice(3*j,3*j+3)).map(p => p.species).sort();
   });
+  if (timing) {
+    // Intervene only on the first post-throw decision under study.
+    // Neither policy gets to see the other side's simultaneous reply.
+    const planned = timingCases.get(seed);
+    if (!planned) continue;
+    const [seat,turn,expected,alternative] = planned;
+    const outcomes = [null,alternative].map(force => {
+      const probe = {turn,expected,force};
+      const result = run(sides,seed,seat,1,opponent,probe);
+      assert.ok(probe.seen);
+      return result;
+    });
+    timingCases.delete(seed);
+    console.log({seed,turn,expected,alternative,outcomes});
+    assert.deepEqual(outcomes,["W","L"]);
+    continue;
+  }
   if (chargedStart && interventions.has(seed)) comparePlans(sides,seed,opponent);
   if (entry) {
     comparePlans(sides,seed,opponent);
@@ -328,7 +357,8 @@ for (let i = 0; i < (resourceCheck ? 12 : chargedStart ? 24 : fresh ? 36 : 192);
     }
   }
 }
-if (!entry) console.log(JSON.stringify(reports));
+if (timing) assert.equal(timingCases.size,0);
+if (!entry && !timing) console.log(JSON.stringify(reports));
 for (const list of sample.filter(a=>a.length)) {
   list.sort((a,b) => a-b);
   console.log("choice us n/p50/p95/p99/max", list.length, ...[.5,.95,.99,1].map(q => list[Math.ceil(list.length*q)-1].toFixed(2)));

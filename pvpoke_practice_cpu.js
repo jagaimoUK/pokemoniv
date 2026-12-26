@@ -203,7 +203,7 @@ function createPracticeCpu(preview = []) {
           }
         }
         return bestShot > value - loss - .35 * farm ?
-          {value:bestShot,loss:0,farm:0} : {value,loss,farm};
+          {value:bestShot,loss:0,farm:0,throwing:true} : {value,loss,farm,fastKo};
       };
 
       const tempoHere = here.fastDamage/foe.maxHp - here.pressure*fast.turns/member.hp;
@@ -235,7 +235,7 @@ function createPracticeCpu(preview = []) {
           const gain = relief + .35 * (home.farm - away.farm);
           if (reason || (relief > 0 && gain + .25 * response > lock)) {
             const short = plan(next,n,true,response,true);
-            choices.push({action:next.action,
+            choices.push({action:next.action,h:n,lock,throwing:away.throwing || short.throwing,
               close:short.value - immediate.value + immediate.loss - short.loss +
                 .35 * (immediate.farm-short.farm) - lock,
               later:away.value - home.value + bankValue + gain - lock});
@@ -272,11 +272,37 @@ function createPracticeCpu(preview = []) {
         }
       }
       if (afterOwnThrow) {
-        // Change the positional choice only when both projections improve it.
         const base = choices.find(x => x.action === pick);
+        const simultaneous = forecast.lockMs <= TURN_MS && forecast.hasSuccessor;
+        // On a simultaneous counter-switch the old target can disappear.
+        // Compare exposure without credit for a throw landing on that target.
+        const counter = x => {
+          const m = x.h?.member ?? member;
+          const reply = forecast.response(m,window,0,0,true);
+          const exposed = canBlock(m) ? 0 : (1 - hp(m)) * m.energy_points / 100;
+          return .25 * reply - exposed - (x.lock ?? 0);
+        };
+
+        // Neither side can attack now. If the same pivot remains preferred
+        // next turn, waiting delays our first hit. Only credit a complete
+        // fast move before the earliest estimated opposing fast response.
+        const delaysPivot = () => {
+          if (!base.h || base.throwing || reach === 0 || home.fastKo || !here.threats.length) return false;
+          const n = base.h, m = n.member;
+          const threat = Math.max(0,...n.threats.map(c => c.damage_upper));
+          const first = Math.min(...foe.fast.map(f => f.turns));
+          return Number.isFinite(first) && n.fast.turns <= first && n.fast.turns * TURN_MS <= left &&
+            (m.hp > threat || canBlock(m)) &&
+            (n.fastDamage > 0 || (m.energy_points < 100 && n.fast.energyGain > 0));
+        };
         let edge = 0;
         for (const x of choices) {
-          const gain = Math.min(x.close - base.close,x.later - base.later);
+          if (x === base || (x.action === "wait" && delaysPivot())) continue;
+          let gain = Math.min(x.close - base.close,x.later - base.later);
+          // Guard a new reliance on landing a charge. When both entries
+          // already rely on one, keep their matchup and timing comparison.
+          if (simultaneous && x.throwing && !base.throwing)
+            gain = Math.min(gain,counter(x) - counter(base));
           if (gain > edge) { edge = gain; pick = x.action; }
         }
       }
