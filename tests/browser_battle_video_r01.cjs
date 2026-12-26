@@ -190,7 +190,9 @@ module.exports = async function runR01({
     await tap('#partyVideoClose');
    }
    await tap('#tourLoad');await wait(opponentCount+'>1');
-   await reopenHash();await has('#partyVideoScene','元動画 2.210秒');
+   await reopenHash();
+   await wait('!'+find('#partyVideoScene')+'.hidden && '+find('#partyVideoPicker')+'.open');
+   await has('#partyVideoScene','元動画 2.210秒');
    failSceneRead(403);
    await attach('#partyVideoSceneOriginal',localFile);
    await has('#partyVideoPickStatus','接続キーを確認できません');

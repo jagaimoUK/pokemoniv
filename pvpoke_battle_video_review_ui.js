@@ -897,8 +897,9 @@ function battleVideoSceneViewer(){
   url='';
  }
  function reset(){
-  ticket++;panel.hidden=true;voice.hidden=true;voice.textContent='';input.value='';input.disabled=false;
-  input.onchange=player.onloadedmetadata=player.onerror=null;
+  ticket++;panel.hidden=true;voice.hidden=true;input.value='';input.disabled=false;
+  time.textContent=observation.textContent=voice.textContent=status.textContent='';
+  input.onchange=player.onloadedmetadata=player.onerror=voiceJump.onclick=null;
   clearPlayer();
  }
  function show(data,read,valid){
