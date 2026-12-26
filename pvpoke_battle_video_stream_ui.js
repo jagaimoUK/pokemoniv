@@ -89,9 +89,11 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
     node('p','高さ全体を使う縦9対20の範囲を調べます。解析済みJSONはファイル内の時刻を使います。','note'));
   const inspect=button('Scan','端末内で試合を探す',()=>scan());
   const cancel=button('Cancel','解析を中止',()=>{
+    const action=rangeMatching?'元動画の照合':'解析';
     if(rangePending){nonce++;pending=rangePending=false;drawLink();}
     else clear();
-    status.textContent='解析を中止しました。';
+    rangeMatching=false;
+    status.textContent=action+'を中止しました。';
   });
   const openRange=button('Range','この区間を振り返る',()=>manualRange());
   const capture=node('div');
@@ -106,7 +108,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
     node('p','URLだけなら時刻リンクを使えます。動画の取得や外部への送信は行いません。','note'),
     approval,field('許諾済みMP4 または手元で作った playlist.json',file),settings,inspect,cancel,status,list,manual);
   let nonce=0,pending=false,measured=null,media=null,chosen=null,selectedUrl='',shift=0,shownUs=null;
-  let previewUrl='',rangePending=false;
+  let previewUrl='',rangePending=false,rangeMatching=false;
   preview.onloadedmetadata=()=>{
     if(previewUrl&&Number.isFinite(preview.duration)&&!end.value)end.value=(Math.floor(Math.min(120,preview.duration)*1000)/1000).toFixed(3);
   };
@@ -137,7 +139,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
   }
   function clear(){
     const activeAsset=chosen;
-    nonce++;pending=rangePending=false;measured=null;media=null;chosen=null;selectedUrl='';closePreview();
+    nonce++;pending=rangePending=rangeMatching=false;measured=null;media=null;chosen=null;selectedUrl='';closePreview();
     list.replaceChildren();manual.hidden=true;manual.open=false;start.value=end.value='';
     status.textContent='';route(current,null,0);drawLink();
     if(activeAsset)release(activeAsset);
@@ -175,8 +177,8 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
       if(!await accept(doc,media,active,data=>{
         chosen=data.asset;selectedUrl=source;shownUs=null;
       })||!active())return;
-    }catch{
-      if(active())status.textContent='この区間を開けません。試合と元動画を確認してください。';
+    }catch(e){
+      if(active())status.textContent=videoMatchMessage(e)||'この区間を開けません。試合と元動画を確認してください。';
       return;
     }
     closePreview();
@@ -195,17 +197,21 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
       const a=Math.round(from*1e6),b=Math.round(to*1e6);
       if(shift+b>864e8){status.textContent='配信の時刻を確認してください。';return;}
       preview.pause();pending=rangePending=true;drawLink();
+      cancel.textContent='解析を中止';
       status.textContent='選んだ区間を端末内で確認中…';
       try{
-        const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,pct=>{
-          if(active())status.textContent=pct===null?'元動画を端末内で照合中…':'選んだ区間を解析中　'+pct+'%';
+        const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,(pct,phase)=>{
+          if(!active())return;
+          rangeMatching=phase==='match';
+          cancel.textContent=rangeMatching?'照合を中止':'解析を中止';
+          status.textContent=rangeMatching?videoMatchProgress(pct):'選んだ区間を解析中　'+pct+'%';
         },knownAsset?.());
         if(!active())return;
         const doc=videoStreamReview(result,a,b,shift,'manual',true);
         pending=rangePending=false;drawLink();
         await open(doc,source);
       }catch(e){if(active())status.textContent=videoRangeMessage(e);}
-      finally{if(ticket===nonce){pending=rangePending=false;drawLink();}}
+      finally{if(ticket===nonce){pending=rangePending=rangeMatching=false;drawLink();}}
       return;
     }
     if(!measured||!start.validity.valid||!end.validity.valid||!(from>=0&&from<to&&to*1e6<=measured.end)){
@@ -220,7 +226,7 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
     if(!valid()||!input||!source||!permission.checked||pending)return;
     clear();const ticket=nonce;
     const active=()=>ticket===nonce&&valid()&&permission.checked&&source===videoStreamUrl(url.value);
-    pending=true;drawLink();status.textContent='端末内で確認中…';
+    pending=true;drawLink();cancel.textContent='解析を中止';status.textContent='端末内で確認中…';
     try{
       let games=[],ranges=[];
       if(/\.json$/i.test(input.name)){

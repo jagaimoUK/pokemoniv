@@ -12,7 +12,7 @@ function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
   el.type='number';el.step='0.000001';el.min='0';el.style.width='8em';
  }
  const label=(text,el)=>{const l=node('label',text);l.append(el);return l;};
- let ticket=0,data=null,file=null,url='',paused=false,ready=false,unpause=null,measuring=false;
+ let ticket=0,data=null,file=null,url='',paused=false,ready=false,unpause=null,measuring=false,matching=false;
  const large=()=>!!file&&file.size>videoAutoBytes;
  const resume=()=>{paused=false;unpause?.();unpause=null;pause.textContent='一時停止';};
  const pause=button('Pause','一時停止',()=>{
@@ -26,7 +26,7 @@ function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
   url='';
  }
  function reset(){
-  ticket++;resume();file=data=null;measuring=false;range.inert=false;
+  ticket++;resume();file=data=null;measuring=matching=false;range.inert=false;
   cancel.textContent='録画を閉じる';list.replaceChildren();
   range.hidden=pause.hidden=cancel.hidden=true;
   closePreview();
@@ -36,7 +36,8 @@ function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
   if(!measuring){reset();return;}
   ticket++;
   measuring=false;range.inert=false;cancel.textContent='録画を閉じる';
-  state.textContent='解析を中止しました。区間を選び直せます。';
+  state.textContent=(matching?'元動画の照合':'解析')+'を中止しました。同じ区間で再試行できます。';
+  matching=false;
  });
  async function choose(a,b,kind){
   if(!data||!valid())return;
@@ -62,8 +63,11 @@ function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
   movie.pause();measuring=true;range.inert=true;cancel.textContent='解析を中止';
   state.textContent='選んだ区間を端末内で確認中…';
   try{
-   const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,pct=>{
-    if(active())state.textContent=pct===null?'元動画を端末内で照合中…':'選んだ区間を解析中　'+pct+'%';
+   const result=await measureLocalRange(media,a,b,position.valueAsNumber,active,(pct,phase)=>{
+    if(!active())return;
+    matching=phase==='match';
+    cancel.textContent=matching?'照合を中止':'解析を中止';
+    state.textContent=matching?videoMatchProgress(pct):'選んだ区間を解析中　'+pct+'%';
    },knownAsset());
    if(!active())return;
    const doc=videoStreamReview(result,a,b,0,'manual',true);
@@ -74,7 +78,7 @@ function localBattleVideo({host,make,valid,accept,knownAsset,recordRef}){
   finally{
    if(id===ticket){
     if(!active())state.textContent='試合が変更されました。区間を選び直してください。';
-    measuring=false;range.inert=false;cancel.textContent='録画を閉じる';
+    measuring=matching=false;range.inert=false;cancel.textContent='録画を閉じる';
    }
   }
  }

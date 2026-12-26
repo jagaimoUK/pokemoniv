@@ -98,7 +98,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  timeLabel.append(timeline);topicLabel.append(topic);
  const advice=make('p','Advice'),evidence=make('details','Evidence'),source=make('p','Source');
  evidence.append(node('summary','元の時刻と計算条件'),source);
- const original=make('input','Original'),local=make('video','Player'),playback=make('p','Playback');
+ const original=make('input','Original'),originalCancel=make('button','OriginalCancel','照合を中止');
+ const local=make('video','Player'),playback=make('p','Playback');playback.setAttribute('role','status');
  const visualHost=make('div','Visual'),visualTime=make('p','VisualTime');
  const switches=make('details','SwitchHints');
  function showSwitchHints(){
@@ -213,6 +214,11 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  const originalLabel=node('label','元動画で確認（任意・端末内だけで再生）');
  original.type='file';original.accept='video/mp4';original.style.maxWidth='100%';originalLabel.append(original);
+ originalCancel.type='button';originalCancel.hidden=true;originalCancel.style.minHeight='44px';
+ originalCancel.onclick=()=>{
+  forgetMedia();
+  playback.textContent='元動画の照合を中止しました。元動画を選び直して再試行できます。';
+ };
  local.controls=true;local.playsInline=true;local.muted=true;local.hidden=true;
  local.style.cssText='width:100%;max-height:46vh;background:#101721';
  let videoURL='',mediaEpoch=0,stopTimer;
@@ -222,7 +228,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   ++mediaEpoch;local.pause();local.removeAttribute('src');local.load();local.hidden=true;
   if(videoURL)URL.revokeObjectURL(videoURL);
   ribbon?.update({mediaReady:false});
-  videoURL='';original.value='';playback.textContent='';
+  videoURL='';original.value='';original.disabled=false;originalCancel.hidden=true;playback.textContent='';
   align.hidden=true;save.disabled=busy;
  }
  function seek(){
@@ -317,15 +323,22 @@ function battleVideoReview({host,call,valid,caption,fail}){
   const selected=original.files?.[0];if(!selected||!doc)return;
   forgetMedia();const id=mediaEpoch,token=doc.asset;
   if(selected.size>videoRangeBytes){playback.textContent='この端末で照合できる動画は2 GiBまでです。';return;}
-  playback.textContent='この端末で元動画を照合中…';
+  original.disabled=true;originalCancel.hidden=false;
+  playback.textContent=videoMatchProgress(0);
   try{
-   const asset=await matchingStreamAsset(selected,token,()=>id===mediaEpoch);
+   const asset=await matchingStreamAsset(selected,token,()=>id===mediaEpoch,pct=>{
+    if(id===mediaEpoch)playback.textContent=videoMatchProgress(pct);
+   });
    if(id!==mediaEpoch)return;
    if(!asset){playback.textContent='解析した動画とは異なります。';return;}
    videoURL=URL.createObjectURL(selected);local.src=videoURL;local.hidden=false;
-  }catch{if(id===mediaEpoch)playback.textContent='端末で元動画を照合できません。';}
+  }catch(e){
+   if(id===mediaEpoch)playback.textContent=videoMatchMessage(e)||'端末で元動画を照合できません。元動画を選び直してください。';
+  }finally{
+   if(id===mediaEpoch){original.disabled=false;originalCancel.hidden=true;}
+  }
  };
- details.append(timeLabel,summary,switches,originalLabel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
+ details.append(timeLabel,summary,switches,originalLabel,originalCancel,playback,local,visualTime,visualHost,align,drill,topicLabel,advice,evidence,save);
  const stream=videoStreamPanel({make,valid:()=>!!record&&valid(),recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset,release:asset=>{
   drafts.clear();
   if(!doc?.stream||doc.asset!==asset)return;

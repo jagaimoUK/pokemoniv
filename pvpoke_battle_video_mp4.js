@@ -3,6 +3,8 @@
 const videoAutoBytes=128*1024*1024;
 const videoRangeBytes=2*1024*1024*1024;
 const videoRangeUs=300000000;
+const videoRangeDecodeMs=60000;
+const videoFileMatchMs=180000;
 
 function readVideoSamples(buffer, externalMedia=null) {
   const bytes=new Uint8Array(buffer), view=new DataView(buffer);
@@ -257,29 +259,52 @@ async function streamAssetKey(raw,salt) {
 // The unsalted digest never leaves the tab. Small-file keys keep the original
 // whole-file SHA-256 contract, including for previously saved reviews.
 const videoFileDigests=new WeakMap();
-async function videoFileDigest(file,active) {
+let videoMatchBusy=false;
+async function videoFileDigest(file,active,progress) {
   if(!file.size||file.size>videoRangeBytes)throw Error('range_file');
   if(!active())throw Error('cancel');
   const previous=videoFileDigests.get(file);
   if(previous)return previous;
-  let raw;
-  if(file.size<=videoAutoBytes)raw=await videoFingerprint(await file.arrayBuffer());
-  else{
-    const chunks=[],block=4*1024*1024;
-    for(let i=0;i<file.size;i+=block){
-      if(!active())throw Error('cancel');
-      chunks.push(await videoFingerprint(await file.slice(i,i+block).arrayBuffer()));
+  if(videoMatchBusy)throw Error('match_busy');
+  const deadline=performance.now()+videoFileMatchMs;
+  const check=()=>{
+    if(!active())throw Error('cancel');
+    if(performance.now()>=deadline)throw Error('match_timeout');
+  };
+  videoMatchBusy=true;
+  try{
+    progress?.(0);
+    let raw;
+    if(file.size<=videoAutoBytes){
+      const buffer=await file.arrayBuffer();
+      check();
+      raw=await videoFingerprint(buffer);
+    }else{
+      const chunks=[],block=4*1024*1024;
+      let reported=0;
+      for(let i=0;i<file.size;i+=block){
+        check();
+        const end=Math.min(i+block,file.size);
+        const buffer=await file.slice(i,end).arrayBuffer();
+        check();
+        chunks.push(await videoFingerprint(buffer));
+        check();
+        const pct=Math.floor(20*end/file.size)*5;
+        if(pct>reported&&pct<100){reported=pct;progress?.(pct);}
+      }
+      raw='mp4-block-sha256-v1:'+await videoFingerprint(new TextEncoder().encode(
+        'pokemoniv-mp4-block-sha256-v1:'+file.size+':'+chunks.join('')));
     }
-    raw='mp4-block-sha256-v1:'+await videoFingerprint(new TextEncoder().encode(
-      'pokemoniv-mp4-block-sha256-v1:'+file.size+':'+chunks.join('')));
-  }
-  if(!active())throw Error('cancel');
-  videoFileDigests.set(file,raw);
-  return raw;
+    check();
+    videoFileDigests.set(file,raw);
+    return raw;
+  }catch(e){
+    check();
+    throw e;
+  }finally{videoMatchBusy=false;}
 }
-async function matchingStreamAsset(file,asset,active=()=>true) {
-  const deadline=performance.now()+60000;
-  const key=await streamAssetKey(await videoFileDigest(file,()=>active()&&performance.now()<deadline),asset.slice(0,32));
+async function matchingStreamAsset(file,asset,active=()=>true,progress) {
+  const key=await streamAssetKey(await videoFileDigest(file,active,progress),asset.slice(0,32));
   return active()&&key===asset?asset:null;
 }
 async function streamAssetFromDigest(raw,knownAsset) {
@@ -360,11 +385,23 @@ async function measureLocalStream(file,position,active,progress,knownAsset=null)
   return {frames,denom:info.denom,asset:await streamAssetFromDigest(raw,knownAsset),end:info.end};
 }
 
+function videoMatchProgress(pct){
+  return pct?'元動画全体を端末内で照合中　'+pct+'%':'元動画全体を端末内で照合中…';
+}
+function videoMatchMessage(error){
+  return ({
+    match_timeout:'元動画全体の照合が制限時間内に終わりませんでした。元動画を端末本体に保存してから再試行できます。',
+    match_busy:'直前の照合を終了しています。少し待ってから再試行してください。'
+  })[error.message];
+}
 function videoRangeMessage(error){
+  if(error.message==='match_timeout')return videoMatchMessage(error)+' 動画を見ながら手動でも記録できます。';
+  if(error.message==='match_busy')return videoMatchMessage(error);
   return ({
     range_file:'区間解析に使える録画は2 GiBまでです。',
     range_length:'動画内で開始と終了を指定してください。解析は1回に5分までです。',
     range_budget:'この端末で処理できる量を超えました。区間を短くするか、時系列を手動で確認してください。',
+    range_timeout:'区間の解析が制限時間内に終わりませんでした。短い区間で再試行するか、動画を見ながら手動で記録してください。',
     range_busy:'直前の解析を終了しています。少し待ってから選び直してください。',
     decoder:'この端末では復号できません。',
     layout:'対戦画面の横位置か動画の向きを確認してください。',
@@ -376,11 +413,20 @@ function videoRangeMessage(error){
 let videoRangeBusy=false;
 async function measureLocalRange(file,from,to,position,active,progress,knownAsset=null) {
   if(videoRangeBusy)throw Error('range_busy');
-  const deadline=performance.now()+60000;
-  const running=()=>active()&&performance.now()<deadline;
   if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from<0||from>=to||to-from>videoRangeUs)throw Error('range_length');
   if(!window.VideoDecoder||!window.EncodedVideoChunk||!crypto.subtle)throw Error('decoder');
   videoRangeBusy=true;
+  try{
+    const result=await decodeLocalRange(file,from,to,position,active,pct=>progress(pct,'range'));
+    const raw=await videoFileDigest(file,active,pct=>progress(pct,'match'));
+    const asset=await streamAssetFromDigest(raw,knownAsset);
+    if(!active())throw Error('cancel');
+    return {...result,asset};
+  }finally{videoRangeBusy=false;}
+}
+async function decodeLocalRange(file,from,to,position,active,progress) {
+  const deadline=performance.now()+videoRangeDecodeMs;
+  const running=()=>active()&&performance.now()<deadline;
   try{
     const info=await readVideoFileIndex(file,running);
     if(to>info.end)throw Error('range_length');
@@ -401,16 +447,14 @@ async function measureLocalRange(file,from,to,position,active,progress,knownAsse
     const ordered=samples.slice().sort((a,b)=>a.time-b.time);
     const frames=await decodeVideoFrames({...info,samples,ordered},position,running,progress,
       s=>file.slice(s.pos,s.pos+s.size).arrayBuffer(),[from,to]);
-    if(!frames.length)throw Error('empty');
-    await progress(null);
-    const raw=await videoFileDigest(file,running);
-    const asset=await streamAssetFromDigest(raw,knownAsset);
     if(!running())throw Error('cancel');
-    return {frames,denom:info.denom,asset,end:info.end};
+    if(!frames.length)throw Error('empty');
+    return {frames,denom:info.denom,end:info.end};
   }catch(e){
-    if(active()&&performance.now()>=deadline)throw Error('range_budget');
+    if(!active())throw Error('cancel');
+    if(!running())throw Error('range_timeout');
     throw e;
-  }finally{videoRangeBusy=false;}
+  }
 }
 
 if(typeof module!=='undefined'&&module.exports)module.exports={
