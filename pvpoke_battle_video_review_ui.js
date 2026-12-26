@@ -115,6 +115,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
  const voicePanel=make('section','VoicePanel'),voiceHeading=make('h4','VoiceHeading','本人の所感');
  const voiceTargetTime=make('p','VoiceTargetTime'),voiceStatus=make('p','VoiceStatus');
  const voiceMediaHint=node('p','編集するには同じ元動画を照合してください。');
+ const voiceStored=make('p','VoiceStored');voiceStored.hidden=true;
+ voiceStored.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
  voicePanel.hidden=true;voicePanel.setAttribute('aria-labelledby',voiceHeading.id);
  voiceStatus.setAttribute('role','status');
  const voiceStart=make('input','VoiceStart'),voiceEnd=make('input','VoiceEnd');
@@ -137,7 +139,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  voicePanel.append(voiceHeading,voiceTargetTime,voiceMediaHint,voiceLabel('発言開始（元時刻の秒）',voiceStart),
   voiceLabel('発言終了（元時刻の秒）',voiceEnd),voiceLabel('聞き取った内容や本人の所感',voiceText),
-  voiceSave,voiceDelete,voiceReload,voiceJump,voiceCopy,voiceClose,voiceStatus,voiceClipboard);
+  voiceSave,voiceDelete,voiceReload,voiceJump,voiceCopy,voiceClose,voiceStatus,voiceStored,voiceClipboard);
  let voiceTarget=null,voiceData=null,voiceBusy=false,voiceReadRequired=false;
  const title=make('h4','Game'),details=make('div','Details'),summary=make('p','Focus');
  const file=make('input','Import');file.type='file';file.accept='.json,application/json';file.style.maxWidth='100%';
@@ -518,6 +520,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  function closeVoice(){
   voiceTarget=voiceData=null;voiceBusy=voiceReadRequired=false;voicePanel.hidden=true;
   voiceStart.value=voiceEnd.value=voiceText.value=voiceStatus.textContent='';
+  voiceStored.hidden=true;voiceStored.textContent='';
   voiceClipboard.value='';voiceClipboard.hidden=true;
  }
  function voiceMediaReady(){return !!videoURL&&!!local.readyState&&!local.error;}
@@ -550,7 +553,8 @@ function battleVideoReview({host,call,valid,caption,fail}){
   const target=voiceTarget;
   if(!voiceCurrent(target)||voiceBusy||busy||(write&&(!voiceMediaReady()||!voiceData||voiceReadRequired)))return;
   const preserveDraft=!write&&!!voiceData,fromMedia=mediaEpoch;
-  voiceBusy=true;voiceClipboard.hidden=true;voiceStatus.textContent=write?'所感を保存しています…':'所感を確認しています…';
+  voiceBusy=true;voiceClipboard.hidden=true;voiceStored.hidden=true;
+  voiceStatus.textContent=write?'所感を保存しています…':'所感を確認しています…';
   paintVoiceControls();
   try{
    const data=await call(write?'save-video-scene-note':'read-video-scene-note',
@@ -564,6 +568,9 @@ function battleVideoReview({host,call,valid,caption,fail}){
    }
    voiceData=data;voiceReadRequired=false;
    if(!preserveDraft)fillVoice(data.note);
+   voiceStored.hidden=!preserveDraft;
+   voiceStored.textContent=!preserveDraft?'':data.note?
+    '現在保存されている所感\n'+videoVoiceTimes(data.note)+'\n'+data.note.text:'現在保存されている所感はありません。';
    voiceStatus.textContent=write?(note?'所感を保存しました。':'所感を削除しました。'):
     preserveDraft?'保存された版を確認しました。入力は残しています。':
     data.note?'保存した所感を表示しています。':'発言の時刻が不明でも所感を手入力できます。';

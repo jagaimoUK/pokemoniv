@@ -67,6 +67,7 @@ module.exports=async function checkVoice({
  assert.ok(await js(find('#tourVideoVoiceSave')+'.disabled'));
  await tap('#tourVideoVoiceReload');
  await has(status,'入力は残しています');
+ await has('#tourVideoVoiceStored','別画面で保存した所感');
  assert.equal(await js(voiceText+'.value'),'修正した所感');
  assert.ok(await js(find('#tourVideoVoiceCopy')+'.disabled'));
  await fill('#tourVideoVoiceEnd','');
