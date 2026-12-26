@@ -66,4 +66,5 @@ jobs:
         run: |
           export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
           TEST_VIDEO_ENTRY=after node tests/browser_tournament_record_selection.cjs
-          TEST_VIDEO_ENTRY=empty node tests/browser_tournament_record_selection.cjs 320
+          TEST_VIDEO_ENTRY=empty node tests/browser_tournament_record_selection.cjs
+          TEST_VIDEO_ENTRY=failures node tests/browser_tournament_record_selection.cjs
