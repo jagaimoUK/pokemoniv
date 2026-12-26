@@ -1199,7 +1199,7 @@ function setupTournamentRegistry(){
    button.type='button';
    button.onclick=()=>{
     if(recordWorking||eventWorking||cpWorking)return;
-    recordingPicker.close();tab('selection');openRecording(row);
+    recordingPicker.close();tab('selection');enterRecordPicker();openRecording(row);
    };
    recordingMatches.append(button);
   }
@@ -1218,7 +1218,7 @@ function setupTournamentRegistry(){
  recordingEntry.onclick=()=>{
   if(recordingPicker.open)return;
   recordingMatches.replaceChildren();recordingPicker.showModal();
-  enterRecordPicker();void readForRecording();
+  void readForRecording();
  };
  recordingMore.onclick=()=>void readForRecording(true);
  recordingAll.onclick=()=>{
