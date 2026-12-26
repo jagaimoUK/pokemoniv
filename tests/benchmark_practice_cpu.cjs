@@ -10,7 +10,8 @@ const gamemasterPath = path.resolve(process.argv[2]);
 assert.equal(loadMaster(gamemasterPath), "51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776");
 const {Pokemon, Battle} = require("node:vm").runInThisContext("({Pokemon, Battle})");
 // Fresh species and fixed opponent policies, independent of either practice version.
-const acceptance = process.argv[3] === "--acceptance";
+const followUp = process.argv[3] === "--switch-check";
+const acceptance = followUp || process.argv[3] === "--acceptance";
 const validation = acceptance || process.argv[3] === "--validation";
 const pool = (validation ? `guzzlord DRAGON_TAIL BRUTAL_SWING DRAGON_CLAW
 araquanid BUG_BITE BUBBLE_BEAM BUG_BUZZ
@@ -148,12 +149,12 @@ function run(sides, seed, which, version, opponent) {
 // Independent draw after checking the single-charge regression. Do not
 // combine this with the development run when reporting the candidate.
 const holdout = validation || process.argv[3] === "--holdout";
-let state = acceptance ? 0x27dec04 : validation ? 0x27dec03 : holdout ? 0x26dec : 0x17a0bc0;
+let state = followUp ? 0x27dec05 : acceptance ? 0x27dec04 : validation ? 0x27dec03 : holdout ? 0x26dec : 0x17a0bc0;
 const rand = n => Math.floor(((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2**32) * n);
 const reports = {};
 for (let i = 0; i < 192; i++) {
   const deck = pool.slice();
-  const full = i % 2 === 0, seed = (acceptance ? 81001 : validation ? 79001 : holdout ? 57001 : 41001) + i;
+  const full = i % 2 === 0, seed = (followUp ? 83001 : acceptance ? 81001 : validation ? 79001 : holdout ? 57001 : 41001) + i;
   const policies = holdout ? ["legacy", "heavy", "conserve", "practice", "pressure", "patient"] :
     ["legacy", "heavy", "conserve", "practice"];
   if (validation) policies[3] = "stay";

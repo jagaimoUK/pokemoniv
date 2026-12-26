@@ -199,6 +199,9 @@ test("public preview narrows 10 to 4 to 1 and counts a returning opponent only o
     .response(changed.own.team[1],45000,-.5);
   assert.ok(response(45000) < 0);
   assert.ok(response(22500) > response(45000));
+  const open = tracker.outlook(later);
+  const score = tempo => open.response(changed.own.team[1],45000,tempo);
+  assert.ok(score(-.2) < score(0) && score(0) < score(.2));
   const forcedEntry = structuredClone(changed);
   for (const e of forcedEntry.recent_events) if (e.kind === "switch") e.forced=true;
   const other = createForecast(roster,createPublicEvaluator());

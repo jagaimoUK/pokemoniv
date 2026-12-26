@@ -115,13 +115,16 @@ function createPracticeCpu(preview = []) {
       };
       // Compare equal windows, up to the next decision to throw.
       const span = Math.min(reach || fast.turns, time / TURN_MS);
-      const give = farmCost(here,reach);
+      const give = farmCost(here,Math.min(span,reach));
       let best = now, pick;
       for (const next of bench) {
         const lock = .18 + .1 * forecast.value(next.member);
         // Compare the fast damage taken over a common window. A healthy
         // soft counter can absorb pressure even with a lower matchup band.
-        const relief = Math.min(1,span * here.pressure / member.hp) -
+        // A ready throw needs no extra fast turn. Do not award a
+        // switch for avoiding damage we needn't take, or discard the
+        // incoming teammate's cost when the switch worsens exposure.
+        const relief = Math.min(1,Math.min(reach,span) * here.pressure / member.hp) -
           Math.min(1,span * next.h.pressure / next.member.hp);
         const n = next.h;
         const until = 1 + Math.min(...n.charges.map(c => c.turns));
@@ -129,7 +132,7 @@ function createPracticeCpu(preview = []) {
         const response = forecast.response(next.member,window,tempo);
         const farmDelta = give - farmCost(n,Math.min(span,until));
         const swap = utility(next) + (dying && observed ? .22 : .04) * carry +
-          clamp(relief) + .35 * farmDelta + .25 * response - lock;
+          relief + .35 * farmDelta + .25 * response - lock;
         // Until an attack is observed, require independent evidence for
         // spending the switch lock: coverage, a finisher or a banked role.
         const reason = observed || next.finish || next.band > current.band ||

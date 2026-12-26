@@ -124,7 +124,10 @@ function createForecast(preview, evaluator) {
           const best = Math.max(-1,...rs.filter((_,j) => i !== j));
           const draw = Math.max(0,best - rs[i]) * Math.max(0,best);
           const immediate = .55 * rs[i] + .35 * draw;
-          return Math.min(immediate, immediate + tempo);
+          // A delayed reply can help or hurt. Discount a tempo gain
+          // and retain the worse reply rather than assuming that delay.
+          const delayed = immediate + clamp(tempo,-1,1);
+          return .5 * Math.min(immediate,delayed) + .25 * (immediate+delayed);
         });
         // The no-response case is the live matchup scored by the caller.
         return replies.length ? (mean([0,...replies]) + Math.min(0,...replies)) / 2 : 0;
