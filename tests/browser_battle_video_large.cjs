@@ -14,10 +14,18 @@ module.exports=async function verify({width,directory,calls,videoRequests,errors
  const fill=(selector,value)=>js(find(selector)+'.value='+JSON.stringify(value));
  await js(`(()=>{
   const read=Blob.prototype.arrayBuffer,decode=VideoDecoder.prototype.decode;
-  window.rangeProbe={max:0,bytes:0,decodes:0};
+  const now=performance.now.bind(performance);
+  window.rangeProbe={max:0,bytes:0,decodes:0,hold:false,release:null,advanceMs:0};
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>now()+rangeProbe.advanceMs});
   Blob.prototype.arrayBuffer=function(){
    rangeProbe.max=Math.max(rangeProbe.max,this.size);
    rangeProbe.bytes+=this.size;
+   if(rangeProbe.hold){
+    rangeProbe.hold=false;
+    return new Promise((resolve,reject)=>{
+     rangeProbe.release=()=>{rangeProbe.release=null;read.call(this).then(resolve,reject);};
+    });
+   }
    return read.call(this);
   };
   VideoDecoder.prototype.decode=function(chunk){rangeProbe.decodes++;return decode.call(this,chunk);};
@@ -40,6 +48,40 @@ module.exports=async function verify({width,directory,calls,videoRequests,errors
  await has('#tourVideoLocalStatus','解析を中止しました');
  await wait('!videoRangeBusy');
  assert.equal(calls.length,before);
+ const expectedRef=await js(find(first+' [data-video-ref]')+'.dataset.videoRef');
+ if(width===390){
+  const startHeldRead=async()=>{
+   await js('rangeProbe.hold=true');
+   await tap('#tourVideoLocalOpen');
+   await wait('typeof rangeProbe.release==="function" && videoRangeBusy');
+  };
+  await startHeldRead();
+  await tap('#tourVideoLocalCancel');
+  await has('#tourVideoLocalStatus','解析を中止しました');
+  await tap('#tourVideoLocalOpen');
+  await has('#tourVideoLocalStatus','直前の解析を終了しています');
+  assert.ok(await js('videoRangeBusy'));
+  await tap(first+' label input');
+  await tap(first+' > div:nth-of-type(2) label input');
+  await js('rangeProbe.release()');
+  await wait('!videoRangeBusy');
+  assert.equal(calls.length,before,'the cancelled range cannot open for a different record');
+  assert.equal(videoRequests.length,0);
+  assert.ok(await js(player+'.hidden'));
+  await tap(first+' > div:nth-of-type(2) label input');
+  await tap(first+' label input');
+
+  await startHeldRead();
+  // The actual Blob read is delayed; advance only the test clock, then
+  // release the native read so the controller can observe its deadline.
+  await js('rangeProbe.advanceMs=61000;rangeProbe.release()');
+  await has('#tourVideoLocalStatus','この端末で処理できる量を超えました');
+  await wait('!videoRangeBusy');
+  await js('rangeProbe.advanceMs=0');
+  assert.equal(calls.length,before);
+  assert.equal(videoRequests.length,0);
+  console.log(width,'PASS delayed Blob cancellation, immediate retry guard, record switch and deadline recovery');
+ }
  const started=Date.now(),heap0=await send('Runtime.getHeapUsage');
  await tap('#tourVideoLocalOpen');
  await has('#tourVideoLocalStatus','区間を開きました');
@@ -54,6 +96,7 @@ module.exports=async function verify({width,directory,calls,videoRequests,errors
  await tap('#tourVideoSave');
  await has('#tourVideoMessage','振り返りを保存しました');
  const saved=videoRequests.filter(r=>r.operation==='save-video-review').at(-1);
+ assert.equal(saved.ref,expectedRef);
  assert.deepEqual(saved.review.clock,[1,90000,0,170111000]);
  assert.equal(saved.review.stream.end_us,174250000);
  assert.deepEqual(saved.review.points[0].slice(0,3),[2042,15315000,55667]);
