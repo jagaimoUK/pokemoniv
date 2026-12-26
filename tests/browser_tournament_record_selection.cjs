@@ -513,6 +513,9 @@ async function scenario(width){
    const auth='#partyVideoConnect';
    const input='#partyVideoConnectKey';
    const submit='#partyVideoConnectSubmit';
+   await tap('[data-tab=selection]');
+   await tap('#tourAdd');
+   await tap('#tourName');await send('Input.insertText',{text:'未保存の試合相手'});
    const initial=calls.length;
    await tap('#partyVideoOpen');
    // Observe the result even on the broken version, where the first 401 closes the dialog.
@@ -529,6 +532,7 @@ async function scenario(width){
    await has(status,'読み込み中');
    await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
    await wait(matches+'.children.length===15');
+   assert.equal(await js(find('#tourName')+'.value'),'未保存の試合相手');
    await tap('#partyVideoMatches button:first-child');
    await has('#tourVideoMessage','まだ振り返りはありません');
    assert.deepEqual(calls.slice(initial).filter(op=>op!=='list-opponents'),
