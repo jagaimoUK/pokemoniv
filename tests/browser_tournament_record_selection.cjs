@@ -284,6 +284,8 @@ async function scenario(width){
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let recordingListFailure=0,holdRecordingList=false,heldRecordingList=null;
+ let holdRecordingOpponents=false,heldRecordingOpponents=null;
+ let switchRecordingOwner=false;
  const recordingListRequests=[];
  let closing=false;
  try{
@@ -341,8 +343,20 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
-    if(videoEntry==='failures'&&action==='list-records'){
+    if(videoEntry==='failures'&&action==='list-opponents'&&holdRecordingOpponents){
+     holdRecordingOpponents=false;heldRecordingOpponents=requestId;return;
+    }
+    if((videoEntry==='failures'||videoEntry==='auth')&&action==='list-records'){
      recordingListRequests.push(payload);
+     if(switchRecordingOwner){
+      switchRecordingOwner=false;
+      assert.equal(Object.entries(request.headers).find(([name])=>name.toLowerCase()==='authorization')?.[1],
+       'Bearer synthetic-alternate-owner');
+      assert.equal(payload.opponent_id,undefined);assert.equal(payload.event_id,undefined);
+      const body=Buffer.from(JSON.stringify({records:[],rosters:[],events:[
+       {event_id:'synthetic-new-owner-event',name:'New owner synthetic cup'}],more:false})).toString('base64');
+      return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+     }
      if(holdRecordingList){holdRecordingList=false;heldRecordingList=requestId;return;}
      if(recordingListFailure){
       const responseCode=recordingListFailure;recordingListFailure=0;
@@ -486,6 +500,47 @@ async function scenario(width){
   };
   await send('Page.navigate',{url:conf.url+'/app/party'});
   await tap('#key');await send('Input.insertText',{text:conf.key});await tap('#login');
+  if(videoEntry==='auth'){
+   // With only the remembered browser cookie, app setup can succeed but the
+   // actual tournament gateway still requires the owner's explicit key.
+   await wait('!'+find('#workspace')+'.hidden && '+find('#auth')+'.hidden');
+   await wait('(async()=> (await fetch("/app-api/catalog",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).ok)()');
+   await send('Page.reload');
+   await wait(find('#workspace')+'?.hidden===false && '+find('#auth')+'?.hidden===true');
+   const dialog=find('#partyVideoPicker');
+   const matches=find('#partyVideoMatches');
+   const status='#partyVideoPickStatus';
+   const auth='#partyVideoConnect';
+   const input='#partyVideoConnectKey';
+   const submit='#partyVideoConnectSubmit';
+   await tap('[data-tab=selection]');
+   await tap('#tourAdd');
+   await tap('#tourName');await send('Input.insertText',{text:'未保存の試合相手'});
+   const initial=calls.length;
+   await tap('#partyVideoOpen');
+   // Observe the result even on the broken version, where the first 401 closes the dialog.
+   await wait(find(auth)+'?.hidden===false || !'+dialog+'.open');
+   assert.ok(await js(dialog+'.open'),'cookie-only entry closed after tournament authorization failed');
+   await has(status,'接続キー');
+   assert.equal(calls.length,initial,'do not issue a tournament read without its required key');
+   await tap(input);await send('Input.insertText',{text:'invalid-synthetic'});await tap(submit);
+   await has(status,'接続キーを確認できません');
+   assert.ok(await js(dialog+'.open && '+matches+'.children.length===0'));
+   await tap(input);await send('Input.insertText',{text:conf.key});
+   holdRecordingList=true;await tap(submit);
+   assert.ok(heldRecordingList);
+   await has(status,'読み込み中');
+   await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
+   await wait(matches+'.children.length===15');
+   assert.equal(await js(find('#tourName')+'.value'),'未保存の試合相手');
+   await tap('#partyVideoMatches button:first-child');
+   await has('#tourVideoMessage','まだ振り返りはありません');
+   assert.deepEqual(calls.slice(initial).filter(op=>op!=='list-opponents'),
+    ['list-records','list-records','read-video-review']);
+   await layout();assert.deepEqual(errors,[]);
+   console.log(width,'PASS remembered cookie, rejected key, delayed explicit connection and saved match');
+   return;
+  }
   if(videoLarge){
    const verify=require('./browser_battle_video_large.cjs');
    await verify({width,directory:videoLarge,calls,videoRequests,errors,send,js,find,wait,tap,has,layout});
@@ -529,7 +584,16 @@ async function scenario(width){
     await tap(retry);await countRows(15);
     await tap('#partyVideoClose');
 
+    holdRecordingOpponents=true;
     await tap('.tabs [data-tab=selection]');
+    await wait(find('#selection')+'?.hidden===false');
+    await tap('#partyVideoOpen');await countRows(15);
+    assert.ok(heldRecordingOpponents);
+    await send('Fetch.fulfillRequest',{requestId:heldRecordingOpponents,responseCode:401,body:''});
+    heldRecordingOpponents=null;
+    await sleep(200);
+    assert.ok(await js(find('#partyVideoPicker')+'.open'));
+    await countRows(15);await tap('#partyVideoClose');
     await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
     await select('#tourRecordOpponentScope',1);
     await wait('!'+find('#tourReadRecords')+'.disabled');
@@ -554,13 +618,73 @@ async function scenario(width){
     await tap(retry);await countRows(15);
     await tap('#partyVideoClose');
 
-    recordingListFailure=401;
+    holdRecordingList=true;
     await tap('#partyVideoOpen');
-    await wait('!'+find('#partyVideoPicker')+'.open && '+find('#tourRegistryKey')+'.getClientRects().length>0');
+    assert.ok(heldRecordingList);
+    const switchKey=value=>js(`key=${JSON.stringify(value)};
+     document.querySelector("#selection").toggleAttribute("hidden");
+     document.querySelector("#selection").toggleAttribute("hidden");`);
+    await switchKey('different-synthetic-scope');
+    await failed('接続が切り替わりました');
+    await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
     await countRows(0);
+    await switchKey(conf.key);
+    await tap(retry);await countRows(15);await tap('#partyVideoClose');
+
+    holdRecordingList=true;
+    await tap('#partyVideoOpen');
+    assert.ok(heldRecordingList);
+    await js(find('#auth')+'.hidden=false');
+    await has('#partyVideoPickStatus','アプリの接続を確認できません');
+    await countRows(0);
+    assert.ok(await js(find('#partyVideoPicker')+'.open && '+find(retry)+'.hidden'));
+    await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
+    await js(find('#auth')+'.hidden=true');
+    await failed('接続が切り替わりました');
+    await tap(retry);await countRows(15);await tap('#partyVideoClose');
+
+    holdRecordingList=true;
+    await tap('#partyVideoOpen');
+    assert.ok(heldRecordingList);
+    await tap('#partyVideoClose');
+    await send('Fetch.continueRequest',{requestId:heldRecordingList});heldRecordingList=null;
+    await wait('!'+find('#tourReadRecords')+'.disabled');
+    await countRows(0);
+    assert.ok(await js('!'+find('#partyVideoPicker')+'.open'));
+
+    for(const code of [401,403]){
+     recordingListFailure=code;
+     await tap('#partyVideoOpen');
+     await has('#partyVideoPickStatus','接続キーを確認できません');
+     await countRows(0);
+     assert.ok(await js(find('#partyVideoPicker')+'.open && !'+find('#partyVideoConnect')+'.hidden'));
+     await tap('#partyVideoConnectKey');await send('Input.insertText',{text:conf.key});
+     await tap('#partyVideoConnectSubmit');await countRows(15);
+     await tap('#partyVideoClose');
+    }
+    await tap('#tourLoad');
+    await wait(find('#tourOpponent')+'.options.length>1');
+    holdRecordingOpponents=true;
+    await tap('#tourLoad');
+    assert.ok(heldRecordingOpponents);
+    await js(find('#enemy')+'.value="KEEP SYNTHETIC DRAFT";key=""');
+    await tap('#partyVideoOpen');
+    await has('#partyVideoPickStatus','大会記録の接続キー');
+    switchRecordingOwner=true;
+    await tap('#partyVideoConnectKey');await send('Input.insertText',{text:'synthetic-alternate-owner'});
+    await tap('#partyVideoConnectSubmit');
+    await has('#partyVideoPickStatus','保存された試合はまだありません');
+    await wait(find('#tourRecordEventScope')+'.textContent.includes("New owner synthetic cup")');
+    assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+    assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
+    await send('Fetch.continueRequest',{requestId:heldRecordingOpponents});heldRecordingOpponents=null;
+    await sleep(200);
+    assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+    assert.equal(await js(find('#enemy')+'.value'),'KEEP SYNTHETIC DRAFT');
+    await tap('#partyVideoClose');
     assert.ok(calls.slice(initial).every(op=>['list-records','list-opponents'].includes(op)));
     await layout();assert.deepEqual(errors,[]);
-    console.log(width,'PASS recording errors 502, 429, changed scope/409, concurrent request, explicit retries and 401 reconnect');
+    console.log(width,'PASS 502/429/409, stale scope, delayed restore, inline 401/403 reconnect and owner switch isolation');
     return;
    }
    await tap('#partyVideoOpen');

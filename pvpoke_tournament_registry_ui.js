@@ -545,12 +545,22 @@ function setupTournamentRegistry(){
  const recordingMatches=node('div');recordingMatches.id='partyVideoMatches';
  const recordingMore=makeButton('partyVideoMore','次の試合を読み込む');
  const recordingRetry=makeButton('partyVideoRetry','試合一覧を再読込');
- let recordingAttempt=0;
+ const recordingConnect=node('form');recordingConnect.id='partyVideoConnect';recordingConnect.hidden=true;
+ const recordingKey=node('input');recordingKey.id='partyVideoConnectKey';recordingKey.type='password';
+ recordingKey.autocomplete='off';recordingKey.required=true;
+ const recordingLabel=node('label','大会記録の接続キー');recordingLabel.append(recordingKey);
+ const recordingSubmit=makeButton('partyVideoConnectSubmit','接続して試合一覧を読む');recordingSubmit.type='submit';
+ recordingConnect.append(recordingLabel,recordingSubmit);
+ let recordingAttempt=0,recordingWaitingForApp=false;
  const recordingAll=makeButton('partyVideoAll','すべての試合を見る');
  const recordingAdd=makeButton('partyVideoAdd','試合を記録する');
  recordingAdd.onclick=()=>{recordingPicker.close();tab('selection');go($('tourStepRecordTitle'));};
  const recordingHead=node('div',null,'party-library-heading');recordingHead.append(recordingTitle,recordingClose);
- recordingPicker.append(recordingHead,recordingStatus,recordingMatches,recordingRetry,recordingMore,recordingAll,recordingAdd);
+ recordingPicker.append(recordingHead,recordingStatus,recordingConnect,recordingMatches,recordingRetry,recordingMore,recordingAll,recordingAdd);
+ recordingPicker.addEventListener('close',()=>{
+  if(!recordingPicker.open){recordingKey.value='';recordingWaitingForApp=false;}
+ });
+ window.addEventListener('pagehide',()=>{recordingKey.value='';});
  recordingEntry.after(recordingPicker);
 
  const picker=node('div');picker.id='tourRecordPicker';picker.hidden=true;
@@ -882,9 +892,9 @@ function setupTournamentRegistry(){
   for(const option of eventSelect.options)if(option.value)destination.append(new Option(option.text,option.value));
   destination.value=wanted||'';paintButtons();
  }
- function clearRecordScope(){
+ function clearRecordScope(keepRecording=false){
   recordingAttempt++;
-  if(recordingPicker.open)recordingPicker.close();
+  if(recordingPicker.open&&!keepRecording)recordingPicker.close();
   recordingMatches.replaceChildren();
   showVideo.reset?.();
   showVideo(null);
@@ -898,7 +908,11 @@ function setupTournamentRegistry(){
  }
  function recordError(e,writing=false){
   if([401,403].includes(e?.status)){
-   if(recordingPicker.open)tab('selection');
+   if(recordingPicker.open){
+    hideRegistryScope(true);
+    showRecordingConnect('大会記録の接続キーを確認できません。入力して接続し直してください。');
+    return;
+   }
    hideRegistryScope();connect.hidden=false;connectKey.value='';
    recordStatus.textContent='再接続すると試合一覧だけを復元します。変更・分析・練習は再実行しません。';
    if(picking()){recordStatus.after(connect);go(connectKey);}
@@ -1072,19 +1086,24 @@ function setupTournamentRegistry(){
   }
   recordList.scrollTop=scroll;paintButtons();
  }
- async function loadRecords(append=false,entered='',everything=false,personId=null){
+ async function loadRecords(append=false,entered='',everything=false,personId=null,accept=()=>true,afterSwitch=()=>{}){
   if(everything&&(!picking()||eventWorking||cpWorking))return;
   if(recordWorking)return;
   let credential=key;
-  const version=++recordVersion;
+  let version=++recordVersion;
+  const switching=!!entered&&entered!==credential;
   const current=()=>scopeValid(credential)&&recordVersion===version;
   recordWorking=true;recordStatus.textContent='保存した試合を読み込み中…';paintButtons();
   try{
-   const data=await request('list-records',{video_status:true,...listScope(),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything?256:48},entered||credential);
-   if(!current())return;
+   const data=await request('list-records',{video_status:true,...(switching?{}:listScope()),...(personId?{opponent_id:personId}:{}),offset:append?recordOffset:0,page_size:everything?256:48},entered||credential);
+   if(!current()||!accept())return;
    if(!Array.isArray(data.records)||!Array.isArray(data.rosters))throw Error();
    if(entered){
-    key=credential=scopeKey=entered;connect.hidden=true;notice.after(connect);
+    if(switching){
+     adoptRegistryKey(entered);
+     credential=entered;version=++recordVersion;recordWorking=true;afterSwitch();
+    }
+    connect.hidden=true;notice.after(connect);
     notice.textContent='接続しました。登録済みの相手は必要に応じて読み込めます。';
    }
    for(const ev of data.events){
@@ -1121,9 +1140,9 @@ function setupTournamentRegistry(){
    recordStatus.textContent=!savedRecords.length?'保存された試合はまだありません。「選出と勝敗を記録」から登録できます。':
     everything?(personId?'この相手の全'+data.records.length+'試合を選びました。':'この範囲の全'+selectedRefs.size+'試合を選びました。'):
      data.more?'続きの試合があります。「すべて選択」は表示中だけでなく、この範囲の全試合を確認します。':entered?'保存した試合を復元しました。':'';
-   if(entered&&picking())go(readRecords);
+   if(entered&&picking()&&!recordingPicker.open)go(readRecords);
    return true;
-  }catch(e){if(current()){
+  }catch(e){if(current()&&accept()){
    recordError(e);
    if(entered&&[401,403].includes(e.status))recordStatus.textContent='接続キーを確認できません。もう一度入力してください。';
   }}
@@ -1194,9 +1213,25 @@ function setupTournamentRegistry(){
  }
  function recordingFailure(message){
   recordingMatches.replaceChildren();
+  recordingConnect.hidden=true;
   recordingMore.hidden=recordingAll.hidden=recordingAdd.hidden=true;
   recordingStatus.textContent=message;
   recordingRetry.hidden=false;
+ }
+ function showRecordingConnect(message){
+  recordingFailure(message);
+  recordingRetry.hidden=true;recordingConnect.hidden=false;recordingKey.value='';
+  recordingKey.focus();
+ }
+ function recordingAppUnconfirmed(){
+  recordingWaitingForApp=true;
+  recordingFailure('アプリの接続を確認できません。「閉じる」で接続画面に戻れます。');
+  recordingRetry.hidden=true;
+ }
+ function recordingConnectionChanged(){
+  recordingWaitingForApp=false;
+  if(key)recordingFailure('接続が切り替わりました。試合一覧を再読込してください。');
+  else showRecordingConnect('大会記録の接続キーを入力してください。');
  }
  function paintRecordingPicker(confirmed){
   recordingMatches.replaceChildren();
@@ -1222,19 +1257,28 @@ function setupTournamentRegistry(){
   recordingAdd.hidden=!!savedRecords.length||!recordingAll.hidden||
    !recordStatus.textContent.startsWith('保存された試合はまだありません');
  }
- async function readForRecording(append=false){
-  const attempt=++recordingAttempt;
+ async function readForRecording(append=false,entered=''){
+  let attempt=++recordingAttempt;
   const open=()=>recordingPicker.open&&attempt===recordingAttempt;
   recordingMatches.replaceChildren();
-  recordingMore.hidden=recordingAll.hidden=recordingAdd.hidden=recordingRetry.hidden=true;
+  recordingMore.hidden=recordingAll.hidden=recordingAdd.hidden=recordingRetry.hidden=recordingConnect.hidden=true;
+  if(!scopeValid(key)){recordingAppUnconfirmed();return;}
+  if(!key&&!entered){
+   showRecordingConnect('保存済みの試合を見るには、大会記録の接続キーを入力してください。');
+   return;
+  }
   if(recordWorking||eventWorking||cpWorking){
    recordingFailure('別の試合処理が進行中です。終わってから試合一覧を再読込してください。');
    return;
   }
   recordingStatus.textContent='保存した試合を読み込み中…';
-  const credential=key,scope=JSON.stringify(listScope()),version=recordVersion+1;
+  let credential=key;
+  let scope=JSON.stringify(listScope()),version=recordVersion+1;
   const confirmed=()=>open()&&scopeValid(credential)&&version===recordVersion&&scope===JSON.stringify(listScope());
-  const ok=await loadRecords(append);
+  const ok=await loadRecords(append,entered,false,null,open,()=>{
+   attempt=recordingAttempt;credential=key;scope=JSON.stringify(listScope());version=recordVersion;
+  });
+  if(ok&&entered)credential=entered;
   if(!open())return;
   if(!confirmed()){
    recordingFailure('試合一覧の条件が変わりました。再読込して確認してください。');
@@ -1246,6 +1290,12 @@ function setupTournamentRegistry(){
   }
   paintRecordingPicker(confirmed);
  }
+ recordingConnect.onsubmit=e=>{
+  e.preventDefault();
+  const entered=recordingKey.value.trim();
+  recordingKey.value='';
+  if(entered&&recordingPicker.open)void readForRecording(false,entered);
+ };
  recordingEntry.onclick=()=>{
   if(recordingPicker.open)return;
   recordingMatches.replaceChildren();recordingPicker.showModal();
@@ -2090,14 +2140,15 @@ function setupTournamentRegistry(){
   }catch(e){if(scopeValid(credential)&&listVersion===expected){
    const denied=e?.status===401||e?.status===403;
    if(denied){
+    if(recordingPicker.open)return;
     hideRegistryScope();connect.hidden=false;
     notice.textContent='本人の接続を確認できません。保存済みの相手を表示するには接続し直してください。';
    }else notice.textContent='保存済みの相手を表示できませんでした。「登録済みの相手を読み込む」で再確認できます。';
   }}
  }
- function hideRegistryScope(){
+ function hideRegistryScope(keepRecording=false){
   closeMatchReview();
-  clearRecordScope();
+  clearRecordScope(keepRecording);
   eventListVersion++;eventSelect.replaceChildren(new Option('大会を指定しない（試合記録は大会未設定）',''));explainEvent();
   notice.after(connect);
   listVersion++;seriesVersion++;opponents=[];sets=[];unassigned=[];seriesReady=false;
@@ -2115,13 +2166,32 @@ function setupTournamentRegistry(){
     // lives in this document only, never in browser storage or a URL.
     const confirmed=await request('list-opponents',{},entered);
     if(!scopeValid(previous))return;
-    key=entered;scopeKey=key;await readOpponents(confirmed);
+    adoptRegistryKey(entered);await readOpponents(confirmed);
    }catch(e){if(scopeValid(previous))notice.textContent=e?.status===429?rateNotice:e?.status===401||e?.status===403
      ?'接続キーを確認できませんでした。入力を確認してください。':'接続できませんでした。時間をおいてもう一度お試しください。';}
    finally{connectButton.disabled=false;}
   });
  };
 
+ function resetRegistryIdentity(keepRecording){
+  hideRegistryScope(keepRecording);connectKey.value='';connect.hidden=true;
+  rosterDraft=[];slotsEl.replaceChildren();name.value='';editOpponent=null;editor.hidden=true;
+  consultationDrafts.clear();consultationRoleSources.clear();eventConsultation.reset();
+  csv.value='';clearCsvReconnect();rosterError.textContent='';csvError.textContent='';
+  notice.textContent='';dropPrepared();eventListVersion++;eventSelect.value='';eventNew.value='';eventDate.value='';eventSelect.replaceChildren(new Option('大会を指定しない（試合記録は大会未設定）',''));explainEvent();
+ }
+ function adoptRegistryKey(entered){
+  if(entered===key)return;
+  // A cookie-only page can have local inputs but has no loaded registry owner.
+  // On first connection, selection hints are checked against authenticated results.
+  if(key||scopeKey){
+   resetRegistryIdentity(recordingPicker.open);
+   try{
+    sessionStorage.removeItem(selectionStore);sessionStorage.removeItem(eventSelectionStore);
+   }catch{}
+  }
+  key=scopeKey=entered;
+ }
  function autoRestore(){
   if(matchReview&&!scopeValid(scopeKey))closeMatchReview();
   reviewInputs?.();
@@ -2133,14 +2203,16 @@ function setupTournamentRegistry(){
   const active=!workspace?.hidden&&auth?.hidden===true;
   if(!active||scopeKey!==key){
    if(scopeKey!==undefined){
-    hideRegistryScope();connectKey.value='';connect.hidden=true;
-    rosterDraft=[];slotsEl.replaceChildren();name.value='';editOpponent=null;editor.hidden=true;
-    consultationDrafts.clear();consultationRoleSources.clear();eventConsultation.reset();
-    csv.value='';clearCsvReconnect();rosterError.textContent='';csvError.textContent='';
-    notice.textContent='';dropPrepared();eventListVersion++;eventSelect.value='';eventNew.value='';eventDate.value='';eventSelect.replaceChildren(new Option('大会を指定しない（試合記録は大会未設定）',''));explainEvent();
+    const keepRecording=recordingPicker.open;
+    resetRegistryIdentity(keepRecording);
+    if(keepRecording){
+     if(active)recordingConnectionChanged();
+     else recordingAppUnconfirmed();
+    }
    }
    autoStarted=false;scopeKey=active?key:undefined;
   }
+  if(active&&recordingWaitingForApp&&recordingPicker.open)recordingConnectionChanged();
   if(!selectable()||autoStarted)return;
   autoStarted=true;void readOpponents();
  }
