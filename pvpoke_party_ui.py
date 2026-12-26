@@ -4250,7 +4250,7 @@ HTML = HTML.replace('/*TOURNAMENT_REGISTRY*/', 'const battleVideoVisual = ' +
     for name in ('pvpoke_battle_video_stream.js','pvpoke_battle_video_mp4.js','pvpoke_battle_video_stream_ui.js',
                  'pvpoke_battle_video_team_ui.js','pvpoke_battle_video_consult_ui.js',
                  'pvpoke_battle_video_projection.js', 'pvpoke_battle_video_timeline.js',
-                 'pvpoke_battle_video_local.js', 'pvpoke_battle_video_review_ui.js', 'pvpoke_tournament_registry_ui.js')))
+                 'pvpoke_battle_video_local.js', 'pvpoke_battle_video_review_ui.js', 'pvpoke_tournament_bo3_ui.js', 'pvpoke_tournament_registry_ui.js')))
 HTML = HTML.replace('/*TOURNAMENT_DOCUMENT_UI*/', Path(__file__).with_name('pvpoke_tournament_document_ui.js').read_text(encoding='utf-8'))
 
 HTML = HTML.replace('/*TOURNAMENT_REHEARSAL_UI*/', Path(__file__).with_name('pvpoke_tournament_rehearsal_ui.js').read_text(encoding='utf-8'))

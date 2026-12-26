@@ -706,7 +706,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   stream.reset();
  };
  selectRecord.reset=()=>importer?.reset();
- selectRecord.open=()=>{if(body.hidden)open.click();section.scrollIntoView({block:'start'});};
+ selectRecord.open=note=>{if(body.hidden)open.click();stream.bookmark(note);section.scrollIntoView({block:'start'});};
  return selectRecord;
 }
 

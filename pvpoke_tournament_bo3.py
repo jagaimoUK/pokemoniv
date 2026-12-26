@@ -1,0 +1,258 @@
+"""Paired, retrospective BO3 descriptions. No prediction or external requests."""
+from collections import Counter, defaultdict
+import json
+from datetime import date
+from math import sqrt
+import re
+
+from pvpoke_tournament_ai import digest
+from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_event_analysis import _list_slots, _read_game, _selected, _snapshot
+
+CHANGES = ("same", "lead", "same_set", "swap1", "swap2", "swap3", "unknown")
+TAGS = ("ABB", "XAB", "ACC", "stable", "back", "lure", "counter_lure", "counter_lead", "adapt")
+VIEWS = ("winner", "loser")
+
+
+def validate_note(value):
+    """Only the canonical video ID, integer position and explicit human annotations."""
+    if (type(value) is not dict or set(value) != {"video_id", "seconds", "region", "own", "enemy"}
+            or value["region"] not in ("domestic", "overseas", "unknown")
+            or (value["video_id"] is None) != (value["seconds"] is None)):
+        raise Denied("invalid_input", 400)
+    if value["video_id"] is not None and (
+            type(value["video_id"]) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{11}", value["video_id"])
+            or type(value["seconds"]) is not int or not 0 <= value["seconds"] < 86400):
+        raise Denied("invalid_input", 400)
+    for key in ("own", "enemy"):
+        tags = value[key]
+        if tags is not None and (type(tags) is not list or len(tags) > len(TAGS)
+                                 or not all(tag in TAGS for tag in tags) or len(set(tags)) != len(tags)):
+            raise Denied("invalid_input", 400)
+    return value
+
+
+def _rate(k, n, r):
+    # Wilson score interval without continuity correction. N excludes unknowns.
+    result = dict(k=k, n=n, r=r, u=r-n, rate=None, low=None, high=None,
+                  worst=k/r if r else None, best=(k+r-n)/r if r else None)
+    if n:
+        z = 1.959963984540054
+        center = k + z*z/2
+        width = z * sqrt(k*(n-k)/n + z*z/4)
+        result.update(rate=k/n, low=0 if not k else (center-width)/(n+z*z),
+                      high=1 if k == n else (center+width)/(n+z*z))
+    return result
+
+
+def _team(slots, picks, lead=None):
+    ids = [slots[i]["species"] for i in picks if i is not None]
+    if not all(type(s) is str and s for s in ids) or len(set(ids)) != len(ids):
+        raise ValueError()
+    return dict(lead=slots[lead]["species"] if lead is not None else None, picks=sorted(ids))
+
+
+def basis(rows, number):
+    # Earlier choices can change the meaning of a later counter-pick. Material
+    # and event links do not change what was played.
+    return digest([[r.game, r.slots, r.raw, r.own] for r in rows if r.game <= number])
+
+
+def _game(db, owner, row, rows):
+    raw = _read_game(row)
+    slots = _list_slots(row.slots)
+    if not slots:
+        raise ValueError()
+    enemy = _team(slots, raw.get("observed_picks", [raw["lead"], *raw["bench"]]), raw["lead"])
+    pgtm = raw.get("own_pgtm", {})
+    own = (_team(json.loads(row.own), range(3), 0) if row.own else
+           _team(pgtm.get("slots"), pgtm.get("picks", [])))
+    key = json.loads(row.materials).get("bo3")
+    note, stale = None, False
+    context = basis(rows, row.game)
+    if key:
+        item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='bo3' AND id=?",
+                          (owner, key)).fetchone()
+        if not item:
+            raise ValueError()
+        stored = json.loads(item[0])
+        note = validate_note(stored["note"])
+        if stored["basis"] != context and (note["own"] is not None or note["enemy"] is not None):
+            stale = True
+            note.update(own=None, enemy=None)
+    return dict(ref=row.ref(owner), game=row.game, own=own, enemy=enemy, outcome=raw["outcome"],
+                note=note, stale=stale, basis=context, source="pgtm" if "source_match" in raw else "registry",
+                corrected=row.edit_ref is not None)
+
+
+def _delta(a, b):
+    if not a or not b or len(a["picks"]) != 3 or len(b["picks"]) != 3:
+        return None
+    return len(set(b["picks"]) - set(a["picks"]))
+
+
+def _transition(first, previous, current, side):
+    a, b = previous[side], current and current[side]
+    delta = _delta(a, b)
+    lead = "unknown"
+    if b and a["lead"] and b["lead"]:
+        lead = "kept" if a["lead"] == b["lead"] else "changed"
+    change = "unknown"
+    if delta:
+        change = "swap" + str(delta)
+    elif delta == 0:
+        change = {"kept": "same", "changed": "lead", "unknown": "same_set"}[lead]
+    restored = None
+    if previous is not first and delta is not None and _delta(first[side], b) is not None:
+        restored = bool(delta and first[side]["picks"] == b["picks"])
+    return dict(change=change, lead=lead, delta=delta, restored=restored,
+                tags=(current and current["note"] or {}).get(side))
+
+
+def _winning_side(game):
+    return {"win": "own", "loss": "enemy"}.get(game and game["outcome"])
+
+
+def _series(games):
+    index = {g["game"]: g for g in games}
+    first, second, third = (index.get(i) for i in (1, 2, 3))
+    winner, next_winner = _winning_side(first), _winning_side(second)
+    if first and first["outcome"] == "draw":
+        return None, "draw"
+    if not winner:
+        return None, "g1_missing"
+    if third and next_winner == winner:
+        return None, "after_sweep"
+    if third and not next_winner:
+        return None, "unresolved_g2"
+    tied = bool(next_winner and next_winner != winner)
+    final = _winning_side(third) if tied else next_winner
+    item = dict(games=games, g1=winner, final=final)
+    for stage, previous, current in (("g2", first, second), ("g3", second, third)):
+        if stage == "g3" and not tied:
+            continue
+        item[stage] = dict(result=_winning_side(current))
+        for view in VIEWS:
+            side = winner if view == "winner" else ("enemy" if winner == "own" else "own")
+            item[stage][view] = _transition(first, previous, current, side)
+    return item, None
+
+
+def _summary(sets, stage):
+    sample = [s for s in sets if stage in s]
+    total = len(sample)
+
+    def row(view, subset, known):
+        def wins(values):
+            decided = [x for x in values if x is not None]
+            return _rate(sum((winner == first) == (view == "winner") for winner, first in decided),
+                         len(decided), len(subset))
+
+        def result(s, side):
+            return (side, s["g1"]) if side else None
+
+        return dict(count=len(subset), frequency=_rate(len(subset), known, total) if known is not None else None,
+                    win=wins(result(s, s[stage]["result"]) for s in subset),
+                    final=wins(result(s, s["final"]) for s in subset))
+
+    pairs = defaultdict(list)
+    for s in sample:
+        pairs[tuple(s[stage][v]["change"] for v in VIEWS)].append(s)
+    paired_n = sum(len(items) for key, items in pairs.items() if "unknown" not in key)
+    summary = dict(pairs=[dict(changes=key, **{v: row(v, items, paired_n if "unknown" not in key else None)
+                                               for v in VIEWS}) for key, items in sorted(pairs.items())])
+    for view in VIEWS:
+        known = sum(s[stage][view]["change"] != "unknown" for s in sample)
+        rows = {key: row(view, [s for s in sample if s[stage][view]["change"] == key],
+                         known if key != "unknown" else None) for key in CHANGES}
+        if stage == "g3":
+            rows["return"] = row(view, [s for s in sample if s[stage][view]["restored"]],
+                                 sum(s[stage][view]["restored"] is not None for s in sample))
+        tagged = [s for s in sample if s[stage][view]["tags"] is not None]
+        labels = {tag: row(view, [s for s in tagged if tag in s[stage][view]["tags"]], len(tagged))
+                  for tag in TAGS}
+        lead_n = sum(s[stage][view]["lead"] != "unknown" for s in sample)
+        leads = {key: row(view, [s for s in sample if s[stage][view]["lead"] == key],
+                          lead_n if key != "unknown" else None) for key in ("kept", "changed", "unknown")}
+        summary[view] = dict(overall=row(view, sample, total), rows=rows, labels=labels, leads=leads)
+    summary["draws"] = sum(g["outcome"] == "draw" for s in sample for g in s["games"]
+                           if g["game"] == (2 if stage == "g2" else 3))
+    return summary
+
+
+def report(registry, owner, refs, region=None, start=None, end=None):
+    try:
+        for bound in (start, end):
+            if bound is not None and date.fromisoformat(bound).isoformat() != bound:
+                raise ValueError()
+        if start and end and start > end:
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise Denied("invalid_input", 400) from None
+    if region not in (None, "domestic", "overseas", "unknown"):
+        raise Denied("invalid_input", 400)
+    grouped = defaultdict(list)
+    excluded, events, opponents = Counter(), Counter(), Counter()
+    sets, unassigned, no_event = [], 0, 0
+    candidates, markers, conflicts = {}, Counter(), []
+    with _snapshot(registry) as db:
+        for row in _selected(db, owner, refs):
+            if row.series is None:
+                unassigned += 1
+            else:
+                grouped[row.series].append(row)
+        # A clipped selection must not turn a known deciding game into a missing one.
+        sizes = dict(db.execute("""SELECT series,count(*) FROM tournament_games_v1
+                     WHERE owner=? AND series IN (SELECT value FROM json_each(?)) GROUP BY series""",
+                                (owner, json.dumps(list(grouped)))))
+        dates = dict(db.execute("SELECT event_id,happened_on FROM tournament_workflow_events_v1 WHERE owner=?",
+                                (owner,))) if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='tournament_workflow_events_v1'").fetchone() else {}
+        for series, rows in grouped.items():
+            if sizes[series] != len(rows):
+                excluded["partial"] += 1
+                continue
+            if len({r.event for r in rows}) != 1:
+                excluded["mixed_event"] += 1
+                continue
+            try:
+                games = [_game(db, owner, r, rows) for r in rows]
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, Denied):
+                excluded["invalid"] += 1
+                continue
+            item, reason = _series(games)
+            if reason:
+                excluded[reason] += 1
+                continue
+            keys = [(g["note"]["video_id"], g["note"]["seconds"]) for g in games
+                    if g["note"] and g["note"]["video_id"]]
+            markers.update(keys)
+            candidates[series] = (item, keys)
+        for series, (item, keys) in candidates.items():
+            regions = {g["note"]["region"] for g in item["games"] if g["note"]} - {"unknown"}
+            item["region"] = next(iter(regions)) if len(regions) == 1 else "unknown"
+            if any(markers[k] > 1 for k in keys):
+                conflicts.append(item)
+                excluded["duplicate_time"] += 1
+                continue
+            if region and region != item["region"]:
+                excluded["region"] += 1
+                continue
+            rows = grouped[series]
+            day = rows[0].played_on or dates.get(rows[0].event)
+            if (start or end) and not day:
+                excluded["undated"] += 1
+                continue
+            if (start and day < start) or (end and day > end):
+                excluded["date"] += 1
+                continue
+            item["day"] = day
+            sets.append(item)
+            if rows[0].event:
+                events[rows[0].event] += 1
+            else:
+                no_event += 1
+            opponents[rows[0].opponent] += 1
+    return dict(sets=sets, conflicts=conflicts, unassigned=unassigned, excluded=dict(excluded),
+                events=len(events), no_event=no_event, opponents=len(opponents),
+                g2=_summary(sets, "g2"), g3=_summary(sets, "g3"))

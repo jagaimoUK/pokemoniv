@@ -611,7 +611,53 @@ function setupTournamentRegistry(){
  const runRecords=makeButton('tourAnalyzeRecords','試合の概要を見る（送信しない）');
  const editRecords=makeButton('tourEditRecords','選択・紐づけに戻る');
  editRecords.onclick=()=>go(readRecords);
- picker.append(recordFilters,count,bulkSections,recordList,more,runRecords,recordStatus,links,sources);
+ const byRef=ref=>savedRecords.find(r=>r.ref===ref);
+ const bo3=tournamentBo3({
+  run:runBo3,display:s=>display(s),review:openMatchReview,video:(ref,note)=>openRecording(byRef(ref),note),
+  caption:ref=>{
+   const row=byRef(ref);
+   return [recordRosters.get(row.roster_id)?.name,recordEventText(row),row.played_on,row.round_label,
+    row.set_number?'セット '+row.set_number:''].filter(Boolean).join(' ｜ ');
+  },
+  practice:async(ref,button)=>{
+   const credential=registryKey(),valid=()=>button.isConnected&&scopeValid(credential)&&selectedRefs.has(ref);
+   const status=node('p');status.setAttribute('role','status');button.after(status);
+   button.disabled=true;
+   try{await practiceConsultationMatch(ref,status,valid,credential);}
+   catch(e){if(valid())recordError(e);}
+   finally{button.disabled=false;}
+  }
+ });
+ async function runBo3(edit){
+  if(recordWorking||eventWorking||cpWorking||!selectedRefs.size||!picking())return;
+  const start=bo3.start.value||null,end=bo3.end.value||null;
+  if(start&&end&&start>end){recordStatus.textContent='開始日と終了日の順序を確認してください。';return;}
+  const credential=registryKey(),version=++recordVersion;
+  const current=()=>scopeValid(credential)&&recordVersion===version;
+  let saved=false;
+  recordWorking=true;recordStatus.textContent=edit?'この試合に保存中…':'選出を集計中…';paintButtons();
+  try{
+   if(edit){
+    if(!selectedRefs.has(edit.ref))return;
+    const source={kind:'bo3',material:edit.material},refs=[edit.ref];
+    const data=await request('link-record-material',{refs,...source},credential);
+    if(!current())return;
+    if(data.refs?.length!==1)throw Error();
+    applyRecordLinks(refs,data,source);saved=true;
+    dropPrepared();paintRecords();
+   }
+   const refs=[...selectedRefs],region=bo3.region.value||null;
+   const data=await request('bo3-report',{refs,region,start,end},credential);
+   if(!current()||!picking()||refs.length!==selectedRefs.size||!refs.every(r=>selectedRefs.has(r)))return;
+   bo3.render(data,saved);recordStatus.textContent='';go(bo3.panel);
+  }catch(e){
+   if(current()){
+    bo3.clear();recordError(e,edit&&!saved);
+    if(saved&&scopeValid(credential))recordStatus.textContent='保存済みです。'+recordStatus.textContent;
+   }
+  }finally{if(current()){recordWorking=false;paintButtons();}}
+ }
+ picker.append(recordFilters,count,bulkSections,recordList,more,runRecords,bo3.scope,recordStatus,bo3.panel,links,sources);
  const showVideo=battleVideoReview({host:picker,call:(operation,args)=>request(operation,args),
   valid:()=>scopeValid(scopeKey),fail:e=>recordError(e),
   caption:r=>[recordRosters.get(r.roster_id)?.name,recordEventText(r),r.played_on,r.round_label,
@@ -747,6 +793,8 @@ function setupTournamentRegistry(){
   const subject=picking()?'選んだ'+selectedRefs.size+'試合の匿名データ':'匿名の大会データ';
   consentLabel.lastChild.textContent=subject+(prepared?.cp?.token?'と対面の計算結果':'')+'をVertexに送ることに同意';
   const n=selectedRefs.size,invalid=n===0||n>256;
+  bo3.run.disabled=working||invalid;bo3.region.disabled=bo3.start.disabled=bo3.end.disabled=working;
+  for(const input of bo3.panel.querySelectorAll('button,input,select'))input.disabled=working;
   runRecords.textContent='選択した'+n+'試合の概要を見る（送信しない）';runRecords.disabled=working||invalid;
   recordEvent.disabled=recordOpponent.disabled=allRecords.disabled=working;
   for(const input of recordList.querySelectorAll('input'))input.disabled=working;
@@ -766,6 +814,7 @@ function setupTournamentRegistry(){
    (n>256?'。一度に扱えるのは256試合までです。':'');
  };
  function dropPrepared(message=''){
+  bo3.clear();
   eventConsultation.syncScope();
   if(registered?.recordSnapshot)clearRegistered();
   ++eventRunVersion;prepared=null;clearCp();cpPanel.hidden=true;raw.hidden=true;rawArea.value='';
@@ -1069,7 +1118,7 @@ function setupTournamentRegistry(){
      const species=i=>display(original?.slots?.[i]?.species);
      const lead=row.lead==null?'先発不明':'先発 '+species(row.lead);
      const picks=row.picks.filter(i=>i!=null).map(species).join('・');
-     const linked=Object.keys(row.materials||{}).map(k=>k==='roles'?'選出の振り返り':kinds[k]).join('・');
+     const linked=Object.keys(row.materials||{}).map(k=>k==='roles'?'選出の振り返り':k==='bo3'?'BO3記録':kinds[k]).join('・');
      const title=[resultLabel(row.outcome),ev,row.played_on,row.round_label,position,lead,picks,linked,row.unverified?'未照合':''].filter(Boolean).join(' ｜ ');
      const line=node('div',null,'tour-record-review-entry');
      detail.append(line);
@@ -1116,6 +1165,7 @@ function setupTournamentRegistry(){
    if(everything&&(data.more||personId&&new Set([...selectedRefs,...data.records.map(row=>row.ref)]).size>256)){
     recordStatus.textContent='この範囲は256試合を超えます。全選択していません。大会や相手で絞るか、試合を個別に選んでください。';return;
    }
+   bo3.clear();
    if(!append&&!personId)recordRosters.clear();
    for(const r of data.rosters){
     recordRosters.set(r.roster_id,r);
@@ -1152,6 +1202,7 @@ function setupTournamentRegistry(){
   finally{if(current()){recordWorking=false;paintButtons();}}
  }
  function applyRecordLinks(refs,data,source,event_id){
+  bo3.clear();
   const updated=new Map(refs.map((ref,i)=>[ref,data.refs[i]]));
   for(const [prior,next] of updated){
    if(prior===next)continue;
@@ -1209,10 +1260,10 @@ function setupTournamentRegistry(){
   batch.dataset.workflowActive='1';
   if(!picking()){mode.value='records';picker.hidden=false;review.hidden=true;dropPrepared();}
  }
- function openRecording(row){
+ function openRecording(row,note){
   if(recordWorking||eventWorking||cpWorking)return;
   selectedRefs.clear();selectedRefs.add(row.ref);recordStatus.textContent='';dropPrepared();paintRecords();
-  showVideo.open?.();
+  showVideo.open?.(note);
  }
  function recordingFailure(message){
   recordingMatches.replaceChildren();

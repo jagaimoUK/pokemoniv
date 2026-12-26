@@ -1,0 +1,381 @@
+"""BO3 transition counts against the owner-scoped tournament registry."""
+from copy import deepcopy
+import csv
+import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from pvpoke_tournament_ai import server_actor
+from pvpoke_tournament_budget import Denied
+from pvpoke_tournament_registry import TournamentRegistry
+from test_tournament_registry import CAT, SLOTS, SPECIES
+
+
+DEFAULT_PICKS = (0, 1, 2)
+TRANSITIONS = {"same", "lead", "same_set", "swap1", "swap2", "swap3", "unknown"}
+
+
+class TournamentBo3Tests(TestCase):
+    def setUp(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        self.registry = TournamentRegistry(path, lambda: CAT)
+        self.owner = server_actor(private_root_key=True)
+        self.other = server_actor(verified_subject="other-owner", authorized_admin_subject="other-owner")
+        self.event = self.call("save-event", name="合成大会")["event"]["event_id"]
+        self.roster = self.make_roster()
+
+    def call(self, operation, *, actor=None, **args):
+        result = self.registry.request(actor or self.owner, dict(operation=operation, **args))
+        self.assertFalse(result.get("errors"), result)
+        return result
+
+    def make_roster(self, *, actor=None, slots=SLOTS, **args):
+        return self.call("save-roster", actor=actor, name="合成相手", slots=slots, **args)
+
+    def add_game(self, number, outcome, *, series=None, own=DEFAULT_PICKS, enemy=DEFAULT_PICKS,
+                 roster=None, event=None, actor=None):
+        roster = self.roster if roster is None else roster
+        recorded = self.call("save-game", actor=actor, roster_id=roster["roster_id"],
+                             event_id=event, series_id=series, game=number, outcome=outcome,
+                             lead=enemy[0], bench=list(enemy[1:]))
+        record = next(row for row in self.call("list-records", actor=actor)["records"]
+                      if row["series_id"] == recorded["series_id"] and row["game"] == number)
+        ref = record["ref"]
+        if own is not None:
+            ref = self.call("correct-match-review", actor=actor, ref=ref, lead=enemy[0],
+                            bench=list(enemy[1:]), outcome=outcome, own=[SLOTS[i] for i in own])["ref"]
+        return recorded["series_id"], ref
+
+    def add_set(self, outcomes, *, own_g2=DEFAULT_PICKS, enemy_g2=DEFAULT_PICKS, own_g3=DEFAULT_PICKS):
+        series, first = self.add_game(1, outcomes[0])
+        _, second = self.add_game(2, outcomes[1], series=series, own=own_g2, enemy=enemy_g2)
+        if len(outcomes) == 2:
+            return [first, second]
+        _, third = self.add_game(3, outcomes[2], series=series, own=own_g3)
+        return [first, second, third]
+
+    def report(self, refs, *, actor=None):
+        return self.call("bo3-report", actor=actor, refs=refs)
+
+    def assert_counts(self, result, k, n, r):
+        self.assertEqual({key: result[key] for key in ("k", "n", "r", "u")},
+                         dict(k=k, n=n, r=r, u=r - n))
+        if n:
+            self.assertAlmostEqual(result["rate"], k / n)
+        else:
+            for key in ("rate", "low", "high"):
+                self.assertIsNone(result[key])
+
+    def test_g2_exclusive_changes_and_hand_calculated_counterexamples(self):
+        refs = []
+        for own, enemy, outcomes in (
+            (DEFAULT_PICKS, (3, 4, 5), ("win", "win")),
+            ((0, 2, 1), (1, 0, 2), ("win", "loss", "loss")),
+            ((1, 0, 2), DEFAULT_PICKS, ("win", "loss", "win")),
+            ((0, 1, 3), DEFAULT_PICKS, ("win", "loss", "win")),
+            ((0, 3, 4), DEFAULT_PICKS, ("win", "win")),
+            ((3, 4, 5), DEFAULT_PICKS, ("win", "loss")),
+            (None, DEFAULT_PICKS, ("win", "win")),
+        ):
+            refs.extend(self.add_set(outcomes, own_g2=own, enemy_g2=enemy))
+
+        result = self.report(refs)
+        g2 = result["g2"]
+        self.assertEqual(len(result["sets"]), 7)
+        self.assertEqual(set(g2["winner"]["rows"]), TRANSITIONS)
+        self.assertEqual(set(g2["loser"]["rows"]), TRANSITIONS)
+        winner, loser = g2["winner"], g2["loser"]
+        self.assertEqual({kind: row["count"] for kind, row in winner["rows"].items()},
+                         dict(same_set=0, same=2, lead=1, swap1=1, swap2=1, swap3=1, unknown=1))
+        self.assertEqual({kind: row["count"] for kind, row in loser["rows"].items()},
+                         dict(same_set=0, same=5, lead=1, swap1=0, swap2=0, swap3=1, unknown=0))
+        self.assert_counts(winner["rows"]["same"]["frequency"], 2, 6, 7)
+        self.assert_counts(loser["rows"]["same"]["frequency"], 5, 7, 7)
+        self.assert_counts(winner["overall"]["win"], 3, 7, 7)
+        self.assert_counts(loser["overall"]["win"], 4, 7, 7)
+        self.assert_counts(winner["overall"]["final"], 5, 6, 7)
+        self.assert_counts(loser["overall"]["final"], 1, 6, 7)
+        self.assert_counts(winner["rows"]["lead"]["win"], 0, 1, 1)
+        self.assert_counts(winner["rows"]["lead"]["final"], 1, 1, 1)
+        self.assert_counts(winner["rows"]["swap3"]["final"], 0, 0, 1)
+        self.assert_counts(winner["rows"]["unknown"]["win"], 1, 1, 1)
+        self.assert_counts(loser["rows"]["swap2"]["win"], 0, 0, 0)
+        pairs = {tuple(pair["changes"]): pair for pair in g2["pairs"]}
+        self.assertEqual(sum(pair["winner"]["count"] for pair in pairs.values()), 7)
+        self.assert_counts(pairs[("same", "swap3")]["winner"]["frequency"], 1, 6, 7)
+        self.assert_counts(pairs[("same", "swap3")]["winner"]["win"], 1, 1, 1)
+        self.assert_counts(pairs[("same", "swap3")]["loser"]["win"], 0, 1, 1)
+        balanced = winner["rows"]["same"]["win"]
+        self.assert_counts(balanced, 1, 2, 2)
+        # Wilson 95% at p=1/2, n=2 reduces to 1/2 ± z/(2√(n+z²)).
+        margin = 1.96 / (2 * (2 + 1.96**2)**0.5)
+        self.assertAlmostEqual(balanced["low"], 0.5 - margin, places=4)
+        self.assertAlmostEqual(balanced["high"], 0.5 + margin, places=4)
+
+    def test_g3_return_and_outcomes_are_from_g1_winner_and_loser(self):
+        refs = self.add_set(("loss", "win", "win"), own_g2=(3, 4, 5),
+                            enemy_g2=(0, 1, 3), own_g3=(2, 1, 0))
+        refs.extend(self.add_set(("win", "win")))
+        result = self.report(refs)
+        reversed_set = next(series for series in result["sets"] if series["g1"] == "enemy")
+        self.assertEqual([game["outcome"] for game in reversed_set["games"]], ["loss", "win", "win"])
+        self.assertEqual(reversed_set["games"][2]["own"]["lead"], SPECIES[2])
+        self.assertEqual(set(reversed_set["games"][2]["own"]["picks"]), set(SPECIES[:3]))
+        self.assert_counts(result["g2"]["winner"]["rows"]["swap1"]["win"], 0, 1, 1)
+        self.assert_counts(result["g2"]["loser"]["rows"]["swap3"]["win"], 1, 1, 1)
+        for side, wins in (("winner", 0), ("loser", 1)):
+            g3 = result["g3"][side]
+            self.assertEqual(set(g3["rows"]), TRANSITIONS | {"return"})
+            self.assertEqual(g3["rows"]["return"]["count"], 1)
+            self.assert_counts(g3["overall"]["final"], wins, 1, 1)
+            self.assert_counts(g3["rows"]["return"]["win"], wins, 1, 1)
+
+    def test_only_selected_refs_enter_analysis_even_if_siblings_exist(self):
+        first, second, third = self.add_set(("win", "loss", "win"))
+        for selection in ([second, first], [first, third], [second]):
+            with self.subTest(selection=len(selection)):
+                result = self.report(selection)
+                self.assertEqual(result["sets"], [])
+                self.assertEqual(result["excluded"], {"partial": 1})
+                self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 0, 0)
+
+        result = self.report([third, first, second])
+        self.assertEqual([[game["ref"] for game in series["games"]] for series in result["sets"]],
+                         [[first, second, third]])
+        self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 1, 1)
+        self.assert_counts(result["g3"]["winner"]["overall"]["win"], 1, 1, 1)
+
+    def test_unconfirmed_g1_and_nondecisive_g2_are_accounted_for(self):
+        refs = self.add_set(("draw", "win"))
+        refs.extend(self.add_set((None, "win")))
+        refs.extend(self.add_set(("loss", "draw")))
+        refs.extend(self.add_set(("win", None)))
+        _, first = self.add_game(1, "loss")
+        refs.append(first)
+        result = self.report(refs)
+        self.assertEqual(len(result["sets"]), 3)
+        self.assertEqual(sum(result["excluded"].values()), 2)
+        self.assertEqual(result["g2"]["draws"], 1)
+        self.assertEqual(sorted(len(series["games"]) for series in result["sets"]), [1, 2, 2])
+        for side in ("winner", "loser"):
+            self.assert_counts(result["g2"][side]["overall"]["win"], 0, 0, 3)
+            self.assert_counts(result["g2"][side]["overall"]["final"], 0, 0, 3)
+            self.assert_counts(result["g3"][side]["overall"]["win"], 0, 0, 0)
+
+    def test_draw_in_g3_keeps_observed_g2_and_does_not_invent_final_result(self):
+        refs = self.add_set(("win", "loss", "draw"))
+        result = self.report(refs)
+        self.assertEqual([game["outcome"] for game in result["sets"][0]["games"]], ["win", "loss", "draw"])
+        self.assertEqual(result["g3"]["draws"], 1)
+        self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 1, 1)
+        self.assert_counts(result["g2"]["loser"]["overall"]["win"], 1, 1, 1)
+        for side in ("winner", "loser"):
+            self.assert_counts(result["g2"][side]["overall"]["final"], 0, 0, 1)
+            self.assert_counts(result["g3"][side]["overall"]["win"], 0, 0, 1)
+
+    def test_ambiguous_sets_and_unassigned_rows_do_not_inflate_rates(self):
+        refs = self.add_set(("win", "win", "loss"))
+        refs.extend(self.add_set(("loss", None, "win")))
+        first, second = self.add_set(("win", "win"))
+        second, = self.call("link-records", refs=[second], event_id=self.event)["refs"]
+        refs.extend((first, second))
+        self.call("import-games", csv="合成相手,1,?,azumarill,registeel,lanturn,win", preview=False)
+        unassigned, = [row["ref"] for row in self.call("list-records")["records"] if row["series_id"] is None]
+        result = self.report([*refs, unassigned])
+        self.assertEqual(result["sets"], [])
+        self.assertEqual(result["unassigned"], 1)
+        self.assertEqual(result["excluded"], {"after_sweep": 1, "unresolved_g2": 1, "mixed_event": 1})
+        self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 0, 0)
+
+    def test_registered_same_name_and_reordered_version_are_separate_sets(self):
+        slots = deepcopy(SLOTS)
+        slots[0], slots[3] = slots[3], slots[0]
+        version = self.make_roster(opponent_id=self.roster["opponent_id"], slots=slots)
+        namesake = self.make_roster()
+        self.assertEqual(version["opponent_id"], self.roster["opponent_id"])
+        self.assertNotEqual(namesake["opponent_id"], self.roster["opponent_id"])
+        self.assertNotEqual(version["roster_id"], self.roster["roster_id"])
+
+        refs = []
+        expected = {}
+        for roster, outcome in ((self.roster, "win"), (version, "loss"), (namesake, "win")):
+            series, g1 = self.add_game(1, outcome, roster=roster, event=self.event)
+            _, g2 = self.add_game(2, outcome, roster=roster, event=self.event, series=series)
+            refs.extend((g1, g2))
+            expected[g1] = ([g1, g2], SPECIES[3 if roster == version else 0])
+
+        result = self.report(refs)
+        self.assertEqual(len(result["sets"]), 3)
+        for series in result["sets"]:
+            games = series["games"]
+            wanted_refs, lead = expected[games[0]["ref"]]
+            self.assertEqual([game["ref"] for game in games], wanted_refs)
+            self.assertEqual([game["enemy"]["lead"] for game in games], [lead, lead])
+        self.assert_counts(result["g2"]["winner"]["overall"]["final"], 3, 3, 3)
+
+    def test_pgtm_display_order_is_unconfirmed_even_when_it_reorders(self):
+        header = ["opponent", "roster_id", "event", "series", "game", "lead", "bench1", "bench2", "outcome",
+                  "observed1", "observed2", "observed3", "source_match", "PGTM表示順",
+                  *[f"自分枠{i}" for i in range(1, 7)], *[f"自分表示{i}" for i in range(1, 4)]]
+        content = io.StringIO()
+        writer = csv.writer(content)
+        writer.writerow(header)
+        for game, enemy, own, outcome in (
+            (1, (0, 1, 2), (3, 0, 5), "win"),
+            (2, (2, 0, 1), (5, 1, 3), "win"),
+        ):
+            writer.writerow(["合成相手", self.roster["roster_id"], "aa000000-0000-4000-8000-000000000001",
+                             1, game, "?", "?", "?", outcome, *[SPECIES[i] for i in enemy],
+                             "bb000000-0000-4000-8000-000000000002", 1, *SPECIES, *[i + 1 for i in own]])
+        self.call("import-games", csv=content.getvalue(), preview=False)
+        refs = [row["ref"] for row in self.call("list-records")["records"]]
+        report = self.report(refs)
+        g1, g2 = report["sets"][0]["games"]
+        for game, own in ((g1, {0, 3, 5}), (g2, {1, 3, 5})):
+            self.assertEqual(game["source"], "pgtm")
+            self.assertIsNone(game["own"]["lead"])
+            self.assertIsNone(game["enemy"]["lead"])
+            self.assertEqual(set(game["own"]["picks"]), {SPECIES[i] for i in own})
+            self.assertEqual(set(game["enemy"]["picks"]), set(SPECIES[:3]))
+        self.assertEqual(report["g2"]["winner"]["rows"]["swap1"]["count"], 1)
+        self.assertEqual(report["g2"]["loser"]["rows"]["same_set"]["count"], 1)
+        self.assert_counts(report["g2"]["loser"]["rows"]["same_set"]["frequency"], 1, 1, 1)
+
+    def test_unordered_csv_without_source_match_retains_registry_provenance(self):
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
+        row = f"合成相手,{self.roster['roster_id']},{self.event},1,1,?,?,?,win,azumarill,registeel,lanturn"
+        self.call("import-games", csv=f"{header}\n{row}", preview=False)
+        ref, = [row["ref"] for row in self.call("list-records")["records"]]
+        game, = self.report([ref])["sets"][0]["games"]
+        self.assertEqual(game["source"], "registry")
+        self.assertIsNone(game["enemy"]["lead"])
+        self.assertEqual(set(game["enemy"]["picks"]), set(SPECIES[:3]))
+
+    def test_owner_boundary_duplicate_and_stale_refs(self):
+        own_ref, second_ref = self.add_set(("win", "win"))
+        other_roster = self.make_roster(actor=self.other)
+        _, other_ref = self.add_game(1, "loss", roster=other_roster, actor=self.other)
+        self.assertEqual(len(self.report([other_ref], actor=self.other)["sets"]), 1)
+        for actor, refs, status in (
+            (self.other, [own_ref], 404),
+            (self.owner, [own_ref, other_ref], 404),
+            (self.owner, [own_ref, own_ref], 400),
+            (self.owner, [], 400),
+        ):
+            with self.subTest(refs=len(refs), status=status):
+                with self.assertRaises(Denied) as denial:
+                    self.report(refs, actor=actor)
+                self.assertEqual(denial.exception.status, status)
+
+        corrected = self.call("correct-match-review", ref=second_ref, lead=0, bench=[1, 2],
+                              outcome="loss", own=None)["ref"]
+        with self.assertRaises(Denied) as stale:
+            self.report([own_ref, second_ref])
+        self.assertEqual(stale.exception.status, 409)
+        self.assert_counts(self.report([own_ref, corrected])["g2"]["winner"]["overall"]["final"], 0, 0, 1)
+
+    def annotate(self, refs, **changes):
+        game = self.report(refs)["sets"][0]["games"][1]
+        note = dict(video_id="abcde_123-4", seconds=37, region="overseas", own=["ABB", "adapt"], enemy=[])
+        note.update(changes)
+        material = dict(note=note, basis=game["basis"])
+        return self.call("link-record-material", refs=[refs[1]], kind="bo3", material=material)["refs"][0]
+
+    def test_notes_are_private_and_hypotheses_expire_on_earlier_correction(self):
+        refs = self.add_set(("win", "win"))
+        refs[1] = self.annotate(refs)
+        data = self.call("bo3-report", refs=refs, region="overseas")
+        self.assertEqual(len(data["sets"]), 1)
+        self.assertEqual(self.call("bo3-report", refs=refs, region="domestic")["sets"], [])
+        for tag in ("ABB", "adapt"):
+            self.assert_counts(data["g2"]["winner"]["labels"][tag]["win"], 1, 1, 1)
+        self.assert_counts(data["g2"]["loser"]["labels"]["ABB"]["frequency"], 0, 1, 1)
+        for obj in (self.call("list-records"), self.call("prepare-record-analysis", refs=refs, own=[None]*6)):
+            self.assertNotIn("abcde_123-4", str(obj))
+            self.assertNotIn("ABB", str(obj))
+        game = data["sets"][0]["games"][1]
+        refs[0] = self.call("correct-match-review", ref=refs[0], lead=2, bench=[1, 0],
+                            outcome="win", own=SLOTS[3:])["ref"]
+        changed = self.report(refs)
+        self.assert_counts(changed["g2"]["winner"]["labels"]["ABB"]["frequency"], 0, 0, 1)
+        fresh = changed["sets"][0]["games"][1]
+        self.assertTrue(fresh["stale"])
+        self.assertEqual(fresh["note"]["seconds"], 37)
+        with self.assertRaises(Denied) as stale:
+            self.call("link-record-material", refs=refs[1:], kind="bo3",
+                      material=dict(note=game["note"], basis=game["basis"]))
+        self.assertEqual(stale.exception.status, 409)
+        refs[1] = self.annotate(refs, own=["stable"])
+        self.assertEqual(len(self.call("list-records")["materials"]), 1)
+        result = self.call("link-record-material", refs=refs[1:], kind="bo3", material=None)
+        self.assertEqual(result["materials"], [])
+
+    def test_duplicate_timestamp_quarantine_and_recovery(self):
+        left = self.add_set(("win", "win"))
+        right = self.add_set(("loss", "loss"))
+        left[1] = self.annotate(left)
+        right[1] = self.annotate(right)
+        report = self.report(left+right)
+        self.assertEqual(report["excluded"], {"duplicate_time": 2})
+        self.assertEqual(len(report["conflicts"]), 2)
+        self.assertEqual(report["sets"], [])
+        right[1] = self.annotate(right, seconds=271)
+        self.assertEqual(len(self.report(left+right)["sets"]), 2)
+
+    def test_reject_untrusted_metadata_without_changing_any_record(self):
+        refs = self.add_set(("win", "win"))
+        for invalid in (dict(video_id="https://evil"), dict(seconds=None), dict(seconds=-1),
+                        dict(seconds=True), dict(seconds=86400), dict(own=["ABB", "ABB"]),
+                        dict(enemy=["unknown"]), dict(v="metadata"), dict(region="arbitrary")):
+            with self.subTest(invalid=invalid), self.assertRaises(Denied):
+                self.annotate(refs, **invalid)
+        self.assertEqual(self.call("list-records")["materials"], [])
+        self.assertEqual(len(self.report(refs)["sets"]), 1)
+
+    def test_known_set_retained_even_without_leads_and_lead_only_decisions(self):
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
+        rows = [f"合成相手,{self.roster['roster_id']},{self.event},{i},{j},?,?,?,win,azumarill,registeel,{last}"
+                for i in (1, 2) for j in (1, 2)
+                for last in ["skarmory" if i == j == 2 else "lanturn"]]
+        self.call("import-games", csv="\n".join([header, *rows]), preview=False)
+        refs = [r["ref"] for r in self.call("list-records")["records"]]
+        loser = self.report(refs)["g2"]["loser"]
+        self.assert_counts(loser["rows"]["swap1"]["frequency"], 1, 2, 2)
+        self.assert_counts(loser["rows"]["same_set"]["frequency"], 1, 2, 2)
+        self.assert_counts(loser["leads"]["kept"]["frequency"], 0, 0, 2)
+        series, first = self.add_game(1, "loss", enemy=(1, None, None))
+        _, second = self.add_game(2, "loss", series=series, enemy=(3, None, None))
+        winner = self.report([first, second])["g2"]["winner"]
+        self.assert_counts(winner["leads"]["changed"]["frequency"], 1, 1, 1)
+        self.assertEqual(winner["rows"]["unknown"]["count"], 1)
+
+    def test_period_filter_is_inclusive_and_holds_out_unknown_dates(self):
+        event = self.call("save-event", name="開催日あり", date="2026-12-17")["event"]["event_id"]
+        first = self.call("link-records", refs=self.add_set(("win", "win")), event_id=event)["refs"]
+        refs = first + self.add_set(("loss", "loss"))
+        selected = self.call("bo3-report", refs=refs, start="2026-12-17", end="2026-12-17")
+        self.assertEqual(selected["excluded"], {"undated": 1})
+        self.assertEqual(selected["sets"][0]["day"], "2026-12-17")
+        self.assertEqual(self.call("bo3-report", refs=refs, end="2026-12-16")["sets"], [])
+        with self.assertRaises(Denied):
+            self.call("bo3-report", refs=refs, start="2026-02-29")
+
+    def test_three_manually_aligned_stream_windows_keep_unknown_and_non_battle_out(self):
+        from test_battle_video_stream import source, split, playlist
+        data, plan = source()
+        plan["segments"] = [["non_battle", 0, 2000], ["match", 2000, 7000], ["unknown", 7000, 9000],
+                            ["match", 9000, 14000], ["match", 14000, 19000], ["non_battle", 19000, 20000]]
+        index, games = split(data, plan, v2=True)
+        windows = [s for s in playlist(index, games)["segments"] if s[0] == "match"]
+        self.assertEqual([w[1] for w in windows], [62000, 69000, 74000])
+        refs = self.add_set(("win", "loss", "win"))
+        for i, (_, start, end) in enumerate(windows):
+            game = self.report(refs)["sets"][0]["games"][i]
+            note = dict(video_id="abcde_123-4", seconds=start//1000, region="domestic", own=None, enemy=None)
+            refs[i], = self.call("link-record-material", refs=[refs[i]], kind="bo3",
+                                 material=dict(note=note, basis=game["basis"]))["refs"]
+        result = self.report(refs)
+        self.assertEqual([g["note"]["seconds"] for g in result["sets"][0]["games"]], [62, 69, 74])
+        self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 1, 1)
+        self.assert_counts(result["g2"]["winner"]["overall"]["final"], 1, 1, 1)
