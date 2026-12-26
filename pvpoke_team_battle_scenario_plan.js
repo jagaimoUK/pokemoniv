@@ -48,7 +48,7 @@ function compare(a, b) {
 }
 
 function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, expected, decisionIndex,
-  includeHadFullSetup = false, budgetMs = 2400, practiceCramorant = false}) {
+  includeHadFullSetup = false, budgetMs = 2400, practiceCramorant = false, cpuVersion = null}) {
   const head = {schema: SCHEMA, mode: "retrospective", global_optimum: false,
     assumptions: "fixed_actual_simulation_setup_and_seed", information: "includes_hidden_setup_for_hypothetical_only"};
   if (includeHadFullSetup !== true) return {schema: SCHEMA, status: "disabled"};
@@ -62,7 +62,14 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   const deadline = performance.now() + budgetMs;
   let steps = 0;
   const check = () => { if (steps >= MAX_STEPS || performance.now() >= deadline) throw new Budget(); };
-  const start = () => { check(); return createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant: practiceCramorant === true}); };
+  function start() {
+    check();
+    const team = createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant: practiceCramorant === true});
+    if (cpuVersion === null) return {...team, current: chooseTeamCpu};
+    const {PRACTICE_CPU_VERSION, createPracticeCpu} = require("./pvpoke_practice_cpu.js");
+    if (cpuVersion !== PRACTICE_CPU_VERSION) throw Error("Unsupported practice CPU");
+    return {...team, current: createPracticeCpu()};
+  }
   function advance(team, action, decide) {
     function step(input) {
       check();
@@ -85,7 +92,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
     for (const [i, input] of ownActions.entries()) {
       if (!response.observation?.legal_actions.includes(input)) return {...head, status: "unverified"};
       if (i === decisionIndex) view = response.observation;
-      response = advance(baseline, input, chooseTeamCpu);
+      response = advance(baseline, input, baseline.current);
     }
     actual = metrics(baseline, response);
   } catch (e) {
@@ -106,7 +113,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   function rollout(model, branch) {
     const team = start();
     let result = team.response(), alternative, total = 0;
-    for (const input of ownActions.slice(0, decisionIndex)) result = advance(team, input, chooseTeamCpu);
+    for (const input of ownActions.slice(0, decisionIndex)) result = advance(team, input, team.current);
     const timeline = [];
     for (let i = 0; i < MAX_DECISIONS && result.observation; i++) {
       const observation = result.observation, legal = observation.legal_actions;
@@ -119,7 +126,12 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
       }
       total++;
       if (timeline.length < MAX_CARDS) timeline.push(card(observation, action));
-      result = advance(team, action, model.decide);
+      result = advance(team, action, foe => {
+        // Keep the comparison to a shield change, not an unrelated move policy.
+        const current = team.current(foe);
+        return model.id === "shield_conserving" && foe.legal_actions.includes("shield_yes")
+          ? model.decide(foe) : current;
+      });
     }
     return {alternative, result: metrics(team, result), timeline, total,
       timeout: result.info.outcome === "timeout"};
@@ -154,7 +166,7 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
   }
   return {...head, status: bounded ? "budget_exhausted" : "sampled", actual, decision, native_steps: steps,
     timeline_kind: "own_requested_inputs", ranking: "ko_result_then_own_win_margin_then_time",
-    patterns: jobs.map(m => ({id: m.id, shield_assumption: m.assumption, attempted: m.attempted,
+    patterns: jobs.map(m => ({id: m.id, shield_assumption: m.id === "current_cpu" && cpuVersion ? cpuVersion : m.assumption, attempted: m.attempted,
       evaluated: m.evaluated, timed_out: m.timedOut, unresolved: m.unresolved,
       not_completed: m.attempted - m.evaluated - m.timedOut - m.unresolved,
       not_evaluated: m.queue.length, best_tested: m.best, same_policy_reference: m.reference,

@@ -1,5 +1,6 @@
 "use strict";
-// Construction only. One chooser per side per battle. Inputs are that side's
+// Public matchup estimates shared by construction and practice.
+// One chooser per side per battle. Inputs are that side's
 // ordinary observation and the pinned public catalogue, never a live Pokemon,
 // private replay, selected enemy move, learned values or an opposing lineup.
 const vm = require("node:vm");
@@ -22,7 +23,7 @@ function limits({baseStats: {atk, def, hp}}) {
   };
 }
 
-function createPartyCpu() {
+function createPublicEvaluator() {
   const gm = globalThis.GameMaster.getInstance();
   const {DC, DM} = vm.runInThisContext("({DC: DamageCalculator, DM: DamageMultiplier})");
   const divisor = gm.data.settings.buffDivisor;
@@ -157,6 +158,19 @@ function createPartyCpu() {
     return b.score - a.score || byId(a, b);
   }
 
+  // Ordinary practice exposes own HP and stages but no effective stats.
+  // Apply the same public CP bounds to both sides; estimates only.
+  function estimateOwn(member) {
+    const p = species(member.species), stats = limits(p), shadow = p.tags?.includes("shadow");
+    return {...member,
+      effective_attack: stats.attack * stage(member.buffs[0]) * (shadow ? DM.SHADOW_ATK : 1),
+      effective_defense: stats.defense * stage(member.buffs[1]) * (shadow ? DM.SHADOW_DEF : 1)};
+  }
+  return {update, publicTarget, matchup, reserve, compare, estimateOwn, shield};
+}
+
+function createPartyCpu() {
+  const {update, publicTarget, matchup, reserve, compare, shield} = createPublicEvaluator();
   return view => {
     const legal = view.legal_actions, own = view.own;
     update(view.recent_events);
@@ -205,4 +219,4 @@ function createPartyCpu() {
   };
 }
 
-module.exports = {createPartyCpu, PARTY_CPU_VERSION};
+module.exports = {createPartyCpu, PARTY_CPU_VERSION, createPublicEvaluator};

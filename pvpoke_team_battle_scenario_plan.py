@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parent
 
 
 def analyze_practice_scenarios(handoff, gamemaster, *, seed, own_actions, expected,
-                               decision_index, include_had_full_setup=False, budget_ms=2400, practice_cramorant=False):
+                               decision_index, include_had_full_setup=False, budget_ms=2400, practice_cramorant=False,
+                               cpu_version=None):
     """Optional trusted coordinator entry point. Disabled unless explicitly selected."""
     if include_had_full_setup is not True:
         return {"schema": SCHEMA, "status": "disabled"}
@@ -24,6 +25,7 @@ def analyze_practice_scenarios(handoff, gamemaster, *, seed, own_actions, expect
             "seed": seed, "ownActions": own_actions, "expected": expected,
             "decisionIndex": decision_index, "includeHadFullSetup": True, "budgetMs": budget_ms,
             "practiceCramorant": practice_cramorant is True,
+            **({"cpuVersion": cpu_version} if cpu_version is not None else {}),
         }, allow_nan=False).encode("utf-8")
         if len(payload) > 128 * 1024:
             return unavailable
