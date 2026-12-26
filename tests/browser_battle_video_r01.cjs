@@ -40,7 +40,7 @@ async function checkAppearance({js, find, layout, width}) {
 
 module.exports = async function runR01({
  width, fixtures, folder, conf, calls, videoRequests, errors, send, js, find, wait, tap, text, has, layout, select, screenshot,
- failSceneRead,
+ failSceneRead,holdScene,closeHeldScene,switchSceneOwner,
 }) {
  const first = '#tourRecordList article:first-child details';
  const entry = first + ' [data-video-ref]';
@@ -139,18 +139,23 @@ module.exports = async function runR01({
   assert.match(link.hash,/^#scene=[0-9a-f]{32}$/);
   assert.ok(!url.includes(localSaved.ref),'the link contains only the opaque selector');
   const beforeRetry=calls.length;
-  failSceneRead(429);
+  holdScene();
   await js(find('#enemy')+'.value="UNSAVED SYNTHETIC LINEUP";location.hash='+JSON.stringify(link.hash));
+  await has('#partyVideoPickStatus','場面を照合中');
+  await tap('#partyVideoClose');
+  await closeHeldScene();
+  failSceneRead(429);
+  await tap('#partyVideoOpen');
   await has('#partyVideoPickStatus','同じ場面を再読込');
-  assert.deepEqual(calls.slice(beforeRetry),['read-video-scene']);
+  assert.deepEqual(calls.slice(beforeRetry),['read-video-scene','read-video-scene']);
   failSceneRead(502);
   await tap('#partyVideoRetry');
   await has('#partyVideoPickStatus','同じ場面を再読込');
-  assert.deepEqual(calls.slice(beforeRetry),['read-video-scene','read-video-scene']);
+  assert.deepEqual(calls.slice(beforeRetry),['read-video-scene','read-video-scene','read-video-scene']);
   await tap('#partyVideoClose');
   await tap('#partyVideoOpen');
   await has('#partyVideoScene','元動画 2.210秒');
-  assert.deepEqual(calls.slice(beforeRetry),['read-video-scene','read-video-scene','read-video-scene']);
+  assert.deepEqual(calls.slice(beforeRetry),Array(4).fill('read-video-scene'));
   await has('#partyVideoScene','近い観測 2.000秒');
   const scenePlayer=find('#partyVideoScenePlayer');
   assert.ok(await js(scenePlayer+'.hidden'));
@@ -162,6 +167,19 @@ module.exports = async function runR01({
   await tap('#partyVideoClose');
   assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
   assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
+  await tap('#tourLoad');
+  await wait(find('#tourOpponent')+'.options.length>1');
+  await js('new Promise(resolve=>{window.addEventListener("hashchange",()=>resolve(),{once:true});location.hash="";})');
+  failSceneRead(401);
+  await js('location.hash='+JSON.stringify(link.hash));
+  await has('#partyVideoPickStatus','大会記録の接続キー');
+  switchSceneOwner();
+  await tap('#partyVideoConnectKey');await send('Input.insertText',{text:'synthetic-alternate-owner'});
+  await tap('#partyVideoConnectSubmit');
+  await has('#partyVideoScene','元動画 1.250秒');
+  assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+  assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
+  assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
   await send('Page.navigate',{url:new URL('/health',link).href});
   await wait('location.pathname==="/health" && document.readyState==="complete"');
   await send('Page.navigate',{url});
@@ -196,7 +214,7 @@ module.exports = async function runR01({
   assert.ok(await js(find('#partyVideoScene')+'.hidden'));
   assert.equal(videoRequests.filter(r=>r.operation==='save-video-review').length,1);
   await layout();assert.deepEqual(errors,[]);
-  console.log(width,'PASS saved scene link, exact original and seek, 429/502 retry, reconnection, lineup preservation and revocation');
+  console.log(width,'PASS saved scene link, exact seek, interrupted retry, 429/502, alternate owner cleanup, lineup preservation and revocation');
   return;
  }
 

@@ -284,8 +284,9 @@ async function scenario(width){
  const savedHistory={id:'e'.repeat(32),created_at:'2026-12-18T07:45:00Z',observations:12,opponent:[],private_alias:'選択した試合',record_selection:true};
  const calls=[],errors=[],starts=[],realStarts=[],startup=new Set(),http=[],comparisons=[],videoRequests=[];
  let recordingListFailure=0,holdRecordingList=false,heldRecordingList=null;
- let sceneReadFailure=0;
+ let sceneReadFailure=0,holdSceneRead=false,heldSceneRead=null,alternateSceneOwner=false;
  let holdRecordingOpponents=false,heldRecordingOpponents=null;
+ let switchRecordingOwner=false;
  const recordingListRequests=[];
  let closing=false;
  try{
@@ -343,15 +344,36 @@ async function scenario(width){
      return void send('Fetch.fulfillRequest',{requestId,responseCode:502,body:''});
     }
     const payload=JSON.parse(request.postData),action=payload.operation;calls.push(action);
-    if(process.env.TEST_VIDEO_SCENE&&action==='read-video-scene'&&sceneReadFailure){
-     const responseCode=sceneReadFailure;sceneReadFailure=0;
-     return void send('Fetch.fulfillRequest',{requestId,responseCode,body:''});
+    if(process.env.TEST_VIDEO_SCENE&&action==='read-video-scene'){
+     if(holdSceneRead){holdSceneRead=false;heldSceneRead=requestId;return;}
+     if(sceneReadFailure){
+      const responseCode=sceneReadFailure;sceneReadFailure=0;
+      return void send('Fetch.fulfillRequest',{requestId,responseCode,body:''});
+     }
+     if(alternateSceneOwner){
+      alternateSceneOwner=false;
+      assert.equal(Object.entries(request.headers).find(([name])=>name.toLowerCase()==='authorization')?.[1],
+       'Bearer synthetic-alternate-owner');
+      const data={source_us:1250000,file_us:1250000,observation_us:1000000,quality:'ok',
+       asset:'0'.repeat(64),observed:[800,700,200,300],broadcast:false};
+      const body=Buffer.from(JSON.stringify(data)).toString('base64');
+      return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+     }
     }
     if(videoEntry==='failures'&&action==='list-opponents'&&holdRecordingOpponents){
      holdRecordingOpponents=false;heldRecordingOpponents=requestId;return;
     }
     if((videoEntry==='failures'||videoEntry==='auth')&&action==='list-records'){
      recordingListRequests.push(payload);
+     if(switchRecordingOwner){
+      switchRecordingOwner=false;
+      assert.equal(Object.entries(request.headers).find(([name])=>name.toLowerCase()==='authorization')?.[1],
+       'Bearer synthetic-alternate-owner');
+      assert.equal(payload.opponent_id,undefined);assert.equal(payload.event_id,undefined);
+      const body=Buffer.from(JSON.stringify({records:[],rosters:[],events:[
+       {event_id:'synthetic-new-owner-event',name:'New owner synthetic cup'}],more:false})).toString('base64');
+      return void send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body});
+     }
      if(holdRecordingList){holdRecordingList=false;heldRecordingList=requestId;return;}
      if(recordingListFailure){
       const responseCode=recordingListFailure;recordingListFailure=0;
@@ -653,9 +675,29 @@ async function scenario(width){
      await tap('#partyVideoConnectSubmit');await countRows(15);
      await tap('#partyVideoClose');
     }
+    await tap('#tourLoad');
+    await wait(find('#tourOpponent')+'.options.length>1');
+    holdRecordingOpponents=true;
+    await tap('#tourLoad');
+    assert.ok(heldRecordingOpponents);
+    await js(find('#enemy')+'.value="KEEP SYNTHETIC DRAFT";key=""');
+    await tap('#partyVideoOpen');
+    await has('#partyVideoPickStatus','大会記録の接続キー');
+    switchRecordingOwner=true;
+    await tap('#partyVideoConnectKey');await send('Input.insertText',{text:'synthetic-alternate-owner'});
+    await tap('#partyVideoConnectSubmit');
+    await has('#partyVideoPickStatus','保存された試合はまだありません');
+    await wait(find('#tourRecordEventScope')+'.textContent.includes("New owner synthetic cup")');
+    assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+    assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
+    await send('Fetch.continueRequest',{requestId:heldRecordingOpponents});heldRecordingOpponents=null;
+    await sleep(200);
+    assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+    assert.equal(await js(find('#enemy')+'.value'),'KEEP SYNTHETIC DRAFT');
+    await tap('#partyVideoClose');
     assert.ok(calls.slice(initial).every(op=>['list-records','list-opponents'].includes(op)));
     await layout();assert.deepEqual(errors,[]);
-    console.log(width,'PASS 502/429/409, stale scope, delayed restore, no auto retry and inline 401/403 reconnect');
+    console.log(width,'PASS 502/429/409, stale scope, delayed restore, inline 401/403 reconnect and owner switch isolation');
     return;
    }
    await tap('#partyVideoOpen');
@@ -1320,7 +1362,14 @@ async function scenario(width){
   if(videoR01){
    const runR01=require('./browser_battle_video_r01.cjs');
    await runR01({width,fixtures:videoR01,folder,conf,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1,
-    failSceneRead:code=>{sceneReadFailure=code;}});
+    failSceneRead:code=>{sceneReadFailure=code;},
+    holdScene:()=>{holdSceneRead=true;},
+    closeHeldScene:async()=>{
+     for(let i=0;i<20&&!heldSceneRead;i++)await sleep(50);
+     assert.ok(heldSceneRead);
+     await send('Fetch.fulfillRequest',{requestId:heldSceneRead,responseCode:502,body:''});heldSceneRead=null;
+    },
+    switchSceneOwner:()=>{alternateSceneOwner=true;}});
    return;
   }
   if(process.env.TEST_VIDEO_STREAM){
