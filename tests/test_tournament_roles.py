@@ -41,6 +41,27 @@ class SelectionRoles(unittest.TestCase):
         cls.plans = roles._plans(cls.left)
         cls.against = sorted(set(map(roles.physical, roles._plans(cls.right))))
 
+    def test_proposed_roles_are_static_hypotheses_on_the_full_six(self):
+        left = {i: dict(id="l"+str(i)) for i in range(6)}
+        right = {i: dict(id="r"+str(i)) for i in range(6)}
+        matrix = {(a["id"], b["id"], (n, n)): 500 for a in left.values() for b in right.values() for n in range(3)}
+        for n in range(3):
+            for i, high in enumerate([True, False, False]):
+                matrix["l"+str(i), "r0", (n,n)] = 700 if high else 300
+                matrix["l"+str(i), "r1", (n,n)] = 300 if high else 700
+        matrix["l1","r2",(2,2)] = 600
+        def profile(plan):
+            return roles._role_profile(plan, left, right, matrix)
+        base = profile((0,1,2))
+        self.assertIn("ABB", base["matches"])
+        self.assertEqual(base["counts"][0], [[1,1]]*3)
+        self.assertEqual(base["counts"][1], [[1,1],[1,1],[2,1]])
+        self.assertIn("ABB", profile((0,2,1))["matches"])
+        self.assertNotIn("ABB", profile((1,0,2))["matches"])
+        self.assertIsNone(roles._role_profile((0,1,2), left, dict(list(right.items())[:5]), matrix))
+        matrix.pop(("l0","r1",(1,1)))
+        self.assertIsNone(profile((0,1,2)))
+
     def test_reconnect_only_with_matching_scope_record_inputs_and_versions(self):
         ref = "a"*64
         args = deepcopy(self.payload)
@@ -52,9 +73,11 @@ class SelectionRoles(unittest.TestCase):
             return roles.compare(scope, {**restore, **change}, self.master, self.data)["reviews"][0]
         with patch.object(roles, "_REVIEWS", {}):
             result = roles.compare("owner", dict(args, review_ref=ref), self.master, self.data)
+            self.assertEqual(len(result["profile"]["counts"]), 3)
             plan["ticket"] = result["review_ticket"]
             with patch.object(roles, "_compare", side_effect=AssertionError("unexpected rerun")):
                 cached = read()
+                self.assertNotIn("profile", json.dumps(cached))
                 self.assertEqual(cached["info"]["completed"], result["info"]["completed"])
                 self.assertEqual(cached["rows"][0]["plan"], result["rows"][0]["plan"])
                 self.assertNotRegex(json.dumps(cached), "role_ref|practice\"|role_trace|review_ref")

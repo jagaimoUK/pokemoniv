@@ -9,7 +9,8 @@ const reviewSwitch=process.argv.includes('--review-switch');
 const reconnect=process.argv.includes('--review-reconnect');
 const integrity=process.argv.includes('--review-integrity');
 const reviewRoles=integrity||reconnect||process.argv.includes('--review-roles');
-const matchReview=reviewRoles||reviewSwitch||process.argv.includes('--match-review');
+const bo3=process.argv.includes('--bo3');
+const matchReview=bo3||reviewRoles||reviewSwitch||process.argv.includes('--match-review');
 const reviewEdges=process.argv.includes('--review-corrections');
 const p1=process.argv.includes('--direct-p1');
 const consultation=process.argv.includes('--consultation');
@@ -258,10 +259,10 @@ async function reviewIntegrity(conf,folder,width){
   console.log(width,'PASS role integrity, 429, scope, engine, restart and edited plan');
  }finally{await browser.close();}
 }
-async function scenario(width){
+async function scenario(width,checkBo3=false){
  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'record-selection-'));
  const env={...process.env,HOME:folder,USERPROFILE:folder,PVP_ARCHIVE_DIR:folder,TASK34_APPROVED_DATA_DIR:roles?(process.env.TASK34_APPROVED_DATA_DIR||''):'',
-  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(evidence||linked||reviewSwitch)?'1':'0',
+  PVP_TOURNAMENT_AI_STORAGE_DIR:folder,PVP_TOURNAMENT_AI_ENABLED:'0',PVP_TEAM_BATTLE_ENABLED:'1',PARTY_TEST_NATIVE_BATTLE:(checkBo3||evidence||linked||reviewSwitch)?'1':'0',
   ...(reviewRoles||reviewSwitch?{PVP_TACTICAL_B05_ENABLED:'1',PARTY_TEST_B05_SELECTED:'1'}:{}),
   PARTY_TEST_CP_EVIDENCE:cpEvidence||reviewSwitch?'1':'0',PARTY_TEST_P1:p1?'1':'0',PARTY_TEST_MATCH_REVIEW:matchReview?'1':'0',PARTY_TEST_REVIEW_EDGES:reviewEdges?'1':'0',
   PARTY_TEST_SINGLE_CHARGED:roles?'1':'0',PARTY_TEST_UNKNOWN_LEAD:matchReview&&!reviewRoles&&!reviewSwitch?'1':'0',
@@ -723,7 +724,7 @@ async function scenario(width){
    console.log(width,'PASS visible top recording entry, saved game chooser, local MP4 and permission-gated stream');return;
   }
   await tap('#partyLibraryOpen');
-  const party=(evidence||reviewSwitch)?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
+  const party=(checkBo3||evidence||reviewSwitch)?await js('[...document.querySelector("#saved").options].findIndex(o=>o.text.includes("Explicit synthetic levels"))'):1;
   assert.ok(party>0);await select('#saved',party);await tap('#load');
   await has('#partyLibraryMessage','読み込みました');await tap('#partyLibraryClose');
   await tap('.tabs [data-tab=selection]');
@@ -770,6 +771,75 @@ async function scenario(width){
    return;
   }
   await tap('#tourContinueAnalysis');
+  if(checkBo3){
+   const root='#tourBo3Report',examples=root+' .bo3-g2 > .bo3-examples',item=examples+' > .bo3-set > article:nth-of-type(2)',form=item+' .bo3-edit';
+   await tap('#tourReadRecords');await has('#tourRecordCount','表示 15試合');
+   assert.equal(await js(find('#tourBo3')+'.disabled'),true);
+   await tap('#tourSelectAllRecords');await has('#tourRecordCount','6人・15試合を選択中');
+   await tap('#tourBo3');await has(root,'1勝後のG2');
+   await has(root,'1勝1敗からのG3');
+   await captureP1('bo3-report');await layout();
+   const open=async()=>{await tap(examples+' > summary');await tap(examples+' > .bo3-set > summary');};
+   await open();await has(item,'控え（順不同）');
+   await tap(form+' > summary');
+   const url=form+' input[type=url]',seconds=form+' input[type=number]';
+   const set=async(s,value)=>js(find(s)+'.value='+JSON.stringify(value));
+   await set(url,'https://example.org/watch?v=abcdefghijk');await set(seconds,'37');
+   await tap(form+' .bo3-save');await has(form,'両方入力');
+   await set(url,'https://youtu.be/abcdefghijk?si=drop-me');
+   await select(form+' select',2);await tap(form+' details summary');await select(form+' [data-tag=ABB]',1);
+   await select(form+' [data-tag=back]',2);
+   await layout();await captureP1('bo3-note');
+   await tap(form+' .bo3-save');await has(root,'保存しました');
+   await tap('#tourReadRecords');await wait('!'+find('#tourReadRecords')+'.disabled');
+   await tap('#tourBo3');await has(root,'1勝後のG2');await open();
+   const link=await js(find(item+' a')+'.href');
+   assert.equal(link,'https://www.youtube.com/watch?v=abcdefghijk&t=37s');
+   await has(examples,'海外');await has(item,'仮説　ABB');await has(item,'非該当　強い後続');
+   await tap(form+' > summary');await tap(form+' details summary');
+   for(const [tag,value] of [['ABB','yes'],['back','no'],['stable','']])
+    assert.equal(await js(find(form+' [data-tag='+tag+']')+'.value'),value);
+   await tap(form+' > summary');
+   const summaries=await js('[...document.querySelectorAll("#tourBo3Report .bo3-g2 .bo3-tag > summary")].map(x=>x.textContent)');
+   assert.ok(summaries.some(s=>s.startsWith('ABB ｜ 該当 1件・非該当 0件')));
+   assert.ok(summaries.some(s=>s.startsWith('強い後続 ｜ 該当 0件・非該当 1件')));
+   assert.ok(summaries.filter(s=>s.startsWith('安定先発')).every(s=>s.includes('該当 0件・非該当 0件')));
+   await tap(item+' .bo3-roles');
+   const rolesBox='#tourReviewRoles';
+   await wait(find(rolesBox)+'?.open');
+   await has('#tourReviewCompareRoles','2戦目');
+   await has(rolesBox,'申告のない意図は不明');
+   if(width===390)await select(rolesBox+' .role-side',1);
+   await tap(rolesBox+' .role-run');
+   await has(rolesBox,'計算から分かる選出の理由');
+   await tap(rolesBox+' .role-profile > summary');
+   await has(rolesBox+' .role-profile','0枚');
+   await has(rolesBox+' .role-profile','実戦の集計や手動の仮説は変更しません');
+   await has(rolesBox,'共通完走');
+   await layout();
+   await tap('.tour-match-review header .trv-header-nav > button:first-child');
+   await wait('!document.querySelector(".tour-match-review[open]")');
+   await has(item,'仮説　ABB');
+   await tap(item+' .bo3-review');await has('.tour-match-review h3','大会の振り返り');
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+   await wait('!document.querySelector(".tour-match-review[open]")');
+   await tap('#tourDeselectAllRecords');await wait(find(root)+'.childElementCount===0');
+   await tap('#tourSelectAllRecords');await has('#tourRecordCount','6人・15試合を選択中');
+   await tap('#tourBo3');await has(root,'1勝後のG2');await open();
+   if(width===320){
+    await tap(item+' .bo3-video');await has('#tourVideoMessage','まだ振り返りはありません');
+    assert.equal(await js(find(root)+'.childElementCount'),0);
+    assert.equal(await js(find('#tourVideoStreamLink')+'.href'),link);
+    assert.equal(await js(find('#tourVideoStreamPermission')+'.checked'),false);
+    assert.equal(await js(find('#tourVideoStreamFile')+'.disabled'),true);
+   }else{
+    await tap(item+' .bo3-practice');await has('#practicePick','学習モード');
+   }
+   await layout();assert.deepEqual(errors,[]);
+   console.log(width,'PASS BO3 paired report, time link, labels, revision, review, scope reset and recording/practice');
+   return;
+  }
   if(consultation){
    const box='#tourEventMethods .tour-consultation', status=box+' [role=status]';
    const command=name=>box+' [data-consultation="'+name+'"]';
@@ -2265,8 +2335,12 @@ async function scenario(width){
  }
 }
 (async()=>{
- const selected=process.argv.slice(2).filter(x=>x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko'&&x!=='--consultation');
+ const selected=process.argv.slice(2).filter(x=>x!=='--bo3'&&x!=='--review-integrity'&&x!=='--review-reconnect'&&x!=='--review-roles'&&x!=='--roles'&&x!=='--linked-practice'&&x!=='--cp-evidence'&&x!=='--match-review'&&x!=='--review-corrections'&&x!=='--review-switch').filter(x=>x!=='--direct-p1').filter(x=>x!=='--evidence'&&x!=='--hypothesis'&&x!=='--finish-ko'&&x!=='--consultation');
  const widths=wideVideo||consultation?[320,390,720,1280]:[320,390];
  assert.ok((!consultation||selected.length<=1)&&selected.every(x=>widths.includes(Number(x))));
- for(const width of selected.length?selected.map(Number):wideVideo?widths:[320,390])await scenario(width);
+ for(const width of selected.length?selected.map(Number):wideVideo?widths:[320,390]){
+  await scenario(width,bo3);
+  // The ordinary match-review CI path also exercises the paired report in a fresh registry.
+  if(!bo3&&process.argv.includes('--match-review'))await scenario(width,true);
+ }
 })().catch(e=>{console.error(e);process.exitCode=1;});

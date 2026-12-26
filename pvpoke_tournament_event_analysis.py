@@ -535,12 +535,12 @@ def link_records(db, owner, refs, event, *, material=None):
                 db.execute("""INSERT INTO tournament_record_materials_v1 VALUES (?,?,?,?,?)
                     ON CONFLICT(owner,roster,source_key,kind) DO UPDATE SET material_id=excluded.material_id""",
                     (owner,row.roster,row.source,kind,key))
-                if kind == "roles" and previous:
+                if kind in ("roles", "bo3") and previous:
                     # Identical notes on two matches share a content ID.
-                    db.execute("""DELETE FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?
+                    db.execute("""DELETE FROM tournament_materials_v1 WHERE owner=? AND kind=? AND id=?
                                   AND NOT EXISTS (SELECT 1 FROM tournament_record_materials_v1
-                                                  WHERE owner=? AND kind='roles' AND material_id=?)""",
-                               (owner, previous, owner, previous))
+                                                  WHERE owner=? AND kind=? AND material_id=?)""",
+                               (owner, kind, previous, owner, kind, previous))
         else:
             changed = row.event != event
         if changed:
@@ -631,12 +631,18 @@ def link_material(registry, owner, refs, kind, value):
     battle checkpoint is accepted as evidence of a played game. A private
     practice reference only bookmarks a separate simulation.
     """
-    if kind not in ("video","party","analysis","practice","roles") or (value is not None and type(value) is not dict):
+    if kind not in ("video","party","analysis","practice","roles","bo3") or (value is not None and type(value) is not dict):
         raise Denied("invalid_input",400)
     summary = content = key = None
-    if kind == "roles" and (type(refs) is not list or len(refs) != 1):
+    if kind in ("roles", "bo3") and (type(refs) is not list or len(refs) != 1):
         raise Denied("invalid_input",400)
-    if kind == "roles" and value is not None:
+    if kind == "bo3" and value is not None:
+        from pvpoke_tournament_bo3 import validate_note
+        if set(value) != {"note", "basis"} or not _atom(value["basis"], re.compile(r"[a-f0-9]{64}")):
+            raise Denied("invalid_input", 400)
+        content = dict(note=validate_note(value["note"]), basis=value["basis"])
+        summary = {}  # The video ID and annotations stay out of general projections.
+    elif kind == "roles" and value is not None:
         if (not value or
                 set(value)!={"video","reported","plan","side","own","notes"} or
                 value["side"] not in ("own","enemy")):
@@ -701,6 +707,16 @@ def link_material(registry, owner, refs, kind, value):
         raise Denied("invalid_input",400)
     with closing(registry._db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if kind == "bo3" and content is not None:
+            from pvpoke_tournament_bo3 import basis
+            key = digest([owner, kind, content])[:32]
+            target = digest([sorted(refs), None, (kind, key)]) if all(type(x) is str for x in refs) else None
+            row, = _selected(db, owner, refs, target=target, writing=True)
+            if row.series is None:
+                raise Denied("match_not_in_series", 422)
+            siblings = _records(db, owner, rosters=[row.roster], series=row.series, limit=3)
+            if basis(siblings, row.game) != content["basis"]:
+                raise Denied("stale_input", 409)
         if content is not None:
             key = key or digest([owner,kind,content])[:32]
             db.execute("INSERT OR IGNORE INTO tournament_materials_v1 VALUES (?,?,?,?,?)",
@@ -709,7 +725,7 @@ def link_material(registry, owner, refs, kind, value):
         if key is not None and not any(m["id"]==key and m["kind"]==kind for m in materials):
             raise Denied("registry_not_found",404)
         result = link_records(db, owner, refs, None, material=(kind,key))
-        if kind == "roles" and result["changed"]:
+        if kind in ("roles", "bo3") and result["changed"]:
             materials = _materials(db, owner)
         return dict(**result, materials=materials, material_id=key)
 
@@ -816,7 +832,7 @@ def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_
         exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
         timeline.append(dict(match_id=match["id"], set_number=row.set_number, ref=row.ref(owner),
                              display_order=[species(i) for i in record.get("display_order", ())],
-                             materials=[m for m in materials if m["id"] in links.values()],
+                             materials=[m for m in materials if m["kind"] != "bo3" and m["id"] in links.values()],
                              round_label=row.round_label, played_on=row.played_on,
                              exact_resume=exact_resume))
     if len({r[2] for r in extra_rosters}|set(groups))>MAX_GAMES:
