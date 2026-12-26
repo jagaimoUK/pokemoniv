@@ -9,6 +9,7 @@ require('./test_battle_move_feedback.js');
 require('./test_fast_hit_packets.js');
 
 const key = 'browser-test-' + 'x'.repeat(32);
+const otherPracticeToken='synthetic-other-practice-owner';
 const fixture = String.raw`
 import os, sys
 from unittest.mock import patch
@@ -34,6 +35,11 @@ try:
         test.enterContext(patch.object(battle.secrets, "randbits", return_value=0))
     if os.environ.get("TEST_MANUAL_ROSTERS") == "1":
         import json
+        test.enterContext(patch.object(gateway, "AUTH0_ENABLED", True))
+        test.enterContext(patch.object(gateway, "AUTH0_ISSUER", "https://fixture.invalid/"))
+        test.enterContext(patch.object(gateway, "AUTH0_ALLOWED_SUB", "synthetic-other"))
+        test.enterContext(patch.object(gateway, "oauth_token_valid",
+                          side_effect=lambda bearer, **_: bearer == "Bearer synthetic-other-practice-owner"))
         original = test.species["quagsire"]
         shadow = {**original, "speciesId": "quagsire_shadow", "speciesName": "Quagsire (Shadow)",
                   "tags": [*original.get("tags", []), "shadow"]}
@@ -1529,12 +1535,17 @@ async function checkManualRosters(browser,origin,party,other,width){
       const stats=base.find(p=>p.speciesId===species).baseStats;
       return Math.max(10,Math.floor(stats.atk*Math.sqrt(stats.def)*Math.sqrt(stats.hp)*0.29024988**2/10));
     });
-    const connect=async()=>{
-      await page.locator('#key').fill(key);
+    const connect=async(credential=key)=>{
+      await page.locator('#key').fill(credential);
       await page.getByRole('button',{name:'接続',exact:true}).click();
     };
     await page.goto(origin+'/app/team-battle');
     await connect();
+    await page.locator('#setup').waitFor();
+    const cookie=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{}
+    });
+    assert.equal(cookie.status(),200);
     const original=await page.evaluate(id=>api('party/get',{id}),other);
     await page.selectOption('#own-source','custom');
     await page.selectOption('#cpu-mode','manual');
@@ -1583,32 +1594,68 @@ async function checkManualRosters(browser,origin,party,other,width){
 
     const save=page.locator('#save-opponent'), name=page.locator('#opponent-save-name');
     await name.fill('Manual practice opponent');
-    for(const status of [401,403,502]){
+    const writes=[];
+    page.on('request',request=>{
+      if(request.url().endsWith('/app-api/party/save')) writes.push(request.postDataJSON());
+    });
+    for(const status of [401,403,'network',502]){
       await page.route('**/app-api/party/save',async route=>{
         if(status===502) assert((await route.fetch()).ok(),'save committed before the reply was lost');
-        await route.fulfill({status,json:{error:'fixture '+status}});
+        if(status==='network') await route.abort();
+        else await route.fulfill({status,json:{error:'fixture '+status}});
       },{times:1});
       await save.tap();
-      await page.waitForFunction(status=>document.querySelector('#opponent-save-status').textContent.includes('fixture '+status),status);
+      await page.locator('#login').waitFor({state:'visible'});
+      assert(await page.locator('#setup').isHidden());
+      assert.equal(await page.locator('#opponent option').count(),1);
       assert.equal(await name.inputValue(),'Manual practice opponent');
       assert.equal(await cpu.first().locator('[data-stat=cp]').inputValue(),String(enemyCp.at(-1)));
+
       if(status===401){
+        const before=writes.length;
+        let release, reached;
+        const received=new Promise(resolve=>{reached=resolve;});
+        const pause=new Promise(resolve=>{release=resolve;});
+        await page.route('**/app-api/party/list',async route=>{
+          reached();
+          await pause;
+          await route.continue();
+        },{times:1});
+        try{
+          await connect(otherPracticeToken);
+          await received;
+          assert(await page.locator('#setup').isHidden());
+          assert(await save.isDisabled());
+          assert.equal(await page.locator('#opponent option').count(),1);
+        }finally{release();}
+        await page.waitForFunction(()=>/所有者/.test(document.querySelector('#status').textContent));
+        assert(await page.locator('#setup').isHidden());
+        assert.equal(await page.locator('#opponent option').count(),1);
+        const list=await context.request.post(origin+'/app-api/party/list',{
+          headers:{Authorization:'Bearer '+otherPracticeToken},data:{}
+        });
+        assert.equal(list.status(),200);
+        assert(!(await list.json()).items.some(p=>p.name==='Manual practice opponent'));
+        assert.equal(writes.length,before);
         await connect();
-        await page.locator('#login').waitFor({state:'hidden'});
-        assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
-      }
+      }else await page.locator('#reconnect-opponent-owner').tap();
+      await page.locator('#login').waitFor({state:'hidden'});
+      assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+      assert.equal(await name.inputValue(),'Manual practice opponent');
     }
     await save.tap();
     await page.waitForFunction(()=>document.querySelector('#opponent-save-status').textContent.includes('新しいパーティとして保存しました'));
     const id=await page.locator('#opponent').inputValue();
     assert(id&&id!==other&&id!==party);
+    assert.equal(new Set(writes.map(r=>r.id)).size,1);
+    assert.equal(new Set(writes.map(r=>r.practice_owner)).size,1);
     assert.deepEqual(await page.evaluate(id=>api('party/get',{id}),other),original);
     const saved=await page.evaluate(id=>api('party/get',{id}),id);
     assert.deepEqual(saved.members.map(r=>r.observed_cp),enemyCp.slice().reverse());
     assert.equal(await page.evaluate(async()=>(await api('party/list')).items.filter(p=>p.name==='Manual practice opponent').length),1);
 
     await page.reload();
-    await connect();
+    await page.locator('#setup').waitFor();
     await page.selectOption('#own',party);
     await page.selectOption('#cpu-mode','manual');
     await page.selectOption('#opponent-source','saved');
@@ -1671,7 +1718,6 @@ async function checkManualRosters(browser,origin,party,other,width){
     assert(await page.getByText(/BO3終了.*2–0/).isVisible());
     assert(await page.locator('#next-series-game').isHidden());
     await page.reload();
-    await connect();
     await page.locator('#end').waitFor();
     assert.equal(await page.locator('#series-games li').count(),2);
     console.log(width+'px: manual CP/IV, Shadow and IME viewport, save errors, reload and next-game reselection PASS');

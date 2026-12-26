@@ -1184,6 +1184,14 @@ class TeamBattleHTTPTests(unittest.TestCase):
 
         self.assertEqual(party("save", payload, {})[0], 401)
         self.assertEqual(party("save", payload, {**self.root, "Origin": "https://other.example"})[0], 403)
+        self.assertEqual(party("save", payload)[0], 403)
+        code, party_list = party("list", {"include_practice_owner": True})
+        self.assertEqual(code, 200, party_list)
+        root_ref = party_list["practice_owner"]
+        self.assertRegex(root_ref, r"^[a-f0-9]{64}$")
+        cookie = {"Cookie": self.browser_login.issue(secure=False).split(";", 1)[0]}
+        self.assertEqual(party("list", {"include_practice_owner": True}, cookie)[1]["practice_owner"], root_ref)
+        payload["practice_owner"] = root_ref
         bad = {**payload, "members": [{**enemy[0], "cp": 1501}, *enemy[1:]]}
         self.assertEqual(party("save", bad)[0], 422)
         code, saved = party("save", payload)
@@ -1200,17 +1208,29 @@ class TeamBattleHTTPTests(unittest.TestCase):
         code, read = party("get", {"id": saved["id"]})
         self.assertEqual(code, 200, read)
         self.assertEqual(read["members"], [battle.observed_cp_row(row) for row in enemy])
-        with (patch.object(gateway, "AUTH0_ENABLED", True),
-              patch.object(gateway, "oauth_token_valid", return_value=True)):
-            other_owner = {"Authorization": "Bearer synthetic-other-owner"}
-            self.assertEqual(party("get", {"id": saved["id"]}, other_owner)[0], 400)
-            self.assertNotIn(saved["id"], json.dumps(party("list", {}, other_owner)[1]))
-            update = {k: v for k, v in payload.items() if k != "practice_opponent"}
-            self.assertEqual(party("save", {**update, "revision": 1}, other_owner)[0], 400)
-            self.assertEqual(self.request("start", {"own_members": own, "cpu_mode": "manual",
-                "opponent_party_id": saved["id"]}, other_owner)[0], 404)
-
         setup = {"own_members": own, "cpu_mode": "manual", "opponent_party_id": saved["id"]}
+        token = "Bearer synthetic-other-owner"
+        with (patch.object(gateway, "AUTH0_ENABLED", True),
+              patch.object(gateway, "oauth_token_valid", side_effect=lambda bearer, **_: bearer == token)):
+            for other_owner in ({"Authorization": token}, {**cookie, "Authorization": token}):
+                self.assertEqual(party("get", {"id": saved["id"]}, other_owner)[0], 400)
+                code, other_list = party("list", {"include_practice_owner": True}, other_owner)
+                self.assertEqual(code, 200, other_list)
+                self.assertNotEqual(other_list["practice_owner"], root_ref)
+                self.assertNotIn(saved["id"], json.dumps(other_list))
+                self.assertEqual(party("list", {"include_practice_owner": True,
+                                               "practice_owner": root_ref}, other_owner)[0], 403)
+                changed = {k: v for k, v in payload.items() if k not in ("practice_opponent", "practice_owner")}
+                self.assertEqual(party("save", {**changed, "revision": 1}, other_owner)[0], 400)
+                self.assertEqual(party("save", {**payload, "id": "3" * 32}, other_owner)[0], 403)
+                self.assertEqual(self.request("start", setup, other_owner)[0], 404)
+
+            unverified = {**cookie, "Authorization": "Bearer invalid-credential"}
+            self.assertEqual(party("list", {"include_practice_owner": True}, unverified)[0], 401)
+            self.assertEqual(party("save", payload, unverified)[0], 401)
+            self.assertEqual(party("get", {"id": saved["id"]}, unverified)[0], 401)
+            self.assertEqual(self.request("start", setup, unverified)[0], 401)
+
         impossible = [{**own[0], "cp": own[0]["cp"] + 1}, *own[1:]]
         code, invalid = self.request("start", {**setup, "own_members": impossible})
         self.assertEqual(code, 422, invalid)

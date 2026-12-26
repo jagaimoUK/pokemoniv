@@ -306,7 +306,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="disguise-model" hidden>ばけのかわの計算には仮仕様を使用します。</p>
 <section id="login" hidden><h2>ログイン</h2>
 <form id="login-form"><label for="key">接続キー</label><input id="key" type="password" required>
-<button>接続</button></form></section>
+<button>接続</button></form>
+<button id="reconnect-opponent-owner" type="button" class="ghost" hidden>現在の接続で確認</button></section>
 <section id="setup" hidden><h2>対戦パーティの準備</h2>
 <!--TACTICAL_LEARNING_PANEL-->
 <label for="practice-format">形式</label>
@@ -574,7 +575,7 @@ const learningRoot=$('tactical-learning');
 const learning=learningRoot?createTacticalLearning(learningRoot,
   $('banked-charge-start')?()=>$('banked-charge-start').click():null):null;
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
-let reconnectOpponentSave=false;
+let reconnectOpponentSave=false, practicePartyOwner=null;
 let recall;
 
 // Optional, failure-isolated adapter. Never pass raw API responses, identifiers,
@@ -1309,7 +1310,7 @@ function updateSetupControls(){
   statError.hidden=!warning;
   statError.textContent=warning?.reason||'';
   $('opponent-save-name').disabled=busy;
-  $('save-opponent').disabled=busy||!saveRoster.ok||!$('opponent-save-name').value.trim();
+  $('save-opponent').disabled=busy||reconnectOpponentSave||!practicePartyOwner||!saveRoster.ok||!$('opponent-save-name').value.trim();
   $('copy-own-saved').disabled=busy||!$('own').value;
   $('copy-cpu-saved').disabled=busy||(!$('opponent').value && !$('own').value);
 
@@ -2757,7 +2758,9 @@ function render(){
   if(model==='provisional-v1')disguiseNotice.textContent=t(
     'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
   $('login').hidden=loaded&&!reconnectOpponentSave;
-  $('setup').hidden=!loaded||!!current;
+  $('setup').hidden=!loaded||!!current||reconnectOpponentSave;
+  $('reconnect-opponent-owner').hidden=!reconnectOpponentSave;
+  $('reconnect-opponent-owner').disabled=busy;
   $('preview').hidden=current?.status!=='select_three';
   // A terminal response can overtake the last confirmed impact. End the
   // clock and expose results immediately, keeping only the old field inert
@@ -3137,18 +3140,31 @@ function showSavedParties(items){
   $('opponent').value=items.some(p=>p.id===opponentId)?opponentId:'';
   $('quick-saved').value=triples.some(p=>p.id===quickId)?quickId:'';
 }
-async function loadParties(selectionPractice=null){
-  const {items}=await api('party/list');
-  showSavedParties(items);
+async function loadParties(selectionPractice=null,credential=key){
+  const owner=practicePartyOwner;
+  const data=await api('party/list',{include_practice_owner:true,...(owner?{practice_owner:owner}:{})},credential);
+  const verified=typeof data.practice_owner==='string'&&/^[a-f0-9]{64}$/.test(data.practice_owner);
+  if(owner&&(!verified||data.practice_owner!==owner)){
+    throw Error('下書きを入力した所有者の接続を確認してください。入力は保持しています。');
+  }
+  if(key!==credential) learning?.reset();
+  key=credential;
+  practicePartyOwner=verified?data.practice_owner:null;
+  showSavedParties(data.items);
+  if(reconnectOpponentSave){
+    reconnectOpponentSave=false;
+    message('元の所有者への接続を確認しました。保存は入力を確認してから押してください。');
+    return;
+  }
+  const {items}=data;
   loaded=true;
-  reconnectOpponentSave=false;
   if(!items.length){
     $('own-source').value='custom';
     message('保存パーティがありません。「自由編成（6体）」でそのまま対戦できます。');
   }
-  const data=await api('catalog').catch(()=>null);
-  catalog=data?.species||{};
-  moves=data?.moves||{};
+  const gameData=await api('catalog').catch(()=>null);
+  catalog=gameData?.species||{};
+  moves=gameData?.moves||{};
   buildSpeciesCatalogIndex();
   buildSlotEditor('own-custom-slots', ownSlots, {allowEmpty:false, labelPrefix:'自分',stats:['cp','atk','def','hp']});
   buildSlotEditor('cpu-custom-slots', cpuSlots, {allowEmpty:false, labelPrefix:'CPU',stats:['cp']});
@@ -3241,11 +3257,10 @@ $('login-form').addEventListener('submit',event=>{
   event.preventDefault();
   if(busy) return;
   const nextKey=$('key').value.trim();
-  if(key!==nextKey) learning?.reset();
-  key=nextKey;
   $('key').value='';
-  perform(loadParties);
+  perform(()=>loadParties(null,nextKey));
 });
+$('reconnect-opponent-owner').addEventListener('click',()=>perform(()=>loadParties()));
 $('own').addEventListener('change',updateSetupControls);
 $('own-source').addEventListener('change',updateSetupControls);
 $('opponent').addEventListener('change',updateSetupControls);
@@ -3274,15 +3289,17 @@ $('opponent-save-name').addEventListener('input',updateSetupControls);
 $('save-opponent').addEventListener('click',()=>perform(async()=>{
   const status=$('opponent-save-status'), field=$('opponent-save-name');
   const name=field.value.trim(), roster=validateCustomRoster(cpuSlots,{requireAll:true});
-  if(!name||!roster.ok) return;
+  if(!name||!roster.ok||!practicePartyOwner||reconnectOpponentSave) return;
+  if(pendingOpponentSave&&pendingOpponentSave.owner!==practicePartyOwner) return;
   const fingerprint=JSON.stringify([name,roster.members]);
   if(pendingOpponentSave?.fingerprint!==fingerprint){
-    pendingOpponentSave={fingerprint,id:crypto.randomUUID().replace(/-/g,'')};
+    pendingOpponentSave={fingerprint,id:crypto.randomUUID().replace(/-/g,''),owner:practicePartyOwner};
   }
   try{
-    const {id,revision}=await api('party/save',{id:pendingOpponentSave.id,revision:0,
-      name,members:roster.members,ruleset:'cp1500-lv50',practice_opponent:true});
-    if(id!==pendingOpponentSave.id||revision!==1) throw Error('保存を確認できませんでした');
+    const request=pendingOpponentSave;
+    const {id,revision}=await api('party/save',{id:request.id,revision:0,
+      name,members:roster.members,ruleset:'cp1500-lv50',practice_opponent:true,practice_owner:request.owner});
+    if(id!==request.id||revision!==1||request.owner!==practicePartyOwner) throw Error('保存を確認できませんでした');
     savedPartyRevisions.set(id,revision);
     if(![...$('opponent').options].some(option=>option.value===id)){
       $('opponent').add(new Option(name,id));
@@ -3294,9 +3311,10 @@ $('save-opponent').addEventListener('click',()=>perform(async()=>{
     field.value='';
   }catch(error){
     status.textContent='保存を確認できませんでした。入力を保持しています。'+error.message;
-    if(error.status===401){
+    if(!error.status||error.status===401||error.status===403||error.status>=500){
       reconnectOpponentSave=true;
-      message('接続し直せます。入力はこの画面に保持しています。');
+      showSavedParties([]);
+      message('保存を確認できません。下書きは保持しています。元の所有者への接続を確認してください。');
     }
   }
 }));
