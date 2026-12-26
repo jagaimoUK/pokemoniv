@@ -141,10 +141,10 @@ const opponents = {
   },
 };
 // Frozen opening decisions only. These are interventions for scoring,
-// never inputs to the chooser. Last row is the inverse (banking won).
+// never inputs to the chooser. 83016 is the inverse (banking won).
 const interventions = new Map([
   [83020,[1,1,1]], [83044,[1,0,2]], [83058,[1,1,2]], [83082,[0,1,1]],
-  [83092,[0,0,2]], [83174,[0,0,1]], [83016,[0,0,2]],
+  [83092,[0,0,2]], [83174,[0,0,1]], [83016,[0,0,2]], [92022,[1,1,2]],
 ]);
 function comparePlans(sides, seed, opponent) {
   if (!interventions.has(seed)) return;
@@ -185,6 +185,11 @@ function comparePlans(sides, seed, opponent) {
     assert.equal(report.policy,"W");
     assert.equal(report.action,swap);
     assert.equal(report.throw,"L");
+  }
+  if (seed===83020) {
+    assert.equal(report.action,charge);
+    assert.equal(report.policy,"W");
+    assert.equal(report.switch,"L");
   }
   if (seed===83082) {
     assert.equal(report.action,charge);
@@ -254,6 +259,7 @@ for (let i = 0; i < (chargedStart ? 24 : fresh ? 36 : 192); i++) {
   if (validation) sides.forEach((side,j) => {
     side.preview = side.team.concat(deck.slice(3*j,3*j+3)).map(p => p.species).sort();
   });
+  if (chargedStart && interventions.has(seed)) comparePlans(sides,seed,opponent);
   if (entry) {
     comparePlans(sides,seed,opponent);
     continue;

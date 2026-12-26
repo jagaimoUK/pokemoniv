@@ -115,8 +115,14 @@ function createPracticeCpu(preview = []) {
       const dying = member.hp <= incoming(here,reach || fast.turns) || (!own.shields && possibleKo);
       // A shield spent also opens the next teammate's attacks. Weight two
       // outcomes, without claiming to know the opponent's shield decision.
-      const impact = c => (1-protect) * Math.min(c.damage,foe.hp)/foe.maxHp +
-        protect * (.14 + .14 / Math.max(1,view.opponent.shields));
+      const impact = (c, switching = false) => {
+        const delay = CHARGE_MS + c.turns * TURN_MS;
+        const survives = c.damage + fastDamage * c.turns / fast.turns >= foe.hp ? protect : 1;
+        const stages = time > delay + TURN_MS ?
+          forecast.stageValue(c.id,delay + TURN_MS,survives,switching) : 0;
+        return (1-protect) * Math.min(c.damage,foe.hp)/foe.maxHp +
+          protect * (.14 + .14 / Math.max(1,view.opponent.shields)) + stages;
+      };
       const pressure = build ? impact(build) + fastDamage * build.turns / fast.turns / foe.maxHp -
         incoming(here,build.turns)/member.max_hp : shot ? impact(shot) : 0;
       const now = utility(current) + pressure + (shot && dying ? .35 : 0);
@@ -148,7 +154,7 @@ function createPracticeCpu(preview = []) {
         // Spending banked energy costs more when this member is still
         // healthy and uniquely covers a plausible backline.
         const saved = shot.cost / 100 * (.24 + hp(member) * forecast.value(member));
-        throwDelta = impact(shot) - saved - risk;
+        throwDelta = impact(shot,true) - saved - risk;
       }
       let best = now, pick = stay;
       for (const next of bench) {

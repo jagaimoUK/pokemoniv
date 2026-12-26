@@ -112,6 +112,22 @@ function createForecast(preview, evaluator) {
       values.set(p.species, clamp((mean(need) + Math.max(0,...need))/2));
     }
     const lockMs = Math.max(0, unlockedAt - view.elapsed_ms);
+    // Same .06 HP-equivalent per stage as the public evaluator. Only
+    // guaranteed changes carry over. Switching clears that side's stages.
+    function stageValue(id, delayMs, foeSurvival, switching) {
+      const move = gm.getMoveDataById(id);
+      if (Number(move.buffApplyChance) !== 1) return 0;
+      const delta = (before, change) => before.reduce((sum,x,i) =>
+        sum + clamp(x + (change?.[i] ?? 0),-4,4) - x, 0);
+      const self = move.buffTarget === "self" ? move.buffs : move.buffsSelf;
+      const other = move.buffTarget === "opponent" ? move.buffs : move.buffsOpponent;
+      // If free to leave, blend staying and clearing the effect; an
+      // unknown backline can still switch even without a six-species preview.
+      const canLeave = lockMs <= delayMs && (missing || locked.length);
+      const retained = foeSurvival * (canLeave ? .5 : 1);
+      return .06 * ((switching ? 0 : delta(own.team[own.active_slot].buffs,self)) -
+        retained * delta(stages,other));
+    }
     // Value of attracting a counter versus being trapped by it. Each legal
     // lineup can decline, respond immediately, or respond one fast move later.
     // Allow a follow-up by our remaining team only at a discount (switch lock).
@@ -138,7 +154,7 @@ function createForecast(preview, evaluator) {
       const freedom = clamp(1 - remaining/Math.max(1,windowMs));
       return freedom * (mean(scores) + Math.min(0,...scores)) / 2;
     }
-    return {branches, lockMs, response, value:p => values.get(p.species) ?? 0,
+    return {branches, lockMs, response, stageValue, value:p => values.get(p.species) ?? 0,
       cover:mean([...cells.values()].map(rs => Math.max(-1,...rs)))};
   }
   return {observe, outlook};

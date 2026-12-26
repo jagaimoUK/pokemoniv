@@ -220,6 +220,26 @@ test("public preview narrows 10 to 4 to 1 and counts a returning opponent only o
   assert.throws(() => createForecast([rows[1]],createPublicEvaluator()),/Invalid public/);
 });
 
+test("only guaranteed stages that survive a switch add future value", () => {
+  const {createForecast} = require("../pvpoke_practice_forecast.js");
+  const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
+  const tracker = createForecast(rows.map(r=>r.species),createPublicEvaluator());
+  const v = game().observe();
+  tracker.observe(v);
+  const score = tracker.outlook(v).stageValue;
+  assert.ok(score("BUBBLE_BEAM",10500,1,true)>0);
+  assert.equal(score("BUBBLE_BEAM",10500,0,true),0);
+  assert.equal(score("MOONBLAST",10500,1,false),0);
+  assert.ok(score("BRAVE_BIRD",10500,1,false)<0);
+  assert.equal(score("BRAVE_BIRD",10500,1,true),0);
+  v.own.team[0].buffs=[0,-4];
+  assert.equal(tracker.outlook(v).stageValue("BRAVE_BIRD",10500,1,false),0);
+  const event={kind:"charged",species:v.own.team[0].species,move_id:"BUBBLE_BEAM",actor:"self"};
+  v.recent_events = [1,2,3,4].map(seq=>({...event,seq}));
+  tracker.observe(v);
+  assert.equal(tracker.outlook(v).stageValue("BUBBLE_BEAM",10500,1,false),0);
+});
+
 test("public counters deduplicate events, reset on switch and ignore chance-only stages", () => {
   const {createForecast} = require("../pvpoke_practice_forecast.js");
   const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
