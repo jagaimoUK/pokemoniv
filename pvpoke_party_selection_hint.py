@@ -93,6 +93,8 @@ def _party_slots(party_path, sid, meta_sha, current_presets, confirmed=None):
         # Match the existing owner-only legacy Party storage model. No client
         # selector for a different owner, nor a new read/write migration.
         scope = PartyBuilder._legacy_scope(db, 'parties')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='practice_party_owners' AND type='table'").fetchone():
+            scope += " AND id NOT IN (SELECT party_id FROM practice_party_owners)"
         rows = db.execute(
             f"""SELECT id, revision, CASE WHEN length(content)<=100000 THEN content END
                 FROM parties WHERE {scope} ORDER BY updated DESC,id LIMIT ?""",

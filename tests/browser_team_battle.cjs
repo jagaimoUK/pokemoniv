@@ -32,6 +32,17 @@ try:
         test.catalog["mimikyu"] = {key: mimi[key] for key in ("fastMoves", "chargedMoves")}
         test.master.write_text(json.dumps(test.gm))
         test.enterContext(patch.object(battle.secrets, "randbits", return_value=0))
+    if os.environ.get("TEST_MANUAL_ROSTERS") == "1":
+        import json
+        original = test.species["quagsire"]
+        shadow = {**original, "speciesId": "quagsire_shadow", "speciesName": "Quagsire (Shadow)",
+                  "tags": [*original.get("tags", []), "shadow"]}
+        test.species[shadow["speciesId"]] = shadow
+        test.gm["pokemon"].append(shadow)
+        test.catalog["quagsire"].update(name="Quagsire", name_ja="ヌオー")
+        test.catalog["quagsire_shadow"] = {**test.catalog["quagsire"], "name": "Quagsire (Shadow)",
+                                          "name_ja": "ヌオー（シャドウ）"}
+        test.master.write_text(json.dumps(test.gm))
     opponent = test.store.save_party({"name": "Opponent", "members": test.enemy})
     test.store.save_party({"name": "Saved three A", "members": test.enemy[:3]})
     test.store.save_party({"name": "Saved three B", "members": test.rows[:3]})
@@ -1194,10 +1205,10 @@ async function checkChargedCenter(browser,origin,width,swipe,full){
  }finally{await ctx.close();}
 }
 
-async function withNativeGateway(check,charged='',disguise=false) {
+async function withNativeGateway(check,charged='',disguise=false,manual=false) {
   const server = spawn(process.env.PYTHON_BIN || 'python', ['-B', '-c', fixture], {
     env: {...process.env, PYTHONPATH: ['.', 'tests'].join(require('node:path').delimiter), PVP_API_KEY: key, AUTH0_DOMAIN: '', TEST_SWIPE_MOVE: charged,
-      TEST_DISGUISE_BANNER: disguise?'1':''},
+      TEST_DISGUISE_BANNER: disguise?'1':'',TEST_MANUAL_ROSTERS:manual?'1':''},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let log = '';
@@ -1503,9 +1514,171 @@ async function checkDisguiseBanner(browser,origin,width) {
   }finally{await context.close();}
 }
 
+async function checkManualRosters(browser,origin,party,other,width){
+  const context=await browser.newContext({viewport:{width,height:790},isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  page.on("pageerror",error=>console.error(error));
+  page.setDefaultTimeout(8000);
+  try{
+    const rows=JSON.parse(readFileSync(join(__dirname,'fixtures','strategy_rows.json'),'utf8'));
+    const base=JSON.parse(readFileSync(join(__dirname,'fixtures','strategy_gamemaster.json'),'utf8')).pokemon;
+    const enemyCp=rows.map(({species})=>{
+      const stats=base.find(p=>p.speciesId===species).baseStats;
+      return Math.max(10,Math.floor(stats.atk*Math.sqrt(stats.def)*Math.sqrt(stats.hp)*0.29024988**2/10));
+    });
+    const connect=async()=>{
+      await page.locator('#key').fill(key);
+      await page.getByRole('button',{name:'接続',exact:true}).click();
+    };
+    await page.goto(origin+'/app/team-battle');
+    await connect();
+    const original=await page.evaluate(id=>api('party/get',{id}),other);
+    await page.selectOption('#own-source','custom');
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','custom');
+    const own=page.locator('#own-custom-slots .builder-slot'), cpu=page.locator('#cpu-custom-slots .builder-slot');
+    const species=own.first().locator('.slot-species');
+    await species.tap();
+    await species.fill('Ｓぬおー');
+    await page.evaluate(()=>{
+      const viewport=window.visualViewport;
+      Object.defineProperty(viewport,'height',{configurable:true,get:()=>330});
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    const shadow=page.getByRole('option',{name:/シャドウ.*quagsire_shadow/});
+    assert.equal(await shadow.count(),1);
+    assert.equal(await page.getByRole('option',{name:'ヌオー · quagsire',exact:true}).count(),0);
+    await page.waitForFunction(()=>{
+      const row=document.querySelector('#own-custom-slots .slot-species-results button');
+      return row&&row.getBoundingClientRect().top>=0&&row.getBoundingClientRect().bottom<=330;
+    });
+    await shadow.tap();
+    assert.equal(await species.inputValue(),'quagsire_shadow');
+    assert(await species.evaluate(e=>document.activeElement===e));
+    await page.evaluate(()=>delete window.visualViewport.height);
+
+    for(const [index,row] of rows.entries()){
+      const card=own.nth(index), raw=card.locator('.slot-species');
+      await raw.fill(row.species);
+      await card.locator('[data-stat=cp]').fill(String(row.cp));
+      for(const field of ['atk','def','hp']) await card.locator('[data-stat='+field+']').fill(String(row[field]));
+      const opponent=cpu.nth(rows.length-1-index);
+      await opponent.locator('.slot-species').fill(row.species);
+      await opponent.locator('[data-stat=cp]').fill(String(enemyCp[index]));
+    }
+    assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth===innerWidth));
+    await own.first().locator('[data-stat=cp]').fill(String(rows[0].cp+1));
+    await page.locator('#start').tap();
+    await page.waitForFunction(()=>/指定CP/.test(document.querySelector('#status').textContent));
+    await own.first().locator('[data-stat=cp]').fill(String(rows[0].cp));
+
+    const save=page.locator('#save-opponent'), name=page.locator('#opponent-save-name');
+    await name.fill('Manual practice opponent');
+    for(const status of [401,403,502]){
+      await page.route('**/app-api/party/save',async route=>{
+        if(status===502) assert((await route.fetch()).ok(),'save committed before the reply was lost');
+        await route.fulfill({status,json:{error:'fixture '+status}});
+      },{times:1});
+      await save.tap();
+      await page.waitForFunction(status=>document.querySelector('#opponent-save-status').textContent.includes('fixture '+status),status);
+      assert.equal(await name.inputValue(),'Manual practice opponent');
+      assert.equal(await cpu.first().locator('[data-stat=cp]').inputValue(),String(enemyCp.at(-1)));
+      if(status===401){
+        await connect();
+        await page.locator('#login').waitFor({state:'hidden'});
+        assert.equal(await own.first().locator('[data-stat=atk]').inputValue(),'0');
+      }
+    }
+    await save.tap();
+    await page.waitForFunction(()=>document.querySelector('#opponent-save-status').textContent.includes('新しいパーティとして保存しました'));
+    const id=await page.locator('#opponent').inputValue();
+    assert(id&&id!==other&&id!==party);
+    assert.deepEqual(await page.evaluate(id=>api('party/get',{id}),other),original);
+    const saved=await page.evaluate(id=>api('party/get',{id}),id);
+    assert.deepEqual(saved.members.map(r=>r.observed_cp),enemyCp.slice().reverse());
+    assert.equal(await page.evaluate(async()=>(await api('party/list')).items.filter(p=>p.name==='Manual practice opponent').length),1);
+
+    await page.reload();
+    await connect();
+    await page.selectOption('#own',party);
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','saved');
+    await page.selectOption('#opponent',id);
+    if(width===390)await page.selectOption('#series-format','bo3');
+    await page.locator('#start').tap();
+    await page.locator('#preview').waitFor();
+    const preview=await page.evaluate(()=>current.observation);
+    assert.equal(preview.opponent_public_six[0].species,rows.at(-1).species);
+    const pick=async indices=>{
+      const checks=page.locator('#picks input');
+      for(const index of indices)await checks.nth(index).check();
+      await page.locator('#select-three').tap();
+      await page.locator('#battle').waitFor();
+    };
+    await pick([0,1,3]);
+    // Advance the real native session without waiting through every visual cue.
+    const finish=()=>page.evaluate(async()=>{
+      stopBattleClock();
+      const opening=current.observation;
+      for(let i=0;i<500&&current.status==='battle';i++){
+        const {battle_id,revision,observation}=current, legal=observation.legal_actions;
+        const action=['shield_yes','charge_1','charge_0','fast'].find(a=>legal.includes(a))||legal[0];
+        current=await api(route+'step',{battle_id,revision,action});
+      }
+      render();
+      return {opening,result:current.result};
+    });
+    const first=await finish();
+    assert.equal(first.result?.outcome,'self_ko_win');
+    await page.locator('#end').waitFor();
+    if(width===390){
+      await page.getByRole('button',{name:'次の試合へ',exact:true}).tap();
+    }else{
+      const repeat=page.getByRole('button',{name:'同じ相手でもう一度',exact:true});
+      await repeat.tap();
+      await page.locator('#battle').waitFor();
+      assert.equal(await page.locator('#preview').isHidden(),true);
+      const restarted=await page.evaluate(()=>current.observation);
+      for(const [a,b] of [[restarted.own.team,first.opening.own.team],[restarted.opponent,first.opening.opponent]]){
+        assert.deepEqual(a,b);
+      }
+      await finish();
+      await page.getByRole('button',{name:'選出を変えてもう一度',exact:true}).tap();
+      await page.locator('#preview').waitFor();
+      assert.deepEqual(await page.evaluate(()=>current.observation),preview);
+      await pick([0,1,4]);
+      assert.notDeepEqual(await page.evaluate(()=>current.observation.own.team.map(r=>r.species)),
+                          first.opening.own.team.map(r=>r.species));
+      console.log(width+'px: manual CP/IV, Shadow and IME viewport, save errors, reload and both rematches PASS');
+      return;
+    }
+    await page.locator('#preview').waitFor();
+    assert.deepEqual(await page.evaluate(()=>current.observation),preview);
+    assert(await page.getByText(/BO3 第2試合/).isVisible());
+    await pick([0,1,4]);
+    assert.notDeepEqual(await page.evaluate(()=>current.observation.own.team.map(r=>r.species)),
+                        first.opening.own.team.map(r=>r.species));
+    await finish();
+    assert(await page.getByText(/BO3終了.*2–0/).isVisible());
+    assert(await page.locator('#next-series-game').isHidden());
+    await page.reload();
+    await connect();
+    await page.locator('#end').waitFor();
+    assert.equal(await page.locator('#series-games li').count(),2);
+    console.log(width+'px: manual CP/IV, Shadow and IME viewport, save errors, reload and next-game reselection PASS');
+  }finally{await context.close();}
+}
+
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const manualOnly=process.argv.includes('--manual-only');
+    if(manualOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
+      for(const width of [320,390])await withNativeGateway((origin,party,opponent)=>
+        checkManualRosters(browser,origin,party,opponent,width),'',false,true);
+    }
+    if(manualOnly)return;
     const disguiseOnly=process.argv.includes('--disguise-only');
     if(disguiseOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
       for(const width of [320,390])await withNativeGateway(origin=>checkDisguiseBanner(browser,origin,width),'',true);

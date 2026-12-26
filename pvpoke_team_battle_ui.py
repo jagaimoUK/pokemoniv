@@ -39,6 +39,16 @@ button.ghost{background:#183037;padding:6px 10px;min-height:40px;font-size:.9rem
 .slot-head strong{font-size:.95rem}
 .slot-resolved{display:block;color:#baf4c9;font-size:.82rem;min-height:1.2em;margin:-6px 0 8px}
 .slot-resolved.warn{color:#f8b8b8}
+.slot-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.slot-stats input{min-width:0;width:100%}
+.slot-search,.slot-species-results{min-width:0}
+.slot-species-results{max-height:144px;overflow:auto;overscroll-behavior:contain;margin:0 0 4px}
+.slot-species-results button{display:block;width:100%;text-align:left;min-height:44px;padding:5px 8px;margin:0 0 2px;overflow-wrap:anywhere}
+.slot-species-results button[aria-selected=true]{outline:2px solid #baf4c9;outline-offset:-2px}
+#opponent-save-name{display:block;width:100%;margin:5px 0 12px;min-height:44px;border:1px solid #76a797;border-radius:10px;padding:8px 10px;font:inherit;color:inherit;background:#12252b}
+#opponent-save-status{margin:4px 0;overflow-wrap:anywhere}
+#series-status{padding:8px 12px;margin:8px 0;border:1px solid #47645d;border-radius:12px}
+#series-status p{margin:0}
 .move-grid{display:grid;grid-template-columns:1fr;gap:4px}
 .helper-row{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
 details.subbox{border:1px solid #47645d;border-radius:12px;padding:10px;margin:10px 0 14px;background:#192a30}
@@ -310,6 +320,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <div id="own-custom-wrap" hidden>
 <div class="helper-row"><button id="copy-own-saved" class="ghost" type="button">選択中の保存パーティをコピー</button></div>
+<p id="manual-stat-note">CPは10〜1500。個体値を入力する場合は攻撃・防御・HPをすべて入力してください。CPのみ入力した場合、一致する代表個体で計算します。CPが空欄の場合は対戦用のCPで計算します。</p>
 <div id="own-custom-slots" class="builder-list"></div>
 </div>
 <label for="cpu-mode">CPUの編成モード</label>
@@ -328,7 +339,12 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 </div>
 <div id="cpu-custom-wrap" hidden>
 <div class="helper-row"><button id="copy-cpu-saved" class="ghost" type="button">保存した相手をコピー</button></div>
+<p>CPが不明な場合は空欄のまま練習できます。CPを入力した場合は一致する代表個体で計算します。</p>
 <div id="cpu-custom-slots" class="builder-list"></div>
+<label for="opponent-save-name">相手パーティ名</label>
+<input type="text" id="opponent-save-name" maxlength="60" autocomplete="off">
+<button id="save-opponent" type="button" class="ghost">相手の6体を新規保存</button>
+<p id="opponent-save-status" role="status"></p>
 </div>
 </div>
 <details id="cpu-fixed-wrap" class="subbox" hidden>
@@ -341,6 +357,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="timer-info">1〜300秒。時間切れは通知のみです。</p>
 <p><a id="pick-only-link" href="/app/party#select-only-practice" target="_blank" rel="noopener">対戦なしで6→3選出を練習（別タブ）</a></p>
 <p>パーティ作成で双方の6体を指定します。ここで選んだパーティは引き継ぎません。</p>
+<label for="series-format">試合形式</label>
+<select id="series-format"><option value="single">1試合</option><option value="bo3">BO3（2勝先取）</option></select>
+<p id="manual-roster-error" role="status" hidden></p>
 <button id="start">見せ合いを始める</button></div>
 <div id="three-setup" hidden>
 <p>1体目が先発です。スーパーリーグで、見せ合いをせずに始まります。</p>
@@ -386,6 +405,9 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <p id="history-status" role="status"></p>
 </details>
 </div></section>
+<section id="series-status" aria-label="BO3の練習結果" hidden>
+<p id="series-score" role="status"></p><ol id="series-games" hidden></ol>
+</section>
 <section id="preview" hidden><h2>3体を選ぶ</h2>
 <p>チェック順が先発・2番手・3番手になります。</p>
 <p id="roster-notice" role="note" hidden></p>
@@ -511,13 +533,17 @@ ul{padding-inline-start:20px}li{margin:4px 0}
     <ul id="recall-moves"></ul>
   </details>
 </div>
-<div class="helper-row"><button id="rematch" hidden>同じ相手でもう一度（3体を選び直す）</button></div></section>
+<div class="helper-row">
+<button id="rematch" hidden>選出を変えてもう一度</button>
+<button id="repeat-selection" class="ghost" hidden>同じ相手でもう一度</button>
+<button id="next-series-game" hidden>次の試合へ</button>
+</div></section>
 <p id="fixed-lesson-result" role="status" hidden></p>
 <p id="practice-save-status" role="status" hidden></p>
 <button id="practice-save-retry" type="button" hidden>結果の保存を再試行</button>
 
 <div id="controls" hidden><button id="save-practice-position" type="button" hidden>この局面を保存</button><button id="refresh" hidden>状態を取得し直す</button><button id="close">対戦を終了</button></div>
-<datalist id="species-list"></datalist>
+
 </main><script>
 /*BATTLE_DIAGNOSTICS_ADAPTER*/
 </script><script>
@@ -547,6 +573,7 @@ const learningRoot=$('tactical-learning');
 const learning=learningRoot?createTacticalLearning(learningRoot,
   $('banked-charge-start')?()=>$('banked-charge-start').click():null):null;
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
+let reconnectOpponentSave=false;
 let recall;
 
 // Optional, failure-isolated adapter. Never pass raw API responses, identifiers,
@@ -820,7 +847,7 @@ function message(text){$('status').textContent=text;}
 function name(id){return (language==='ja'&&catalog[id]?.name_ja) || catalog[id]?.name || id;}
 function move(id){return (language==='ja'&&moves[id]?.name_ja) || moves[id]?.name || id;}
 function isLegalSpecies(sid, entry){
-  if(!entry) return false;
+  if(!entry||!Object.hasOwn(catalog,sid)) return false;
   if((entry.tags||[]).includes('mega')) return false;
   if(sid.startsWith('minior')||sid.startsWith('cramorant_')) return false;
   return true;
@@ -831,35 +858,50 @@ function clauseOf(sid){
   return String(entry.dex || sid.replace(/_shadow$/,''));
 }
 function normQuery(text){
-  return String(text||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+  return String(text||'').normalize('NFKC').trim().toLowerCase()
+    .replace(/[ぁ-ゖ]/g,ch=>String.fromCharCode(ch.charCodeAt(0)+96))
+    .replace(/[\s_()・.\-]+/g,'');
 }
+let speciesSearch=[];
 function buildSpeciesCatalogIndex(){
-  speciesAliases={};
-  const dl=$('species-list');
-  dl.replaceChildren();
-  const entries=Object.entries(catalog).filter(([sid,e])=>isLegalSpecies(sid,e))
-    .sort((a,b)=>name(a[0]).localeCompare(name(b[0]),'ja'));
-  for(const [sid,entry] of entries){
-    const opt=document.createElement('option');
-    opt.value=sid;
-    opt.label=entry.name_ja ? entry.name_ja+' ('+sid+')' : (entry.name||sid);
-    dl.append(opt);
-    for(const rawAlias of [sid, entry.name_ja, entry.name, ...(entry.aliases||[])]){
-      const k=normQuery(rawAlias);
-      if(k) (speciesAliases[k]??=[]).push(sid);
-    }
-  }
+  speciesAliases=Object.create(null);
+  speciesSearch=Object.entries(catalog).filter(([sid,e])=>isLegalSpecies(sid,e))
+    .sort((a,b)=>name(a[0]).localeCompare(name(b[0]),'ja')).map(([sid,entry])=>{
+      const shadow=sid.endsWith('_shadow');
+      const baseId=sid.replace(/_shadow$/,'');
+      const baseName=name(baseId);
+      const region=baseId.match(/_(alolan|galarian|hisuian|paldean)$/)?.[1];
+      const marker={alolan:'a',galarian:'g',hisuian:'h',paldean:'p'}[region];
+      const aliases=new Set([sid,entry.name,entry.name_ja,...(entry.aliases||[])].filter(Boolean).map(normQuery));
+      if(shadow){
+        for(const prefix of ['s','shadow','シャドウ']){
+          aliases.add(normQuery(prefix+baseName));
+          aliases.add(normQuery(prefix+baseId));
+        }
+      }
+      if(marker){
+        const root=name(baseId.replace(/_[^_]+$/,''));
+        const short=normQuery(marker+root);
+        aliases.add(shadow?'s'+short:short);
+      }
+      for(const alias of aliases) (speciesAliases[alias]??=[]).push(sid);
+      const localized=entry.name_ja||entry.name||sid;
+      const label=shadow&&!/シャドウ|shadow/i.test(localized)?localized+'（シャドウ）':localized;
+      return {sid,aliases:[...aliases],label};
+    });
 }
 function resolveSpecies(raw){
+  const id=String(raw||'').trim().toLowerCase();
+  if(isLegalSpecies(id,catalog[id])) return id;
+  const exact=speciesAliases[normQuery(raw)];
+  return exact?.length===1 ? exact[0] : '';
+}
+function speciesCandidates(raw){
   const q=normQuery(raw);
-  if(!q) return '';
-  if(catalog[q] && isLegalSpecies(q,catalog[q])) return q;
-  const paren=q.match(/\(([a-z0-9_]+)\)$/);
-  if(paren && catalog[paren[1]] && isLegalSpecies(paren[1],catalog[paren[1]])) return paren[1];
-  const exact=speciesAliases[q];
-  if(exact?.length===1) return exact[0];
-  if(exact?.length>1) return exact[0];
-  return '';
+  if(!q) return [];
+  const rank=item=>item.aliases.includes(q)?0:item.aliases.some(alias=>alias.startsWith(q))?1:2;
+  return speciesSearch.filter(item=>item.aliases.some(alias=>alias.includes(q)))
+    .map(item=>({item,rank:rank(item)})).sort((a,b)=>a.rank-b.rank).slice(0,8).map(({item})=>item);
 }
 function defaultMovesFor(sid){
   const entry=catalog[sid];
@@ -878,8 +920,9 @@ function fillMoveSelect(sel, pool, chosen){
 }
 const savedPartyRevisions = new Map();
 const copiedStats = ['atk','def','hp','level_override'];
+const rosterStats = [...copiedStats,'cp'];
 function clearCopiedStats(slot){
-  for(const key of copiedStats) delete slot[key];
+  for(const key of rosterStats) delete slot[key];
 }
 function validSecond(entry,row){
   const pool=new Set(entry?.chargedMoves||[]);
@@ -916,6 +959,12 @@ async function readSelectedParty(id){
 function livePartyRevision(party){
   return Number.isSafeInteger(party.revision)&&party.revision>0?party.revision:undefined;
 }
+function refreshSlotStats(card,slot){
+  for(const input of card.querySelectorAll('.slot-stats input')){
+    input.value=slot[input.dataset.stat]??'';
+    input.disabled=busy||!slot.species;
+  }
+}
 function syncSlotCard(card, slotObj, allowEmpty){
   const input=card.querySelector('.slot-species');
   const info=card.querySelector('.slot-resolved');
@@ -929,13 +978,15 @@ function syncSlotCard(card, slotObj, allowEmpty){
     slotObj.species='';slotObj.fast='';slotObj.charged1='';slotObj.charged2='';
     info.textContent=allowEmpty?'未指定（自動補完）':'ポケモンを指定してください';
     info.className='slot-resolved'+(allowEmpty?'':' warn');
+    refreshSlotStats(card,slotObj);
     for(const sel of [fSel,c1Sel,c2Sel]){sel.replaceChildren();sel.disabled=true;}
     return;
   }
   if(!sid){
     clearCopiedStats(slotObj);
     slotObj.species='';
-    info.textContent='一致するポケモンが見つかりません';
+    info.textContent='候補からポケモンを選んでください';
+    refreshSlotStats(card,slotObj);
     info.className='slot-resolved warn';
     for(const sel of [fSel,c1Sel,c2Sel]){sel.replaceChildren();sel.disabled=true;}
     return;
@@ -954,6 +1005,7 @@ function syncSlotCard(card, slotObj, allowEmpty){
   info.textContent=name(sid)+' ('+sid+')'+(iv.every(v=>v!=null)?' / IV '+iv.join('/'):'')+
     (slotObj.level_override!=null?' / PL '+slotObj.level_override:'');
   info.className='slot-resolved';
+  refreshSlotStats(card,slotObj);
   fSel.disabled=busy;c1Sel.disabled=busy;c2Sel.disabled=busy;
   fillMoveSelect(fSel, entry.fastMoves||[], slotObj.fast);
   fillMoveSelect(c1Sel, entry.chargedMoves||[], slotObj.charged1);
@@ -964,8 +1016,21 @@ function syncSlotCard(card, slotObj, allowEmpty){
   slotObj.charged1=c1Sel.value;
   slotObj.charged2=c2Sel.value;
 }
-function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
+let activeSpeciesSearch=null;
+window.visualViewport?.addEventListener('resize',()=>activeSpeciesSearch?.());
+function revealSpeciesSearch(panel,input){
+  if(panel.hidden||document.activeElement!==input) return;
+  const viewport=window.visualViewport;
+  const top=viewport?.offsetTop??0;
+  const bottom=top+(viewport?.height??window.innerHeight);
+  const panelTop=panel.getBoundingClientRect().top;
+  const inputBottom=input.getBoundingClientRect().bottom;
+  if(inputBottom>bottom-10) window.scrollBy({top:inputBottom-bottom+10});
+  else if(panelTop<top+10) window.scrollBy({top:panelTop-top-10});
+}
+function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix, stats=[]}){
   const root=$(containerId);
+  const drafts=[...root.querySelectorAll('.slot-species')].map(input=>input.value);
   root.replaceChildren(...slots.map((slotObj,i)=>{
     const card=document.createElement('div');
     card.className='builder-slot';
@@ -981,10 +1046,23 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
 
     const spInput=document.createElement('input');
     spInput.type='search';
+    spInput.value=slotObj.species||'';
     spInput.className='slot-species';
-    spInput.setAttribute('list','species-list');
+    spInput.autocomplete='off';
+    spInput.setAttribute('role','combobox');
+    spInput.setAttribute('aria-autocomplete','list');
+    spInput.setAttribute('aria-expanded','false');
     spInput.setAttribute('aria-label',labelPrefix+(i+1)+'体目のポケモン');
-    spInput.placeholder='例：マリルリ / azumarill';
+    spInput.placeholder='例：マリルリ / Sフシギバナ';
+    const search=document.createElement('div'), results=document.createElement('div');
+    search.className='slot-search';
+    results.id=containerId+'-candidates-'+i;
+    results.className='slot-species-results';
+    results.setAttribute('role','listbox');
+    results.setAttribute('aria-label','ポケモンの候補');
+    results.hidden=true;
+    spInput.setAttribute('aria-controls',results.id);
+    search.append(results,spInput);
 
     const resolved=document.createElement('small');
     resolved.className='slot-resolved';
@@ -1008,14 +1086,85 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
       syncSlotCard(card,slotObj,allowEmpty);
       updateSetupControls();
     };
-    spInput.addEventListener('change',refresh);
-    spInput.addEventListener('input',()=>{
-      if(!spInput.value.trim() || resolveSpecies(spInput.value)) refresh();
-    });
-    clearBtn.addEventListener('click',()=>{
-      spInput.value='';
+    let activeIndex=-1;
+    const keepInView=()=>requestAnimationFrame(()=>revealSpeciesSearch(results,spInput));
+    const closeResults=()=>{
+      results.hidden=true;
+      spInput.setAttribute('aria-expanded','false');
+      spInput.removeAttribute('aria-activedescendant');
+      activeIndex=-1;
+    };
+    const selectSpecies=sid=>{
+      spInput.value=sid;
+      closeResults();
       refresh();
+    };
+    const showResults=()=>{
+      const values=speciesCandidates(spInput.value);
+      results.replaceChildren(...values.map(({sid,label},index)=>{
+        const button=document.createElement('button');
+        button.type='button';
+        button.id=results.id+'-'+index;
+        button.tabIndex=-1;
+        button.setAttribute('role','option');
+        button.setAttribute('aria-selected','false');
+        button.textContent=label+' · '+sid;
+        button.addEventListener('pointerdown',event=>event.preventDefault());
+        button.addEventListener('click',()=>selectSpecies(sid));
+        return button;
+      }));
+      closeResults();
+      if(values.length){
+        results.hidden=false;
+        spInput.setAttribute('aria-expanded','true');
+        keepInView();
+      }
+    };
+    spInput.addEventListener('focus',()=>{activeSpeciesSearch=keepInView;showResults();});
+    spInput.addEventListener('blur',()=>{activeSpeciesSearch=null;closeResults();refresh();});
+    spInput.addEventListener('change',refresh);
+    spInput.addEventListener('compositionend',showResults);
+    spInput.addEventListener('input',event=>{
+      if(event.isComposing) return;
+      if(!spInput.value.trim()||isLegalSpecies(spInput.value,catalog[spInput.value])) refresh();
+      showResults();
     });
+    spInput.addEventListener('keydown',event=>{
+      if(event.isComposing||event.keyCode===229||results.hidden) return;
+      const choices=[...results.children];
+      if(event.key==='Escape'){event.preventDefault();closeResults();return;}
+      if(event.key==='Enter'&&choices.length){event.preventDefault();choices[Math.max(0,activeIndex)].click();return;}
+      if(event.key!=='ArrowUp'&&event.key!=='ArrowDown') return;
+      event.preventDefault();
+      activeIndex=(activeIndex+(event.key==='ArrowDown'?1:choices.length-1)+choices.length)%choices.length;
+      choices.forEach((choice,index)=>choice.setAttribute('aria-selected',String(index===activeIndex)));
+      spInput.setAttribute('aria-activedescendant',choices[activeIndex].id);
+      choices[activeIndex].scrollIntoView({block:'nearest'});
+    });
+    clearBtn.addEventListener('click',()=>selectSpecies(''));
+    const statGrid=document.createElement('div');
+    statGrid.className='slot-stats';
+    for(const stat of stats){
+      const label=document.createElement('label'), input=document.createElement('input');
+      const text={cp:'CP',atk:'攻撃',def:'防御',hp:'HP'}[stat];
+      label.textContent=text;
+      input.type='number';
+      input.inputMode='numeric';
+      input.step='1';
+      input.min=stat==='cp'?'10':'0';
+      input.max=stat==='cp'?'1500':'15';
+      input.dataset.stat=stat;
+      input.setAttribute('aria-label',title.textContent+' '+(stat==='cp'?text:'個体値 '+text));
+      input.addEventListener('input',()=>{
+        if(input.validity.badInput) slotObj[stat]=NaN;
+        else if(input.value==='') delete slotObj[stat];
+        else slotObj[stat]=input.valueAsNumber;
+        if(stat==='cp') delete slotObj.level_override;
+        updateSetupControls();
+      });
+      label.append(input);
+      statGrid.append(label);
+    }
     fastW.s.addEventListener('change',()=>{slotObj.fast=fastW.s.value;updateSetupControls();});
     c1W.s.addEventListener('change',()=>{
       slotObj.charged1=c1W.s.value;
@@ -1028,8 +1177,11 @@ function buildSlotEditor(containerId, slots, {allowEmpty, labelPrefix}){
     });
     c2W.s.addEventListener('change',()=>{slotObj.charged2=c2W.s.value;updateSetupControls();});
 
-    card.append(head,spInput,resolved,moveGrid);
+    card.append(head,search,resolved);
+    if(stats.length) card.append(statGrid);
+    card.append(moveGrid);
     syncSlotCard(card,slotObj,allowEmpty);
+    if(drafts[i]!=null) spInput.value=drafts[i];
     return card;
   }));
 }
@@ -1040,7 +1192,8 @@ function applyRowsToEditor(containerId, slots, rows, allowEmpty){
     const raw=String(src.species||'').trim().toLowerCase();
     const sid=raw.endsWith('_shadow-shadow')?raw.slice(0,-7):raw;
     clearCopiedStats(slots[i]);
-    for(const key of copiedStats) if(src[key]!=null) slots[i][key]=src[key];
+    for(const key of rosterStats) if(src[key]!=null) slots[i][key]=src[key];
+    if(src.observed_cp!=null) slots[i].cp=src.observed_cp;
     slots[i].species=sid;
     slots[i].fast=src.fast||'';
     slots[i].charged1=src.charged1||'';
@@ -1067,8 +1220,15 @@ function validateCustomRoster(slots, {requireAll}){
     if(!s.fast || !s.charged1 || !validSecond(catalog[s.species],s)){
       return {ok:false, reason:(i+1)+'体目の技構成を確認してください'};
     }
+    if(s.cp!=null&&(!Number.isInteger(s.cp)||s.cp<10||s.cp>1500)){
+      return {ok:false,reason:(i+1)+'体目のCPは10〜1500の整数で入力してください'};
+    }
+    const iv=[s.atk,s.def,s.hp];
+    if(iv.some(v=>v!=null)&&iv.some(v=>!Number.isInteger(v)||v<0||v>15)){
+      return {ok:false,reason:(i+1)+'体目の個体値は0〜15の整数で3つ入力してください'};
+    }
     const row={species:s.species, fast:s.fast, charged1:s.charged1, charged2:s.charged2};
-    for(const key of copiedStats) if(s[key]!=null) row[key]=s[key];
+    for(const key of rosterStats) if(s[key]!=null) row[key]=s[key];
     filled.push(row);
   }
   if(requireAll && filled.length!==slots.length) return {ok:false, reason:slots.length+'体すべて指定してください'};
@@ -1140,15 +1300,29 @@ function updateSetupControls(){
   if(mode==='manual' && oppSrc==='custom' && !validateCustomRoster(cpuSlots,{requireAll:true}).ok) ready=false;
   if(['random','counter','meta'].includes(mode) && !validateCustomRoster(fixedSlots,{requireAll:false}).ok) ready=false;
   $('start').disabled=busy||!ready;
+  $('series-format').disabled=busy;
+  const statError=$('manual-roster-error');
+  const ownCheck=ownSrc==='custom'&&validateCustomRoster(ownSlots,{requireAll:true});
+  const saveRoster=validateCustomRoster(cpuSlots,{requireAll:true});
+  const activeRows=[ownCheck, mode==='manual'&&oppSrc==='custom'&&saveRoster];
+  const warning=activeRows.find(check=>check?.reason?.match(/CP|個体値/));
+  statError.hidden=!warning;
+  statError.textContent=warning?.reason||'';
+  $('opponent-save-name').disabled=busy;
+  $('save-opponent').disabled=busy||!saveRoster.ok||!$('opponent-save-name').value.trim();
   $('copy-own-saved').disabled=busy||!$('own').value;
   $('copy-cpu-saved').disabled=busy||(!$('opponent').value && !$('own').value);
 
   for(const sel of document.querySelectorAll('.builder-list select')){
     const card=sel.closest('.builder-slot');
     const hasSp=Boolean(card && resolveSpecies(card.querySelector('.slot-species').value));
-    sel.disabled=busy||!hasSp;
+    sel.disabled=busy||!hasSp||(sel.classList.contains('slot-c2')&&sel.options.length===1&&sel.value==='');
   }
   for(const inp of document.querySelectorAll('.slot-species, .slot-clear')) inp.disabled=busy;
+  for(const input of document.querySelectorAll('.slot-stats input')){
+    const species=input.closest('.builder-slot').querySelector('.slot-species');
+    input.disabled=busy||!resolveSpecies(species.value);
+  }
 }
 
 function list(id, values){
@@ -2127,7 +2301,7 @@ function updateHint(view,active){
 // Use the user's actual activation before the asynchronous game request returns.
 document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target.closest('button,input,select')&&
-     (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#demo-reset,#demo-shield')))
+     (current?.status==='battle'||event.target.closest('#start,#quick-start,#select-three,#rematch,#repeat-selection,#next-series-game,#demo-reset,#demo-shield')))
     unlockBattleAudio({retry:true});
 },true);
 const manualFastTap=$('battle-tap');
@@ -2582,7 +2756,7 @@ function render(){
     'Practice rules: a shield preserves Disguise. Triggering it deals 1 HP (faint at 1 HP). Its Defense penalty persists after switching.');
   if(model==='provisional-v1')disguiseNotice.textContent=t(
     'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
-  $('login').hidden=loaded;
+  $('login').hidden=loaded&&!reconnectOpponentSave;
   $('setup').hidden=!loaded||!!current;
   $('preview').hidden=current?.status!=='select_three';
   // A terminal response can overtake the last confirmed impact. End the
@@ -2648,10 +2822,31 @@ function render(){
   saveRetry.hidden=!retryable;
   saveRetry.disabled=busy||!retryable;
   saveRetry.textContent=t('結果の保存を再試行','Retry saving the result');
-  $('rematch').hidden=b05||!['terminated','truncated'].includes(current?.status);
-  $('rematch').disabled=busy||stale||b05||unsaved;
+  const series=current?.best_of_three, seriesStatus=$('series-status');
+  seriesStatus.hidden=!series;
+  if(series){
+    try{sessionStorage.setItem(seriesRecoveryKey,JSON.stringify({id:current.battle_id,seconds:selectionSeconds}));}catch{}
+    $('series-score').textContent=series.complete
+      ? t('BO3終了　','BO3 finished · ')+series.wins+'–'+series.losses+' '+(series.wins===2?t('勝利','Win'):t('敗北','Loss'))
+      : t('BO3 第','BO3 G')+series.game+t('試合　',' · ')+series.wins+'–'+series.losses;
+    const games=$('series-games');
+    games.hidden=!series.games.length;
+    list('series-games',series.games.map(game=>{
+      const outcome=game.outcome==='self_ko_win'?t('勝利','Win'):t('敗北','Loss');
+      return outcome+' · '+game.turns+t('ターン',' turns')+' · '+game.own_species.map(name).join(' / ');
+    }));
+  }
+  const finished=['terminated','truncated'].includes(current?.status);
+  $('rematch').hidden=!finished||b05||!!series;
+  $('repeat-selection').hidden=!finished||tactical||current?.mode==='quick_three'||!!series;
+  $('next-series-game').hidden=!finished||!series||series.complete;
+  for(const id of ['rematch','repeat-selection','next-series-game']) $(id).disabled=busy||stale||unsaved;
+  $('repeat-selection').textContent=t('同じ相手でもう一度','Rematch with the same three');
+  $('next-series-game').textContent=finished&&['self_ko_win','opponent_ko_win'].includes(current.result?.outcome)
+    ? t('次の試合へ','Next game') : t('この試合の選出へ','Pick three again for this game');
   if(unsaved)$('close').disabled=true;
-  $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three'):t('同じ相手でもう一度（3体を選び直す）','Rematch and pick three again');
+  $('rematch').textContent=(current?.mode==='quick_three'||tactical)?t('同じ3体ですぐ再戦','Rematch with the same three')
+    : t('選出を変えてもう一度','Pick three again from the same six');
   renderFastCount(presentedFastSeqs);
   $('review-wrap').hidden=current?.status!=='terminated'||tactical;
   const timeoutReview=$('timeout-review-note');
@@ -2670,7 +2865,9 @@ function render(){
       ? current.result.turns+'ターン · 経過 '+(current.result.elapsed_ms/1000)+'秒':'';
   }
 }
+const seriesRecoveryKey='pokemoniv.bo3';
 function clearBattle(){
+  if(current?.best_of_three) try{sessionStorage.removeItem(seriesRecoveryKey);}catch{}
   endDiagnostics();
   battleSfx.stop();
   preparedPartyId=null;
@@ -2917,8 +3114,9 @@ function focusSavedPractice(){
   });
   return true;
 }
-async function loadParties(selectionPractice=null){
-  const {items}=await api('party/list');
+function showSavedParties(items){
+  const ownId=$('own').value, opponentId=$('opponent').value, quickId=$('quick-saved').value;
+  const checked=new Set([...$('quick-draw-parties').querySelectorAll(':checked')].map(node=>node.value));
   savedPartyRevisions.clear();
   for(const party of items){
     const revision=livePartyRevision(party);
@@ -2932,10 +3130,18 @@ async function loadParties(selectionPractice=null){
     ...triples.map(party=>new Option(party.name,party.id)));
   $('quick-draw-parties').replaceChildren(...triples.map(party=>{
     const label=document.createElement('label'), checkbox=document.createElement('input');
-    checkbox.type='checkbox'; checkbox.value=party.id; label.append(checkbox, ' '+party.name);
+    checkbox.type='checkbox'; checkbox.value=party.id; checkbox.checked=checked.has(party.id); label.append(checkbox, ' '+party.name);
     return label;
   }));
+  $('own').value=items.some(p=>p.id===ownId)?ownId:'';
+  $('opponent').value=items.some(p=>p.id===opponentId)?opponentId:'';
+  $('quick-saved').value=triples.some(p=>p.id===quickId)?quickId:'';
+}
+async function loadParties(selectionPractice=null){
+  const {items}=await api('party/list');
+  showSavedParties(items);
   loaded=true;
+  reconnectOpponentSave=false;
   if(!items.length){
     $('own-source').value='custom';
     message('保存パーティがありません。「自由編成（6体）」でそのまま対戦できます。');
@@ -2944,16 +3150,29 @@ async function loadParties(selectionPractice=null){
   catalog=data?.species||{};
   moves=data?.moves||{};
   buildSpeciesCatalogIndex();
-  buildSlotEditor('own-custom-slots', ownSlots, {allowEmpty:false, labelPrefix:'自分'});
-  buildSlotEditor('cpu-custom-slots', cpuSlots, {allowEmpty:false, labelPrefix:'CPU'});
+  buildSlotEditor('own-custom-slots', ownSlots, {allowEmpty:false, labelPrefix:'自分',stats:['cp','atk','def','hp']});
+  buildSlotEditor('cpu-custom-slots', cpuSlots, {allowEmpty:false, labelPrefix:'CPU',stats:['cp']});
   buildSlotEditor('cpu-fixed-slots', fixedSlots, {allowEmpty:true, labelPrefix:'CPU固定'});
-  buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分'});
-  buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU'});
+  buildSlotEditor('quick-own-slots',quickOwnSlots,{allowEmpty:false,labelPrefix:'自分',stats:['cp','atk','def','hp']});
+  buildSlotEditor('quick-cpu-slots',quickCpuSlots,{allowEmpty:false,labelPrefix:'CPU',stats:['cp']});
   const fragment=new URLSearchParams(location.hash.slice(1));
   if(focusSavedPractice())return;
   if(selectionPractice)await acceptSelectionPracticeTransfer(selectionPractice);
   else if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
-  else await chooseRecentParty();
+  else if(!await restoreSeries()) await chooseRecentParty();
+}
+async function restoreSeries(){
+  let saved;
+  try{saved=JSON.parse(sessionStorage.getItem(seriesRecoveryKey));}catch{return false;}
+  if(!saved||!/^[-_a-z0-9]{32}$/i.test(saved.id)) return false;
+  try{
+    const restored=await api(route+'state',{battle_id:saved.id});
+    if(!restored?.best_of_three) return false;
+    current=restored;
+    selectionSeconds=Number.isInteger(saved.seconds)&&saved.seconds>=1&&saved.seconds<=300?saved.seconds:90;
+    if(current.status==='select_three') resetSelectionTimer();
+    return true;
+  }catch{return false;}
 }
 async function syncState(battle_id,reason='manual'){
   stale=true;
@@ -3049,6 +3268,37 @@ $('copy-cpu-saved').addEventListener('click',()=>perform(async()=>{
   const rows=oppId ? p.members : p.opponents;
   supportedSavedRows(p,rows);
   applyRowsToEditor('cpu-custom-slots', cpuSlots, rows, false);
+}));
+let pendingOpponentSave=null;
+$('opponent-save-name').addEventListener('input',updateSetupControls);
+$('save-opponent').addEventListener('click',()=>perform(async()=>{
+  const status=$('opponent-save-status'), field=$('opponent-save-name');
+  const name=field.value.trim(), roster=validateCustomRoster(cpuSlots,{requireAll:true});
+  if(!name||!roster.ok) return;
+  const fingerprint=JSON.stringify([name,roster.members]);
+  if(pendingOpponentSave?.fingerprint!==fingerprint){
+    pendingOpponentSave={fingerprint,id:crypto.randomUUID().replace(/-/g,'')};
+  }
+  try{
+    const {id,revision}=await api('party/save',{id:pendingOpponentSave.id,revision:0,
+      name,members:roster.members,ruleset:'cp1500-lv50',practice_opponent:true});
+    if(id!==pendingOpponentSave.id||revision!==1) throw Error('保存を確認できませんでした');
+    savedPartyRevisions.set(id,revision);
+    if(![...$('opponent').options].some(option=>option.value===id)){
+      $('opponent').add(new Option(name,id));
+      $('own').add(new Option(name,id));
+    }
+    $('opponent').value=id;
+    pendingOpponentSave=null;
+    status.textContent='「'+name+'」を新しいパーティとして保存しました。保存パーティから使えます。';
+    field.value='';
+  }catch(error){
+    status.textContent='保存を確認できませんでした。入力を保持しています。'+error.message;
+    if(error.status===401){
+      reconnectOpponentSave=true;
+      message('接続し直せます。入力はこの画面に保持しています。');
+    }
+  }
 }));
 updateSetupControls();
 $('practice-format').addEventListener('change',updateSetupControls);
@@ -3333,6 +3583,7 @@ $('start').addEventListener('click',()=>{
   perform(async()=>{
     const mode=$('cpu-mode').value;
     const payload={cpu_mode:mode};
+    if($('series-format').value==='bo3') payload.best_of_three=true;
     if($('own-source').value==='saved'){
       payload.party_id=$('own').value;
       if(savedPartyRevisions.has(payload.party_id)) payload.party_revision=savedPartyRevisions.get(payload.party_id);
@@ -3385,19 +3636,32 @@ $('restart-battle').addEventListener('click',()=>perform(async()=>{
   $('scenario-output').replaceChildren();
   beginOpening();
 }));
-$('rematch').addEventListener('click',()=>perform(async()=>{
-  const {battle_id,revision}=current;
-  try{current=await api(route+'rematch',{battle_id,revision});resetRecall();}
-  catch(error){if(error.status!==409) throw error;await syncState(battle_id);}
-  if(current?.status==='select_three'){
-    picks.length=0;resetSelectionTimer();
-  }
-  if(current?.status==='select_three'||current?.status==='battle'){
-    if(current.status==='battle') beginOpening();
-    resetFastCount();
-    $('review-output').replaceChildren();$('scenario-output').replaceChildren();
-  }
-}));
+async function rematch(sameSelection=false){
+  await perform(async()=>{
+    const {battle_id,revision}=current;
+    try{
+      current=await api(route+'rematch',{battle_id,revision,...(sameSelection?{same_selection:true}:{})});
+      resetRecall();
+    }
+    catch(error){
+      if(error.status!==409&&error.status&&error.status<500) throw error;
+      await syncState(battle_id);
+      if(current?.status!=='select_three'&&current?.status!=='battle') throw error;
+    }
+    if(current?.status==='select_three'){
+      picks.length=0;resetSelectionTimer();
+    }
+    if(current?.status==='select_three'||current?.status==='battle'){
+      if(current.status==='battle') beginOpening();
+      resetFastCount();
+      $('review-output').replaceChildren();$('scenario-output').replaceChildren();
+    }
+  });
+  if(current?.status==='select_three') $('picks').querySelector('input')?.focus();
+}
+$('rematch').addEventListener('click',()=>rematch());
+$('repeat-selection').addEventListener('click',()=>rematch(true));
+$('next-series-game').addEventListener('click',()=>rematch());
 $('review').addEventListener('click',()=>perform(async()=>{
   if(current?.status!=='terminated')return;
   const {battle_id,revision}=current, output=$('review-output');

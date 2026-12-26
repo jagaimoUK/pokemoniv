@@ -54,7 +54,8 @@ class PartyHTTPTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(json.loads(text)["items"], [])
             req.assert_called_once_with("/api/party/list", {},
-                                        headers={"X-PvPoke-Token": "local-token"}, timeout=75)
+                                        headers={"X-PvPoke-Token": "local-token", "X-PvPoke-Record-Owner": "instance"},
+                                        timeout=75)
             self.assertEqual(self.request("/app-api/party/list", {},
                              origin="https://attacker.example")[0], 403)
             self.assertEqual(self.request("/app-api/party/delete", {})[0], 404)

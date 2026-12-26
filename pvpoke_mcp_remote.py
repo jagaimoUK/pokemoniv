@@ -1036,7 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, {"pictures":pictures})
             if self.path.startswith('/app-api/party/'):
                 scoped = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
-                                       '/app-api/party/status', '/app-api/party/cancel')
+                                       '/app-api/party/status', '/app-api/party/cancel',
+                                       '/app-api/party/list', '/app-api/party/get', '/app-api/party/save')
                 headers = {'X-PvPoke-Token': backend._token()}
                 if scoped:
                     if record_owner is None:
@@ -1058,6 +1059,17 @@ class Handler(BaseHTTPRequestHandler):
                             if type(message) is str and 1 <= len(message) <= 240:
                                 return self.respond(int(upstream[1]), {'error': message})
                         return self.respond(503, {'error': 'シナリオを操作できませんでした'})
+                    if self.path == '/app-api/party/save' and args.get('practice_opponent') is True:
+                        cause = exc.__cause__
+                        if isinstance(cause, HTTPError) and cause.code in (409, 422):
+                            upstream = re.fullmatch(r'ローカルアプリ HTTP (409|422): (.*)', str(exc))
+                            try:
+                                detail = json.loads(upstream[2]) if upstream else {}
+                            except ValueError:
+                                detail = {}
+                            message = detail.get('error')
+                            if isinstance(message, str) and len(message)<=240:
+                                return self.respond(cause.code, {'error': message})
                     if self.path in ('/app-api/party/save','/app-api/party/get','/app-api/party/list','/app-api/party/owned-candidates'):
                         upstream = re.fullmatch(r'ローカルアプリ HTTP (400|409|503): (.*)', str(exc))
                         if upstream:
@@ -1642,7 +1654,8 @@ class Handler(BaseHTTPRequestHandler):
         record_request = self.path == team_battle.APP_PATH + tactical_history.OPERATION
         app_session = is_app and not record_request and APP_ACCESS.valid(token)
         scoped_party = self.path in (party_scenarios.APP_PATH, '/app-api/party/portraits', '/app-api/party/start',
-                                     '/app-api/party/status', '/app-api/party/cancel')
+                                     '/app-api/party/status', '/app-api/party/cancel', '/app-api/party/list',
+                                     '/app-api/party/get', '/app-api/party/save')
         cookie_ok = False
         # An explicit identity selects the scenario namespace. A remembered
         # browser cookie must not silently switch it to the instance account.
@@ -1674,7 +1687,7 @@ class Handler(BaseHTTPRequestHandler):
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
 
-        if authenticated and scoped_party:
+        if authenticated and (scoped_party or self.path == team_battle.APP_PATH + "start"):
             record_owner = (tactical_history.owner_for(AUTH0_ISSUER, AUTH0_ALLOWED_SUB)
                             if oauth_ok else tactical_history.owner_for())
         if not authenticated:

@@ -81,13 +81,13 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.addCleanup(stop)
         return server
 
-    def request(self, operation, payload, headers=None, *, headers_only=False):
+    def request(self, operation, payload, headers=None, *, headers_only=False, prefix=battle.APP_PATH):
         connection = http.client.HTTPConnection(*self.gateway.server_address, timeout=20)
         try:
             body = json.dumps(payload).encode()
             # Send just the headers for pre-body rejections on Windows. Sending
             # unread bytes can reset the connection before we receive the status.
-            connection.request("POST", battle.APP_PATH + operation,
+            connection.request("POST", prefix + operation,
                                None if headers_only and os.name == "nt" else body,
                                {"Content-Type": "application/json", "Content-Length": str(len(body)),
                                 **(self.root if headers is None else headers)})
@@ -1168,6 +1168,111 @@ class TeamBattleHTTPTests(unittest.TestCase):
             )
             seen_teams.add(frozenset(chosen_rosters[0]))
         self.assertGreaterEqual(len(seen_teams), 2)
+
+    def test_manual_opponent_save_preserves_cp_and_owner(self):
+        own = [{**row, "cp": raw["cp"]} for row, raw in zip(self.rows, ROWS, strict=True)]
+        enemy = [dict(row, cp=raw["cp"]) for row, raw in zip(self.enemy, reversed(ROWS), strict=True)]
+        for row in enemy:
+            for field in ("atk", "def", "hp", "level_override"):
+                del row[field]
+        original = self.store.get_party(self.party["id"])
+        payload = {"id": "1" * 32, "revision": 0, "name": "Synthetic opponent",
+                   "practice_opponent": True, "members": enemy, "ruleset": "cp1500-lv50"}
+
+        def party(operation, body, headers=None):
+            return self.request(operation, body, headers, prefix="/app-api/party/")
+
+        self.assertEqual(party("save", payload, {})[0], 401)
+        self.assertEqual(party("save", payload, {**self.root, "Origin": "https://other.example"})[0], 403)
+        bad = {**payload, "members": [{**enemy[0], "cp": 1501}, *enemy[1:]]}
+        self.assertEqual(party("save", bad)[0], 422)
+        code, saved = party("save", payload)
+        self.assertEqual(code, 200, saved)
+        self.assertEqual(party("save", payload), (200, saved))
+        self.assertEqual(party("save", {**payload, "id": "2" * 32})[0], 409)
+        self.assertEqual(self.store.get_party(self.party["id"]), original)
+
+        code, read = party("get", {"id": saved["id"]})
+        self.assertEqual(code, 200, read)
+        self.assertEqual(read["members"], [battle.observed_cp_row(row) for row in enemy])
+        with (patch.object(gateway, "AUTH0_ENABLED", True),
+              patch.object(gateway, "oauth_token_valid", return_value=True)):
+            other_owner = {"Authorization": "Bearer synthetic-other-owner"}
+            self.assertEqual(party("get", {"id": saved["id"]}, other_owner)[0], 400)
+            self.assertNotIn(saved["id"], json.dumps(party("list", {}, other_owner)[1]))
+            update = {k: v for k, v in payload.items() if k != "practice_opponent"}
+            self.assertEqual(party("save", {**update, "revision": 1}, other_owner)[0], 400)
+            self.assertEqual(self.request("start", {"own_members": own, "cpu_mode": "manual",
+                "opponent_party_id": saved["id"]}, other_owner)[0], 404)
+
+        setup = {"own_members": own, "cpu_mode": "manual", "opponent_party_id": saved["id"]}
+        impossible = [{**own[0], "cp": own[0]["cp"] + 1}, *own[1:]]
+        code, invalid = self.request("start", {**setup, "own_members": impossible})
+        self.assertEqual(code, 422, invalid)
+        self.assertIn("指定CP", invalid["error"])
+        code, state = self.request("start", setup)
+        self.assertEqual(code, 200, state)
+        self.battles.append((state["battle_id"], None))
+        self.assertEqual((state["observation"]["own_six"][0]["atk"], state["observation"]["own_six"][0]["cp"]),
+                         (0, ROWS[0]["cp"]))
+        self.assertEqual([row["species"] for row in state["observation"]["opponent_public_six"]],
+                         [row["species"] for row in enemy])
+        self.assertEqual([row["cp"] for row in self.sessions._sessions[state["battle_id"]].environment._rosters[2]],
+                         [row["cp"] for row in enemy])
+
+    def test_bo3_scores_native_results_once_and_keeps_the_same_six(self):
+        scope = "synthetic-owner"
+        kwargs = dict(catalog=self.catalog, species=self.species, cpms=self.cpms, engine=web.engine)
+        own = battle.prepare_free_roster(self.rows, **kwargs)
+        enemy = battle.prepare_free_roster(self.enemy, **kwargs)
+        for selections, score in [
+            (["0,1,3|0", "0,4,5|0"], (2, 0)),
+            (["0,1,4|0", "0,1,5|0"], (0, 2)),
+            (["0,1,3|0", "0,1,4|0", "0,4,5|0"], (2, 1)),
+            (["0,1,2|0", "0,1,3|0", "0,4,5|0"], (2, 0)),
+        ]:
+            with self.subTest(selections=selections):
+                start = self.sessions.start(scope, self.master, own, enemy, [2, 3, 5],
+                                            ordered_selection=True, best_of_three=True)
+                state = start
+                try:
+                    for selection in selections:
+                        state = self.sessions.operate(scope, "step", self.step_payload(state, selection))
+                        view = state["observation"]
+                        self.assertEqual(view["own"]["shields"], 2)
+                        self.assertEqual(view["opponent"]["shields"], 2)
+                        self.assertEqual(len(view["opponent"]["revealed"]), 1)
+                        self.assertTrue(all(member["hp"]==member["max_hp"] and member["energy_points"]==0
+                                            for member in view["own"]["team"]))
+                        for _ in range(500):
+                            if state["status"] != "battle":
+                                break
+                            last = self.step_payload(state, action_for(state["observation"]))
+                            state = self.sessions.operate(scope, "step", last)
+                        with self.assertRaises(battle.BattleRequestError) as replay:
+                            self.sessions.operate(scope, "step", last)
+                        self.assertEqual(replay.exception.status, 409)
+                        series = state["best_of_three"]
+                        if state["status"] == "truncated":
+                            self.assertEqual((series["game"], series["games"]), (1, []))
+                        reference = self._snapshot_revision(state)
+                        with self.assertRaises(battle.BattleRequestError):
+                            self.sessions.operate(scope, "rematch", {**reference, "same_selection": True})
+                        if series["complete"]:
+                            break
+                        state = self.sessions.operate(scope, "rematch", reference)
+                        self.assertEqual(state["observation"], start["observation"])
+                        self.assertEqual(state["best_of_three"]["game"], len(series["games"])+1)
+                        with self.assertRaises(battle.BattleRequestError):
+                            self.sessions.operate(scope, "rematch", reference)
+                    self.assertTrue(series["complete"])
+                    self.assertEqual((series["wins"], series["losses"]), score)
+                    self.assertEqual(len(series["games"]), sum(score))
+                    with self.assertRaises(battle.BattleRequestError):
+                        self.sessions.operate(scope, "rematch", self._snapshot_revision(state))
+                    self.assertEqual(self.sessions.operate(scope, "state", self.reference(state)), state)
+                finally:
+                    self.sessions.operate(scope, "close", self.reference(start))
 
     def test_saved_party_to_native_ko_without_private_fields_or_writes(self):
         before = self.store.path.read_bytes()
