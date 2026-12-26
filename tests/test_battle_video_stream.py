@@ -234,10 +234,18 @@ class StreamTests(TestCase):
                     for j in range(1, 5):
                         bars.append(f"drawbox=x={x+100-j*drop}:y={y+2}:w={j*drop}:h=6:c=0x444444:t=fill:"
                                     f"enable='between(n,{start+j*10},{start+49})'")
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x505050:s=360x800:r=10:d=27",
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x151515:s=360x800:r=10:d=27",
                             "-vf", ",".join(bars), "-an", "-c:v", "libx264", "-bf", "2", "-g", "15",
                             "-crf", "10", "-threads", "1", str(path)], check=True)
-            data = observations(path, {"detector": "portrait_v1"})
+            # Known synthetic bar locations let the offline job exercise the
+            # real decoder without depending on the optional NumPy detector.
+            def bar(x, y):
+                return dict(kind="bar", roi=[(x+2)/360, (y+2)/800, (x+100)/360, (y+8)/800],
+                            fill=[[20, 222, 143]], empty=[[68, 68, 68]])
+            absent = dict(kind="vertical", unavailable="not_visible")
+            fields = dict(self_hp=bar(40, 400), opponent_hp=bar(180, 240),
+                          self_charge_1=absent, self_charge_2=absent)
+            data = observations(path, {"fields": fields})
             plan = dict(schema="battle_video_segments_v1", local_processing_permitted=True,
                         source_identity=data["source_identity"], source_offset_ms=60000)
             index, games = split(data, plan, auto=True, v2=True)
