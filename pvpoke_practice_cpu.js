@@ -65,10 +65,14 @@ function createPracticeCpu(preview = []) {
     const forecast = outlook(view);
     const time = BATTLE_MS - view.elapsed_ms;
     const shielding = legal.includes("shield_yes");
+    // A charge can unlock a future entry even if no switch is legal now.
+    const after = time - CHARGE_MS;
+    const canFollow = after > TURN_MS && own.switch_timer_ms <= CHARGE_MS + TURN_MS &&
+      legal.some(a => a.startsWith("charge_"));
     const bench = [];
     own.team.forEach((row,slot) => {
       const action = "switch_" + slot;
-      if (slot === own.active_slot || !row.hp || (!shielding && !legal.includes(action))) return;
+      if (slot === own.active_slot || !row.hp || (!shielding && !canFollow && !legal.includes(action))) return;
       const member = estimateOwn(row);
       const h = matchup(member,foe);
       const r = reserve(h,foe);
@@ -91,8 +95,13 @@ function createPracticeCpu(preview = []) {
         (!possibleKo && own.shields > 0 && member.hp > incoming(here,turns) + 1));
     const lethal = ready.filter(c => c.damage >= foe.hp).sort(cheap);
     if (farmTurns <= fast.turns * 2 && safe(farmTurns) && farmTurns <= turnsToThreat) return "fast";
-    if (!foe.blocked && lethal.length) return lethal[0].action;
-    if (foe.protected && ready.length) return ready.sort(cheap)[0].action;
+    // Charge precedes a fast hit. With a public lethal CMP threat,
+    // price both possible orders; exact attack and opposing input are private.
+    const canBlock = member.hp > 1 && (own.shields > 0 || member.disguise === "intact");
+    const interrupted = (possibleKo && !canBlock) || (here.threats.length && time < 2 * CHARGE_MS);
+    const resolves = interrupted ? .5 : 1;
+    if (!foe.blocked && lethal.length && !interrupted) return lethal[0].action;
+    if (foe.protected && ready.length && !interrupted) return ready.sort(cheap)[0].action;
 
     // Price the same move we would actually throw. A useful bank can
     // justify staying for coverage, even with a cheaper move already ready.
@@ -125,7 +134,8 @@ function createPracticeCpu(preview = []) {
       };
       const pressure = build ? impact(build) + fastDamage * build.turns / fast.turns / foe.maxHp -
         incoming(here,build.turns)/member.max_hp : shot ? impact(shot) : 0;
-      const now = utility(current) + pressure + (shot && dying ? .35 : 0);
+      const now = utility(current) + resolves * (pressure + (shot && dying ? .35 : 0)) -
+        (current.finish ? (1-resolves) * .32 : 0);
       const carry = forecast.value(member) + member.energy_points/100;
       const observed = view.opponent.revealed.some(r =>
         r.species === foe.p.speciesId && r.seen_moves.length);
@@ -142,19 +152,21 @@ function createPracticeCpu(preview = []) {
       // Native charge takes 10 s off both clocks, not 20 fast turns.
       // One fast hit can slip through, or a public charge threat can
       // contest priority. Neither the queue nor the enemy input is known.
-      const after = time - CHARGE_MS;
-      let throwDelta;
-      if (shot && after > TURN_MS && own.switch_timer_ms <= CHARGE_MS + TURN_MS) {
-        const hit = Math.min(member.hp,fastHit);
+      let throwDelta, shieldSpent;
+      if (shot && canFollow) {
         const energy = Math.min(100-foe.energy,Math.max(0,...foe.fast.map(m => m.energyGain)));
-        const exposure = hit/member.max_hp + .35 * energy/100;
+        const exposure = fastHit/member.max_hp + .35 * energy/100;
         const threat = Math.max(0,...here.threats.map(c => c.damage_upper));
-        const contest = Math.min(threat/member.max_hp,own.shields ? .28 : hp(member));
-        const risk = threat ? (exposure + contest)/2 : exposure;
-        // Spending banked energy costs more when this member is still
-        // healthy and uniquely covers a plausible backline.
-        const saved = shot.cost / 100 * (.24 + hp(member) * forecast.value(member));
-        throwDelta = impact(shot,true) - saved - risk;
+        // Use the worse exposure, so adding a charge cannot reduce risk.
+        // Price a possible block by the marginal shield cost, not current HP.
+        const block = member.disguise === "intact" ? 1/member.max_hp : .14 + .14/Math.max(1,own.shields);
+        const contest = Math.min(threat/member.max_hp,canBlock ? block : 1);
+        const risk = Math.max(exposure,contest);
+        // The bank is harder to convert at a shield deficit. Coverage
+        // already reflects both shield counts in the static matchup.
+        const bank = Math.min(1,(1 + own.shields)/(1 + view.opponent.shields));
+        const saved = shot.cost / 100 * (.24 * bank + hp(member) * forecast.value(member));
+        throwDelta = resolves * impact(shot,true) - saved - risk;
       }
       let best = now, pick = stay;
       for (const next of bench) {
@@ -178,7 +190,7 @@ function createPracticeCpu(preview = []) {
         const reason = observed || next.finish || next.band > current.band ||
           forecast.value(member) * member.energy_points / 100 > lock;
         if (!reason || next.member.hp <= n.fastHit) continue;
-        if (swap > best) {
+        if (legal.includes(next.action) && swap > best) {
           best = swap;
           pick = next.action;
         }
@@ -186,7 +198,14 @@ function createPracticeCpu(preview = []) {
           // Keep the same entry option after a throw. Reprice the
           // opponent's immediate / delayed counters as its lock expires.
           // No switch is queued: the next observation decides again.
-          const later = forecast.response(next.member,Math.min(after,45000),tempo,CHARGE_MS);
+          const args = [next.member,Math.min(after,45000),tempo,CHARGE_MS];
+          let later = forecast.response(...args);
+          if (protect && view.opponent.shields > 0) {
+            // Reuse cached static matchups. Only the blocked branch
+            // spends a shield; the other branch retains its full count.
+            shieldSpent ??= outlook({...view, opponent:{...view.opponent,shields:view.opponent.shields-1}});
+            later += resolves * protect * (shieldSpent.response(...args) - later);
+          }
           const launch = swap + throwDelta + .25 * (later-response);
           if (launch > best) {
             best = launch;

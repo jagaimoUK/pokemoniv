@@ -220,6 +220,28 @@ test("public preview narrows 10 to 4 to 1 and counts a returning opponent only o
   assert.throws(() => createForecast([rows[1]],createPublicEvaluator()),/Invalid public/);
 });
 
+test("a charge can unlock a later pivot, never a switch on the original decision", () => {
+  for (const [timer, unlocked] of [[11000,false],[10500,true]]) {
+    const cpu = createPracticeCpu(rows.map(r=>r.species));
+    const t = game({initial:[[{},{energy_points:100}],[]]},[1,0,4],[3,2,5]);
+    let v = t.step(["switch_1","wait"]).observation;
+    while (v.own.switch_timer_ms > timer) v=t.step(["wait","wait"]).observation;
+    assert.equal(v.own.switch_timer_ms,timer);
+    assert.ok(!v.legal_actions.some(a=>a.startsWith("switch_")));
+    assert.ok(!act(v,cpu).startsWith("switch_"));
+    v=t.step(["charge_0","wait"]).observation;
+    assert.equal(act(v,cpu),"wait");
+    v=t.step(["wait","shield_yes"]).observation;
+    assert.equal(v.own.switch_timer_ms,timer-10000);
+    assert.equal(v.legal_actions.includes("switch_2"),unlocked);
+    act(v,cpu);
+  }
+  const lone=game({initial:[[{energy_points:100}],[]]}).observe();
+  lone.own.team.slice(1).forEach(m=>{m.hp=0;});
+  lone.legal_actions=lone.legal_actions.filter(a=>!a.startsWith("switch_"));
+  assert.ok(!act(lone).startsWith("switch_"));
+});
+
 test("only guaranteed stages that survive a switch add future value", () => {
   const {createForecast} = require("../pvpoke_practice_forecast.js");
   const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
