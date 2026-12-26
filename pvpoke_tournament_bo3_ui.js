@@ -25,6 +25,10 @@ function tournamentBo3(options){
    p.append(bar,node('small','95%区間 '+percent(x.low)+'〜'+percent(x.high)));
   }
   if(x.u)p.append(node('br'),node('small','対象 '+x.r+'・不明 '+x.u+'件を含めた範囲 '+percent(x.worst)+'〜'+percent(x.best)));
+  for(const [key,label] of [['by_event','大会'],['by_opponent','相手']]){
+   const span=x[key];if(!span)continue;
+   p.append(node('br'),node('small',label+span.groups+(key==='by_event'?'件から1大会':'人から1人')+'ずつ除いた勝率 '+percent(span.low)+'〜'+percent(span.high)));
+  }
   return p;
  };
  const panel=node('section');panel.id='tourBo3Report';panel.tabIndex=-1;
@@ -126,7 +130,7 @@ function tournamentBo3(options){
   if(!data.sets.length){panel.append(node('p','G1の勝敗が分かるセットを、試合を省かずに選んでください。'));return;}
   const caveats=details('集計方法と読み方');
   caveats.append(node('p','記録上の勝ち数または該当数 K ／ 確認できた数 N。対象 R のうち不明 U＝R−N は分母から除き、全件を含む最小〜最大も示します。引分は勝敗不明に含めます。先発が不明でも3体が分かれば入替数を数えます。'),
-   node('p','棒は独立を仮定したWilsonの95%区間です。双方は同一セットで、同じ選手や大会の繰り返しもあり、区間は参考値です。相手の強さ・地域・時期・ルール・配信や記録の偏りは未調整です。'),
+   node('p','棒は独立を仮定したWilsonの95%区間です。双方は同一セットで、同じ選手や大会の繰り返しもあり、区間は参考値です。勝敗が分かる試合に複数の大会や相手があり、同じ大会や相手が繰り返し登場した場合は、1大会・1人ずつ除いたときの勝率の幅も示します。大会が未設定なら大会別の幅は出しません。相手の強さ・地域・時期・ルール・配信や記録の偏りは未調整です。'),
    node('p','選択した記録での探索的な比較です。多数の区分を比べると偶然の差も出ます。最善手や因果、実戦全体の勝率は判断できません。後の大会・別選手での検証は別に必要です。別登録の重複は元の記録で確認してください。地域は同じセットで一致した指定を使い、指定なし・矛盾は不明です。'));
   panel.append(node('p','同じセットを両側から見た記録です。試算は含みません。勝率の差は参考値です。','note'),caveats);
   for(const stage of ['g2','g3']){

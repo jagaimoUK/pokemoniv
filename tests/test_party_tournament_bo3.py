@@ -379,3 +379,27 @@ class TournamentBo3Tests(TestCase):
         self.assertEqual([g["note"]["seconds"] for g in result["sets"][0]["games"]], [62, 69, 74])
         self.assert_counts(result["g2"]["winner"]["overall"]["win"], 0, 1, 1)
         self.assert_counts(result["g2"]["winner"]["overall"]["final"], 1, 1, 1)
+
+    def test_sensitivity_drops_whole_groups_without_double_counting_the_pair(self):
+        second = self.call("save-event", name="別大会")["event"]["event_id"]
+        other = self.make_roster()
+        refs = []
+        for opponent, event, outcomes in (
+                (self.roster, self.event, ("win", "win")),
+                (self.roster, self.event, ("loss", "loss")),
+                (self.roster, second, ("win", "loss")),
+                (other, second, ("win", "loss"))):
+            series, first = self.add_game(1, outcomes[0], roster=opponent, event=event)
+            _, next_ref = self.add_game(2, outcomes[1], roster=opponent, event=event, series=series)
+            refs.extend([first, next_ref])
+        report = self.report(refs)
+        winner = report["g2"]["winner"]["overall"]["win"]
+        loser = report["g2"]["loser"]["overall"]["win"]
+        self.assert_counts(winner, 2, 4, 4)
+        self.assertEqual(winner["by_event"], dict(groups=2, low=0, high=1))
+        self.assertEqual(winner["by_opponent"], dict(groups=2, low=0, high=2/3))
+        self.assertEqual(loser["by_opponent"], dict(groups=2, low=1/3, high=1))
+        # G3 is missing for both games in the second event.
+        self.assertNotIn("by_event", report["g2"]["winner"]["overall"]["final"])
+        extra = self.add_set(("win", "win"))
+        self.assertNotIn("by_event", self.report(refs+extra)["g2"]["winner"]["overall"]["win"])

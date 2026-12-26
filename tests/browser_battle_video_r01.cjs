@@ -146,6 +146,8 @@ module.exports = async function runR01({
    await js('location.hash='+JSON.stringify(link.hash));
    await has('#partyVideoScene','元動画 2.210秒');
    await tap('#partyVideoClose');
+   await wait(find('#partyVideoScene')+'.hidden');
+   assert.doesNotMatch(await js(find('#partyVideoScene')+'.textContent'),/2\.210秒|近い観測/);
    const reopenHash=async()=>{
     await js('new Promise(resolve=>{window.addEventListener("hashchange",()=>resolve(),{once:true});location.hash="";})');
     await js('location.hash='+JSON.stringify(link.hash));
@@ -184,7 +186,10 @@ module.exports = async function runR01({
     await tap('#partyVideoClose');
    }
    await tap('#tourLoad');await wait(opponentCount+'>1');
-   await reopenHash();await has('#partyVideoScene','元動画 2.210秒');
+   await reopenHash();
+   // A previous scene's hidden text must never satisfy a new visit.
+   await wait(find('#partyVideoSceneOriginal')+'.getClientRects().length>0 && !'+
+    find('#partyVideoSceneOriginal')+'.disabled && '+find('#partyVideoScene')+'.innerText.includes("元動画 2.210秒")');
    failSceneRead(403);
    await attach('#partyVideoSceneOriginal',localFile);
    await has('#partyVideoPickStatus','接続キーを確認できません');

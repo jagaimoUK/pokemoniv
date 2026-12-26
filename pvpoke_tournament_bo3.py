@@ -138,22 +138,42 @@ def _series(games):
     return item, None
 
 
-def _summary(sets, stage):
+def _sensitivity(decisions, membership):
+    """Range after omitting one opponent/event at a time, never a confidence interval."""
+    groups = defaultdict(list)
+    for index, won in decisions:
+        key = membership[index]
+        if key is None:
+            return None  # Do not invent independent events for undated/unattached sets.
+        groups[key].append(won)
+    if len(groups) < 2 or len(groups) == len(decisions):
+        return None
+    k = sum(won for _, won in decisions)
+    rates = [(k-sum(group))/(len(decisions)-len(group)) for group in groups.values()]
+    return dict(groups=len(groups), low=min(rates), high=max(rates))
+
+
+def _summary(sets, stage, membership):
     sample = [s for s in sets if stage in s]
     total = len(sample)
 
     def row(view, subset, known):
-        def wins(values):
-            decided = [x for x in values if x is not None]
-            return _rate(sum((winner == first) == (view == "winner") for winner, first in decided),
-                         len(decided), len(subset))
-
-        def result(s, side):
-            return (side, s["g1"]) if side else None
+        def wins(final):
+            decisions = []
+            for s in subset:
+                outcome = s["final"] if final else s[stage]["result"]
+                if outcome is not None:
+                    won = (outcome == s["g1"]) == (view == "winner")
+                    decisions.append((s["index"], won))
+            result = _rate(sum(won for _, won in decisions), len(decisions), len(subset))
+            for field, keys in membership.items():
+                spread = _sensitivity(decisions, keys)
+                if spread:
+                    result[field] = spread
+            return result
 
         return dict(count=len(subset), frequency=_rate(len(subset), known, total) if known is not None else None,
-                    win=wins(result(s, s[stage]["result"]) for s in subset),
-                    final=wins(result(s, s["final"]) for s in subset))
+                    win=wins(False), final=wins(True))
 
     pairs = defaultdict(list)
     for s in sample:
@@ -195,6 +215,7 @@ def report(registry, owner, refs, region=None, start=None, end=None):
     excluded, events, opponents = Counter(), Counter(), Counter()
     sets, unassigned, no_event = [], 0, 0
     candidates, markers, conflicts = {}, Counter(), []
+    membership = dict(by_event=[], by_opponent=[])
     with _snapshot(registry) as db:
         for row in _selected(db, owner, refs):
             if row.series is None:
@@ -247,6 +268,9 @@ def report(registry, owner, refs, region=None, start=None, end=None):
                 excluded["date"] += 1
                 continue
             item["day"] = day
+            item["index"] = len(sets)
+            membership["by_event"].append(rows[0].event)
+            membership["by_opponent"].append(rows[0].opponent)
             sets.append(item)
             if rows[0].event:
                 events[rows[0].event] += 1
@@ -255,4 +279,4 @@ def report(registry, owner, refs, region=None, start=None, end=None):
             opponents[rows[0].opponent] += 1
     return dict(sets=sets, conflicts=conflicts, unassigned=unassigned, excluded=dict(excluded),
                 events=len(events), no_event=no_event, opponents=len(opponents),
-                g2=_summary(sets, "g2"), g3=_summary(sets, "g3"))
+                g2=_summary(sets, "g2", membership), g3=_summary(sets, "g3", membership))

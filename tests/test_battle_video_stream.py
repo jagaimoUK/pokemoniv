@@ -218,6 +218,37 @@ class StreamTests(TestCase):
                           if after>.85 else [["match",60000,80000]])
                 self.assertEqual(listing["segments"],expected)
 
+    @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_three_game_broadcast_keeps_uncertain_gap_out_of_bo3(self):
+        # The second game ends with high HP. A later opening may also be a
+        # switch, so do not label the intervening four seconds as non-battle.
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "three-games.mp4"
+            bars = []
+            for start, drop in [(20, 7), (110, 3), (200, 8)]:
+                for x, y in [(40, 400), (180, 240)]:
+                    outline = [(0, 0, 98, 10, "white"), (1, 1, 98, 8, "0x444444"), (2, 2, 98, 6, "0x14de8f")]
+                    for dx, dy, w, h, color in outline:
+                        bars.append(f"drawbox=x={x+dx}:y={y+dy}:w={w}:h={h}:c={color}:t=fill:"
+                                    f"enable='between(n,{start},{start+49})'")
+                    for j in range(1, 5):
+                        bars.append(f"drawbox=x={x+100-j*drop}:y={y+2}:w={j*drop}:h=6:c=0x444444:t=fill:"
+                                    f"enable='between(n,{start+j*10},{start+49})'")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0x505050:s=360x800:r=10:d=27",
+                            "-vf", ",".join(bars), "-an", "-c:v", "libx264", "-bf", "2", "-g", "15",
+                            "-crf", "10", "-threads", "1", str(path)], check=True)
+            data = observations(path, {"detector": "portrait_v1"})
+            plan = dict(schema="battle_video_segments_v1", local_processing_permitted=True,
+                        source_identity=data["source_identity"], source_offset_ms=60000)
+            index, games = split(data, plan, auto=True, v2=True)
+            self.assertEqual(playlist(index, games)["segments"], [
+                ["non_battle", 60000, 62000], ["match", 62000, 67000], ["non_battle", 67000, 71000],
+                ["match", 71000, 76000], ["unknown", 76000, 80000], ["match", 80000, 85000],
+                ["non_battle", 85000, 87000]])
+            for (_, review), start in zip(games, [20, 110, 200], strict=True):
+                self.assertEqual(review["points"][0][:3], [start, data["frames"][start]["pts"], 0])
+                self.assertEqual(review["events"], [])
+
     @skipUnless(importlib.util.find_spec("numpy") and shutil.which("ffmpeg") and shutil.which("ffprobe"),
                 "requires FFmpeg and NumPy")
     def test_real_decoder_with_two_synthetic_games_and_blank_intervals(self):

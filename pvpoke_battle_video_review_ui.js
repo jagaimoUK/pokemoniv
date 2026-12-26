@@ -728,6 +728,7 @@ function battleVideoSceneViewer(){
  }
  function reset(){
   ticket++;panel.hidden=true;input.value='';input.disabled=false;
+  time.textContent=observation.textContent=status.textContent='';
   input.onchange=player.onloadedmetadata=player.onerror=null;
   clearPlayer();
  }
