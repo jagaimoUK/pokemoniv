@@ -91,11 +91,12 @@ function createForecast(preview, evaluator) {
       missing === 1 ? candidates.map(a => [...locked,a]) : [locked];
     if (!branches.length && locked.length) branches.push(locked);
     const ids = new Set(branches.flat());
-    const cells = new Map();
+    const cells = new Map(), weights = new Map();
     for (const id of ids) {
       const row = known.get(id) ?? {species:id,seen_moves:[],hp_bucket_5pct:20,fainted:false};
       const target = publicTarget({active_species:id,active_buffs:[0,0],shields:enemy.shields,revealed:[row]});
       const weight = clamp(target.hp/target.maxHp + target.energy/100, .05, 1.5);
+      weights.set(id,weight);
       cells.set(id, live.map(p => {
         const r = rating(p,target,row.seen_moves,own.shields,enemy.shields);
         return weight * (r + .16 * p.hp/p.max_hp + .14 * p.energy_points/100);
@@ -114,7 +115,7 @@ function createForecast(preview, evaluator) {
     const lockMs = Math.max(0, unlockedAt - view.elapsed_ms);
     // Same .06 HP-equivalent per stage as the public evaluator. Only
     // guaranteed changes carry over. Switching clears that side's stages.
-    function stageValue(id, delayMs, foeSurvival, switching) {
+    function stageValue(id, delayMs, foeSurvival, switching, actor = own.team[own.active_slot]) {
       const move = gm.getMoveDataById(id);
       if (Number(move.buffApplyChance) !== 1) return 0;
       const delta = (before, change) => before.reduce((sum,x,i) =>
@@ -125,36 +126,38 @@ function createForecast(preview, evaluator) {
       // unknown backline can still switch even without a six-species preview.
       const canLeave = lockMs <= delayMs && (missing || locked.length);
       const retained = foeSurvival * (canLeave ? .5 : 1);
-      return .06 * ((switching ? 0 : delta(own.team[own.active_slot].buffs,self)) -
+      return .06 * ((switching ? 0 : delta(actor.buffs,self)) -
         retained * delta(stages,other));
     }
     // Value of attracting a counter versus being trapped by it. Each legal
     // lineup can decline, respond immediately, or respond one fast move later.
     // Allow a follow-up by our remaining team only at a discount (switch lock).
-    function response(member, windowMs, tempo, delayMs = 0) {
-      const remaining = Math.max(0,lockMs - delayMs);
+    function response(member, windowMs, tempo, delayMs = 0, forced = false) {
+      const remaining = forced ? 0 : Math.max(0,lockMs - delayMs);
       const i = live.findIndex(p => p.species === member.species);
       if (remaining > windowMs || i < 0 || !cells.size) return 0;
       const scores = branches.map(ids => {
         const replies = ids.map(id => {
           const rs = cells.get(id);
           const best = Math.max(-1,...rs.filter((_,j) => i !== j));
-          const draw = Math.max(0,best - rs[i]) * Math.max(0,best);
-          const immediate = .55 * rs[i] + .35 * draw;
+          const effective = rs[i] + weights.get(id) * .14 * (member.energy_points-live[i].energy_points)/100;
+          const draw = Math.max(0,best - effective) * Math.max(0,best);
+          const immediate = .55 * effective + .35 * draw;
           // A delayed reply can help or hurt. Discount a tempo gain
           // and retain the worse reply rather than assuming that delay.
+          if (forced) return immediate;
           const delayed = immediate + clamp(tempo,-1,1);
           return .5 * Math.min(immediate,delayed) + .25 * (immediate+delayed);
         });
         // The no-response case is the live matchup scored by the caller.
-        return replies.length ? (mean([0,...replies]) + Math.min(0,...replies)) / 2 : 0;
+        return replies.length ? (mean(forced ? replies : [0,...replies]) + Math.min(forced ? Infinity : 0,...replies)) / 2 : 0;
       });
       // An opponent locked for most of this window has less time to
       // punish our entry. Forced replacements never restart the lock.
       const freedom = clamp(1 - remaining/Math.max(1,windowMs));
       return freedom * (mean(scores) + Math.min(0,...scores)) / 2;
     }
-    return {branches, lockMs, response, stageValue, value:p => values.get(p.species) ?? 0,
+    return {branches, lockMs, response, stageValue, hasSuccessor:cells.size>0, value:p => values.get(p.species) ?? 0,
       cover:mean([...cells.values()].map(rs => Math.max(-1,...rs)))};
   }
   return {observe, outlook};

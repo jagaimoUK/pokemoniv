@@ -11,12 +11,44 @@ assert.equal(loadMaster(gamemasterPath), "51e2fdfa03995046f45c33211d418d24e37f9f
 const {Pokemon, Battle} = require("node:vm").runInThisContext("({Pokemon, Battle})");
 // Fresh species and fixed opponent policies, independent of either practice version.
 const entry = process.argv[3] === "--entry";
-const chargedStart = process.argv[3] === "--entry-pressure";
+const extraLineups = process.argv[3] === "--post-charge-extra";
+const resourceCheck = extraLineups || process.argv[3] === "--post-charge";
+const chargedStart = resourceCheck || process.argv[3] === "--entry-pressure";
 const fresh = chargedStart || process.argv[3] === "--entry-holdout";
 const followUp = entry || fresh || process.argv[3] === "--switch-check";
 const acceptance = followUp || process.argv[3] === "--acceptance";
 const validation = acceptance || process.argv[3] === "--validation";
-const pool = (fresh ? `sandslash_alolan SHADOW_CLAW ICE_PUNCH DRILL_RUN
+const pool = (extraLineups ? `ariados INFESTATION CROSS_POISON MEGAHORN
+beedrill BUG_BITE AERIAL_ACE SLUDGE_BOMB
+butterfree BUG_BITE BUG_BUZZ PSYCHIC
+raichu SPARK BRICK_BREAK THUNDER
+raichu_alolan SPARK PSYCHIC THUNDER_PUNCH
+venusaur RAZOR_LEAF FRENZY_PLANT PETAL_BLIZZARD
+charizard AIR_SLASH BLAST_BURN DRAGON_CLAW
+feraligatr BITE CRUNCH HYDRO_CANNON
+sandslash METAL_CLAW BULLDOZE EARTHQUAKE
+golbat BITE AIR_CUTTER OMINOUS_WIND
+magneton CHARGE_BEAM DISCHARGE FLASH_CANNON
+dewgong FROST_BREATH AQUA_JET AURORA_BEAM
+cloyster FROST_BREATH AURORA_BEAM AVALANCHE
+machamp BULLET_PUNCH CLOSE_COMBAT CROSS_CHOP
+aurorus POWDER_SNOW WEATHER_BALL_ICE ANCIENT_POWER
+cradily ACID BULLDOZE GRASS_KNOT` : resourceCheck ? `blastoise BITE FLASH_CANNON HYDRO_CANNON
+pidgeot AIR_SLASH AERIAL_ACE BRAVE_BIRD
+nidoqueen BITE EARTHQUAKE SLUDGE_WAVE
+poliwrath BUBBLE DYNAMIC_PUNCH ICE_PUNCH
+victreebel ACID LEAF_BLADE SLUDGE_BOMB
+hypno CONFUSION FOCUS_BLAST PSYCHIC
+marowak MUD_SLAP BONE_CLUB DIG
+politoed BUBBLE BLIZZARD EARTHQUAKE
+ludicolo BUBBLE BLIZZARD ENERGY_BALL
+swellow STEEL_WING AERIAL_ACE BRAVE_BIRD
+swalot INFESTATION GUNK_SHOT ICE_BEAM
+drifblim ASTONISH ICY_WIND SHADOW_BALL
+togekiss AIR_SLASH AERIAL_ACE ANCIENT_POWER
+samurott FURY_CUTTER BLIZZARD MEGAHORN
+cofagrigus ASTONISH SHADOW_BALL DARK_PULSE
+galvantula VOLT_SWITCH CROSS_POISON DISCHARGE` : fresh ? `sandslash_alolan SHADOW_CLAW ICE_PUNCH DRILL_RUN
 clefable CHARM SWIFT METEOR_MASH
 primeape KARATE_CHOP CLOSE_COMBAT NIGHT_SLASH
 slowbro CONFUSION SURF PSYCHIC
@@ -173,6 +205,14 @@ function comparePlans(sides, seed, opponent) {
         pending=false;
         if (v.legal_actions.includes(swap)) { a=swap; next=v.turn; }
       }
+      // Trace legal wait/switch windows after either side attacks. A
+      // shield prompt, forced replacement or cooldown wait isn't that turn.
+      if (plan==="policy" && v.phase==="turn" && !v.legal_actions.includes("fast") &&
+          v.legal_actions.some(x=>x.startsWith("switch_"))) {
+        const m=v.own.team[v.own.active_slot];
+        (report.after??=[]).push({turn:v.turn,action:a,hp:m.hp,energy:m.energy_points,
+          shields:[v.own.shields,v.opponent.shields],target:v.opponent.active_species});
+      }
       assert.ok(v.legal_actions.includes(a));
       const b=reply(w);
       r=t.step(seat ? [b,a] : [a,b]);
@@ -191,7 +231,16 @@ function comparePlans(sides, seed, opponent) {
     assert.equal(report.policy,"W");
     assert.equal(report.switch,"L");
   }
+  if (seed===92022) {
+    assert.equal(report.action,charge);
+    assert.deepEqual(report.after[0],{turn:2,action:"wait",hp:30,energy:48,shields:[0,0],target:"slowbro"});
+    assert.equal(report.after[1].turn,4);
+    assert.equal(report.after[1].target,"clefable");
+    assert.equal(report.after[1].action,"switch_2");
+    assert.equal(report.policy,"W");
+  }
   if (seed===83082) {
+    assert.equal(report.after[0].action,"wait");
     assert.equal(report.action,charge);
     assert.equal(report.policy,"W");
     assert.equal(report.throwThenSwitch,"L");
@@ -227,13 +276,13 @@ function run(sides, seed, which, version, opponent) {
 // Independent draw after checking the single-charge regression. Do not
 // combine this with the development run when reporting the candidate.
 const holdout = validation || process.argv[3] === "--holdout";
-let state = chargedStart ? 0x27dec07 : fresh ? 0x27dec06 : followUp ? 0x27dec05 : acceptance ? 0x27dec04 : validation ? 0x27dec03 : holdout ? 0x26dec : 0x17a0bc0;
+let state = extraLineups ? 0x27dec0a : resourceCheck ? 0x27dec09 : chargedStart ? 0x27dec07 : fresh ? 0x27dec06 : followUp ? 0x27dec05 : acceptance ? 0x27dec04 : validation ? 0x27dec03 : holdout ? 0x26dec : 0x17a0bc0;
 const rand = n => Math.floor(((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2**32) * n);
 const reports = {};
-for (let i = 0; i < (chargedStart ? 24 : fresh ? 36 : 192); i++) {
+for (let i = 0; i < (resourceCheck ? 12 : chargedStart ? 24 : fresh ? 36 : 192); i++) {
   const deck = pool.slice();
   const full = !chargedStart && i % 2 === 0;
-  const seed = (chargedStart ? 92001 : fresh ? 91001 : followUp ? 83001 : acceptance ? 81001 : validation ? 79001 : holdout ? 57001 : 41001) + i;
+  const seed = (extraLineups ? 95001 : resourceCheck ? 94001 : chargedStart ? 92001 : fresh ? 91001 : followUp ? 83001 : acceptance ? 81001 : validation ? 79001 : holdout ? 57001 : 41001) + i;
   const policies = holdout ? ["legacy", "heavy", "conserve", "practice", "pressure", "patient"] :
     ["legacy", "heavy", "conserve", "practice"];
   if (validation) policies[3] = "stay";
