@@ -1368,10 +1368,10 @@ async function scenario(width){
    await runR01({width,fixtures:videoR01,folder,conf,calls,videoRequests,errors,send,js,find,wait,tap,text,has,layout,select,screenshot:captureP1,
     failSceneRead:code=>{sceneReadFailure=code;},
     holdScene:()=>{holdSceneRead=true;},
-    closeHeldScene:async()=>{
+    closeHeldScene:async(code=502)=>{
      for(let i=0;i<20&&!heldSceneRead;i++)await sleep(50);
      assert.ok(heldSceneRead);
-     await send('Fetch.fulfillRequest',{requestId:heldSceneRead,responseCode:502,body:''});heldSceneRead=null;
+     await send('Fetch.fulfillRequest',{requestId:heldSceneRead,responseCode:code,body:''});heldSceneRead=null;
     },
     switchSceneOwner:()=>{alternateSceneOwner=true;}});
    return;

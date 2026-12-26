@@ -138,6 +138,110 @@ module.exports = async function runR01({
   assert.equal(link.search,'');
   assert.match(link.hash,/^#scene=[0-9a-f]{32}$/);
   assert.ok(!url.includes(localSaved.ref),'the link contains only the opaque selector');
+  if(process.env.TEST_VIDEO_SCENE==='auth'){
+   const beforeAuth=calls.length;
+   const scenePlayer=find('#partyVideoScenePlayer');
+   await js(find('#enemy')+'.value="UNSAVED SYNTHETIC LINEUP"');
+   // An actual successful visit before forcing the first denied check.
+   await js('location.hash='+JSON.stringify(link.hash));
+   await has('#partyVideoScene','元動画 2.210秒');
+   await tap('#partyVideoClose');
+   const reopenHash=async()=>{
+    await js('new Promise(resolve=>{window.addEventListener("hashchange",()=>resolve(),{once:true});location.hash="";})');
+    await js('location.hash='+JSON.stringify(link.hash));
+   };
+   const opponentCount=find('#tourOpponent')+'.options.length';
+   const draft=find('#tourName')+'.value';
+   const emptyRegistry=async()=>{
+    assert.equal(await js(opponentCount),1,'a denied current key must immediately remove prior-owner opponents');
+    assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
+    assert.equal(await js(find('#tourRecordOpponentScope')+'.options.length'),1);
+    assert.equal(await js(draft),'UNSAVED SYNTHETIC OPPONENT');
+    assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
+   };
+   const enterKey=async value=>{
+    await tap('#partyVideoConnectKey');await send('Input.insertText',{text:value});
+    await tap('#partyVideoConnectSubmit');
+   };
+   await tap('#tourAdd');
+   await fill('#tourName','UNSAVED SYNTHETIC OPPONENT');
+   for(const code of [401,403]){
+    await tap('#tourLoad');
+    await wait(opponentCount+'>1');
+    failSceneRead(code);
+    await reopenHash();
+    await has('#partyVideoPickStatus','接続キーを確認できません');
+    await emptyRegistry();
+    await tap('#partyVideoClose');await emptyRegistry();
+    const before=calls.length;
+    await tap('#partyVideoOpen');
+    await has('#partyVideoPickStatus','接続キー');
+    assert.equal(calls.length,before,'the rejected credential must not be retried automatically');
+    await enterKey(conf.key);
+    await has('#partyVideoScene','元動画 2.210秒');
+    await emptyRegistry();
+    assert.deepEqual(calls.slice(before),['read-video-scene']);
+    await tap('#partyVideoClose');
+   }
+   await tap('#tourLoad');await wait(opponentCount+'>1');
+   await reopenHash();await has('#partyVideoScene','元動画 2.210秒');
+   failSceneRead(403);
+   await attach('#partyVideoSceneOriginal',localFile);
+   await has('#partyVideoPickStatus','接続キーを確認できません');
+   await emptyRegistry();
+   assert.ok(await js(scenePlayer+'.hidden'));
+   await enterKey(conf.key);await has('#partyVideoScene','元動画 2.210秒');
+   await tap('#partyVideoClose');
+
+   await tap('#tourLoad');await wait(opponentCount+'>1');
+   holdScene();await reopenHash();
+   await has('#partyVideoPickStatus','場面を照合中');
+   await tap('#partyVideoClose');await closeHeldScene(401);
+   await js('new Promise(resolve=>setTimeout(resolve,120))');
+   assert.ok(await js(opponentCount+'>1'),'a late denial after closure must not clear the current owner');
+   assert.ok(await js('!'+find('#partyVideoPicker')+'.open'));
+
+   holdScene();await reopenHash();
+   await has('#partyVideoPickStatus','場面を照合中');
+   await tap('#partyVideoClose');
+   failSceneRead(401);
+   await tap('#partyVideoOpen');
+   await has('#partyVideoPickStatus','接続キーを確認できません');
+   switchSceneOwner();
+   await tap('#partyVideoConnectKey');await send('Input.insertText',{text:'synthetic-alternate-owner'});
+   await tap('#partyVideoConnectSubmit');
+   await has('#partyVideoScene','元動画 1.250秒');
+   await closeHeldScene(403);
+   await js('new Promise(resolve=>setTimeout(resolve,120))');
+   await has('#partyVideoScene','元動画 1.250秒');
+   assert.ok(await js(find('#partyVideoConnect')+'.hidden'));
+   assert.equal(await js('key'),'synthetic-alternate-owner');
+   await emptyRegistry();
+   assert.equal(await js(find('#tourOpponent')+'.options.length'),1);
+   assert.equal(await js('document.querySelectorAll("#tourRecordList [data-video-ref]").length'),0);
+   assert.equal(await js(find('#enemy')+'.value'),'UNSAVED SYNTHETIC LINEUP');
+   await send('Page.navigate',{url:new URL('/health',link).href});
+   await wait('location.pathname==="/health" && document.readyState==="complete"');
+   await send('Page.navigate',{url:new URL('/app/party',link).href});
+   await wait('!'+find('#workspace')+'?.hidden && '+find('#auth')+'?.hidden');
+   await tap('[data-tab=selection]');await tap('#tourAdd');
+   await fill('#tourName','INITIAL COOKIE-ONLY DRAFT');
+   await js('location.hash='+JSON.stringify(link.hash));
+   await has('#partyVideoPickStatus','大会記録の接続キー');
+   assert.ok(await js(find('#partyVideoPicker')+'.open && !'+find('#partyVideoConnect')+'.hidden'));
+   await enterKey('invalid-synthetic');
+   await has('#partyVideoPickStatus','接続キーを確認できません');
+   assert.equal(await js(draft),'INITIAL COOKIE-ONLY DRAFT');
+   await enterKey(conf.key);
+   await has('#partyVideoScene','元動画 2.210秒');
+   assert.equal(await js(draft),'INITIAL COOKIE-ONLY DRAFT');
+   const reads=['read-video-scene','list-opponents','list-records','list-series','list-events','rehearsal-events','read-video-review'];
+   assert.ok(calls.slice(beforeAuth).every(op=>reads.includes(op)),
+    'scene authentication recovery may only read tournament data');
+   await layout();assert.deepEqual(errors,[]);
+   console.log(width,'PASS current and delayed 401/403, same-link reconnect, owner scope clearing and draft preservation');
+   return;
+  }
   const beforeRetry=calls.length;
   holdScene();
   await js(find('#enemy')+'.value="UNSAVED SYNTHETIC LINEUP";location.hash='+JSON.stringify(link.hash));
