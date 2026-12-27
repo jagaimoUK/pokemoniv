@@ -243,6 +243,17 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
     };
     out.append(node('p','基準 ｜ '+roles.map((r,i)=>r+' '+label(ours[base()[i]])).join(' ／ ')),
      node('p','仮説 ｜ 先発で対面を作り、HPが半分以下なら交代役を優先。フィニッシャーに最後の盾を残す方針です。'));
+    if(reply.profile){
+     const {matches,counts}=reply.profile;
+     const preview=section('先発と控えの相性・構築の仮説',out);
+     preview.className='role-profile';
+     preview.append(node('p','試算 ｜ 比較中の3体と相手6体の対面。両者の盾が0枚・1枚・2枚の順に、有利／不利な相手の数を示します。評価500は中立で両方から除きます。'));
+     counts.forEach((values,i)=>preview.append(node('p',roles[i]+' '+label(ours[base()[i]])+' ｜ '+
+      values.map(([good,bad],n)=>n+'枚 '+good+'／'+bad).join(' ・ '))));
+     preview.append(node('p','6体から計算した代表案と先発・控え2体が一致した構築 ｜ '+(matches.join('・')||'なし')),
+      node('p','ABBは共通の対策役を誘う控え2体、XABは補完し合う控え2体と安定した先発の仮説です。同点を含む別案や意図は判定できません。ACCは対策する2体の想定が必要なため未判定です。'),
+      node('p','試合後の仮定です。下の3対3で先発や控えの役割を入れ替え、共通の条件で変化を確認できます。実戦の集計や手動の仮説は変更しません。'));
+    }else if(reply.profile===null)out.append(node('p','6体分の対面がそろわないため、構築の仮説は未判定です。'));
     const stats=section('完走数・時間切れとCP別候補を見る',out);
     stats.className='role-stats';
     stats.append(

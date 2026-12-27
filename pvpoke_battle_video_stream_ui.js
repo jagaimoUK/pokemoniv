@@ -275,5 +275,12 @@ function videoStreamPanel({make,accept,valid,release,knownAsset,recordRef}) {
     }finally{if(ticket===nonce){pending=false;drawLink();}}
   }
   reset();
-  return {box,selected,current,mark,reset};
+  function bookmark(note){
+    // Never replace a pending local review, grant consent, or start a fetch.
+    if(!note?.video_id||url.value||pending||!valid())return;
+    const source=videoStreamUrl('https://www.youtube.com/watch?v='+note.video_id);
+    if(!source)return;
+    url.value=source;second.value=String(note.seconds);box.open=true;drawLink();
+  }
+  return {box,selected,current,mark,reset,bookmark};
 }

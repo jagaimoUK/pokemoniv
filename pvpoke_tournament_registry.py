@@ -18,7 +18,7 @@ from pvpoke_tournament_history import TournamentHistory, validate_alias
 OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-game", "import-rosters", "import-games",
                         "pgtm-bracket", "pgtm-recent", "pgtm-remember",
                         "rehearsal-events", "rehearsal-read", "list-events", "save-event",
-                        "list-records", "prepare-record-analysis", "link-records", "link-record-material",
+                        "list-records", "bo3-report", "prepare-record-analysis", "link-records", "link-record-material",
                         "read-record-analysis", "list-practice-positions",
                         "read-match-review", "correct-match-review", "save-match-reflection",
                         "save-selection-reflection", "list-selection-reflections",
@@ -953,8 +953,12 @@ class TournamentRegistry:
                 from pvpoke_tournament_event_analysis import read_saved_analysis
                 _keys(args, ("id",))
                 return read_saved_analysis(self, owner, _id(args["id"]))
-            if op in ("list-records", "prepare-record-analysis", "link-records", "link-record-material"):
+            if op in ("list-records", "bo3-report", "prepare-record-analysis", "link-records", "link-record-material"):
                 from pvpoke_tournament_event_analysis import list_records, prepare_records, link_records, link_material
+                if op == "bo3-report":
+                    from pvpoke_tournament_bo3 import report
+                    _keys(args, ("refs",), ("region", "start", "end"))
+                    return report(self, owner, args["refs"], args.get("region"), args.get("start"), args.get("end"))
                 if op == "list-records":
                     _keys(args, optional=("offset", "event_id", "opponent_id", "page_size", "video_status"))
                     return list_records(self, owner, args.get("offset", 0),

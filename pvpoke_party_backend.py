@@ -24,6 +24,7 @@ import pvpoke_archive as archives
 import pvpoke_meta_presets as presets
 import pvpoke_meta_live as meta_live
 import pvpoke_iv_modes as iv_modes
+from pvpoke_cp_candidates import matches as cp_matches, representative as cp_representative
 from pvpoke_calculation_version import calculation_version
 from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_batch_v2 import valid_charged_pair
@@ -160,27 +161,35 @@ class PartyBuilder:
             return "owner_scope='owner'"
         return "1=1"
 
-    def list_parties(self):
+    @staticmethod
+    def _practice_visibility(db, owner):
+        legacy_scope = PartyBuilder._legacy_scope(db, "parties")
+        if not owner or legacy_scope == "1=1":
+            return legacy_scope, ()
+        return f"({legacy_scope} OR owner_scope=?)", (f"practice:{owner}",)
+
+    def list_parties(self, *, owner=None):
         with self._db() as db:
-            scope = self._legacy_scope(db, "parties")
+            scope, owner_params = self._practice_visibility(db, owner)
             return {"items": [{"id": x[0], "revision": x[1], "name": x[2], "member_count": x[3]}
                               for x in db.execute(
                                   f"SELECT id,revision,name,json_array_length(content, '$.members') "
                                   f"FROM parties WHERE {scope} ORDER BY updated DESC LIMIT ?",
-                                  (MAX_PARTIES,))]}
+                                  (*owner_params, MAX_PARTIES))]}
 
-    def get_party(self, pid):
+    def get_party(self, pid, *, owner=None):
         if not isinstance(pid, str) or len(pid) > 64:
             raise ValueError("パーティIDが不正です")
         with self._db() as db:
-            scope = self._legacy_scope(db, "parties")
-            row = db.execute(f"SELECT revision,name,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
+            scope, owner_params = self._practice_visibility(db, owner)
+            row = db.execute(f"SELECT revision,name,content FROM parties WHERE id=? AND {scope}",
+                             (pid, *owner_params)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
         from pvpoke_party_instance_binding import without_private_fields
         return {"id": pid, "revision": row[0], "name": row[1], **without_private_fields(json.loads(row[2]))}
 
-    def save_party(self, payload, *, inventory=None):
+    def save_party(self, payload, *, inventory=None, owner=None):
         name, members = payload.get("name"), payload.get("members")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
             raise ValueError("パーティ名は1〜60文字で入力してください")
@@ -188,6 +197,9 @@ class PartyBuilder:
             raise ValueError("パーティは最大6体の配列で指定してください")
         pid = payload.get("id") or uuid.uuid4().hex
         rev = payload.get("revision", 0)
+        practice_opponent = payload.get("practice_opponent") is True
+        if practice_opponent and (not owner or rev != 0):
+            raise ValueError("練習相手の保存先を確認できません")
         if not isinstance(pid, str) or len(pid) > 64 or type(rev) is not int or rev < 0:
             raise ValueError("保存のrevisionが不正です")
         # Physical identities are private sidecar evidence, not combatant fields.
@@ -224,16 +236,36 @@ class PartyBuilder:
 
         serialized = serialized_content()
         with self._lock, self._db() as db:
-            scope = self._legacy_scope(db, "parties")
-            current = db.execute(f"SELECT revision,content FROM parties WHERE id=? AND {scope}", (pid,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            if practice_opponent and self._legacy_scope(db, "parties") == "1=1":
+                # Older releases already filter this existing schema shape.
+                # Keep practice records out of their legacy namespace on rollback.
+                db.execute("ALTER TABLE parties ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'owner'")
+            scope, owner_params = self._practice_visibility(db, owner)
+            current = db.execute(f"SELECT revision,content,name FROM parties WHERE id=? AND {scope}",
+                                 (pid, *owner_params)).fetchone()
+            if practice_opponent:
+                practice_scope = f"practice:{owner}"
+                if current is not None:
+                    if (current == (1, serialized, name.strip()) and
+                            db.execute("SELECT owner_scope FROM parties WHERE id=?", (pid,)).fetchone() == (practice_scope,)):
+                        return {"id": pid, "revision": 1, "saved": True}
+                    raise RuntimeError("保存競合: 同じ保存番号がすでに使われています")
+                names = db.execute(f"SELECT name FROM parties WHERE {scope}", owner_params).fetchall()
+                if any(saved_name.casefold() == name.strip().casefold() for saved_name, in names):
+                    raise RuntimeError("同じ名前のパーティがあります")
             if current is None:
                 if rev != 0:
                     raise ValueError("保存先が存在しません。新規作成してください")
-                if db.execute(f"SELECT count(*) FROM parties WHERE {scope}").fetchone()[0] >= MAX_PARTIES:
+                if db.execute(f"SELECT count(*) FROM parties WHERE {scope}", owner_params).fetchone()[0] >= MAX_PARTIES:
                     raise ValueError("保存できるパーティは最大32件です")
                 try:
-                    db.execute("INSERT INTO parties(id,revision,name,content,updated) VALUES(?,?,?,?,?)",
-                               (pid, 1, name.strip(), serialized, int(time.time())))
+                    fields = (pid, 1, name.strip(), serialized, int(time.time()))
+                    if practice_opponent:
+                        db.execute("INSERT INTO parties(id,revision,name,content,updated,owner_scope) VALUES(?,?,?,?,?,?)",
+                                   (*fields, practice_scope))
+                    else:
+                        db.execute("INSERT INTO parties(id,revision,name,content,updated) VALUES(?,?,?,?,?)", fields)
                 except sqlite3.IntegrityError as exc:
                     raise ValueError("保存先を利用できません。新規作成してください") from exc
                 rev = 1
@@ -247,7 +279,7 @@ class PartyBuilder:
                         serialized = serialized_content()
                 result = db.execute(
                     f"UPDATE parties SET revision=?,name=?,content=?,updated=? WHERE id=? AND revision=? AND {scope}",
-                    (rev + 1, name.strip(), serialized, int(time.time()), pid, rev))
+                    (rev + 1, name.strip(), serialized, int(time.time()), pid, rev, *owner_params))
                 if result.rowcount != 1:
                     raise RuntimeError("保存競合: 別のタブで編集されています")
                 rev += 1
@@ -283,12 +315,12 @@ class PartyBuilder:
                        (pid, rev, int(protection), _json(evidence)))
         return {"id": pid, "revision": rev, "saved": True}
 
-    def party_instance_status(self, pid, *, inventory):
+    def party_instance_status(self, pid, *, inventory, owner=None):
         with self._db() as db:
-            scope = self._legacy_scope(db, "parties")
+            scope, owner_params = self._practice_visibility(db, owner)
             row = db.execute(f"""SELECT parties.revision, parties.content, b.protection_enabled,b.links
                 FROM parties LEFT JOIN party_instance_bindings_v1 b ON b.party_id=parties.id
-                AND b.party_revision=parties.revision WHERE parties.id=? AND {scope}""", (pid,)).fetchone()
+                AND b.party_revision=parties.revision WHERE parties.id=? AND {scope}""", (pid, *owner_params)).fetchone()
         if row is None:
             raise ValueError("保存したパーティが見つかりません")
         members = json.loads(row[1])["members"]
@@ -299,7 +331,7 @@ class PartyBuilder:
         ledger_revision, slots = resolve_bindings(inventory, members, evidence["slots"])
         # Never give a projection with a concurrent party revision or a
         # changed ledger snapshot. Not a cross-file transaction/cleanup permit.
-        if self.get_party(pid)["revision"] != row[0] or inventory.revision() != ledger_revision:
+        if self.get_party(pid, owner=owner)["revision"] != row[0] or inventory.revision() != ledger_revision:
             raise RuntimeError("保有個体またはパーティが更新されました")
         return {"party_revision": row[0], "ledger_revision":ledger_revision,
                 "protection_enabled": bool(row[2]) if row[2] is not None else None,
@@ -419,7 +451,27 @@ class PartyBuilder:
                 not valid_charged_pair(moves[1], moves[2], p["chargedMoves"])):
                 raise ValueError(label + ": 技構成が不正です " + sid)
             ivs = [raw.get(k) for k in ("atk", "def", "hp")]
-            if all(x is None for x in ivs):
+            observed_cp = raw.get("observed_cp")
+            level_override = raw.get("level_override")
+            if observed_cp is not None:
+                if type(observed_cp) is not int or not 10 <= observed_cp <= engine.CP_CAP:
+                    raise ValueError(f"{label}: CPは10〜{engine.CP_CAP}の整数で指定してください")
+                known = not all(v is None for v in ivs)
+                if known and any(type(v) is not int or not 0 <= v <= 15 for v in ivs):
+                    raise ValueError(label + ": 個体値は0〜15の整数を3つ指定してください")
+                pokemon = species[sid]
+                levels = iv_modes._levels(pokemon, cpms, engine.MAX_LEVEL)
+                if level_override is not None:
+                    levels = [(lv, cpm) for lv, cpm in levels if lv == level_override]
+                floor = iv_modes.species_iv_floor(pokemon, moves)
+                candidates = (c for c in cp_matches(pokemon["baseStats"], levels, observed_cp, ivs if known else None)
+                              if min(c.attack, c.defense, c.stamina) >= floor)
+                best = cp_representative(candidates, pokemon["baseStats"], cpms)
+                if best is None:
+                    raise ValueError(f"{label}: {sid} の指定CP・個体値に一致する個体がありません")
+                ivs = [best.attack, best.defense, best.stamina]
+                level_override = best.level
+            elif all(x is None for x in ivs):
                 atk, defense, hp, _ = iv_modes.select_opponent_ivs(
                     species[sid], cpms, "default", moves=moves,
                     cp_cap=engine.CP_CAP, level_cap=engine.MAX_LEVEL)
@@ -427,8 +479,8 @@ class PartyBuilder:
             if any(type(v) is not int or not 0 <= v <= 15 for v in ivs):
                 raise ValueError(label + ": 個体値は0〜15の整数を3つ指定してください")
             source = dict(zip(engine.HEADER, [sid, *moves, *ivs]))
-            if raw.get("level_override") is not None:
-                source["level_override"] = raw["level_override"]
+            if level_override is not None:
+                source["level_override"] = level_override
             raw_ml = raw.get("mega_level")
             raw_c3 = raw.get("charged3")
             if (raw_ml is not None and raw_ml != "") or (raw_c3 is not None and str(raw_c3).strip()):
@@ -453,6 +505,8 @@ class PartyBuilder:
                         raise ValueError(label + ": 追加ゲージ技が通常ゲージ技と重複しています " + sid)
                     source["charged3"] = c3
             p0 = engine.optimize([source], species, cpms, label)[0]
+            if observed_cp is not None and p0["cp"] != observed_cp:
+                raise ValueError(f"{label}: {sid} の指定CPを再現できません")
             if "mega_level" in source and "mega_level" not in p0:
                 p0["mega_level"] = source["mega_level"]
             if "charged3" in source and "charged3" not in p0:
