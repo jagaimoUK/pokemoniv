@@ -284,6 +284,33 @@ class TournamentBo3Tests(TestCase):
         material = dict(note=note, basis=game["basis"])
         return self.call("link-record-material", refs=[refs[1]], kind="bo3", material=material)["refs"][0]
 
+    def assert_no_bo3_note(self, value):
+        if isinstance(value, dict):
+            self.assertNotIn("video_id", value)
+            for key, item in value.items():
+                self.assert_no_bo3_note(key)
+                self.assert_no_bo3_note(item)
+        elif isinstance(value, list):
+            for item in value:
+                self.assert_no_bo3_note(item)
+        elif isinstance(value, str):
+            self.assertNotIn("abcde_123-4", value)
+            # Short tags are complete values or keys. Opaque IDs can contain them.
+            self.assertNotIn(value, {"ABA", "ABB", "adapt"})
+
+    def test_note_check_accepts_id_collisions_and_rejects_private_values(self):
+        self.assert_no_bo3_note({"records": [{"ref": "one_ABB_two", "record_id": "three_ABA_four"}]})
+        for leaked in (
+            {"own": ["ABB"]},
+            {"enemy": ["ABA"]},
+            {"labels": {"ABB": 1}},
+            {"own": ["adapt"]},
+            {"video_id": "another-id"},
+            {"url": "https://example.invalid/watch?v=abcde_123-4"},
+        ):
+            with self.subTest(leaked=leaked), self.assertRaises(AssertionError):
+                self.assert_no_bo3_note({"records": [{"ref": "one_ABB_two", "material": leaked}]})
+
     def test_notes_are_private_and_hypotheses_expire_on_earlier_correction(self):
         refs = self.add_set(("win", "win"))
         refs[1] = self.annotate(refs)
@@ -294,8 +321,7 @@ class TournamentBo3Tests(TestCase):
             self.assert_counts(data["g2"]["winner"]["labels"][tag]["win"], 1, 1, 1)
         self.assert_counts(data["g2"]["loser"]["labels"]["ABB"]["frequency"], 0, 1, 1)
         for obj in (self.call("list-records"), self.call("prepare-record-analysis", refs=refs, own=[None]*6)):
-            self.assertNotIn("abcde_123-4", str(obj))
-            self.assertNotIn("ABB", str(obj))
+            self.assert_no_bo3_note(obj)
         game = data["sets"][0]["games"][1]
         refs[0] = self.call("correct-match-review", ref=refs[0], lead=2, bench=[1, 0],
                             outcome="win", own=SLOTS[3:])["ref"]
