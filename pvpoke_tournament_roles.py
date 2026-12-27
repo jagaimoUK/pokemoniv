@@ -287,6 +287,32 @@ def screen(plans, opposing, left, right, matrix):
     return scores, zero, cover, bounds
 
 
+def _role_profile(base, left, right, matrix):
+    """Describe a proposed lineup against six, without using the result or actual opposing picks."""
+    from pvpoke_party_counters import templates
+    if len(left) != 6 or len(right) != 6:
+        return None
+    team = [c["id"] for c in left.values()]
+    opposing = [c["id"] for c in right.values()]
+    plan = tuple(left[i]["id"] for i in base)
+    try:
+        patterns = templates(team, opposing, matrix)
+    except ValueError:
+        return None
+    # Match a representative, never interpret a different representative
+    # (including a tied option) as proof against the hypothesis.
+    matches = [name for name in ("ABB", "XAB") if any(
+        physical(p) == physical(plan) for p in patterns.get(name, ()))]
+    counts = []
+    for member in plan:
+        scores = []
+        for n in range(3):
+            values = [core.lookup(matrix, member, q, (n, n)) for q in opposing]
+            scores.append([sum(v > 500 for v in values), sum(v < 500 for v in values)])
+        counts.append(scores)
+    return dict(matches=matches, counts=counts)
+
+
 def _cases(opposing, threat, seen, lead):
     """Prioritize compatible completions, then diversify the opposing leads."""
     def matches(q):
@@ -320,13 +346,13 @@ def compare(scope, payload, master, game_data):
         for old in [k for k in _REVIEWS if k[:2] == key[:2]]:
             del _REVIEWS[old]
     version = _review_version(master, game_data)
-    result = _compare(scope, args, master, game_data)
+    result = _compare(scope, args, master, game_data, review=True)
     if result.get("rows") and version == _review_version(master, game_data):
         _remember_review(key, result, args["side"], version)
     return result
 
 
-def _compare(scope, payload, master, game_data):
+def _compare(scope, payload, master, game_data, *, review=False):
     start = time.monotonic()
     if (set(payload) != {"own","enemy","base","observed","lead","side","ruleset"} or
             payload["ruleset"] != battle.RULESET or payload["side"] not in ("own","enemy")):
@@ -461,4 +487,8 @@ def _compare(scope, payload, master, game_data):
                 static=len(scores),sample=len(chosen),tested=len(tested),executed=executed,reused=reused,
                 data=digest[:12],engine=revision[:12],primary=primary,
                 elapsed_ms=round(1000*(time.monotonic()-start)),**counts(list(results.values())))
-    return dict(info=info,cases=cases,rows=rows)
+    result = dict(info=info,cases=cases,rows=rows)
+    if review:
+        # Ephemeral only. Do not add to info or cached consultation receipts.
+        result["profile"] = _role_profile(base, left, right, matrix)
+    return result
