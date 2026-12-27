@@ -1240,6 +1240,23 @@ async function withNativeGateway(check,charged='',disguise=false,manual=false) {
   }
 }
 
+// The gateway creates these synthetic sessions out of band. Attach the
+// real state response before testing the UI's live-session recovery.
+async function attachNativeBattle(page, {battle_id,revision}, {opening=false,pause=false}={}) {
+  return page.evaluate(async ({id,revision,opening,pause})=>{
+    if(current!==null) throw Error('Expected setup before attaching a fixture battle');
+    const state=await api(route+'state',{battle_id:id});
+    if(state?.battle_id!==id||state.revision!==revision)
+      throw Error('Unexpected fixture battle identity or revision');
+    current=state;
+    if(opening)beginOpening();
+    if(pause)pausedAt=performance.now();
+    render();
+    if(pause)stopBattleClock();
+    return state;
+  },{id:battle_id,revision,opening,pause});
+}
+
 async function checkPacketImpactDom(browser, width) {
   const context=await browser.newContext({viewport:{width,height:800},reducedMotion:'no-preference'});
   const page=await context.newPage();
@@ -1318,7 +1335,7 @@ async function checkFastHitMotifsNative(browser,origin,width,reduced) {
     const created=await ctx.request.post(origin+route+'start',{headers:{Origin:origin},
       data:{quick_three:true,own_members:playerMembers,opponent_members:cpuMembers}});
     assert.equal(created.status(),200,await created.text());const opening=await created.json();
-    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    await attachNativeBattle(page,opening,{opening:true});
     const pure=await page.evaluate(()=>typeof selectFastHitVisual==='function'&&!('motifs' in window));
     assert.equal(pure,true,'production HTML must include the private-scope visual adapter');
     const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();await field.tap();
@@ -1379,7 +1396,7 @@ async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
       data:{quick_three:true,own_members:[0,2,3].map(i=>rows[i]),opponent_members:[1,4,5].map(i=>rows[i])}});
     assert.equal(created.status(),200);
     const opening=await created.json();
-    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    await attachNativeBattle(page,opening,{opening:true});
     assert.equal(await page.locator('#autotap').isChecked(),false);
     const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();
     const p=await field.boundingBox(), x=p.x+p.width*.5,y=p.y+p.height*.34;
@@ -1483,7 +1500,7 @@ async function checkDisguiseBanner(browser,origin,width) {
     let state=await created.json();
     const id=state.battle_id;
     // No fixture-generated observation: attach only by the actual state endpoint.
-    await page.evaluate(async id=>{await syncState(id);beginOpening();pausedAt=performance.now();render();stopBattleClock();},id);
+    await attachNativeBattle(page,state,{opening:true,pause:true});
     await notRevealed(state);
     let revealed=false;
     for(let i=0;i<300&&state.status==='battle';i++){
@@ -1537,22 +1554,20 @@ async function checkOpponentHealth(browser,origin){
     await page.goto(origin+'/app/team-battle');
     await page.waitForFunction(()=>loaded&&!busy);
     const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...r})=>({...r,level_override:level}));
-    const frame=await page.evaluate(async rows=>{
+    const target=await page.evaluate(async rows=>{
       let state=await api(route+'start',{quick_three:true,own_members:rows.slice(1,4),opponent_members:[rows[4],rows[5],rows[0]]});
       for(let i=0;i<300&&state.status==='battle';i++){
         const {battle_id,revision,observation:{opponent,legal_actions:legal}}=state;
         const active=opponent.revealed.find(r=>r.species===opponent.active_species);
         if(active?.hp_bucket_5pct===0&&active.fainted===false&&legal.length>1){
-          await syncState(battle_id);
-          pausedAt=performance.now();
-          render();
-          return current.observation;
+          return {battle_id,revision};
         }
         const action=['shield_yes','charge_1','charge_0','fast','wait'].find(a=>legal.includes(a))||legal[0];
         state=await api(route+'step',{battle_id,revision,action});
       }
     },rows);
-    assert(frame,'expected a living opponent rounded to zero');
+    assert(target,'expected a living opponent rounded to zero');
+    const {observation:frame}=await attachNativeBattle(page,target,{pause:true});
     const {active_species,revealed}=frame.opponent;
     const fainted=revealed.find(r=>r.fainted&&r.hp_bucket_5pct===0);
     assert(fainted);
