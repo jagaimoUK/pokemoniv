@@ -1060,6 +1060,11 @@ class Handler(BaseHTTPRequestHandler):
                         release_compute(token)
 
                 game_data = dict(catalog=catalog, species=full_species, cpms=cpms, engine=engine)
+                owner = self.party_owner()
+
+                def get_party(party_id):
+                    return PARTY.get_party(party_id, owner=owner)
+
                 if operation == "selection-roles":
                     if "role_ref" in payload:
                         _, _, plan = roles.resolve(scope, payload, game_master)
@@ -1084,24 +1089,25 @@ class Handler(BaseHTTPRequestHandler):
                         if exercise is fixed_lessons:
                             result = exercise.start_banked(TEAM_BATTLES, scope, payload, gamemaster, **game_data)
                         elif exercise:
-                            result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=PARTY.get_party, **game_data)
+                            result = exercise.start(TEAM_BATTLES, scope, payload, gamemaster, get_party=get_party, **game_data)
                         elif "role_ref" in payload:
                             own, opponent, _ = roles.resolve(scope, payload, game_master)
                             result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
                                                         quick_game_master=game_master, practice_seed=party_continuity.SEED)
                         else:
-                            own, opponent = team_battle.setup_quick_rosters(payload, PARTY.get_party, **game_data)
+                            own, opponent = team_battle.setup_quick_rosters(payload, get_party, **game_data)
                             result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, None, quick=True,
                                                         quick_game_master=game_master)
                     finally:
                         release_compute(token)
                 else:
                     own, opponent, chosen, notice = team_battle.setup_rosters(
-                        payload, PARTY.get_party, rate_matchups=rate_matchups,
+                        payload, get_party, rate_matchups=rate_matchups,
                         simulate_matrix=simulate_matrix, **game_data)
                     result = TEAM_BATTLES.start(scope, gamemaster, own, opponent, chosen,
                                                 ordered_selection='cpu_mode' in payload,
-                                                roster_notice=notice)
+                                                roster_notice=notice,
+                                                best_of_three=payload.get("best_of_three", False))
             elif operation in ('step', 'review', 'scenario-review', 'rematch', 'restart'):
                 token = try_reserve_compute('team_battle')
                 if token is None:
@@ -1502,16 +1508,16 @@ class Handler(BaseHTTPRequestHandler):
                             return self.respond(200, {k:protection[k] for k in ('ledger_revision','party_revisions','protected_groups','cleanup_authorized')})
                         except (BattleStoreError, OwnershipUnavailable, OSError, RuntimeError, sqlite3.Error):
                             return self.respond(503, {'error':'保護対象を確認できませんでした'})
-                    return self.respond(200, PARTY.list_parties())
+                    return self.respond(200, PARTY.list_parties(owner=self.party_owner()))
                 if action == 'get':
                     try:
-                        result = PARTY.get_party(payload.get('id'))
+                        result = PARTY.get_party(payload.get('id'), owner=self.party_owner())
                     except (sqlite3.Error,OSError):
                         return self.respond(503, {'error':'保存したパーティを読み込めませんでした'})
                     if payload.get('include_owned_bindings') is True:
                         try:
                             ownership = Ownership(BattleStore.from_volume(), species_ids=CATALOG['species'])
-                            binding_status = PARTY.party_instance_status(result['id'], inventory=ownership)
+                            binding_status = PARTY.party_instance_status(result['id'], inventory=ownership, owner=self.party_owner())
                             if binding_status['party_revision'] != result['revision']:
                                 return self.respond(409, {'error': '保存したパーティが更新されました'})
                             result['owned_binding_status'] = binding_status
@@ -1520,12 +1526,33 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200, result)
                 if action == 'save':
                     try:
+                        if 'practice_opponent' in payload:
+                            if (payload['practice_opponent'] is not True or not team_battle.enabled()
+                                    or set(payload) != {'practice_opponent', 'name', 'members', 'id', 'revision', 'ruleset'}
+                                    or payload['revision'] != 0 or payload['ruleset'] != 'cp1500-lv50'
+                                    or not isinstance(payload['id'], str) or not re.fullmatch(r'[0-9a-f]{32}', payload['id'])):
+                                raise ValueError('練習相手の新規保存の形式が不正です')
+                            if not CATALOG.get('ready'):
+                                return self.respond(503, {'error': 'ゲームデータを読み込み中です'})
+                            reserved = try_reserve_compute('team_battle')
+                            if reserved is None:
+                                return self.respond(409, {'error': 'Another calculation is running'})
+                            try:
+                                _, cpms, full_species = engine.game_data()
+                                team_battle.prepare_free_roster(payload['members'], catalog=CATALOG['species'],
+                                                               species=full_species, cpms=cpms, engine=engine,
+                                                               label='保存する相手の6体')
+                                payload = {**payload, 'members': [team_battle.observed_cp_row(row) for row in payload['members']]}
+                            except team_battle.BattleRequestError as exc:
+                                return self.respond(exc.status, {'error': str(exc)})
+                            finally:
+                                release_compute(reserved)
                         ownership = None
                         if 'owned_bindings' in payload:
                             if not CATALOG.get('ready'):
                                 return self.respond(503, {'error': 'ゲームデータを読み込み中です'})
                             ownership = Ownership(BattleStore.from_volume(), species_ids=CATALOG['species'])
-                        return self.respond(200, PARTY.save_party(payload, inventory=ownership))
+                        return self.respond(200, PARTY.save_party(payload, inventory=ownership, owner=self.party_owner()))
                     except (BattleStoreError, OwnershipUnavailable, OSError, sqlite3.Error) as exc:
                         return self.respond(503, {'error': '保有個体の紐付けを確認できませんでした'})
                     except RuntimeError as exc:

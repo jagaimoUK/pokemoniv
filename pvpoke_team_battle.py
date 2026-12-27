@@ -37,6 +37,8 @@ _DIAGNOSTIC = re.compile(r"(form|move):([a-z0-9_-]{1,64})(?::([A-Z0-9_]{1,96}))?
 
 
 def diagnostic_message(value):
+    if value == "observed_cp":
+        return "指定CPと個体値の組み合わせを確認してください。一致する個体がありません。"
     match = _DIAGNOSTIC.fullmatch(value or "")
     if not match:
         return None
@@ -295,11 +297,17 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
     return roster
 
 
+def observed_cp_row(row):
+    if "cp" not in row:
+        return row
+    return {**{key: value for key, value in row.items() if key != "cp"}, "observed_cp": row["cp"]}
+
+
 def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由編成", size=6):
     """Validate and normalize a custom roster without mutating moves."""
     if type(rows) is not list or len(rows) != size or any(type(row) is not dict for row in rows):
         raise BattleRequestError(400, f"{size}体の編成を指定してください")
-    allowed = {"species", *MOVE_FIELDS, "atk", "def", "hp", "level_override"}
+    allowed = {"species", *MOVE_FIELDS, "atk", "def", "hp", "level_override", "cp"}
     for row in rows:
         if not row.keys() <= allowed:
             raise BattleRequestError(400, "編成メンバーの項目が不正です")
@@ -313,7 +321,8 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
             raise BattleRequestError(422, f"{label}: この対戦ルールで使用できないポケモンです ({sid or '未選択'})")
     try:
         _validate_level_overrides(rows)
-        normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, label)
+        normalized = PartyBuilder._normalize([observed_cp_row(row) for row in rows],
+                                             catalog, species, cpms, engine, label)
         cards = [prepared_card(row) for row in normalized]
         _require_battle_members(cards, species, engine, label)
         if size == 6:
@@ -326,7 +335,8 @@ def prepare_free_roster(rows, *, catalog, species, cpms, engine, label="自由�
     except BattleRequestError:
         raise
     except ValueError as error:
-        raise BattleRequestError(422, str(error)) from error
+        raise BattleRequestError(422, str(error), diagnostic="observed_cp" if "CP" in str(error)
+                                 and any(row.get("cp") is not None for row in rows) else None) from error
 
 
 def prepare_fixed_cpu(rows, *, catalog, species, cpms, engine):
@@ -394,7 +404,9 @@ def prepared_card(row):
 def cpu_mode(payload):
     """Validate battle setup payload and return cpu_mode."""
     mode = payload.get("cpu_mode", "manual")
-    allowed = {"party_id", "own_members", "opponent_party_id", "opponent_members", "cpu_mode", "cpu_fixed"}
+    allowed = {"party_id", "own_members", "opponent_party_id", "opponent_members", "cpu_mode", "cpu_fixed", "best_of_three"}
+    if "best_of_three" in payload and type(payload["best_of_three"]) is not bool:
+        raise BattleRequestError(400, "Invalid set format")
     for id_key in ("party_id", "opponent_party_id"):
         revision_key = id_key.removesuffix("_id") + "_revision"
         allowed.add(revision_key)
@@ -1312,6 +1324,18 @@ class BattleSession:
     timer: Timer | None = None
     closed: bool = False
     terminal_public_disguise: bool = False
+    set_games: list | None = None
+
+    def set_summary(self):
+        if self.set_games is None:
+            return {}
+        wins = sum(game["outcome"] == "self_ko_win" for game in self.set_games)
+        losses = sum(game["outcome"] == "opponent_ko_win" for game in self.set_games)
+        complete = max(wins, losses) == 2
+        decided = self.result and self.result["outcome"] in ("self_ko_win", "opponent_ko_win")
+        return {"best_of_three": {"wins": wins, "losses": losses, "complete": complete,
+                                  "game": len(self.set_games) + int(not decided),
+                                  "games": deepcopy(self.set_games)}}
 
     def reset_exercise(self):
         self.exercise_opening = self.observation if hasattr(self.fixed_replay, "observe") else None
@@ -1344,6 +1368,7 @@ class BattleSession:
                    if self.fixed_replay and self.fixed_replay.mode in ("fixed_tactical_lesson", "generated_shield") else {}),
                 **({"tactical_data": self.fixed_replay.public_provenance}
                    if self.fixed_replay and self.fixed_replay.mode == "generated_shield" else {}),
+                **self.set_summary(),
                 "status": self.status, "observation": deepcopy(self.observation),
                 "result": deepcopy(self.result)}
 
@@ -1381,7 +1406,7 @@ class BattleSessions:
         self._idle_seconds = idle_seconds
 
     def start(self, scope, gamemaster, own, opponent, chosen, *, ordered_selection=False, roster_notice=None,
-              quick=False, fixed_replay=None, quick_game_master=None, practice_seed=None):
+              quick=False, fixed_replay=None, quick_game_master=None, practice_seed=None, best_of_three=False):
         if fixed_replay is not None and (not quick or gamemaster is not None or quick_game_master is not None):
             raise ValueError("A fixed replay requires pinned quick practice")
         if fixed_replay is None and quick != (quick_game_master is not None):
@@ -1429,7 +1454,8 @@ class BattleSessions:
                                     make_environment=make_environment,
                                     roster_notice=roster_notice, seed=seed, quick=quick, fixed_replay=fixed_replay,
                                     status="battle" if quick else "select_three",
-                                    selection="quick" if quick else None)
+                                    selection="quick" if quick else None,
+                                    set_games=[] if best_of_three else None)
             session.reset_exercise()
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
@@ -1472,6 +1498,11 @@ class BattleSessions:
             fields = {"battle_id", "revision"}
         if operation == "scenario-review":
             fields |= {"include_hypothetical"}
+        same_selection = operation == "rematch" and "same_selection" in payload
+        if same_selection:
+            if payload["same_selection"] is not True:
+                raise BattleRequestError(400, "Invalid rematch selection")
+            fields |= {"same_selection"}
         battle_id = payload.get("battle_id")
         if (payload.keys() != fields or type(battle_id) is not str or
                 not SESSION_ID.fullmatch(battle_id)):
@@ -1545,6 +1576,10 @@ class BattleSessions:
                         raise BattleRequestError(400, "Invalid battle revision")
                     if payload["revision"] != session.revision or session.status not in ("terminated", "truncated"):
                         raise BattleRequestError(409, "Rematch requires the current finished match")
+                    if session.set_summary().get("best_of_three", {}).get("complete"):
+                        raise BattleRequestError(409, "The set has ended")
+                    if same_selection and (session.quick or session.set_games is not None or not session.selection):
+                        raise BattleRequestError(409, "Same-selection rematch requires a single six-to-three match")
                     session.save_practice_result(battle_id)
                     if session.practice_save == "conflict":
                         raise BattleRequestError(409, "Conflicting saved practice result")
@@ -1554,13 +1589,19 @@ class BattleSessions:
                         view = session.fixed_replay.restore(session.environment)
                     else:
                         view, _ = session.environment.reset(seed=session.seed)
+                        if same_selection:
+                            view, _, terminated, truncated, _ = session.environment.step(session.selection)
+                            if terminated or truncated or view is None or view.get("phase") != "turn":
+                                session.environment.close()
+                                raise BattleRequestError(503, "Could not restore the previous selection")
                     session.observation = public_observation(view, session.environment.ui_fast_timing(), session.environment.ui_hit_effects())
                     session.revision += 1
-                    session.status = "battle" if session.quick else "select_three"
+                    session.status = "battle" if session.quick or same_selection else "select_three"
                     session.result = None
                     session.terminal_public_disguise = False
                     session.practice_save = None
-                    session.selection = "quick" if session.quick else None
+                    if not same_selection:
+                        session.selection = "quick" if session.quick else None
                     session.review_actions.clear()
                     session.review_result = None
                     session.scenario_result = None
@@ -1641,6 +1682,8 @@ class BattleSessions:
                 session.status = "terminated" if terminated else "truncated"
                 session.result = {"outcome": outcome, "turns": info["turns"],
                                   "elapsed_ms": info["elapsed_ms"]}
+                if session.set_games is not None and outcome in ("self_ko_win", "opponent_ko_win"):
+                    session.set_games.append({**session.result, "own_species": [row["species"] for row in previous["own"]["team"]]})
                 session.terminal_public_disguise = session.quick and _public_enemy_has_disguise(previous)
                 session.observation = None
                 session.environment.close()

@@ -161,6 +161,12 @@ function createMon(data={}){
  for(const [k,title] of [['atk','攻撃IV（任意）'],['def','防御IV（任意）'],['hp','HP IV（任意）'],['level_override','指定レベル（任意）']]){const l=node('label',title),x=node('input');x.type='number';x.dataset.field=k;x.value=data[k]??'';x.min=k==='level_override'?1:0;x.max=k==='level_override'?50:15;x.step=k==='level_override'?'.5':'1';l.append(x,node('span',null,'party-field-error'));body.append(l);
   x.oninput=()=>setPartyFieldError(x,x.validity?.valid?'':x.validationMessage||'入力値を確認してください');
  }
+ if(data.observed_cp!=null){
+  const label=node('label','指定CP（練習用）'),cp=node('input');
+  cp.type='number';cp.min=10;cp.max=1500;cp.step=1;cp.value=data.observed_cp;
+  cp.dataset.field='observed_cp';cp.dataset.species=data.species;
+  label.append(cp,node('span',null,'party-field-error'));body.append(label);
+ }
  const shareBtn=node('button','この技を厳選設定と共有','share-moveset-btn');shareBtn.type='button';shareBtn.style.gridColumn='1/-1';
  shareBtn.onclick=()=>{try{const row=readPartyCard(box);if(!row.species)throw Error('先にポケモンを選択してください');if(!c3Wrap.hidden)row.charged3=c3Select.value;saveSharedMoveset(row);hint.textContent=partyDisplay(row.species)+'の技構成を厳選アプリと共有保存しました。';}catch(err){hint.textContent=err.message;}};
  body.append(hint,shareBtn);const l=node('label'),locked=node('input');locked.type='checkbox';locked.dataset.field='locked';locked.checked=!!data.locked;l.append(locked,document.createTextNode(' 自動構築では固定'));body.append(l);if(data.species)choose(data.species,true);return box;
@@ -216,8 +222,10 @@ function readPartyCard(box,slotIndex){
    r.species=sid;
    return;
   }
+  if(k==='observed_cp'&&r.species!==x.dataset.species)return;
   if(x.type==='number'&&x.validity&&!x.validity.valid)throw partyFieldFailure(x,
-   k==='level_override'?'レベルは1〜50の範囲で0.5刻みで入力してください':'IVは0〜15の整数で入力してください');
+   k==='observed_cp'?'CPは10〜1500の整数で入力してください':
+    k==='level_override'?'レベルは1〜50の範囲で0.5刻みで入力してください':'IVは0〜15の整数で入力してください');
   if(k==='charged2'&&x.disabled&&x.value==='')r[k]='';
   if(x.value.trim())r[k]=(x.type==='number'||k==='mega_level')?Number(x.value):x.value;
  });
