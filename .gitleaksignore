@@ -4,3 +4,5 @@
 caea927ad3e4800e12e63713f84112aea9c40475:.gitleaksignore:generic-api-key:3
 # Browser localStorage name; no token, credential, or external authentication.
 c04847a2790875b78d2c9883df8f4799772caf87:pvpoke_app_ui.py:generic-api-key:486
+# Public names of browser storage entries for BO3 recovery.
+0596395a691e6c9dd9400f592fa057b08f97de44:pvpoke_team_battle_ui.py:generic-api-key:2939
