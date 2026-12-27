@@ -76,6 +76,35 @@ class ShadowInputTests(unittest.TestCase):
         self.assertEqual(shadow['pokemon_status'], 'shadow')
         self.assertIn('&shadow&cp100', shadow['search_string'])
 
+    def test_tallest_is_advisory_not_a_regular_candidate_and_protects_overlapping_cp(self):
+        result = parse_import(
+            "# キバニア\n1,2,3 CP100 | carvanha | normal | TALLEST\n"
+            "7,8,9 CP100 | carvanha | purified\n"
+            "4,5,6 CP101 | carvanha | normal\n"
+            "# ベトベトン\n1,2,3 CP100 | muk | normal\n"
+            "# キバニア\n9,9,9",
+            catalog(), all_species_mode=True)
+        self.assertEqual(result["tallest_records"], [
+            {"ivs": "1/2/3", "cp": 100, "species": "carvanha",
+             "pokemon_status": "normal", "tallest": True}])
+        self.assertEqual({j["candidate"]["species"]: j["ivs"] for j in result["jobs"]},
+                         {"carvanha": "4,5,6", "muk": "1,2,3"})
+        self.assertEqual({j["candidate"]["species"]: [r["cp"] for r in j["source_records"]]
+                          for j in result["jobs"]}, {"carvanha": [101], "muk": [100]})
+        self.assertTrue(any("元の種とCPがない" in warning for warning in result["warnings"]))
+        self.assertTrue(any("通常の読み取り1件を保留" in warning for warning in result["warnings"]))
+        self.assertEqual(result["tallest_review_records"], [
+            {"ivs": "7/8/9", "cp": 100, "species": "carvanha", "pokemon_status": "purified"}])
+
+    def test_only_tallest_never_enters_generic_automation_and_bad_status_still_fails(self):
+        result = parse_import("# キバニア\n1,2,3 CP1501 | carvanha | TALLEST",
+                              catalog(), all_species_mode=True)
+        self.assertEqual(result["jobs"], [])
+        self.assertEqual(result["tallest_records"][0]["cp"], 1501)
+        with self.assertRaisesRegex(ValueError, "区分"):
+            parse_import("# キバニア\n1,2,3 CP100 | carvanha | unknown | tallest",
+                         catalog(), all_species_mode=True)
+
     def test_contradictory_or_unknown_explicit_status_is_rejected(self):
         for annotation in ('carvanha | shadow', 'carvanha_shadow | purified', 'carvanha | unknown', 'carvanha |'):
             with self.subTest(annotation=annotation), self.assertRaisesRegex(ValueError, '区分'):
