@@ -1558,6 +1558,9 @@ class Handler(BaseHTTPRequestHandler):
                     except RuntimeError as exc:
                         return self.respond(409, {'error': str(exc)})
                 if action == 'status':
+                    if 'selection_comparison' in payload:
+                        return self.respond(200, PARTY.compare_selection(
+                            payload.get('job_id'), payload['selection_comparison'], run_owner=self.party_owner()))
                     return self.respond(200, PARTY.run_status(payload.get('job_id'), run_owner=self.party_owner()))
                 if action == 'cancel':
                     return self.respond(200, PARTY.cancel(payload.get('job_id'), run_owner=self.party_owner()))

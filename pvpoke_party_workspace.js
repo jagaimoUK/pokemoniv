@@ -185,11 +185,11 @@ function partyBegin(request){
  }
  partyViews.change=null;
 }
-function partyReceive(result,request,still,context){
+function partyReceive(result,request,still,context,job){
  const report=result.workspace||(result.kind==='strategic_preview'?result:null);
  if(context?.stock)return;
  if(report?.fields?.length){
-  partyViews.report={data:report,still,field:0,match:0,choice:0,resume:()=>{
+  partyViews.report={data:report,job,still,field:0,match:0,choice:0,resume:()=>{
    if(request.workspace_analysis)wrap('analyze',false,false,null,null,null,'current',true);
    else wrap(report.fields.length===3?'future':'field',false,false,null,null,null,null,false,context);
   }};

@@ -250,6 +250,8 @@ def request(path, payload=None, **kwargs):
     if action == 'save':return party.save_party(args,inventory=ownership)
     if action == 'start':return party.start(args,catalog=catalog,species=species,cpms=cpms,
         engine=engine,work=work,global_lock=lock,global_status=state)
+    if action == 'status' and 'selection_comparison' in args:
+        return party.compare_selection(args['job_id'], args['selection_comparison'], run_owner='instance')
     if action == 'status':return party.run_status(args['job_id'])
     if action == 'cancel':return party.cancel(args['job_id'])
     if action == 'compare-swap':return party.compare_swap(args,catalog=catalog,species=species,cpms=cpms,engine=engine,work=work)

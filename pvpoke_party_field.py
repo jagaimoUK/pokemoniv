@@ -5,6 +5,7 @@ from itertools import chain, combinations, zip_longest
 from collections import Counter
 
 import pvpoke_party_core as core
+import pvpoke_party_complement as complement
 import pvpoke_party_counters as counters
 import pvpoke_party_dynamic as dynamic
 import pvpoke_party_strategy_report as report
@@ -54,13 +55,14 @@ def explain(rows):
     return result
 
 
-def delta(before, after):
+def delta(before, after, *, indices=None):
     pairs = list(zip(before,after,strict=True))
-    return dict(common=sum(a in "WLD" and b in "WLD" for a,b in pairs),
-                improved=[i for i,(a,b) in enumerate(pairs) if a in "LD" and b=="W"],
-                worse=[i for i,(a,b) in enumerate(pairs) if a=="W" and b in "LD"],
-                draws_lost=[i for i,(a,b) in enumerate(pairs) if a=="D" and b=="L"],
-                unresolved=sum(a in "T?" or b in "T?" for a,b in pairs))
+    selected = list(enumerate(pairs)) if indices is None else [(i, pairs[i]) for i in indices]
+    return dict(common=sum(a in "WLD" and b in "WLD" for _,(a,b) in selected),
+                improved=[i for i,(a,b) in selected if a in "LD" and b=="W"],
+                worse=[i for i,(a,b) in selected if a=="W" and b in "LD"],
+                draws_lost=[i for i,(a,b) in selected if a=="D" and b=="L"],
+                unresolved=sum(a in "T?" or b in "T?" for _,(a,b) in selected))
 
 
 def _practice_groups(panel, lines):
@@ -242,6 +244,94 @@ def _summarize(match, cells):
         p["practice_references"] = practice_references(panel, lines)
 
 
+def _protected_lines(panel, lines, analysis):
+    """Keep the practice guard and flag disappearing responses to a whole core.
+
+    These are comparisons of complete lines against the same active challenges.
+    The current choice, raw weighted optimum and trade-offs remain available.
+    """
+    active = [i for i, w in enumerate(analysis["weights"]) if w]
+    if not analysis["complete"] or analysis.get("missing_static"):
+        return dict(index=None, alternatives=[])
+    leads = {}
+    for i in active:
+        leads.setdefault(panel[i][0], []).append(i)
+    profiles = [_practice_profile(leads, line) for line in lines]
+    base = "".join(lines[0][i] for i in active)
+    eligible = [0]
+    alternatives = []
+    for j, line in enumerate(lines[1:], 1):
+        trial = "".join(line[i] for i in active)
+        improves = _practice_improves(base, trial, profiles[0], profiles[j])
+        lost = []
+        for group in analysis["groups"]:
+            if group["excluded"] or group["weight"] == 0:
+                continue
+            members = set(group["members"])
+            indices = [i for i in active if members.issubset(panel[i])]
+            if any(lines[0][i] == "W" for i in indices) and not any(line[i] == "W" for i in indices):
+                lost.append(group["members"])
+        if improves and not any(len(k) == 2 for k in lost):
+            eligible.append(j)
+        alternatives.append(dict(index=j, practice_improves=improves,
+                                 floor=min(profiles[j]), lost_last_win=lost,
+                                 difference=delta(lines[0], line, indices=active)))
+    index = min(eligible, key=lambda i: (analysis["exposure"][i]["low"], -sum(profiles[i]), i))
+    return dict(index=index, floor=min(profiles[0]), alternatives=alternatives)
+
+
+def _roster_change(panel, comparisons):
+    """Review an offered replacement using both teams' precommitted alternatives."""
+    if len(comparisons) != 2:
+        return None
+    picks = [report["protected"]["index"] for report, _ in comparisons]
+    if None in picks:
+        return dict(indices=picks, index=None, reason="incomplete" if any(comparisons[0][0]["weights"]) else "excluded")
+    base, _ = comparisons[0]
+    rows = [lines[i] for (_, lines), i in zip(comparisons, picks, strict=True)]
+    metrics = complement._compare(rows, base["weights"])
+    guard = _protected_lines(panel, rows, dict(base, **metrics))
+    return dict(indices=picks, exposure=metrics["exposure"], **guard)
+
+
+def _score_complements(analyses):
+    panel = analyses[0]["panel"]
+    comparisons = [(analysis, analysis["lines"]) for analysis in analyses]
+    complement.align(comparisons)
+    for analysis, lines in comparisons:
+        analysis["protected"] = _protected_lines(panel, lines, analysis)
+    return _roster_change(panel, comparisons)
+
+
+def reweight_complements(match, changes):
+    """Apply one set of overrides to every roster in this frozen matchup."""
+    analyses = [complement.reweight(plan["complements"], changes) for plan in match["plans"]]
+    return dict(complements=analyses, complement_change=_score_complements(analyses))
+
+
+def _complements(match, teams, cards, public, matrix, inputs, excluded):
+    """Reuse the exact same simulations and public replicas as the field view."""
+    forms = {k: cards[k]["species"] for k in match["foe"]}
+    previews = {sid: public[k] for k, sid in forms.items()}
+    panel = [tuple(forms[k] for k in row) for row in match["panel"]]
+    previous = None
+    analyses = []
+    for plan, team in zip(match["plans"], teams, strict=True):
+        standard = plan["results"][:2] + ([plan["extra"]] if plan.get("extra") else [])
+        lines = [r["outcomes"] for r in standard]
+        analysis = complement.analyze(
+            team, previews, matrix, panel, [r["order"] for r in standard], lines,
+            inputs=inputs, excluded=excluded, previous=previous,
+            remaining=[i for i, why in enumerate(plan["remedies"]) if why == "remaining"])
+        plan["complements"] = analysis
+        analyses.append(analysis)
+        if previous is None:
+            previous = lines[0]
+    change = _score_complements(analyses)
+    if change is not None:
+        match["complement_change"] = change
+
+
 def evaluate_panels(builder, teams, panels, public, matrix, cards, master, deadline, focus=None,
                     *, progress=None):
     """Round-robin opposing rosters on one clock. Count overlapping trials only once."""
@@ -370,6 +460,11 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
     if any(is_mega_form(p["species"]) or p["species"].startswith("minior") for p in pool+enemy):
         raise ValueError("メガ・メテノはこの比較では未対応です")
     records = args.get("_resolved_scenarios")
+    # The normal response stays identical to main. Even an empty list is an
+    # explicit request for the optional per-group report. A completed report
+    # can also be inspected later, using its existing coverage and outcomes.
+    group_inputs = (complement.group_inputs(args["complement_groups"], species)
+                    if "complement_groups" in args else None)
     if args.get("scenario_refs") is not None and not records:
         raise ValueError("保存版を取得できませんでした")
     if records and (build or len(records)!=3):
@@ -550,6 +645,12 @@ def run(builder, args, jid, *, pool, locked, indices, meta, weights, enemy, vers
 
         matches, counts = evaluate_panels(builder, teams, panels, public, matrix, cards, master,
                                           deadline, watched, progress=progress if jid else None)
+        if group_inputs is not None:
+            source_weights = ({p["species"]: p["weight"] for p in env["rows"]} if env else
+                              args.get("group_weights") or {})
+            excluded = {sid for sid, weight in source_weights.items() if weight == 0}
+            for match in matches:
+                _complements(match, teams, cards, public, matrix, group_inputs, excluded)
         fields.append(dict(id=env["id"] if env else "selected",revision=env["revision"] if env else None,
             matches=matches, trials=counts,lost_answers=lost,sole_answers=sole,
             meta_total=len(meta),meta_used=len(targets),eligible=len(active),

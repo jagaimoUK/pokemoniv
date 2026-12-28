@@ -89,6 +89,7 @@ class PartyBuilder:
         self._active_run_owner = None
         self._cancel = False
         self._previous_global = None
+        self._comparison_filters = {}
 
     @property
     def running(self):
@@ -403,6 +404,23 @@ class PartyBuilder:
             raise ValueError("ジョブIDが見つかりません")
         return {"job_id": job_id, "status": row[0], **json.loads(row[1])}
 
+    def compare_selection(self, job_id, selection, *, run_owner):
+        """Read one authorized, completed job without modifying the stored report."""
+        from pvpoke_party_diagnostic import projection
+
+        if not run_owner:
+            raise ValueError("分析の所有者を確認してください")
+        job = self.run_status(job_id, run_owner=run_owner)
+        with self._lock:
+            filters = self._comparison_filters.get(job_id)
+        if job["status"] != "done" or filters is None:
+            raise ValueError("比較元の分析結果を確認できません。再分析してください")
+        try:
+            comparison = projection(job["result"], json.loads(filters), run_key=job_id, selection=selection)
+        except (KeyError, IndexError, ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("比較に必要なデータが不足しているか、条件が変わりました") from exc
+        return {"job_id": job_id, "selection": selection, "comparison": comparison}
+
     def _record(self, jid, status, data):
         if not jid:
             return
@@ -599,6 +617,22 @@ class PartyBuilder:
             self._active_started = started
         try:
             result = self._compute(jid, args, catalog, species, cpms, engine, work)
+            if result.get("workspace") or result.get("kind") == "strategic_preview":
+                # Keep only the original filters needed to interpret this job. Never
+                # persist these inputs or derive comparisons during ordinary analysis.
+                keys = ("group_weights", "complement_groups", "scenario_refs")
+                inputs = {key: args[key] for key in keys if key in args}
+                if args.get("_resolved_scenarios") is not None:
+                    # Omit saved names, source notes, moves and build details.
+                    inputs["_resolved_scenarios"] = [
+                        dict(id=s["id"], revision=s["revision"],
+                             rows=[dict(species=r["species"], weight=r["weight"]) for r in s["rows"]])
+                        for s in args["_resolved_scenarios"]]
+                filters = _json(inputs)
+                with self._lock:
+                    self._comparison_filters[jid] = filters
+                    if len(self._comparison_filters) > 32:
+                        del self._comparison_filters[next(iter(self._comparison_filters))]
             result["elapsed_seconds"] = round(time.monotonic() - started, 2)
             self._record(jid, "done", {"progress": 100, "elapsed_seconds": result["elapsed_seconds"], "eta_seconds": 0, "result": result})
         except Exception as exc:
