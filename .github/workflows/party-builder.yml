@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - "pvpoke_party_*"
+      - "pvpoke_practice_*"
+      - "tests/test_practice_cpu_native.cjs"
+      - "tests/benchmark_practice_cpu.cjs"
       - "pvpoke_dynamic_policy_*.py"
       - "tests/test_dynamic_policy_*.py"
       - "pvpoke_battle_policy.js"
@@ -127,7 +130,8 @@ jobs:
           node tests/test_party_input.cjs
           node tests/test_tournament_export.cjs
           node --test tests/test_party_selection_hint_ui.cjs tests/test_party_field.cjs tests/test_party_incoming_swap_ui.cjs tests/test_party_instance_binding_ui.cjs tests/test_party_binding_swap_integration_ui.cjs
-          node --test tests/test_party_policy_comparison_ui.cjs tests/test_party_cpu_native.cjs
+          node --test tests/test_party_policy_comparison_ui.cjs tests/test_party_cpu_native.cjs tests/test_practice_cpu_native.cjs
+          node tests/benchmark_practice_cpu.cjs data/pvpoke_runtime/gamemaster.json --timing
           python -m unittest discover -s tests -p 'test_dynamic_policy_*.py' -v
           python -m unittest discover -s tests -p 'test_party*.py' -v
           python -m unittest discover -s tests -p 'test_tournament_registry.py' -v

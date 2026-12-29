@@ -21,6 +21,7 @@ import pvpoke_meta_presets as meta_presets
 from pvpoke_party_backend import PartyBuilder
 import pvpoke_party_core as core
 from pvpoke_rl_team_env import OUTCOME_REWARD, SCHEMA, QuickPracticeEnvironment, SixToThreeEnvironment
+from pvpoke_practice_env import PracticeSelection
 from pvpoke_rl_team_preview import FIELDS, six, prepared
 
 PAGE_PATH = "/app/team-battle"
@@ -1428,7 +1429,7 @@ class BattleSessions:
                 if quick:
                     environment_type = getattr(fixed_replay, "environment_type", QuickPracticeEnvironment)
                     return environment_type(active_master, own, opponent, ruleset_id=RULESET)
-                return SixToThreeEnvironment(
+                return PracticeSelection(
                     gamemaster, own, preview, opponent, chosen, chosen[0], ruleset_id=RULESET,
                     ordered_selection=ordered_selection, web_ui=True)
             environment = make_environment()

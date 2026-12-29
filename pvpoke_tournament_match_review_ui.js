@@ -51,6 +51,17 @@ function tournamentConsultation({report,timeline,groups},games,chosen,comparison
  return out;
 }
 
+// Discards share the worker's compute slot, even across dialog remounts.
+// Serialize only these requests. A failed discard must not poison later runs.
+let pendingReviewDiscard;
+function discardReviewTicket(ticket){
+ const pending=Promise.resolve(pendingReviewDiscard).catch(()=>{}).then(()=>
+  api('team-battle/selection-roles',{discard_review:ticket},''));
+ pendingReviewDiscard=pending;
+ const clear=()=>{if(pendingReviewDiscard===pending)pendingReviewDiscard=null;};
+ pending.then(clear,clear);
+}
+
 function mountTournamentMatchReview(host, options) {
  const el = (tag, text, cls) => node(tag, text, cls);
  const button = (text, act, id) => {
@@ -125,7 +136,7 @@ function mountTournamentMatchReview(host, options) {
   try{sessionStorage.removeItem(slot(g));}catch{}
   // Local removal is synchronous. A failed or late revocation can neither
   // restore this ticket nor evict the next comparison.
-  if(p)void api('team-battle/selection-roles',{discard_review:p.ticket},'').catch(()=>{});
+  if(p)discardReviewTicket(p.ticket);
  };
  let suspendedRoles,openChatGpt=false;
  const current = () => host.isConnected && options.current();
@@ -436,7 +447,13 @@ function mountTournamentMatchReview(host, options) {
      });
     }catch{announce.textContent='比較の照合情報を保持できません。試算を除いてコピーできます。';}
    },
-   proof:async()=>active(),
+   proof:async()=>{
+    while(pendingReviewDiscard){
+     await pendingReviewDiscard;
+     if(!active())return false;
+    }
+    return active();
+   },
    save:material=>transact(async valid=>{
     const prior=target.ref;
     const data=await options.request('link-record-material',{refs:[prior],kind:'roles',material});

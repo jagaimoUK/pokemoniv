@@ -41,10 +41,13 @@ jobs:
       - name: Inspect current PvPoke Minior form data (diagnostic only)
         run: |
           python - <<'PY'
-          import json, urllib.request
-          from pvpoke_batch_v2 import game_data
+          import json
+          import pvpoke_batch_v2 as engine
+          from pvpoke_data_snapshot import SEED
+          # The smoke test rechecks these digests before copying into its own temp directory.
+          engine.DATA = SEED
           try:
-              gm, _, _ = game_data()
+              gm, _, _ = engine.game_data()
               rows=[p for p in gm['pokemon'] if str(p.get('speciesId','')).startswith('minior')]
               for p in rows:
                   print(json.dumps({'id':p.get('speciesId'), 'name':p.get('speciesName'),

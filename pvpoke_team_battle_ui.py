@@ -310,6 +310,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <button>接続</button></form>
 <button id="reconnect-opponent-owner" type="button" class="ghost" hidden>現在の接続で確認</button></section>
 <section id="setup" hidden><h2>対戦パーティの準備</h2>
+<button id="restore-series" type="button" class="ghost" hidden></button>
 <!--TACTICAL_LEARNING_PANEL-->
 <label for="practice-format">形式</label>
 <select id="practice-format"><option value="preview">6体見せ合いから3体選出</option><option value="quick">3体ですぐ対戦</option></select>
@@ -1301,7 +1302,7 @@ function updateSetupControls(){
   if(ownSrc==='custom' && !validateCustomRoster(ownSlots,{requireAll:true}).ok) ready=false;
   if(mode==='manual' && oppSrc==='custom' && !validateCustomRoster(cpuSlots,{requireAll:true}).ok) ready=false;
   if(['random','counter','meta'].includes(mode) && !validateCustomRoster(fixedSlots,{requireAll:false}).ok) ready=false;
-  $('start').disabled=busy||!ready;
+  $('start').disabled=busy||!ready||(seriesRecoveryHeld&&$('series-format').value==='bo3');
   $('series-format').disabled=busy;
   const statError=$('manual-roster-error');
   const ownCheck=ownSrc==='custom'&&validateCustomRoster(ownSlots,{requireAll:true});
@@ -1334,12 +1335,13 @@ function list(id, values){
     return row;
   }));
 }
-async function api(path, payload={}, credential=key){
+async function api(path, payload={}, credential=key, signal=(current?.best_of_three||payload?.best_of_three)?seriesPage.signal:undefined){
   const headers={'Content-Type':'application/json'};
   if(credential) headers.Authorization='Bearer '+credential;
   const response=await fetch('/app-api/'+path,{method:'POST',headers,credentials:'same-origin',
-    body:JSON.stringify(payload)});
+    body:JSON.stringify(payload),signal});
   const data=await response.json().catch(()=>null);
+  if(signal?.aborted)throw new DOMException('Page left','AbortError');
   if(!response.ok || !data){
     const error=Error(response.status===422&&data?.error==='Quick battle roster is unsupported'
       ?unsupportedBattleMessage():data?.error || (response.status===401 ? '接続キーを入力してください。' : '通信に失敗しました。'));
@@ -2752,6 +2754,7 @@ function renderFixedLesson(){
   if(panel.textContent!==message) panel.textContent=message||'';
 }
 function render(){
+  if(seriesAway)return;
   learning?.practiceSnapshot(current);
   if(current?.status==='battle'&&!diagEpoch&&!isB05(current))beginDiagnostics(current);
   else if(diagEpoch&&current&&(isB05(current)||current.status!=='battle'))endDiagnostics();
@@ -2773,6 +2776,25 @@ function render(){
     'ばけのかわの計算には仮仕様を使用します。','Disguise uses a provisional rule.');
   $('login').hidden=loaded&&!reconnectOpponentSave;
   $('setup').hidden=!loaded||!!current||reconnectOpponentSave;
+  const unconfirmed=(!current||current.best_of_three)&&tabSeriesStart();
+  if(unconfirmed&&!busy&&!$('status').textContent.includes(seriesUnconfirmed()))
+    message(($('status').textContent+' '+seriesUnconfirmed()).trim());
+  if(!$('setup').hidden){
+    const resume=$('restore-series');
+    resume.disabled=busy;
+    if(!busy){
+      const saved=readSeries();
+      seriesRecoveryHeld=!releaseSeriesEntry(saved);
+      $('series-format').querySelector('option[value="bo3"]').disabled=seriesRecoveryHeld;
+      if(seriesRecoveryHeld){
+        const notice=seriesHoldNotice();
+        if(!$('status').textContent.includes(notice))message(($('status').textContent+' '+notice).trim());
+      }
+      resume.hidden=!saved;
+      resume.textContent=unconfirmed?t('前の保存済みBO3を再開','Resume previously saved BO3'):
+        t('保存したBO3を再開','Resume saved BO3');
+    }
+  }
   $('reconnect-opponent-owner').hidden=!reconnectOpponentSave;
   $('reconnect-opponent-owner').disabled=busy;
   $('preview').hidden=current?.status!=='select_three';
@@ -2842,10 +2864,11 @@ function render(){
   const series=current?.best_of_three, seriesStatus=$('series-status');
   seriesStatus.hidden=!series;
   if(series){
-    try{sessionStorage.setItem(seriesRecoveryKey,JSON.stringify({id:current.battle_id,seconds:selectionSeconds}));}catch{}
     $('series-score').textContent=series.complete
       ? t('BO3終了　','BO3 finished · ')+series.wins+'–'+series.losses+' '+(series.wins===2?t('勝利','Win'):t('敗北','Loss'))
       : t('BO3 第','BO3 G')+series.game+t('試合　',' · ')+series.wins+'–'+series.losses;
+    if(!seriesRecoverable)$('series-score').textContent+=t(
+      ' · 再読込時に自動復元できません。この画面で続けてください。',' · Cannot restore on reload. Continue on this page.');
     const games=$('series-games');
     games.hidden=!series.games.length;
     list('series-games',series.games.map(game=>{
@@ -2883,8 +2906,11 @@ function render(){
   }
 }
 const seriesRecoveryKey='pokemoniv.bo3';
-function clearBattle(){
-  if(current?.best_of_three) try{sessionStorage.removeItem(seriesRecoveryKey);}catch{}
+function clearBattle({preserveSeries=false}={}){
+  if(!preserveSeries&&current?.best_of_three) try{
+    if(JSON.parse(sessionStorage.getItem(seriesRecoveryKey))?.id===current.battle_id)sessionStorage.removeItem(seriesRecoveryKey);
+  }catch{}
+  seriesRecoverable=true;
   endDiagnostics();
   battleSfx.stop();
   preparedPartyId=null;
@@ -2905,13 +2931,140 @@ async function perform(task,{quiet=false}={}){
   if(busy) return;
   busy=true;
   render();
-  if(!quiet) message('');
+  if(!quiet)message((!current||current.best_of_three)&&tabSeriesStart()?seriesUnconfirmed():'');
   try{await task();}
   catch(error){message(error.message);}
   finally{busy=false;render();}
 }
+const seriesPendingKey='pokemoniv.bo3.pending', seriesStartKey='pokemoniv.bo3.start';
+let seriesPage=new AbortController(), seriesAway=false;
+function tabSeriesStart(){
+  try{return sessionStorage.getItem(seriesStartKey);}catch{return null;}
+}
+function finishSeriesStart(token,prior=null){
+  if(sessionStorage.getItem(seriesStartKey)!==token)return false;
+  if(prior===null)sessionStorage.removeItem(seriesStartKey);
+  else sessionStorage.setItem(seriesStartKey,prior);
+  return sessionStorage.getItem(seriesStartKey)===prior;
+}
+const seriesUnconfirmed=()=>t('前のBO3の開始・保存を確認できません。自動復元を停止しました。',
+  'Previous BO3 start or save unconfirmed. Automatic recovery stopped.');
+const seriesNotStarted=()=>t('BO3の復元情報を保存できません。対戦は開始していません。',
+  'Cannot save BO3 recovery data. Battle not started.');
+const seriesHoldNotice=()=>t('保存したBO3の復元を保留しています。前の対戦との紐付けを解除できないため、新しいBO3は開始できません。「保存したBO3を再開」を押してください。',
+  'Saved BO3 recovery is on hold. Cannot unlink the previous battle to start a new BO3. Select “Resume saved BO3”.');
+let partyHandoffHash=null, seriesRecoverable=true, seriesRecoveryHeld=false;
+const seriesToken=()=>crypto.getRandomValues(new Uint32Array(4)).join('-');
+function readSeries(){
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(seriesRecoveryKey));
+    if(typeof saved?.id==='string'&&/^[-_a-z0-9]{32}$/i.test(saved.id))return saved;
+  }catch{}
+  return null;
+}
+function releaseSeriesEntry(saved){
+  // Returning to setup retires this entry's claim, never the saved battle.
+  const token=history.state?.[seriesRecoveryKey];
+  if(!token)return true;
+  try{
+    const state={...history.state};
+    delete state[seriesRecoveryKey];
+    history.replaceState(state,'');
+    if(!history.state?.[seriesRecoveryKey])return true;
+  }catch{}
+  if(saved?.token!==token)return true;
+  try{
+    const copy={...saved};
+    delete copy.token;
+    const record=JSON.stringify(copy);
+    sessionStorage.setItem(seriesRecoveryKey,record);
+    return sessionStorage.getItem(seriesRecoveryKey)===record;
+  }catch{return false;}
+}
+async function startSeries(payload,seconds){
+  if(seriesRecoveryHeld)throw Error(seriesHoldNotice());
+  // Guard this history entry before sending. Reload must never resume the
+  // previous score while a new start or its recovery record is unconfirmed.
+  const previous={...history.state}, hash=location.hash;
+  delete previous[seriesRecoveryKey];
+  let token,prior,priorStart;
+  try{
+    token=seriesToken();
+    history.replaceState({...previous,[seriesPendingKey]:token},'');
+    if(history.state?.[seriesPendingKey]!==token)throw Error();
+    prior=sessionStorage.getItem(seriesRecoveryKey);
+    sessionStorage.setItem(seriesRecoveryKey,prior??'{}');
+    if(sessionStorage.getItem(seriesRecoveryKey)!==(prior??'{}'))throw Error();
+    if(prior===null)sessionStorage.removeItem(seriesRecoveryKey);
+    // History entries share this tab's unresolved start, not history.state.
+    priorStart=sessionStorage.getItem(seriesStartKey);
+    sessionStorage.setItem(seriesStartKey,token);
+    if(sessionStorage.getItem(seriesStartKey)!==token)throw Error();
+  }catch{
+    if(token&&priorStart!==undefined)try{finishSeriesStart(token,priorStart);}catch{}
+    try{
+      history.replaceState({...previous,[seriesPendingKey]:previous?.[seriesPendingKey]||'not-started'},'');
+    }catch{}
+    // Best-effort explanation on reload. Safety does not depend on writing it.
+    try{
+      const fragment=new URLSearchParams(location.hash.slice(1));
+      if(!history.state?.[seriesPendingKey]&&!fragment.has('party')&&!fragment.has('revision')){
+        const old=JSON.parse(sessionStorage.getItem(seriesRecoveryKey));
+        if(old?.id)sessionStorage.setItem(seriesPendingKey,old.id);
+      }
+    }catch{}
+    throw Error(seriesNotStarted());
+  }
+  let started;
+  try{started=await api(route+'start',payload);}
+  catch(error){
+    if([400,401,403,404,409,422].includes(error.status)){
+      try{
+        if(finishSeriesStart(token,priorStart)&&history.state?.[seriesPendingKey]===token)
+          history.replaceState(previous,'');
+      }catch{}
+      throw error;
+    }
+    throw Error(seriesUnconfirmed());
+  }
+  if(!started?.best_of_three||!/^[-_a-z0-9]{32}$/i.test(started.battle_id))throw Error(seriesUnconfirmed());
+  if(tabSeriesStart()!==token)throw Error(seriesUnconfirmed());
+  seriesRecoverable=saveSeriesRecovery(started.battle_id,seconds,{token,hash,prior});
+  if(seriesRecoverable)message('');
+  return started;
+}
+function saveSeriesRecovery(id,seconds,{token,hash,prior,manual=false}){
+  // Rematches retain both the ID and timer. Never overwrite a later record
+  // from a redraw, including the redraw immediately before an explicit close.
+  try{
+    if(sessionStorage.getItem(seriesRecoveryKey)!==prior||sessionStorage.getItem(seriesStartKey)!==(manual?null:token))return false;
+    const record=JSON.stringify({...(manual?JSON.parse(prior):{}),id,seconds,token});
+    sessionStorage.setItem(seriesRecoveryKey,record);
+    if(sessionStorage.getItem(seriesRecoveryKey)!==record)return false;
+    try{sessionStorage.removeItem(seriesPendingKey);}catch{}
+    if(location.hash!==hash||(!manual&&history.state?.[seriesPendingKey]!==token))return false;
+    const fragment=new URLSearchParams(hash.slice(1));
+    if((fragment.has('party')||fragment.has('revision'))&&(manual||partyHandoffHash!==hash))return false;
+    const state={...history.state,[seriesRecoveryKey]:token};
+    delete state[seriesPendingKey];
+    let url=location.href;
+    if(partyHandoffHash===hash){
+      fragment.delete('party');
+      fragment.delete('revision');
+      const rest=fragment.toString();
+      url=location.pathname+location.search+(rest?'#'+rest:'');
+    }
+    history.replaceState(state,'',url);
+    if(history.state?.[seriesPendingKey]||history.state?.[seriesRecoveryKey]!==token)return false;
+    partyHandoffHash=null;
+    return manual||finishSeriesStart(token);
+  }catch{return false;}
+}
 async function openPartyHandoff(){
-  const fragment=new URLSearchParams(location.hash.slice(1));
+  // Remember the attempted link even if stale: the user can manually choose
+  // a valid roster. A later, unprocessed link must never be consumed.
+  partyHandoffHash=location.hash;
+  const fragment=new URLSearchParams(partyHandoffHash.slice(1));
   if(!fragment.has('party') && !fragment.has('revision')) return;
   const id=fragment.get('party')||'', version=fragment.get('revision')||'';
   const revision=Number(version);
@@ -3174,6 +3327,7 @@ async function loadParties(selectionPractice=null,credential=key){
     message('元の所有者への接続を確認しました。保存は入力を確認してから押してください。');
     return;
   }
+  partyHandoffHash=null;
   const {items}=data;
   loaded=true;
   if(!items.length){
@@ -3192,23 +3346,51 @@ async function loadParties(selectionPractice=null,credential=key){
   const fragment=new URLSearchParams(location.hash.slice(1));
   if(focusSavedPractice())return;
   if(selectionPractice)await acceptSelectionPracticeTransfer(selectionPractice);
-  else if(fragment.has('party')||fragment.has('revision'))await openPartyHandoff();
-  else if(!await restoreSeries()) await chooseRecentParty();
+  else{
+    const pending=tabSeriesStart()||history.state?.[seriesPendingKey];
+    const warning=pending==='not-started'?seriesNotStarted():pending?seriesUnconfirmed():'';
+    if(fragment.has('party')||fragment.has('revision')){
+      try{await openPartyHandoff();}
+      catch(error){throw Error(error.message+(warning?' '+warning:''));}
+    }else if(!pending&&!await restoreSeries())await chooseRecentParty();
+    if(warning)message(warning);
+  }
 }
-async function restoreSeries(){
-  let saved;
-  try{saved=JSON.parse(sessionStorage.getItem(seriesRecoveryKey));}catch{return false;}
-  if(!saved||!/^[-_a-z0-9]{32}$/i.test(saved.id)) return false;
+async function restoreSeries(manual=false){
+  const saved=readSeries(), hash=location.hash;
+  if(!saved)return false;
   try{
-    const restored=await api(route+'state',{battle_id:saved.id});
-    if(!restored?.best_of_three) return false;
-    current=restored;
+    // A copied tab or legacy record has no matching committed entry.
+    // Even if all writes failed, it can only be opened by explicit request.
+    const matches=()=>performance.getEntriesByType('navigation')[0]?.type==='reload'&&
+      !tabSeriesStart()&&typeof saved.token==='string'&&saved.token.length>0&&
+      history.state?.[seriesRecoveryKey]===saved.token&&!history.state?.[seriesPendingKey];
+    if(!manual&&!matches()){
+      if(sessionStorage.getItem(seriesPendingKey)===saved.id)message(seriesNotStarted());
+      return false;
+    }
+    const prior=sessionStorage.getItem(seriesRecoveryKey);
+    const pending=sessionStorage.getItem(seriesStartKey);
+    const restored=await api(route+'state',{battle_id:saved.id},key,seriesPage.signal);
+    if(!restored?.best_of_three||restored.battle_id!==saved.id||location.hash!==hash||
+       sessionStorage.getItem(seriesRecoveryKey)!==prior||sessionStorage.getItem(seriesStartKey)!==pending||
+       (!manual&&!matches()))return false;
     selectionSeconds=Number.isInteger(saved.seconds)&&saved.seconds>=1&&saved.seconds<=300?saved.seconds:90;
+    if(manual){
+      const fragment=new URLSearchParams(hash.slice(1));
+      seriesRecoverable=!pending&&!fragment.has('party')&&!fragment.has('revision')&&
+        saveSeriesRecovery(saved.id,selectionSeconds,{token:seriesToken(),hash,prior,manual});
+    }
+    current=restored;
     if(current.status==='select_three') resetSelectionTimer();
     return true;
   }catch{return false;}
 }
+$('restore-series').addEventListener('click',()=>perform(async()=>{
+  if(!current&&!await restoreSeries(true))message(t('保存したBO3を再開できませんでした。','Could not resume the saved BO3.'));
+}));
 async function syncState(battle_id,reason='manual'){
+  if(!current||current.battle_id!==battle_id)return;
   stale=true;
   clearFastImpact();
   const recorder=diag,token=diagEpoch;
@@ -3279,6 +3461,7 @@ $('login-form').addEventListener('submit',event=>{
   perform(()=>loadParties(null,nextKey));
 });
 $('reconnect-opponent-owner').addEventListener('click',()=>perform(()=>loadParties()));
+$('series-format').addEventListener('change',updateSetupControls);
 $('own').addEventListener('change',updateSetupControls);
 $('own-source').addEventListener('change',updateSetupControls);
 $('opponent').addEventListener('change',updateSetupControls);
@@ -3645,7 +3828,7 @@ $('start').addEventListener('click',()=>{
       if(!check.ok) throw Error(check.reason);
       if(check.members.length) payload.cpu_fixed=check.members;
     }
-    current=await api(route+'start',payload);
+    current=payload.best_of_three?await startSeries(payload,seconds):await api(route+'start',payload);
     preparedPartyId=payload.party_id||null;
     confirmedCpuFixed=new Set((payload.cpu_fixed||[]).map(row=>row.species));
     selectionSeconds=seconds;
@@ -3964,7 +4147,26 @@ $('save-practice-position').addEventListener('click',()=>perform(async()=>{
 }));
 const selectionPracticeOnEntry=new URLSearchParams(location.hash.slice(1)).has(SAVED_PRACTICE_ENTRY)
   ?null:takeSelectionPracticeTransfer();
+// A cached page bypasses loadParties. Retire its live view before the
+// snapshot, without closing the server battle or deleting its recovery record.
+window.addEventListener('pagehide',event=>{
+  seriesPage.abort();
+  if(!event.persisted||(current&&!current.best_of_three))return;
+  seriesAway=true;
+  shell.hidden=true;
+  stopBattleClock({reset:true});
+  if(current?.best_of_three)clearBattle({preserveSeries:true});
+});
+window.addEventListener('pageshow',event=>{
+  if(!event.persisted)return;
+  seriesPage=new AbortController();
+  if(!seriesAway)return;
+  seriesAway=false;
+  render();
+  shell.hidden=false;
+});
 window.addEventListener('hashchange',()=>{
+  partyHandoffHash=null;
   // In-page links must not interrupt a battle or in-flight operation.
   if(loaded&&!current&&!busy)focusSavedPractice();
 });

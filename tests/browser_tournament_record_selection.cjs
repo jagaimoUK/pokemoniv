@@ -109,6 +109,15 @@ if os.environ.get("PARTY_TEST_INTEGRITY")=="1":
     fault=Path(os.environ["PVP_ARCHIVE_DIR"])/"fault"
     def injected(scope,payload,*args,**kwargs):
         mode=fault.read_text() if fault.exists() else ""
+        if mode=="hold" and "discard_review" in payload:
+            # The real worker has reserved the shared compute slot here.
+            import time
+            fault.with_name("reserved").touch()
+            deadline=time.monotonic()+8
+            while fault.read_text()=="hold":
+                if time.monotonic()>=deadline:
+                    raise TimeoutError("discard not released")
+                time.sleep(.01)
         if mode=="restart":
             roles._REVIEWS.clear()
         if mode=="engine":
@@ -182,14 +191,21 @@ async function reviewIntegrity(conf,folder,width){
   page.setDefaultTimeout(12000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.name));
-  let limit=false,runs=0,lookups=0;
-  await page.route('**/*',route=>{
+  let limit=false,runs=0,lookups=0,lookup;
+  const reserved=async()=>{
+   const end=Date.now()+6000;
+   while(!fs.existsSync(path.join(folder,'reserved'))){
+    assert.ok(Date.now()<end,'discard did not reserve the worker');
+    await sleep(10);
+   }
+  };
+  await page.route('**/*',async route=>{
    const req=route.request();
    if(new URL(req.url()).origin!==conf.url)return route.abort();
    if(req.url().endsWith('/selection-roles')){
     const body=req.postDataJSON();
-    if(body.review_ref)runs++;
-    if(body.review_refs)lookups++;
+    if(body.review_ref){runs++;if(runs===2)await reserved();}
+    if(body.review_refs){lookups++;lookup=body;}
     if(limit&&!body.discard_review)return route.fulfill({status:429,json:{error:'limited'}});
    }
    return route.continue();
@@ -208,13 +224,28 @@ async function reviewIntegrity(conf,folder,width){
     .getByRole('button',{name:/振り返りを開く$/}).tap();
    await loc('#tourReviewConsult').filter({hasText:'2戦目'}).waitFor();
   };
-  const run=async()=>{
+  const run=async(hold=false)=>{
    const result=page.waitForResponse(r=>r.url().endsWith('/selection-roles')&&r.request().postDataJSON().review_ref);
    await tap('#tourReviewRoles .role-run');
+   if(hold){
+    try{
+     await reserved();
+     // An independent lookup must still see the worker's real busy response.
+     const status=await page.evaluate(body=>api('team-battle/selection-roles',body)
+      .then(()=>200,e=>e.status),lookup);
+     assert.equal(status,409);
+     if(runs>1)assert.fail('early comparison HTTP '+(await result).status());
+     assert.ok(await loc('#tourReviewRoles .role-run').isDisabled());
+    }finally{fault('');}
+   }
    const reply=await result;
    assert.equal(reply.status(),limit?429:200);
    await loc('#tourReviewRoles .role-run:enabled').waitFor();
-   if(!limit)assert.ok((await reply.json()).review_ticket);
+   if(!limit){
+    const ticket=(await reply.json()).review_ticket;
+    assert.ok(ticket);
+    return ticket;
+   }
   };
   const consult=async()=>{
    await tap('#tourReviewConsult');
@@ -235,7 +266,7 @@ async function reviewIntegrity(conf,folder,width){
   };
   const back=()=>tap('.tour-match-review header .trv-header-nav > button:first-child');
   const fault=mode=>fs.writeFileSync(path.join(folder,'fault'),mode);
-  await open();await tap('#tourReviewCompareRoles');await run();await consult();
+  await open();await tap('#tourReviewCompareRoles');const first=await run();await consult();
   const good=await copy();assert.ok(good.completed>0);
   limit=true;await copy();limit=false;
   assert.deepEqual(await copy(),good);
@@ -246,14 +277,23 @@ async function reviewIntegrity(conf,folder,width){
   assert.equal((await copy()).uncomputed,'no_current_comparison');
   await ctx.addCookies(cookies);
   assert.deepEqual(await copy(),good);
+  assert.equal(lookups,7);assert.equal(runs,1);
+  await back();
+  await tap('#tourReviewRoles .role-review > summary');
+  const memo=loc('#tourReviewRoles textarea').first();
+  await memo.fill('keep this note');
+  fault('hold');
+  const next=await run(true);
+  assert.ok(first!==next);
+  assert.equal(await memo.inputValue(),'keep this note');
+  await consult();
   fault('restart');assert.equal((await copy()).uncomputed,'no_current_comparison');fault('');
-  assert.equal(lookups,8);assert.equal(runs,1);
-  await back();await run();
+  await back();
   if(width===320)await tap('#tourReviewRoles .role-swap');
   else await loc('#tourReviewRoles .role-direction + * select').last().selectOption('5');
   await back();await open();await consult();
   assert.equal((await copy()).uncomputed,'no_current_comparison');
-  assert.equal(lookups,8);assert.equal(runs,2);
+  assert.equal(lookups,9);assert.equal(runs,2);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepEqual(errors,[]);
   console.log(width,'PASS role integrity, 429, scope, engine, restart and edited plan');
