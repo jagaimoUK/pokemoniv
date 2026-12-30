@@ -1,4 +1,4 @@
-from role_case import complete
+from role_case import complete, setUpModule, comparison_data
 import json
 import unittest
 from pathlib import Path
@@ -20,15 +20,13 @@ class EntryChecks(unittest.TestCase):
             self.assertEqual(fake["level_override"],40)
 
     def test_round_trip(self):
-        from test_profile_inputs import ProfileInputs
-        from pvpoke_data_snapshot import SEED
         import pvpoke_batch_v2 as engine
-        ProfileInputs.setUpClass()
-        data=ProfileInputs()
         rows=json.loads(Path("tests/fixtures/strategy_rows.json").read_text())
         members=[{k:r[k] for k in engine.HEADER[:4]} for r in rows]
-        args=dict(catalog=data.catalog,species=data.species,cpms=data.cpms,engine=engine)
-        with TemporaryDirectory() as root, patch.object(engine,"DATA",SEED):
+        with TemporaryDirectory() as root, comparison_data(engine, Path(root)) as (_,cpms,species):
+            catalog={s:dict(fastMoves=p["fastMoves"],chargedMoves=engine.charged_move_pool(p))
+                     for s,p in species.items()}
+            args=dict(catalog=catalog,species=species,cpms=cpms,engine=engine)
             db=PartyBuilder(Path(root))
             for fields in ({},{"level_override":15},{"atk":0,"def":15,"hp":15},
                            {"atk":0,"def":15,"hp":15,"level_override":15}):

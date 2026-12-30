@@ -1,4 +1,4 @@
-from role_case import complete
+from role_case import complete, setUpModule
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory

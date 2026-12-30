@@ -1,4 +1,5 @@
 "use strict";
+process.env.PVP_PVPOKE_SOURCE = require("node:path").resolve(__dirname, "../vendor/pvpoke");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const rows = require("./fixtures/strategy_rows.json");

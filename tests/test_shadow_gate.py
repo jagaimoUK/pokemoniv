@@ -12,7 +12,7 @@ import signal
 import pvpoke_role_shadow as model
 from pvpoke_battle_service import BattleService
 from pvpoke_direct_backend import DirectMatrixClient
-from role_case import complete
+from role_case import complete, setUpModule, comparison_data
 from test_battle_service import FIXTURES,ROWS
 
 MASTER=FIXTURES/"strategy_gamemaster.json"
@@ -186,11 +186,7 @@ class WorkerGate(TestCase):
     def test_real_matrix_pin(self):
         import pvpoke_batch_v2 as engine
         from pvpoke_party_backend import PartyBuilder
-        from pvpoke_data_snapshot import SEED,FILES
-        with TemporaryDirectory() as root,patch.object(engine,"DATA",Path(root)/"data"):
-            for f,(_,expected) in FILES.items():
-                self.assertEqual(model.sha256((SEED/f).read_bytes()).hexdigest(),expected)
-            engine.game_data()
+        with TemporaryDirectory() as root, comparison_data(engine, Path(root)):
             with model.Trials(engine.DATA/"gamemaster.json") as w:
                 args=dict(builder=PartyBuilder(Path(root)),engine=engine,work=Path(root))
                 frozen,stats=model.selection_matrix(w,CARDS[:1],CARDS[1:2],**args)

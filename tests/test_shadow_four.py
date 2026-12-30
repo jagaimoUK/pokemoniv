@@ -9,6 +9,7 @@ import pvpoke_role_shadow as model
 from pvpoke_battle_service import BattleService
 from pvpoke_direct_backend import DirectMatrixClient
 from pvpoke_party_core import ALL_SHIELDS
+from role_case import setUpModule
 from test_shadow_gate import CARDS, MASTER, SAMPLE
 
 A = CARDS[0]

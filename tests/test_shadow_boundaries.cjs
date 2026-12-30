@@ -1,4 +1,5 @@
 "use strict";
+process.env.PVP_PVPOKE_SOURCE = require("node:path").resolve(__dirname, "../vendor/pvpoke");
 const test=require("node:test"), assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
 const {spawnSync}=require("node:child_process");
