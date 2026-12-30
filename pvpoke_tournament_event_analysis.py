@@ -521,6 +521,8 @@ def verify_role_records(registry, actor, payload):
 
 def _role_issues(note, enemy):
     """Omitted fields predate capture. Present values must match the save contract."""
+    if type(note) is not dict:
+        raise Denied("source_review_required", 409)
     video = note.get("video", [])
     reported = note.get("reported", [None]*3)
     bad = {}
@@ -536,6 +538,9 @@ def _role_issues(note, enemy):
 
 def _role_view(note, enemy):
     # Never expose arbitrary legacy strings or objects in a report or repair prompt.
+    if type(note) is not dict:
+        # No field-level repair is safe. Keep other matches and the list readable.
+        return dict(unreadable=True, video=None, reported=None)
     note = {k:note[k] for k in ("own","side","plan","notes","video","reported") if k in note}
     bad = _role_issues(note, enemy)
     if not bad:

@@ -40,7 +40,7 @@ def _review(db, owner, row):
                 (owner, kind, links[kind]),
             ).fetchone()
             data = json.loads(value[0]) if value else None
-            if kind == "roles" and data:
+            if kind == "roles" and value is not None:
                 return _role_view(data, [slot["species"] for slot in slots])
             return data
 

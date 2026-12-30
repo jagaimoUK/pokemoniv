@@ -175,6 +175,42 @@ class Coverage(TestCase):
             sample.mark(t, self.refs)
         self.assertIsNone(self.games()[0]["note"])
 
+        # Clearing the malformed field confirms only that field, never missing footage.
+        repaired = t.call("link-record-material", refs=self.refs[:1], kind="roles", material=dict(roles, repair=True))
+        self.refs[0] = repaired["refs"][0]
+        self.assertIsNone(self.games()[0]["note"])
+        self.assertNotIn("_original", json.dumps(repaired))
+        with self.assertRaisesRegex(Denied, "invalid_input"):
+            t.call("link-record-material", refs=self.refs[1:2], kind="roles", material={"id": repaired["material_id"]})
+        sample.mark(t, self.refs)
+        self.assertTrue(self.games()[0]["note"]["no_video"])
+        self.assertEqual([g["outcome"] for g in self.games()], ["win", "loss", "win"])
+        with closing(t.registry._db()) as db:
+            raw, = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?",
+                              (t.owner.owner, repaired["material_id"])).fetchone()
+        self.assertEqual(json.loads(raw)["_original"], {"video": None})
+
+    def test_unreadable_role_is_isolated_from_other_matches(self):
+        t = self.t
+        names = sample.fixtures.SPECIES
+        roles = dict(own=names, side="enemy", plan=names[:3], reported=[None]*3, notes="", video=[])
+        saved = t.call("link-record-material", refs=self.refs[:1], kind="roles", material=roles)
+        self.refs[0] = saved["refs"][0]
+        for old in (None, 1, [], ["video"], "fixture-private"):
+            with self.subTest(old=old), closing(t.registry._db()) as db:
+                with db:
+                    db.execute("UPDATE tournament_materials_v1 SET content=? WHERE owner=? AND kind='roles' AND id=?",
+                               (json.dumps(old), t.owner.owner, saved["material_id"]))
+                view = t.call("read-match-review", ref=self.refs[0])["matches"][0]["roles"]
+                self.assertEqual(view, dict(unreadable=True, video=None, reported=None))
+                self.assertEqual(len(t.call("list-records")["records"]), 3)
+                with self.assertRaisesRegex(Denied, "source_review_required"):
+                    t.call("link-record-material", refs=self.refs[:1], kind="roles", material=dict(roles, repair=True))
+                raw, = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?",
+                                  (t.owner.owner, saved["material_id"])).fetchone()
+                self.assertEqual(json.loads(raw), old)
+        t.call("link-record-material", refs=self.refs[1:2], kind="roles", material=dict(roles, notes="other"))
+
     def test_identical_repairs_retain_separate_private_histories(self):
         t, owner = self.t, self.t.owner.owner
         names = sample.fixtures.SPECIES

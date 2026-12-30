@@ -93,6 +93,10 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
  host.replaceChildren(node('summary','選出理由 ｜ 6体からの3体と役割を比較'));
  host.ontoggle=()=>{
   if(!host.open||host.children.length>1||!current())return;
+  if(note?.unreadable){
+   host.append(node('p','この試合の役割メモを読み取れません。元のメモを保護するため、編集を停止しました。'));
+   return;
+  }
   const own=getMon(), mine=own.map(m=>roleSpecies(m?.species)), theirs=Array.from(enemy,m=>roleSpecies(m?.species));
   const snapshot=partyBattleState();
   const unchanged=JSON.stringify(mine)===JSON.stringify(note?.own)&&
