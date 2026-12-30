@@ -64,6 +64,17 @@ print(json.dumps(dict(html=HTML, data=data, comparison=view), ensure_ascii=False
    assert.match(await host.locator('#all table').first().innerText(),/未判定 1/);
    await back();
   }
+  for(const codes of ['WD','WL']){
+   await ready(codes);
+   assert.match(await host.locator('#match').innerText(),/例 14 \/ 60/);
+   const rescue=host.locator('#rescue button');
+   assert.equal(await rescue.count(),1,codes);
+   await rescue.click();
+   assert.match(await host.locator('#match').innerText(),/例 14 \/ 60/);
+   assert.deepEqual(await host.locator('#match .result b').allTextContents(),['○ 勝ち','○ 勝ち']);
+   assert.equal(await rescue.count(),0);
+   await back();
+  }
   await ready('W?',true);
   assert.doesNotMatch(await bar(),/→/);
   assert.match(await bar(),/判定済み 0・未判定 60/);

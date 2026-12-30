@@ -932,7 +932,7 @@ class Handler(BaseHTTPRequestHandler):
                              '/app-api/session', '/app-api/logout', '/app-api/visual-backup-connections', '/app-api/visual-backup-revoke', '/app-api/meta-status',
                              '/app-api/meta-preview', '/app-api/meta-apply', '/app-api/meta-presets', '/app-api/meta-preset-save', '/app-api/meta-preset-export', '/app-api/low-score', '/app-api/visual-backup-token', '/app-api/flashcards',
                              '/app-api/party/portraits', '/app-api/party/list', '/app-api/party/get', '/app-api/party/save',
-                             '/app-api/party/start', '/app-api/party/status', '/app-api/party/cancel',
+                             '/app-api/party/start', '/app-api/party/pattern-favorites', '/app-api/party/status', '/app-api/party/cancel',
                              '/app-api/party/meta-weights', '/app-api/party/owned-candidates', party_scenarios.APP_PATH,
                              '/app-api/party/compare-swap', '/app-api/party/mega-importance',
                              '/app-api/selection-diff', purification.APP_PATH,
@@ -1048,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
                     args = {key: value for key, value in args.items()
                             if key not in ('include_practice_owner', 'practice_owner')}
                 scoped = self.path in (party_scenarios.APP_PATH, '/app-api/party/start',
-                                       '/app-api/party/status', '/app-api/party/cancel',
+                                       '/app-api/party/pattern-favorites', '/app-api/party/status', '/app-api/party/cancel',
                                        '/app-api/party/list', '/app-api/party/get', '/app-api/party/save')
                 headers = {'X-PvPoke-Token': backend._token()}
                 if scoped:
@@ -1668,7 +1668,7 @@ class Handler(BaseHTTPRequestHandler):
         record_request = self.path == team_battle.APP_PATH + tactical_history.OPERATION
         app_session = is_app and not record_request and APP_ACCESS.valid(token)
         scoped_party = self.path in (party_scenarios.APP_PATH, '/app-api/party/portraits', '/app-api/party/start',
-                                     '/app-api/party/status', '/app-api/party/cancel', '/app-api/party/list',
+                                     '/app-api/party/pattern-favorites', '/app-api/party/status', '/app-api/party/cancel', '/app-api/party/list',
                                      '/app-api/party/get', '/app-api/party/save')
         cookie_ok = False
         # Use one credential for both the battle session and owner-scoped

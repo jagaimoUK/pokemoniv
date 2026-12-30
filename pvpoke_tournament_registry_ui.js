@@ -1005,7 +1005,7 @@ function setupTournamentRegistry(){
       spectatorOpponent:aiSpectatorRosterSnapshot(packet.slots),
       spectatorStillCurrent:()=>{const latest=recordRosters.get(packet.roster_id);return !latest||aiSpectatorRosterStamp(latest.slots)===aiSpectatorRosterStamp(packet.slots);},
       rehearsalStillCurrent:still,recordSnapshot:true,history:'',outcomes:[],
-      reviewedMatch:{verify:()=>request('read-match-review',{ref:chosen.ref},credential),title:chosen.game?chosen.game+'戦目':'セット未確定の試合',observed,switching}};
+      reviewedMatch:{ref:chosen.ref,verify:()=>request('read-match-review',{ref:chosen.ref},credential),title:chosen.game?chosen.game+'戦目':'セット未確定の試合',observed,switching}};
      $('tourAnalysisSource').textContent=registered.reviewedMatch.title+'の相手で選出を練習します。';
      $('tourClearAnalysis').hidden=false;$('tourLegacyHistory').hidden=true;
      if(openRegisteredSelectionPractice(registered)){closeMatchReview();go($('practicePick'));}

@@ -58,7 +58,13 @@ function renderPartyComparison(view,data,field,match,isCurrent,info){
  const roles=['先発','控え1','控え2'],own=teams[0];
  const pairs=info.pairs.map(g=>({...g,positions:g.members.map(id=>6+match.foe.findIndex(k=>data.labels[k].species===id))}));
  // Preserve enemy roster order. Never pick the pair or candidate by outcome.
- for(const p of pairs)p.positions.sort((x,y)=>x-y);
+ for(const p of pairs){
+  p.positions.sort((x,y)=>x-y);
+  if(p.roles)p.roles=[...p.roles].sort((a,b)=>{
+   const rank=r=>r.lead===null?2:p.positions.findIndex(i=>cards[i].species===r.lead);
+   return rank(a)-rank(b);
+  });
+ }
  pairs.sort((a,b)=>a.positions[0]-b.positions[0]||a.positions[1]-b.positions[1]);
  const firstAvailable=pairs.findIndex(g=>g.active);
  let pair=Math.max(0,firstAvailable),current=1,scope=1,filter=1,example,visible=[];
@@ -84,6 +90,7 @@ function renderPartyComparison(view,data,field,match,isCurrent,info){
 <section class="party-work-panel"><h2><b>4</b>勝てる相手はどう変わる？</h2>
 <div id="scopes" class="buttons" role="group" aria-label="相手の選出を絞る"></div>
 <div id="barpanel" class="box" aria-live="polite"></div>
+<details class="detail" id="trade"><summary id="reason"></summary><div id="cost"></div></details>
 <div id="examples" class="buttons" role="group" aria-label="結果が変わる例"></div>
 <div id="match" aria-live="polite"></div>
 <div class="buttons"><button id="prev">‹ 前の例</button><button id="next">次の例 ›</button></div>
@@ -302,6 +309,16 @@ td button{padding:4px 0}
 .position-row .mon span{max-width:100%}
 #all .team{gap:2px}
 #all button{min-width:0}
+#trade .mates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding:3px 0}
+#trade .mon{--size:37px;font-size:11px}
+#trade .tag{margin-top:1px}
+#trade .role-table th:first-child,#trade .role-table td:nth-child(2){width:26%}
+#trade .role-table th:last-child{width:48%}
+#trade button{min-width:0;min-height:44px;padding:4px 2px}
+#trade select{min-width:0;width:100%;font-size:13px}
+#trade .line{border-top:1px solid #b3b7a0;margin-top:4px;padding:5px 0}
+#reason>*+*{display:block;margin-top:2px}
+#trade[open]{padding:6px;background:#ebe8da;border-radius:4px}
 `);
  view.prepend(style);
  function panel(id,...children){$(id).replaceChildren(...children)}
@@ -355,8 +372,8 @@ td button{padding:4px 0}
     (!which||positions.every(id=>rows[i].slice(which-1).includes(id))));
  }
  function wins(k,ids){return ids.filter(i=>codes[k][i]==='W').length}
- function change(i){
-  const a=codes[0][i],b=codes[current][i];
+ function change(i,k=current){
+  const a=codes[0][i],b=codes[k][i];
   if(!'WLD'.includes(a)||!'WLD'.includes(b))return 3;
   if(a==='W'&&b!=='W')return 1;
   return b==='W'&&a!=='W'?2:0;
@@ -385,7 +402,8 @@ td button{padding:4px 0}
   panel('match',box('box',row(node('strong','相手の仮の3体'),node('small',`例 ${i+1} / 60`)),
    roleLabels(),lineup(rows[i],pairs[pair].positions)),box('result',result(0),'→',result(current)),
    box('example-count',`${visible.indexOf(i)+1} / ${visible.length}`));
-  if(codes[current][i]!=='L')return;
+  // Keep all losses eligible and include a draw only when it costs a win.
+  if(codes[current][i]!=='L'&&change(i)!==1)return;
   const other=teams.findIndex((t,k)=>k>0&&k!==current&&codes[k][i]==='W');
   if(other<0)return;
   const button=partyButton('同じ相手でこの条件を比べる',()=>{
@@ -419,6 +437,99 @@ td button{padding:4px 0}
    el.append(tr);
   }
   return el;
+ }
+ // Role rows partition a pair's joint selections, never the entire preview.
+ function roleChange(role,k){
+  const ids=role.active, known=ids.filter(i=>change(i,k)!==3);
+  const before=wins(0,known),after=wins(k,known);
+  return {before,after,known:known.length,missing:ids.length-known.length,
+   lost:known.filter(i=>change(i,k)===1),
+   gained:known.filter(i=>change(i,k)===2),
+   last:before>0&&!after&&known.length===ids.length};
+ }
+ function tradeoffs(g){
+  const section=$('trade');
+  section.hidden=!g.roles||!g.active;
+  if(section.hidden){panel('cost');return}
+  const slot=(s,start)=>cards.findIndex((c,i)=>i>=start&&i<start+6&&c.species===s);
+  const name=r=>r.lead?caption(slot(r.lead,6))+'先発':'両方が控え';
+  const changes=g.roles.map(r=>roleChange(r,current));
+  const missing=changes.reduce((n,c)=>n+c.missing,0);
+  const lost=changes.reduce((n,c)=>n+c.lost.length,0),gain=changes.reduce((n,c)=>n+c.gained.length,0);
+  const x=g.positions[0],y=g.positions[1],reverse=cards[x].species!==g.members[0];
+  const order=teams[current];
+  const index=teams.findIndex((t,k)=>!held(k)&&t.every(id=>order.includes(id))&&t[0]===order[0]);
+  const splits=info.shield_splits.map(([a,b],i)=>{
+   const answer=k=>g.answers[k][i]?.map(([p,q,u,v])=>reverse?[q,p,v,u]:[p,q,u,v]);
+   const from=answer(0),to=answer(index);
+   return {split:reverse?[b,a]:[a,b],from,to,drop:!!(from&&to&&from.length>to.length)};
+  });
+  const drop=splits.filter(s=>s.drop).length;
+  const tally=missing===g.active?'':`獲得 ${gain}・喪失 ${lost}`;
+  panel('reason',node('b','注目の2体の先発・控えと盾配分'),
+   node('span',tally+(missing?' 未判定 '+missing:'')));
+  changes.forEach((c,i)=>{
+   if(c.last)$('reason').append(node('b',name(g.roles[i])+'で対象内の勝ちが消えます','L'));
+  });
+  if(drop)$('reason').append(node('span',`対応できる組が減る盾配分　${drop}通り`,'L'));
+  if(!section.open){panel('cost');return}
+  function jump(j,i){
+   pair=j;$('pair').value=String(pair);scope=1;section.open=false;render(i);$('match').focus();
+  }
+  const body=g.roles.map((r,j)=>{
+   const c=changes[j];
+   const detail=box('',node('b',c.known?`${c.before}勝 → ${c.after}勝 / ${c.known}`:'比較なし',c.last?'L':''),
+    node('div',c.known?`獲得 ${c.gained.length}・喪失 ${c.lost.length}`:''));
+   if(c.last)detail.append(node('b','残る勝ちなし','L'));
+   if(c.missing)detail.append(node('div','未判定 '+c.missing));
+   if(r.active.length!==r.raw.length)detail.append(node('div','対象外 '+(r.raw.length-r.active.length)));
+   if(c.lost.length)detail.append(partyButton('失う例を見る',()=>jump(pair,c.lost[0]),''));
+   return [mon(x,r.lead===cards[x].species?'先発':'控え'),mon(y,r.lead===cards[y].species?'先発':'控え'),detail];
+  });
+  const roleTable=table(['相手①','相手②','現在 → 候補'],body);
+  roleTable.className='role-table';
+  const more=node('details');more.append(node('summary','ほかの候補・相棒でも比べる'));
+  const optionsTable=teams.slice(1).map((t,j)=>{
+   const k=j+1,c=roleChange({active:subset(1)},k);
+   const gone=g.roles.filter(r=>roleChange(r,k).last).map(name);
+   const b=partyButton(k===current?'表示中':'比べる',()=>{
+    section.open=false;current=k;$('choice').value=String(k);filter=1;render();$('choice').focus();
+   },'');
+   b.disabled=k===current;
+   return [box('',lineup(t),held(k)?'盾温存':'通常'),box('',c.known?`＋${c.gained.length} / −${c.lost.length}`:'判定なし',
+     c.missing?node('div','未判定 '+c.missing):'',...gone.map(n=>node('div',n+'で0勝','L'))),b];
+  });
+  more.append(table(['選出・盾方針','獲得 / 喪失','比較'],optionsTable));
+  const alerts=[];
+  pairs.forEach((p,j)=>{
+   if(j===pair||!p.active)return;
+   for(const r of p.roles){
+    const c=roleChange(r,current);
+    if(c.last)alerts.push([box('mates',...p.positions.map(id=>mon(id,r.lead===cards[id].species?'先発':'控え'))),
+     c.before+'勝 → 0勝 / '+c.known,partyButton('例',()=>jump(j,c.lost[0]),'')]);
+   }
+  });
+  if(alerts.length)more.append(node('p','ほかの組で勝ちが消える条件です。同じ試合が重なるため合算しません。'),
+   table(['相手の2体','現在 → 候補','確認'],alerts));
+  const shields=node('details');
+  shields.append(node('summary','盾の配分と対応できる組を見る'),node('small','静的な相性の目安です。各側の盾は合計2枚まで。実戦で誰が盾を使ったかは未記録です。'));
+  const count=v=>v?v.length+'組':'不明';
+  const menu=node('select');menu.setAttribute('aria-label','相手の盾配分');
+  splits.forEach((s,i)=>menu.add(new Option(s.split.join(' / ')+'枚　'+count(s.from)+' → '+count(s.to)+(s.drop?' ↓':''),i)));
+  const result=box('');
+  function draw(){
+   const s=splits[Number(menu.value)];
+   const one=(label,answers)=>{
+    if(!answers?.length)return row(label,answers?'該当なし':'未判定');
+    return box('',row(node('strong',label+'・'+count(answers)),node('span','最少 '+(answers[0][2]+answers[0][3])+'枚')),
+     ...answers.map(([p,q,u,v])=>box('mates',mon(slot(p,0),'盾 '+u+'枚'),mon(slot(q,0),'盾 '+v+'枚'))));
+   };
+   result.replaceChildren(one('現在',s.from),one('候補',s.to));
+  }
+  menu.onchange=draw;menu.value=String(Math.max(0,splits.findIndex(s=>s.drop)));draw();
+  shields.append(box('mates',mon(x),mon(y)),box('rowselect','相手の盾',menu),result,
+   node('small','左右それぞれに、相性値が500を超える別の1体を割り当てます。盾は必要な最少枚数です。'));
+  panel('cost',roleTable,node('small','双方で判定できた対戦だけを比較。未判定がある役割では勝ちが消えたと断定しません。'),shields,more);
  }
  function full(){
   const sets=[0,1,2].map(subset);
@@ -458,6 +569,7 @@ td button{padding:4px 0}
    const changeText=comparableWins(alt);
    $('barpanel').append(row(node('b',labels[n]+'なら'),node('strong',changeText)));
   }
+  tradeoffs(g);
   const signal=g.static_known?(g.static_signal>0?'補完の兆候あり':'補完の兆候なし'):'未判定';
   panel('source',node('p',`${partyAreas[field.id]}・${info.hypothetical?'仮説を含む構築':'指定した相手'}。静的な相性は${signal}。`),
    node('p',`相手60通り中、集計対象 ${active.size}通り。対象外 ${60-active.size}通り。${g.locked?'この組の重要度は固定。':''}`),
@@ -511,6 +623,7 @@ td button{padding:4px 0}
    };
   }
   $('match').tabIndex=-1;
+  $('trade').ontoggle=()=>{if(valid())tradeoffs(pairs[pair])};
   $('full').ontoggle=()=>{
    if(!valid())return;
    if($('full').open)full();else panel('all');

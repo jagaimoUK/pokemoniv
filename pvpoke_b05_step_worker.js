@@ -43,6 +43,11 @@ async function main() {
           throw Error("Invalid team step");
         }
         respond({ok: true, result: teamResult(advance(team, input.action))});
+      } else if (input.op === "team_pattern_open") {
+        if (!team || !b05Fresh || !exact(input, ["op","turn","kind","decisions_before"])) throw Error("Invalid opening");
+        b05Fresh=false;
+        const {openPattern}=require("./pvpoke_opponent_paired_analysis.cjs");
+        respond({ok:true,result:teamResult(openPattern(team,input))});
       } else if (input.op === "team_b05_open") {
         const rounds = switchRounds(input.stage, input.selected);
         if (!team || !b05Fresh || !exact(input, ["op", "stage", "selected"]) || rounds === undefined ||

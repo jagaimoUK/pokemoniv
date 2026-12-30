@@ -202,6 +202,7 @@ def load_catalog():
                                 'name_ja': move_ja.get(m['moveId'], {}).get('ja') or MOVE_JA_FALLBACKS.get(m['moveId'])}
                                       for m in gm.get('moves', []) if m.get('moveId')},
                             'presets': presets, 'timestamp': gm.get('timestamp'),
+                            'practice_move_version': team_battle.count_table_for_practice(gm)[0],
                             'game_data_meta': {
                                 'snapshot_repo': snap_meta['source_repo'],
                                 'snapshot_commit': snap_meta['source_commit'],
@@ -989,7 +990,11 @@ class Handler(BaseHTTPRequestHandler):
                 if "role_ref" in payload and not role_switch and (payload.get("quick_three") is not True or
                                               generated_shield.SELECTOR in payload or fixed_lessons.SELECTOR in payload):
                     raise team_battle.BattleRequestError(409, "Expired or changed selection")
-                if b05.accepts_selector(payload.get(fixed_lessons.SELECTOR)):
+                if "pattern_lesson" in payload:
+                    if operation != "start" or not b05.enabled():
+                        return self.respond(404, {'error':'Selected practice unavailable'})
+                    import pvpoke_party_opponent_contrast as exercise
+                elif b05.accepts_selector(payload.get(fixed_lessons.SELECTOR)):
                     b05.validate(selector_input)
                     if not b05.enabled():
                         return self.respond(404, {'error': 'Synthetic switch timing exercise is unavailable'})
@@ -1303,7 +1308,7 @@ class Handler(BaseHTTPRequestHandler):
         is_team_battle = path in team_battle.API_ROUTES
         if not is_team_battle and path not in ('/api/prepare','/api/run','/api/prepare24','/api/run24','/api/cancel','/api/meta/sync','/api/meta/preview','/api/meta/presets',
                         '/api/party/list','/api/party/get','/api/party/save','/api/party/owned-candidates',
-                        '/api/party/start','/api/party/status','/api/party/cancel','/api/party/meta-weights',
+                        '/api/party/start','/api/party/pattern-favorites','/api/party/status','/api/party/cancel','/api/party/meta-weights',
                         '/api/party/compare-swap','/api/party/mega-importance',
                          '/api/battles/simulate', MISSING_API_PATH, SANDBOX_API_PATH, purification.API_PATH,
                          tournament_cp.API_PATH, party_scenarios.API_PATH):
@@ -1557,10 +1562,23 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond(503, {'error': '保有個体の紐付けを確認できませんでした'})
                     except RuntimeError as exc:
                         return self.respond(409, {'error': str(exc)})
+                if action == 'pattern-favorites':
+                    from pvpoke_party_pattern_favorites import request
+                    if not self.party_owner():
+                        return self.respond(403, {'error':'保存先を確認してください'})
+                    try:
+                        return self.respond(200, request(PARTY, self.party_owner(), payload, calculation_version(engine.DATA)))
+                    except (ValueError, KeyError, TypeError):
+                        return self.respond(409, {'error':'選出条件またはお気に入りを確認してください'})
+                    except (sqlite3.Error, OSError):
+                        return self.respond(503, {'error':'お気に入りの保存先を確認してください'})
                 if action == 'status':
                     if 'selection_comparison' in payload:
+                        owner = self.party_owner()
+                        if owner is None:
+                            return self.respond(403, {'error': '保存先の所有者を確認してください'})
                         return self.respond(200, PARTY.compare_selection(
-                            payload.get('job_id'), payload['selection_comparison'], run_owner=self.party_owner()))
+                            payload.get('job_id'), payload['selection_comparison'], run_owner=owner))
                     return self.respond(200, PARTY.run_status(payload.get('job_id'), run_owner=self.party_owner()))
                 if action == 'cancel':
                     return self.respond(200, PARTY.cancel(payload.get('job_id'), run_owner=self.party_owner()))

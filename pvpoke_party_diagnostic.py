@@ -5,6 +5,7 @@ the original filters including any resolved scenario weights and revisions. Reco
 with the active owner's job key at read time. This is not an access check.
 """
 from dataclasses import dataclass, field as attribute
+from itertools import permutations
 import json
 import math
 
@@ -105,6 +106,49 @@ def _reindex(root, match):
     return dict(foe=foe, panel=match["panel"], plans=plans), public, matrix
 
 
+def _assignments(order, targets, matrix, names):
+    """For each opponent split, count each ordered pair of distinct answers once.
+
+    The cheapest feasible split is a static example, never an observed shield use.
+    Missing cells invalidate only the affected opponent allocations.
+    """
+    result = []
+    for left, right in groups.TWO_ALLOCATIONS:
+        costs = {}
+        for mon in order:
+            for target, shields in zip(targets, (left, right), strict=True):
+                scores = [core.lookup(matrix, mon, target, (own, shields)) for own in range(3)]
+                if None not in scores:
+                    costs[mon, target] = next((i for i, score in enumerate(scores) if score > 500), 3)
+        answers = []
+        if len(costs) == 6:
+            for x, y in permutations(order, 2):
+                a, b = costs[x, targets[0]], costs[y, targets[1]]
+                if a + b <= 2:
+                    answers.append([names[x], names[y], a, b])
+            answers.sort(key=lambda row: (row[2] + row[3], row))
+        result.append(answers if len(costs) == 6 else None)
+    return result
+
+
+def _roles(panel, group, weights, before, after):
+    """Compare only paired decisions. Each joint selection has exactly one role."""
+    x, y = group["members"]
+    enabled = not group["excluded"] and group["weight"] != 0
+    rows = []
+    for lead in (x, y, None):
+        raw = [i for i, t in enumerate(panel) if x in t and y in t
+               and (t[0] not in (x, y) if lead is None else t[0] == lead)]
+        active = [i for i in raw if enabled and weights[i] > 0]
+        common = [i for i in active if before[i] in "WLD" and after[i] in "WLD"]
+        a, b = (groups._record(line, common) for line in (before, after))
+        rows.append(dict(lead=lead, raw=raw, active=active, before=a, after=b,
+                         difference=field.delta(before, after, indices=active),
+                         lost_last_win=(a["wins"] > 0 and b["wins"] == 0)
+                         if active and len(active) == len(common) else None))
+    return rows
+
+
 def prepare(report, request, *, run_key, field_id="selected", match=0):
     """Prepare an inspection from stored coverage, using the unmodified main response."""
     token = context(report, request, run_key=run_key, field_id=field_id, match=match)
@@ -135,9 +179,15 @@ def prepare(report, request, *, run_key, field_id="selected", match=0):
     relevant = {k: v for k, v in valid.items() if set(k) <= known.keys()}
     field._complements(data, root["teams"], cards, public, matrix,
                        relevant, excluded)
+    targets = {cards[k]["species"]: public[k] for k in data["foe"]}
     for p, saved in zip(data["plans"], panel["plans"], strict=True):
         if "complements" in saved:
             _check(core.digest(saved["complements"]) == core.digest(p["complements"]))
+        # Do not alter the persisted analysis, weight inputs or selector.
+        standard = p["results"][:2] + ([p["extra"]] if p["extra"] else [])
+        names = {k: cards[k]["species"] for row in standard for k in row["order"]}
+        p["answers"] = [[_assignments(row["order"], [targets[m] for m in g["members"]], matrix, names)
+                         for row in standard] for g in p["complements"]["groups"] if len(g["members"]) == 2]
         for row in p["results"] + ([p["extra"]] if p["extra"] else []):
             row["order"] = [cards[k]["species"] for k in row["order"]]
     hypothetical = field_id in ("first", "second")
@@ -228,9 +278,15 @@ class Review:
         shown = [] if disabled else [i for i in visible if weights[i]]
         detail = (_scope(lookup[focus], shown, len(visible), standard, a, b) if focus else None)
         summary = []
+        assignments = iter(p["answers"])
         for g in lookup.values():
             indices = matching(g["members"])
             summary.append(_scope(g, [i for i in indices if weights[i]], len(indices), standard, a, b))
+            if len(g["members"]) == 2:
+                summary[-1].update(roles=_roles(panel, g, weights, a, b), answers=next(assignments))
+                if plan and before == "base":
+                    original = plans[0]["results"][0]["outcomes"]
+                    summary[-1]["roster_roles"] = _roles(panel, g, weights, original, a)
         records = []
         for i in shown:
             codes = {name: line["outcomes"][i] for name, line in lines.items()}
@@ -288,6 +344,11 @@ def projection(result, request, *, run_key, selection):
         "static_known", "static_signal", "active")}
         for group in view["groups"] if len(group["members"]) == 2]
     _check(len(pairs) == 15)
-    return dict(pairs=pairs, active=[row["index"] for row in view["rows"]],
+    for pair, group in zip(pairs, (g for g in view["groups"] if len(g["members"]) == 2), strict=True):
+        pair["roles"] = [{k: role[k] for k in ("lead", "raw", "active")} for role in group["roles"]]
+        pair["answers"] = group["answers"]
+    # Policies on the same trio share a static table, not a new selection.
+
+    return dict(pairs=pairs, shield_splits=groups.TWO_ALLOCATIONS, active=[row["index"] for row in view["rows"]],
                 unchecked=view["coverage"]["own_unchecked"],
                 hypothetical=view["context"]["hypothesis"])

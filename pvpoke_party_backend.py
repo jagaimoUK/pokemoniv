@@ -89,7 +89,6 @@ class PartyBuilder:
         self._active_run_owner = None
         self._cancel = False
         self._previous_global = None
-        self._comparison_filters = {}
 
     @property
     def running(self):
@@ -390,7 +389,7 @@ class PartyBuilder:
         return {"ledger_revision":ledger,"party_revisions":versions,"protected_groups":groups,
                 "protected_instance_ids":sorted(identities),"cleanup_authorized":False}
 
-    def run_status(self, job_id, *, run_owner=None):
+    def run_status(self, job_id, *, run_owner=None, internal=False):
         if not isinstance(job_id, str) or len(job_id) > 64:
             raise ValueError("ジョブIDが不正です")
         with self._db() as db:
@@ -402,7 +401,11 @@ class PartyBuilder:
                 (job_id, run_owner, run_owner in (None, "instance"))).fetchone()
         if row is None:
             raise ValueError("ジョブIDが見つかりません")
-        return {"job_id": job_id, "status": row[0], **json.loads(row[1])}
+        data = json.loads(row[1])
+        if not internal:
+            data.pop("_pattern", None)
+            data.pop("_comparison", None)
+        return {"job_id": job_id, "status": row[0], **data}
 
     def compare_selection(self, job_id, selection, *, run_owner):
         """Read one authorized, completed job without modifying the stored report."""
@@ -410,13 +413,12 @@ class PartyBuilder:
 
         if not run_owner:
             raise ValueError("分析の所有者を確認してください")
-        job = self.run_status(job_id, run_owner=run_owner)
-        with self._lock:
-            filters = self._comparison_filters.get(job_id)
-        if job["status"] != "done" or filters is None:
+        job = self.run_status(job_id, run_owner=run_owner, internal=True)
+        filters = job.get("_comparison")
+        if job["status"] != "done" or not isinstance(filters, dict):
             raise ValueError("比較元の分析結果を確認できません。再分析してください")
         try:
-            comparison = projection(job["result"], json.loads(filters), run_key=job_id, selection=selection)
+            comparison = projection(job["result"], filters, run_key=job_id, selection=selection)
         except (KeyError, IndexError, ValueError, TypeError, OverflowError) as exc:
             raise ValueError("比較に必要なデータが不足しているか、条件が変わりました") from exc
         return {"job_id": job_id, "selection": selection, "comparison": comparison}
@@ -544,6 +546,9 @@ class PartyBuilder:
               release_owner=None, run_owner=None):
         if not isinstance(args, dict) or args.get("mode") not in ("analyze", "select", "build", "strategy", "practice_draw"):
             raise ValueError("パーティ計算モードが不正です")
+        if "pattern_match" in args and (args["mode"] != "select" or not isinstance(args["pattern_match"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{64}", args["pattern_match"])):
+            raise ValueError("試合の参照が不正です")
         if "spectator" in args:
             from pvpoke_party_spectator import validate
             validate(args, engine)
@@ -617,9 +622,10 @@ class PartyBuilder:
             self._active_started = started
         try:
             result = self._compute(jid, args, catalog, species, cpms, engine, work)
+            internal = {}
             if result.get("workspace") or result.get("kind") == "strategic_preview":
-                # Keep only the original filters needed to interpret this job. Never
-                # persist these inputs or derive comparisons during ordinary analysis.
+                # The projection belongs to the same run, owner and retention period.
+                # Persist only its minimal inputs, never the full analysis request.
                 keys = ("group_weights", "complement_groups", "scenario_refs")
                 inputs = {key: args[key] for key in keys if key in args}
                 if args.get("_resolved_scenarios") is not None:
@@ -628,13 +634,13 @@ class PartyBuilder:
                         dict(id=s["id"], revision=s["revision"],
                              rows=[dict(species=r["species"], weight=r["weight"]) for r in s["rows"]])
                         for s in args["_resolved_scenarios"]]
-                filters = _json(inputs)
-                with self._lock:
-                    self._comparison_filters[jid] = filters
-                    if len(self._comparison_filters) > 32:
-                        del self._comparison_filters[next(iter(self._comparison_filters))]
+                internal["_comparison"] = inputs
             result["elapsed_seconds"] = round(time.monotonic() - started, 2)
-            self._record(jid, "done", {"progress": 100, "elapsed_seconds": result["elapsed_seconds"], "eta_seconds": 0, "result": result})
+            private = result.pop("_pattern", None)
+            if private:
+                internal["_pattern"] = private
+            self._record(jid, "done", {**internal, "progress": 100,
+                         "elapsed_seconds": result["elapsed_seconds"], "eta_seconds": 0, "result": result})
         except Exception as exc:
             status = "cancelled" if str(exc) == "cancelled" else "error"
             # Background exceptions can contain internal file paths, SQL
@@ -1089,21 +1095,30 @@ class PartyBuilder:
         threats = core.dangerous_pairs(
             [row["members"] for row in triples[:3]], opponents, matrix, weights,
             {p["id"]: p["roster_clause_id"] for p in meta})
+        comparison_rows = [] if args["mode"] == "select" and "practice_slots" not in args else None
         chosen = (core.choose_three(
             ids, [p["id"] for p in enemy], matrix,
             clause=clause, mega_ids=own_mega_ids, max_megas=max_megas_3,
             enemy_clause={p["id"]: p["roster_clause_id"] for p in enemy},
-            enemy_mega_ids=enemy_mega_ids, enemy_max_megas=max_megas_3)
+            enemy_mega_ids=enemy_mega_ids, enemy_max_megas=max_megas_3, comparison_rows=comparison_rows)
                   if enemy else {"status": "相手6体が未指定"})
+        if chosen.get("status") != "計算済み" or not chosen.get("recommendations"):
+            comparison_rows = None
+        private = {}
+        if self._active_run_owner and version and (comparison_rows or "practice_slots" in args):
+            from pvpoke_party_pattern_favorites import selection_snapshot
+            raw = selection_snapshot(args, pool, enemy, mega_policy, engine, version)
+            private["_pattern"] = dict(raw, evaluation_version=core.EVALUATION_VERSION)
         if "practice_slots" in args:
-            from pvpoke_party_selection_practice import review_after_choice
+            from pvpoke_party_selection_practice import review_after_choice, pattern_source
             practice = review_after_choice(
                 [ids[i] for i in args["practice_slots"]], ids, [p["id"] for p in enemy], matrix,
                 own_clause=clause, opponent_clause={p["id"]: p["roster_clause_id"] for p in enemy},
                 mega_ids=own_mega_ids | enemy_mega_ids, max_megas=max_megas_3,
                 suggested=[row["selection"] for row in chosen.get("recommendations", [])],
             )
-            return {"kind": "selection_practice", "review": practice,
+            practice["pattern_source"] = pattern_source(engine.DATA, version)
+            return {**private, "kind": "selection_practice", "review": practice,
                     "labels": {p["id"]: p["species"] for p in pool + enemy}}
         labels = {p["id"]: {"species": p["species"],
                   "moves": [p["fast"], p["charged1"], p["charged2"]],
@@ -1136,6 +1151,11 @@ class PartyBuilder:
                 "calculation_version": version, "evaluation_version": core.EVALUATION_VERSION,
                 "cache": stats, "not_calculated": not_calculated}
 
+        if comparison_rows:
+            report.update(private)
+            from pvpoke_party_selection_practice import recommendation_preview, pattern_source
+            report["opponent_preview"] = recommendation_preview(comparison_rows, ids, matrix)
+            report["opponent_preview"]["pattern_source"] = pattern_source(engine.DATA, version)
         if "quality" in args and args["mode"] in ("build", "analyze"):
             from pvpoke_party_quality import compare
             self._record(jid, "running", {"progress": 98, "message": "静的比較が完了。3対3を比較中",

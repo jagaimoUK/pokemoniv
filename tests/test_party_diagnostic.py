@@ -385,7 +385,7 @@ class ComparisonTests(TestCase):
                     return db.execute("SELECT details FROM runs WHERE id=?", (job,)).fetchone()[0]
 
             original = stored()
-            self.assertNotIn("omit-scenario-note", builder._comparison_filters[job])
+            self.assertNotIn("omit-scenario-note", original)
             saved = builder.run_status(job, run_owner=owner)
             self.assertEqual(saved["status"], "done")
             self.assertEqual(saved["result"]["workspace"], report)
@@ -410,6 +410,80 @@ class ComparisonTests(TestCase):
             self.assertEqual(len(response["comparison"]["pairs"]), 15)
             self.assertEqual(len(response["comparison"]["active"]), 30)
             self.assertEqual(stored(), original)
-            with self.assertRaisesRegex(ValueError, "再分析"):
-                PartyBuilder(work).compare_selection(job, target, run_owner=owner)
-            run.assert_called_once()
+            self.assertNotIn("_comparison", saved)
+            reopened = PartyBuilder(work).compare_selection(job, target, run_owner=owner)
+            self.assertEqual(response, reopened)
+            self.assertEqual(run.call_count, 2)
+
+
+class RoleLossTests(TestCase):
+    def test_pair_gain_hides_last_lead_win_without_changing_the_pick(self):
+        report, request = fixture()
+        match = report["fields"][0]["matches"][0]
+        plan = match["plans"][0]
+        del plan["extra"]
+        def winner(row, alt):
+            lead = row[0]
+            if {"A", "B"} <= set(row):
+                third, = set(row) - {"A", "B"}
+                if lead == "B":
+                    return not alt and third == "C"
+                return third in ("CDE" if alt else "CD")
+            return alt or lead != "B" or set(row) != set("BCD")
+        for i, result in enumerate(plan["results"][:2]):
+            result["outcomes"] = "".join("W" if winner(t, i) else "L" for t in match["panel"])
+        original = deepcopy(report)
+        review = diag.prepare(report, request, run_key="role")
+        data = review.compare(current=review.token, members=["B","A"])
+        self.assertEqual([r["overall"]["wins"] for r in data["choices"][:2]], [52, 54])
+        self.assertEqual([r["focus"]["wins"] for r in data["choices"][:2]], [5, 6])
+        pair = data["groups"][0]
+        self.assertFalse(pair["lost_last_win"])
+        self.assertEqual([(r["lead"], r["before"]["wins"], r["after"]["wins"], r["lost_last_win"])
+                          for r in pair["roles"]], [("A",2,3,False), ("B",1,0,True), (None,2,3,False)])
+        i, = pair["roles"][1]["difference"]["worse"]
+        self.assertEqual(match["panel"][i][0], "B")
+        self.assertEqual(report, original)
+        for code in ("T", "?"):
+            line = plan["results"][1]["outcomes"]
+            plan["results"][1]["outcomes"] = line[:i]+code+line[i+1:]
+            d = diag.prepare(report, request, run_key="pending")
+            part = d.compare(current=d.token)["groups"][0]["roles"][1]
+            self.assertIsNone(part["lost_last_win"])
+            self.assertEqual((part["difference"]["common"], part["difference"]["worse"]), (3, []))
+
+    def test_reweight_exclusion_and_roster_comparison_use_the_same_panel(self):
+        report, request = fixture(two=True)
+        request["complement_groups"] = [dict(members=["A","B"], weight=2, locked=True)]
+        d = diag.prepare(report, request, run_key="two")
+        with self.assertRaises(ValueError):
+            d.compare(current=d.token, changes=[dict(members=["A","B"], weight=0)])
+        updated = d.compare(current=d.token, plan=1, changes=[dict(members=["A","C"],weight=0)])
+        g = updated["groups"][0]
+        self.assertEqual([r["raw"] for r in g["roster_roles"]], [r["raw"] for r in g["roles"]])
+        request["group_weights"] = {"B":0}
+        item = diag.projection(report, request, run_key="two", selection=selection(report))["pairs"][0]
+        self.assertTrue(item["locked"])
+        self.assertEqual([(len(r["raw"]),len(r["active"])) for r in item["roles"]], [(4,0)]*3)
+
+    def test_shared_shields_count_distinct_assignments_only(self):
+        scores = [
+            [[524,309,174,671,568,424,818,568,424],[372,116,116,892,375,195,892,857,271]],
+            [[704,527,400,823,646,460,823,765,605],[588,366,168,731,534,391,874,676,413]],
+            [[778,680,668,850,752,740,923,824,812],[627,336,119,778,385,312,930,593,353]],
+            [[325,198,79,547,369,250,705,503,380],[698,364,86,945,664,399,945,910,630]]]
+        names = {i:str(i) for i in range(4)}
+        matrix = {(p,q,s):v for p,pair in enumerate(scores) for q,values in enumerate(pair)
+                  for s,v in zip(core.ALL_SHIELDS, values, strict=True)}
+        def assignments(k):
+            return dict(zip(diag.groups.TWO_ALLOCATIONS,
+                            diag._assignments((0,1,k),(0,1),matrix,names), strict=True))
+        a,b = assignments(2),assignments(3)
+        self.assertEqual([sum(bool(x) for x in r.values()) for r in (a,b)], [5,6])
+        self.assertEqual([len(r[0,2]) for r in (a,b)], [0,2])
+        self.assertEqual([len(r[2,0]) for r in (a,b)], [3,1])
+        self.assertEqual(a[2,0][0], ["2","1",0,0])
+        self.assertEqual(b[2,0], [["1","3",2,0]])
+        del matrix[0,0,(2,2)]
+        self.assertIsNone(assignments(2)[2,0])
+        self.assertEqual(assignments(2)[0,2], [])

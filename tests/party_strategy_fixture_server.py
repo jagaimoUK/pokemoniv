@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 os.environ['PVP_ENGINE'] = 'direct'
 os.environ['PVP_API_KEY'] = 'fixture-' + 'x'*32
 import pvpoke_batch_v2 as engine
+import pvpoke_tactical_history as history
 import pvpoke_mcp_remote as gateway
 from pvpoke_party_backend import PartyBuilder, owned_candidates_for_party
 from pvpoke_battle_store import BattleStore
@@ -186,9 +187,11 @@ meta_csv = ''.join(','.join(row[k] for k in
     ('species','fast','charged1','charged2')) + '\n' for row in meta_rows)
 meta_live.sync(work, meta_csv, species)
 _, alternate_csv, _ = meta_live._validated_upload(work, meta_csv, species)
-meta_presets.save(work, {'action':'create', 'revision':meta_presets.listing(work)['revision'],
-    'name':'Alternate fixture', 'csv':alternate_csv,
-    'expected_sha256':hashlib.sha256(alternate_csv.encode()).hexdigest()}, species)
+# The restart smoke reuses its synthetic archive across two processes.
+if not any(item['name'] == 'Alternate fixture' for item in meta_presets.listing(work)['items']):
+    meta_presets.save(work, {'action':'create', 'revision':meta_presets.listing(work)['revision'],
+        'name':'Alternate fixture', 'csv':alternate_csv,
+        'expected_sha256':hashlib.sha256(alternate_csv.encode()).hexdigest()}, species)
 saved_info = {}
 if NATIVE and os.environ.get('PARTY_TEST_SAVED_PAIR') == '1':
     listing = meta_presets.listing(work)
@@ -228,13 +231,16 @@ if NATIVE:
 
 def request(path, payload=None, **kwargs):
     if NATIVE and (path.startswith('/api/team-battle/') or path in ('/api/tournament/cp-matchups','/api/tournament/calculation-version') or
-                   (SPECTATOR_E2E and path in ('/api/party/start','/api/party/status','/api/party/cancel'))):
+                   (SPECTATOR_E2E and path in ('/api/party/start','/api/party/pattern-favorites','/api/party/status','/api/party/cancel'))):
         return network_request(path,payload,**kwargs)
     args = payload or {}
     if path == '/api/catalog':return {'ready':True,'species':catalog,'moves':{
         m['moveId']:{'name':m['name'],'name_ja':public_catalog()['moves'].get(m['moveId'],{}).get('ja')}
         for m in gm['moves']}}
     action = path.rsplit('/',1)[-1]
+    owner = (kwargs.get('headers') or {}).get(history.OWNER_HEADER)
+    if action in ('start','status','cancel') and not history.OWNER.fullmatch(owner or ''):
+        raise ValueError('Missing synthetic job owner')
     if action == 'meta-weights':return party.meta_weights(args.get('changes'))
     if action == 'owned-candidates':
         if 'identity_lookup' in args:
@@ -249,11 +255,11 @@ def request(path, payload=None, **kwargs):
         return result
     if action == 'save':return party.save_party(args,inventory=ownership)
     if action == 'start':return party.start(args,catalog=catalog,species=species,cpms=cpms,
-        engine=engine,work=work,global_lock=lock,global_status=state)
+        engine=engine,work=work,global_lock=lock,global_status=state,run_owner=owner)
     if action == 'status' and 'selection_comparison' in args:
-        return party.compare_selection(args['job_id'], args['selection_comparison'], run_owner='instance')
-    if action == 'status':return party.run_status(args['job_id'])
-    if action == 'cancel':return party.cancel(args['job_id'])
+        return party.compare_selection(args['job_id'], args['selection_comparison'], run_owner=owner)
+    if action == 'status':return party.run_status(args['job_id'],run_owner=owner)
+    if action == 'cancel':return party.cancel(args['job_id'],run_owner=owner)
     if action == 'compare-swap':return party.compare_swap(args,catalog=catalog,species=species,cpms=cpms,engine=engine,work=work)
     if action == 'mega-importance':return party.mega_importance(args,catalog=catalog,species=species,cpms=cpms,engine=engine,work=work)
     raise ValueError(path)

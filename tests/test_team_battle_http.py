@@ -555,6 +555,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
         before=self.store.path.read_bytes()
         code, opening=self._snapshot_start_quick(saved)
         self.assertEqual(code,200,opening)
+        self.assertEqual(opening["opening_revision"], 0)
         session=self.sessions._sessions[opening["battle_id"]]
         path=session.environment._gamemaster
         self.assertNotEqual(path,self.master)
@@ -575,7 +576,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
         result, restarted=self.request("restart",self._snapshot_revision(
             self.request("state",self.reference(opening))[1]))
         self.assertEqual(result,200,restarted)
+        self.assertEqual(restarted["opening_revision"], restarted["revision"])
         terminal,actions=self._snapshot_native_rollout(restarted)
+        self.assertEqual(terminal["opening_revision"], restarted["revision"])
         status, reviewed=self.request("review",self._snapshot_revision(terminal))
         self.assertEqual(status,200,reviewed)
         self.assertEqual(reviewed["status"],"complete",reviewed)
@@ -583,10 +586,12 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self._snapshot_private_mask(opening,saved)
         result, rematched=self.request("rematch",self._snapshot_revision(terminal))
         self.assertEqual(result,200,rematched)
+        self.assertEqual(rematched["opening_revision"], terminal["revision"] + 1)
         self.assertEqual(rematched["observation"],opening["observation"])
         pin_digest = sha256(path.read_bytes()).hexdigest()
         self.assertEqual(session.environment.private_replay()["game_data_sha256"], pin_digest)
         repeated,again=self._snapshot_native_rollout(rematched)
+        self.assertEqual(repeated["opening_revision"], rematched["revision"])
         self.assertEqual(again,actions)
         self.assertEqual(repeated["result"],terminal["result"])
         review_code, replay_review = self.request("review", self._snapshot_revision(repeated))
@@ -1246,20 +1251,38 @@ class TeamBattleHTTPTests(unittest.TestCase):
                          [row["cp"] for row in enemy])
 
     def test_bo3_scores_native_results_once_and_keeps_the_same_six(self):
-        scope = "synthetic-owner"
-        kwargs = dict(catalog=self.catalog, species=self.species, cpms=self.cpms, engine=web.engine)
-        own = battle.prepare_free_roster(self.rows, **kwargs)
-        enemy = battle.prepare_free_roster(self.enemy, **kwargs)
-        for selections, score in [
+        # Drive both sides of a split series through the default practice CPU.
+        win, loss = "0,4,5|0", "0,1,4|0"
+        self._assert_native_series([
+            ([win, win], (2, 0)),
+            ([loss, loss], (0, 2)),
+            ([win, loss, win], (2, 1)),
+            # This lead won under the legacy policy. After a split, require game three.
+            (["0,1,3|0", win, loss], (1, 2)),
+        ])
+
+    def test_bo3_legacy_native_results(self):
+        # The original seed and selections belong to the legacy CPU.
+        cases = [
             (["0,1,3|0", "0,4,5|0"], (2, 0)),
             (["0,1,4|0", "0,1,5|0"], (0, 2)),
             (["0,1,3|0", "0,1,4|0", "0,4,5|0"], (2, 1)),
             (["0,1,2|0", "0,1,3|0", "0,4,5|0"], (2, 0)),
-        ]:
+        ]
+        with patch.object(battle, "PracticeSelection", battle.SixToThreeEnvironment):
+            self._assert_native_series(cases)
+
+    def _assert_native_series(self, cases):
+        scope = "synthetic-owner"
+        kwargs = dict(catalog=self.catalog, species=self.species, cpms=self.cpms, engine=web.engine)
+        own = battle.prepare_free_roster(self.rows, **kwargs)
+        enemy = battle.prepare_free_roster(self.enemy, **kwargs)
+        for selections, score in cases:
             with self.subTest(selections=selections):
                 start = self.sessions.start(scope, self.master, own, enemy, [2, 3, 5],
                                             ordered_selection=True, best_of_three=True)
                 state = start
+                outcomes = []
                 try:
                     for selection in selections:
                         state = self.sessions.operate(scope, "step", self.step_payload(state, selection))
@@ -1278,6 +1301,15 @@ class TeamBattleHTTPTests(unittest.TestCase):
                             self.sessions.operate(scope, "step", last)
                         self.assertEqual(replay.exception.status, 409)
                         series = state["best_of_three"]
+                        outcome = state["result"]["outcome"]
+                        self.assertIn(outcome, ("self_ko_win", "opponent_ko_win", "timeout"))
+                        if outcome != "timeout":
+                            outcomes.append(outcome)
+                        self.assertEqual([game["outcome"] for game in series["games"]], outcomes)
+                        wins = outcomes.count("self_ko_win")
+                        losses = outcomes.count("opponent_ko_win")
+                        self.assertEqual((series["wins"], series["losses"]), (wins, losses))
+                        self.assertEqual(series["complete"], max(wins, losses) == 2)
                         if state["status"] == "truncated":
                             self.assertEqual((series["game"], series["games"]), (1, []))
                         reference = self._snapshot_revision(state)

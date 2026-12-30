@@ -13,6 +13,60 @@ def _canonical(choice):
     return choice[0], *sorted(choice[1:])
 
 
+def pattern_source(data, version):
+    from pvpoke_calculation_version import content_hash
+    from pvpoke_data_snapshot import FILES, SOURCE_UPDATED_AT
+    try:
+        pinned = content_hash(data / "gamemaster.json") == FILES["gamemaster.json"][1]
+    except OSError:
+        pinned = False
+    from pvpoke_party_opponent_contrast import tactics_revision
+    return {"schema": "patterns-v2", "tactics": tactics_revision(version),
+            "calculation": version[:12], "updated_at": SOURCE_UPDATED_AT if pinned else None}
+
+
+def _opponent_estimates(orders, own_roster, matrix):
+    """Uncalibrated public-six coverage and lead fit. No access to the submitted picks."""
+    # Reuse the same 1v1 cells. Positive is good for the opposing side.
+    def edge(a, b):
+        values = [lookup(matrix, a, b, (n, n)) for n in range(3)]
+        if any(x is None for x in values):
+            return None
+        return 1500 - sum(values)
+
+    rivals = {b for order in orders for b in order}
+    edges = {(a, b): edge(a, b) for a in own_roster for b in rivals}
+    estimates = []
+    for order in orders:
+        row = {"selection": list(order), "score": None}
+        estimates.append(row)
+        if any(edges[a, b] is None for a in own_roster for b in order):
+            continue
+        best = [max(edges[a, b] for b in order) for a in own_roster]
+        lead = [edges[a, order[0]] for a in own_roster]
+        scale = len(own_roster) * 3
+        row.update(score=round((sum(best) + sum(lead)) / (2 * scale), 1),
+                   coverage=round(sum(best) / scale, 1), lead=round(sum(lead) / scale, 1),
+                   covered=sum(x > 0 for x in best),
+                   strongest=own_roster[best.index(max(best))], weakest=own_roster[best.index(min(best))],
+                   high=round(max(best) / 3, 1), low=round(min(best) / 3, 1))
+    return estimates
+
+
+
+def recommendation_preview(comparisons, own_roster, matrix):
+    """Reuse the existing recommended row. No second static_bounds pass."""
+    top = comparisons[0]
+    orders = [r["selection"] for r in top["cells"]]
+    patterns = [{"selection": [lead, *back], "own_relative_floor": row["floor"],
+                 "own_lead_rating_2_2": lookup(matrix, top["selection"][0], lead)}
+                for row in top["cells"] for lead, a, b in [row["selection"]]
+                for back in ((a, b), (b, a))]
+    return {"kind": "static_relative_comparison", "selected": {"selection": top["selection"]},
+            "opponent_patterns": patterns, "opponent_estimates": _opponent_estimates(orders, own_roster, matrix),
+            "comparison": comparisons, "alternatives": [], "backline_order_scored": False}
+
+
 def review_after_choice(chosen, own_roster, opponent_roster, matrix, *,
                         own_clause=None, opponent_clause=None, mega_ids=None,
                         max_megas=None, suggested=()):
@@ -78,7 +132,7 @@ def review_after_choice(chosen, own_roster, opponent_roster, matrix, *,
         patterns.append({**row, "selection": [lead, back_b, back_a]})
     return {"kind": "static_relative_comparison", "backline_order_scored": False,
             "selected": current, "opponent_patterns": patterns, "alternatives": alternates,
-            "comparison": comparison}
+            "comparison": comparison, "opponent_estimates": _opponent_estimates(enemy, own_roster, matrix)}
 
 
 OPPONENT_MODES = ("random", "hard", "even", "easy")

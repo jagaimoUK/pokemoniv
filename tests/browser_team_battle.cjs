@@ -1240,6 +1240,23 @@ async function withNativeGateway(check,charged='',disguise=false,manual=false) {
   }
 }
 
+// The gateway creates these synthetic sessions out of band. Attach the
+// real state response before testing the UI's live-session recovery.
+async function attachNativeBattle(page, {battle_id,revision}, {opening=false,pause=false}={}) {
+  return page.evaluate(async ({id,revision,opening,pause})=>{
+    if(current!==null) throw Error('Expected setup before attaching a fixture battle');
+    const state=await api(route+'state',{battle_id:id});
+    if(state?.battle_id!==id||state.revision!==revision)
+      throw Error('Unexpected fixture battle identity or revision');
+    current=state;
+    if(opening)beginOpening();
+    if(pause)pausedAt=performance.now();
+    render();
+    if(pause)stopBattleClock();
+    return state;
+  },{id:battle_id,revision,opening,pause});
+}
+
 async function checkPacketImpactDom(browser, width) {
   const context=await browser.newContext({viewport:{width,height:800},reducedMotion:'no-preference'});
   const page=await context.newPage();
@@ -1318,7 +1335,7 @@ async function checkFastHitMotifsNative(browser,origin,width,reduced) {
     const created=await ctx.request.post(origin+route+'start',{headers:{Origin:origin},
       data:{quick_three:true,own_members:playerMembers,opponent_members:cpuMembers}});
     assert.equal(created.status(),200,await created.text());const opening=await created.json();
-    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    await attachNativeBattle(page,opening,{opening:true});
     const pure=await page.evaluate(()=>typeof selectFastHitVisual==='function'&&!('motifs' in window));
     assert.equal(pure,true,'production HTML must include the private-scope visual adapter');
     const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();await field.tap();
@@ -1379,7 +1396,7 @@ async function checkFastInputAndHitFeedback(browser, origin, width, hold) {
       data:{quick_three:true,own_members:[0,2,3].map(i=>rows[i]),opponent_members:[1,4,5].map(i=>rows[i])}});
     assert.equal(created.status(),200);
     const opening=await created.json();
-    await page.evaluate(async id=>{await syncState(id);beginOpening();render();},opening.battle_id);
+    await attachNativeBattle(page,opening,{opening:true});
     assert.equal(await page.locator('#autotap').isChecked(),false);
     const field=page.locator('#battle-tap');await field.scrollIntoViewIfNeeded();
     const p=await field.boundingBox(), x=p.x+p.width*.5,y=p.y+p.height*.34;
@@ -1483,7 +1500,7 @@ async function checkDisguiseBanner(browser,origin,width) {
     let state=await created.json();
     const id=state.battle_id;
     // No fixture-generated observation: attach only by the actual state endpoint.
-    await page.evaluate(async id=>{await syncState(id);beginOpening();pausedAt=performance.now();render();stopBattleClock();},id);
+    await attachNativeBattle(page,state,{opening:true,pause:true});
     await notRevealed(state);
     let revealed=false;
     for(let i=0;i<300&&state.status==='battle';i++){
@@ -1537,22 +1554,20 @@ async function checkOpponentHealth(browser,origin){
     await page.goto(origin+'/app/team-battle');
     await page.waitForFunction(()=>loaded&&!busy);
     const rows=require('./fixtures/strategy_rows.json').map(({cp,level,...r})=>({...r,level_override:level}));
-    const frame=await page.evaluate(async rows=>{
+    const target=await page.evaluate(async rows=>{
       let state=await api(route+'start',{quick_three:true,own_members:rows.slice(1,4),opponent_members:[rows[4],rows[5],rows[0]]});
       for(let i=0;i<300&&state.status==='battle';i++){
         const {battle_id,revision,observation:{opponent,legal_actions:legal}}=state;
         const active=opponent.revealed.find(r=>r.species===opponent.active_species);
         if(active?.hp_bucket_5pct===0&&active.fainted===false&&legal.length>1){
-          await syncState(battle_id);
-          pausedAt=performance.now();
-          render();
-          return current.observation;
+          return {battle_id,revision};
         }
         const action=['shield_yes','charge_1','charge_0','fast','wait'].find(a=>legal.includes(a))||legal[0];
         state=await api(route+'step',{battle_id,revision,action});
       }
     },rows);
-    assert(frame,'expected a living opponent rounded to zero');
+    assert(target,'expected a living opponent rounded to zero');
+    const {observation:frame}=await attachNativeBattle(page,target,{pause:true});
     const {active_species,revealed}=frame.opponent;
     const fainted=revealed.find(r=>r.fainted&&r.hp_bucket_5pct===0);
     assert(fainted);
@@ -1805,9 +1820,557 @@ async function checkManualRosters(browser,origin,party,other,width){
   }finally{await context.close();}
 }
 
+async function checkBo3PartyReload(browser, origin, party, opponent, width) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,
+    serviceWorkers:'block'});
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const entry=origin+'/app/team-battle';
+  const handoff=(id, revision)=>entry+'#party='+encodeURIComponent(id)+'&revision='+revision+'&keep=1';
+  const states=[];
+  page.on('request',request=>{
+    if(request.url().endsWith('/app-api/team-battle/state'))states.push(request.postDataJSON().battle_id);
+  });
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  const expectSetup=()=>page.waitForFunction(()=>loaded&&!busy&&current===null);
+  const openParty=async(id, revision=1)=>{
+    await page.goto(origin+'/app/party');
+    assert.equal((await page.goto(handoff(id, revision))).status(),200);
+    await expectSetup();
+  };
+  const start=async(enemy,format)=>{
+    await page.selectOption('#series-format',format);
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','saved');
+    await page.selectOption('#opponent',enemy);
+    await page.locator('#start').tap();
+    await page.locator('#preview').waitFor();
+    await page.waitForFunction(()=>!busy);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    return page.evaluate(()=>({id:current.battle_id,series:current.best_of_three}));
+  };
+  try {
+    const session=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{}
+    });
+    assert.equal(session.status(),200);
+    assert.equal((await page.goto(handoff(party,1))).status(),200);
+    await expectSetup();
+    assert.equal(await page.locator('#own').inputValue(),party);
+    assert.equal(page.url(),handoff(party,1),'valid link remains before starting');
+
+    const single=await start(opponent,'single');
+    assert(!single.series);
+    assert.equal(page.url(),handoff(party,1),'a single match leaves the handoff intact');
+    await page.locator('#close').tap();
+    await expectSetup();
+
+    const first=await start(opponent,'bo3');
+    await page.reload();
+    await page.locator('#preview').waitFor();
+    assert.deepEqual(await page.evaluate(()=>({id:current.battle_id,series:current.best_of_three})),first);
+    assert.equal(page.url(),entry+'#keep=1','remove only the consumed handoff parameters');
+    assert.deepEqual(states,[first.id],'reload fetches exactly the original session');
+
+    await openParty(opponent);
+    assert.equal(page.url(),handoff(opponent,1));
+    assert.equal(await page.locator('#own').inputValue(),opponent);
+    assert.deepEqual(states,[first.id],'a new valid party takes priority over the prior BO3');
+
+    for(const [id,revision,reason] of [
+      ['unowned-synthetic-party',1,'現在のアカウントで開けません'],
+      [party,'not-a-revision','対戦リンクが無効です'],
+    ]){
+      await openParty(id,revision);
+      assert.equal(page.url(),handoff(id,revision));
+      assert.equal(await page.locator('#own').inputValue(),'');
+      assert.match(await page.locator('#status').textContent(),new RegExp(reason));
+      assert.deepEqual(states,[first.id],'invalid input must not recover an existing BO3');
+    }
+    await openParty(party,99);
+    assert.equal(page.url(),handoff(party,99),'preserve an invalid link for the initial error');
+    assert.equal(await page.locator('#own').inputValue(),'');
+    assert.match(await page.locator('#status').textContent(),/保存パーティが更新されました/);
+    assert.deepEqual(states,[first.id],'a stale party link does not trigger BO3 recovery');
+    await page.selectOption('#own',opponent);
+    await page.evaluate(()=>history.replaceState({...history.state,testMarker:'keep'},'',location.href));
+    const second=await start(party,'bo3');
+    assert.notEqual(second.id,first.id);
+    assert.deepEqual(second.series,{wins:0,losses:0,complete:false,game:1,games:[]});
+    assert.equal(page.url(),entry+'#keep=1');
+    await page.reload();
+    await page.locator('#preview').waitFor();
+    assert.deepEqual(await page.evaluate(()=>({id:current.battle_id,series:current.best_of_three})),second);
+    assert.equal(await page.evaluate(()=>history.state.testMarker),'keep');
+    assert.deepEqual(states,[first.id,second.id],'manual selection after a stale link restores the new BO3');
+
+    // Another tab may inherit sessionStorage without the history entry that started the BO3.
+    const popupStates=[];
+    await context.route('**/app-api/team-battle/state',route=>{
+      if(new URL(route.request().url()).origin!==origin)return route.abort();
+      if(route.request().frame().page()!==page)popupStates.push(route.request().postDataJSON().battle_id);
+      return route.continue();
+    });
+    const popupEvent=page.waitForEvent('popup');
+    await page.evaluate(url=>{window.open(url);},entry);
+    const popup=await popupEvent;
+    await popup.waitForFunction(()=>loaded&&!busy&&current===null);
+    await popup.locator('#restore-series').waitFor();
+    assert.deepEqual(popupStates,[],'a copied recovery record does not authorize another tab to auto-restore');
+
+    // Older versions stored the ID and timer without proof from the originating history entry.
+    await popup.evaluate(()=>{
+      const {id,seconds}=JSON.parse(sessionStorage.getItem('pokemoniv.bo3'));
+      sessionStorage.setItem('pokemoniv.bo3',JSON.stringify({id,seconds}));
+    });
+    await popup.reload();
+    await popup.waitForFunction(()=>loaded&&!busy&&current===null);
+    await popup.locator('#restore-series').waitFor();
+    assert.deepEqual(popupStates,[],'an old-format record requires explicit recovery');
+    await popup.locator('#restore-series').tap();
+    await popup.locator('#preview').waitFor();
+    assert.deepEqual(await popup.evaluate(()=>({id:current.battle_id,series:current.best_of_three})),second);
+    assert.deepEqual(popupStates,[second.id]);
+    await popup.reload();
+    await popup.locator('#preview').waitFor();
+    assert.deepEqual(await popup.evaluate(()=>({id:current.battle_id,series:current.best_of_three})),second);
+    assert.deepEqual(popupStates,[second.id,second.id],'explicit recovery confirms the new history entry');
+    await popup.locator('#close').tap();
+    await popup.waitForFunction(()=>!busy&&current===null);
+    const missing=page.waitForResponse(r=>r.url().endsWith('/app-api/team-battle/state'));
+    await page.reload();
+    assert.equal((await missing).status(),404);
+    await expectSetup();
+    assert(await page.locator('#preview').isHidden());
+
+    console.log(width+'px: BO3 reload, manual selection after a stale link, and closed-session fallback PASS');
+  } finally {
+    await context.close();
+  }
+}
+
+const bo3StartCases=[
+  {name:'storage refused before start',width:320,fault:'storage-before',plain:true},
+  {name:'unresolved-start marker refused before same-party start',width:390,fault:'marker-before',plain:true},
+  {name:'history refused before start',width:390,fault:'history-before',plain:true},
+  {name:'both writes refused through reload',width:390,fault:'both-before',plain:true,persist:true},
+  {name:'both writes refused until reload',width:320,fault:'both-before',plain:true},
+  {name:'confirmed reload unavailable while both writes refused',width:390,fault:'state-unavailable'},
+  {name:'storage refused after start',width:390,fault:'storage-after',plain:true},
+  {name:'history refused after start',width:320,fault:'history-after'},
+  {name:'plain reload before start response',width:320,fault:'reload',plain:true},
+  {name:'linked reload before start response',width:390,fault:'reload'},
+  {name:'another party before start response',width:390,fault:'replace'},
+  {name:'server refused start',width:320,fault:'refused'},
+];
+
+async function checkBo3StartInterrupted(browser,origin,party,opponent,{name,width,fault,plain,persist}) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,
+    serviceWorkers:'block'});
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const entry=origin+'/app/team-battle';
+  const link=id=>entry+'#party='+encodeURIComponent(id)+'&revision=1&keep=1';
+  const setup=()=>page.waitForFunction(()=>loaded&&!busy&&current===null);
+  const saved=()=>page.evaluate(()=>JSON.parse(sessionStorage.getItem('pokemoniv.bo3')));
+  const read=()=>page.evaluate(()=>({id:current.battle_id,series:current.best_of_three}));
+  const empty={wins:0,losses:0,complete:false,game:1,games:[]};
+  const states=[],starts=[];
+  page.on('request',request=>{
+    if(request.url().endsWith('/app-api/team-battle/state'))states.push(request.postDataJSON().battle_id);
+    if(request.url().endsWith('/app-api/team-battle/start'))starts.push(request.postDataJSON());
+  });
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  const start=async enemy=>{
+    await page.selectOption('#series-format','bo3');
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','saved');
+    await page.selectOption('#opponent',enemy);
+    await page.locator('#start').tap();
+  };
+  const refuseStorage=(key='pokemoniv.bo3')=>page.evaluate(deniedKey=>{
+    const setItem=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(name,value){
+      if(this===sessionStorage&&name===deniedKey){
+        throw new DOMException('Synthetic BO3 storage failure','QuotaExceededError');
+      }
+      return setItem.call(this,name,value);
+    };
+    sessionStorage.setItem('unrelated','retained');
+  },key);
+  const refuseBoth=()=>{
+    const allow='synthetic-allow-bo3-writes';
+    if(localStorage.getItem(allow))return;
+    const replace=history.replaceState,set=Storage.prototype.setItem;
+    window.allowBo3Writes=()=>{
+      localStorage.setItem(allow,'1');
+      history.replaceState=replace;
+      Storage.prototype.setItem=set;
+      delete window.allowBo3Writes;
+    };
+    history.replaceState=()=>{throw new DOMException('Synthetic history failure','SecurityError');};
+    Storage.prototype.setItem=function(name,value){
+      if(this===sessionStorage)throw new DOMException('Synthetic session storage failure','QuotaExceededError');
+      return set.call(this,name,value);
+    };
+  };
+  const ready=Promise.withResolvers(),deliver=Promise.withResolvers();
+  try {
+    const session=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{}
+    });
+    assert.equal(session.status(),200);
+    await page.goto(link(party));
+    await setup();
+    await start(opponent);
+    await page.locator('#preview').waitFor();
+    const previous=await read();
+    assert.deepEqual(previous.series,empty);
+    const previousRecord=await saved();
+    assert.equal(previousRecord.id,previous.id);
+
+    if(fault==='state-unavailable'){
+      // Reload the originating history entry, with its confirmed recovery record.
+      await page.addInitScript(refuseBoth);
+      await page.route('**/app-api/team-battle/state',route=>route.fulfill({
+        status:503,json:{error:'Synthetic temporary state failure'}
+      }),{times:1});
+      const unavailable=page.waitForResponse(r=>r.url().endsWith('/app-api/team-battle/state'));
+      await page.reload();
+      assert.equal((await unavailable).status(),503);
+      await setup();
+      assert.match(await page.locator('#status').textContent(),/保存したBO3の復元を保留しています/);
+      assert.deepEqual(states,[previous.id]);
+      assert.deepEqual(await saved(),previousRecord);
+
+      await page.selectOption('#own',party);
+      await page.selectOption('#cpu-mode','manual');
+      await page.selectOption('#opponent-source','saved');
+      await page.selectOption('#opponent',opponent);
+      assert(await page.locator('#series-format option[value=bo3]').isDisabled());
+      assert(await page.locator('#series-format option[value=single]').isEnabled());
+      assert(await page.locator('#start').isEnabled(),'single-match setup remains available');
+      assert.equal(starts.length,1,'only the original BO3 start was sent');
+      assert(await page.locator('#restore-series').isEnabled());
+
+      const resumed=page.waitForResponse(r=>r.url().endsWith('/app-api/team-battle/state'));
+      await page.locator('#restore-series').tap();
+      assert.equal((await resumed).status(),200);
+      await page.locator('#preview').waitFor();
+      assert.deepEqual(await read(),previous);
+      assert.deepEqual(await saved(),previousRecord);
+      assert.deepEqual(states,[previous.id,previous.id]);
+      assert.equal(starts.length,1);
+      console.log(width+'px BO3 '+name+' PASS');
+      return;
+    }
+
+    const nextOwn=fault==='marker-before'?party:opponent;
+    const nextEnemy=nextOwn===party?opponent:party;
+    await page.goto(origin+'/app/party');
+    await page.goto(link(nextOwn));
+    await setup();
+    assert.equal(await page.locator('#own').inputValue(),nextOwn);
+    if(plain)await page.evaluate(url=>history.replaceState(history.state,'',url),entry);
+    const atStart=plain?entry:link(nextOwn);
+    assert.equal(page.url(),atStart);
+
+    const refuseHistory=()=>page.evaluate(()=>{
+      history.replaceState=()=>{throw new DOMException('Synthetic history failure','SecurityError');};
+    });
+    if(fault==='storage-before')await refuseStorage();
+    if(fault==='marker-before')await refuseStorage('pokemoniv.bo3.start');
+    if(fault==='history-before')await refuseHistory();
+    if(fault==='both-before'){
+      if(persist)await page.addInitScript(refuseBoth);
+      await page.evaluate(refuseBoth);
+    }
+    if(fault==='refused'){
+      await page.route('**/app-api/team-battle/start',route=>route.fulfill({
+        status:400,json:{error:'Synthetic start rejection'}
+      }),{times:1});
+    }
+    const held=['storage-after','history-after','reload','replace'].includes(fault);
+    if(held){
+      await page.route('**/app-api/team-battle/start',async route=>{
+        let response,body;
+        try{
+          response=await route.fetch({timeout:8000});
+          body=await response.json();
+        }catch(error){
+          ready.resolve({error});
+          await route.abort().catch(()=>{});
+          return;
+        }
+        ready.resolve({status:response.status(),body});
+        if(await deliver.promise)await route.fulfill({response});
+        else await route.abort().catch(()=>{});
+      },{times:1});
+    }
+
+    const requested=held?page.waitForRequest(r=>r.url().endsWith('/app-api/team-battle/start')):null;
+    await start(nextEnemy);
+    await requested;
+    if(fault.endsWith('-before')){
+      await page.locator('#status').filter({hasText:'対戦は開始していません'}).waitFor();
+      await setup();
+      assert.equal(starts.length,1,'the failing prerequisite must not send a second start');
+      assert.equal(page.url(),atStart);
+      assert.deepEqual(await saved(),previousRecord);
+      await page.reload();
+      await setup();
+      if(fault==='both-before'){
+        assert(await page.locator('#restore-series').isVisible(),'unconfirmed recovery is available only by explicit action');
+        assert(await page.locator('#series-status').isHidden());
+        assert.equal(await page.evaluate(()=>typeof window.allowBo3Writes==='function'),Boolean(persist));
+        if(persist)await page.evaluate(()=>window.allowBo3Writes());
+      }else{
+        assert.match(await page.locator('#status').textContent(),/対戦は開始していません/);
+      }
+      assert.deepEqual(await saved(),previousRecord);
+    }else if(fault==='refused'){
+      await page.locator('#status').filter({hasText:'Synthetic start rejection'}).waitFor();
+      await setup();
+      assert.equal(page.url(),atStart);
+      await page.reload();
+      await setup();
+      assert.equal(await page.locator('#own').inputValue(),opponent);
+      assert.doesNotMatch(await page.locator('#status').textContent(),/自動復元を停止しました/);
+      assert.deepEqual(await saved(),previousRecord);
+    }else{
+      const {status,body,error}=await ready.promise;
+      if(error)throw error;
+      assert.equal(status,200);
+      assert.deepEqual(body.best_of_three,empty);
+      assert.notEqual(body.battle_id,previous.id);
+      assert(await page.evaluate(()=>busy&&current===null));
+      if(fault.endsWith('-after')){
+        if(fault==='storage-after')await refuseStorage();
+        else await refuseHistory();
+        deliver.resolve(true);
+        await page.locator('#series-score').filter({hasText:'自動復元できません'}).waitFor();
+        assert.deepEqual(await read(),{id:body.battle_id,series:empty});
+        assert.equal(page.url(),atStart);
+      }else if(fault==='replace'){
+        await page.evaluate(url=>{location.hash=new URL(url).hash;},link(party));
+        await page.waitForURL(link(party));
+        deliver.resolve(true);
+        await page.locator('#preview').waitFor();
+        assert.deepEqual(await read(),{id:body.battle_id,series:empty});
+        assert.equal(page.url(),link(party));
+      }
+      await page.reload();
+      deliver.resolve(false);
+      await setup();
+      assert(await page.locator('#preview').isHidden());
+      assert(await page.locator('#series-status').isHidden());
+      if(fault==='replace'){
+        assert.equal(page.url(),link(party));
+        assert.equal(await page.locator('#own').inputValue(),party);
+        assert.equal((await saved()).id,body.battle_id);
+      }else{
+        assert.match(await page.locator('#status').textContent(),/自動復元を停止しました/);
+        assert.equal(page.url(),atStart);
+        if(fault==='history-after')assert.equal((await saved()).id,body.battle_id);
+        else assert.deepEqual(await saved(),previousRecord);
+      }
+    }
+    assert.deepEqual(states,[],'no interrupted start may recover the previous BO3');
+    assert.equal(starts.length,fault.endsWith('-before')?1:2,'no implicit duplicate starts');
+    if(fault==='history-before'||fault==='both-before'){
+      await page.selectOption('#own',opponent);
+      await start(party);
+      await page.locator('#preview').waitFor();
+      const retry=await read();
+      assert.notEqual(retry.id,previous.id);
+      assert.deepEqual(retry.series,empty);
+      assert.equal((await saved()).id,retry.id);
+      await page.reload();
+      await page.locator('#preview').waitFor();
+      assert.deepEqual(await read(),retry);
+      assert.deepEqual(states,[retry.id]);
+      assert.equal(starts.length,2,'only the newly requested BO3 was sent');
+    }
+    console.log(width+'px BO3 '+name+' PASS');
+  } finally {
+    deliver.resolve(false);
+    await context.close();
+  }
+}
+
+async function checkBo3AcrossHistory(browser,origin,party,opponent,width) {
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,
+    serviceWorkers:'block'});
+  const page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const listing=origin+'/app/party',battle=origin+'/app/team-battle';
+  const starts=[],states=[],steps=[],navigation=[];
+  const warning='自動復元を停止しました';
+  const previousResume='前の保存済みBO3を再開';
+  const readRecord=()=>page.evaluate(()=>sessionStorage.getItem('pokemoniv.bo3'));
+  const readPending=()=>page.evaluate(()=>sessionStorage.getItem('pokemoniv.bo3.start'));
+  const readMatch=()=>page.evaluate(()=>({
+    id:current?.battle_id??null,series:current?.best_of_three??null,
+    roster:current?.observation?.own_six?.map(row=>row.species)??null
+  }));
+  await page.addInitScript(()=>{
+    window.bo3PageShows=[];
+    addEventListener('pageshow',event=>{
+      window.bo3PageShows.push({
+        persisted:event.persisted,type:performance.getEntriesByType('navigation')[0]?.type??null
+      });
+    });
+  });
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  page.on('request',request=>{
+    if(request.url().endsWith('/app-api/team-battle/start'))starts.push(request.postDataJSON().party_id);
+    if(request.url().endsWith('/app-api/team-battle/state'))states.push(request.postDataJSON().battle_id);
+    if(request.url().endsWith('/app-api/team-battle/step'))steps.push(request.postDataJSON().battle_id);
+  });
+  const openParty=async id=>{
+    await page.waitForURL(listing);
+    await page.locator('#partyLibraryOpen').tap();
+    await page.selectOption('#saved',id);
+    await page.locator('#load').tap();
+    await page.locator('#partyLibraryMessage').filter({hasText:'読み込みました'}).waitFor();
+    const anchor=page.locator('#partyBattleLink');
+    await anchor.waitFor();
+    const url=new URL(await anchor.getAttribute('href'),origin);
+    assert.equal(url.origin+url.pathname,battle);
+    assert.equal(new URLSearchParams(url.hash.slice(1)).get('party'),id);
+    await anchor.tap();
+    await page.waitForURL(url.href);
+    await page.waitForFunction(()=>loaded&&!busy&&current===null);
+    assert.equal(await page.locator('#own').inputValue(),id);
+    return url.href;
+  };
+  const start=async enemy=>{
+    await page.selectOption('#series-format','bo3');
+    await page.selectOption('#cpu-mode','manual');
+    await page.selectOption('#opponent-source','saved');
+    await page.selectOption('#opponent',enemy);
+    await page.locator('#start').tap();
+  };
+  const move=async(action,url)=>{
+    if(action==='reload')await page.reload();
+    else if(action==='back')await page.goBack({waitUntil:'commit'});
+    else await page.goForward({waitUntil:'commit'});
+    await page.waitForURL(url);
+  };
+  try{
+    const session=await context.request.post(origin+'/app-api/session',{
+      headers:{Authorization:'Bearer '+key},data:{}
+    });
+    assert.equal(session.status(),200);
+    await page.goto(listing);
+    await openParty(party);
+    await start(opponent);
+    await page.locator('#preview').waitFor();
+    const oldUrl=page.url(),oldMatch=await readMatch(),oldRecord=await readRecord();
+    assert.equal(oldUrl,battle,'opening BO3 confirms and consumes its previously validated handoff');
+    assert.equal(JSON.parse(oldRecord).id,oldMatch.id);
+    assert.deepEqual(oldMatch.series,{wins:0,losses:0,complete:false,game:1,games:[]});
+    assert.equal(await readPending(),null);
+
+    await page.locator('nav a[href="/app/party"]').tap();
+    const newUrl=await openParty(opponent);
+    const upstream=Promise.withResolvers();
+    await page.route('**/app-api/team-battle/start',async route=>{
+      try{
+        const response=await route.fetch({timeout:8000});
+        upstream.resolve({status:response.status(),body:await response.json()});
+      }catch(error){
+        upstream.resolve({error});
+      }
+      await route.abort('failed').catch(()=>{});
+    },{times:1});
+    const dropped=page.waitForEvent('requestfailed',{
+      predicate:request=>request.url().endsWith('/app-api/team-battle/start')
+    });
+    await start(party);
+    await dropped;
+    const {status,body,error}=await upstream.promise;
+    if(error)throw error;
+    assert.equal(status,200);
+    assert.notEqual(body.battle_id,oldMatch.id);
+    assert.notDeepEqual(body.observation.own_six.map(row=>row.species),oldMatch.roster);
+    await page.locator('#status').filter({hasText:warning}).waitFor();
+    const pending=await readPending();
+    assert(pending,'failed delivery leaves a tab-wide unresolved start');
+
+    const expectBlocked=async(label,url)=>{
+      await page.waitForFunction(()=>loaded&&!busy&&window.bo3PageShows.length>0);
+      await page.locator('#status').filter({hasText:warning}).waitFor();
+      assert.equal(page.url(),url);
+      assert.equal((await readMatch()).id,null);
+      assert(await page.locator('#setup').isVisible());
+      assert(await page.locator('#preview').isHidden());
+      assert(await page.locator('#battle').isHidden());
+      assert(await page.locator('#series-score').isHidden());
+      assert(await page.locator('#select-three').isHidden());
+      await page.getByRole('button',{name:previousResume,exact:true}).waitFor();
+      assert.equal(await readRecord(),oldRecord);
+      assert.equal(await readPending(),pending);
+      assert.deepEqual(starts,[party,opponent]);
+      assert.deepEqual(states,[]);
+      assert.deepEqual(steps,[]);
+      navigation.push([label,await page.evaluate(()=>window.bo3PageShows.at(-1))]);
+    };
+
+    await expectBlocked('new entry after response loss',newUrl);
+    await move('back',listing);
+    await move('back',oldUrl);
+    await expectBlocked('old entry after back',oldUrl);
+    await move('reload',oldUrl);
+    await expectBlocked('old entry after reload',oldUrl);
+    await move('forward',listing);
+    await move('forward',newUrl);
+    await expectBlocked('new entry after forward',newUrl);
+    await move('reload',newUrl);
+    await expectBlocked('new entry after reload',newUrl);
+
+    const resumed=page.waitForResponse(response=>response.url().endsWith('/app-api/team-battle/state'));
+    await page.getByRole('button',{name:previousResume,exact:true}).tap();
+    assert.equal((await resumed).status(),200);
+    await page.locator('#preview').waitFor();
+    assert.deepEqual(await readMatch(),oldMatch);
+    assert.match(await page.locator('#series-score').textContent(),/0–0/);
+    assert(await page.locator('#picks input:enabled').count()>=3);
+    await page.locator('#status').filter({hasText:warning}).waitFor();
+    assert.equal(await readRecord(),oldRecord);
+    assert.equal(await readPending(),pending);
+    assert.equal(page.url(),newUrl,'explicit old recovery must not consume the new party link');
+    assert.deepEqual(starts,[party,opponent]);
+    assert.deepEqual(states,[oldMatch.id]);
+    assert.deepEqual(steps,[]);
+    console.log(width+'px BO3 history navigation PASS '+JSON.stringify(navigation));
+  }finally{
+    await context.close();
+  }
+}
+
 async function main() {
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--no-sandbox']});
   try{
+    const bo3PartyOnly=process.argv.includes('--bo3-party-reload-only');
+    if(bo3PartyOnly||!process.argv.some(arg=>arg.endsWith('-only'))){
+      for(const width of [320,390]){
+        await withNativeGateway((origin,party,opponent)=>checkBo3PartyReload(browser,origin,party,opponent,width));
+      }
+      for(const testCase of bo3StartCases){
+        await withNativeGateway((origin,party,opponent)=>checkBo3StartInterrupted(browser,origin,party,opponent,testCase));
+      }
+      await withNativeGateway((origin,party,opponent)=>checkBo3AcrossHistory(browser,origin,party,opponent,320));
+      const cacheCandidate=await chromium.launch({executablePath:process.env.CHROME_BIN,
+        args:['--no-sandbox','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE 127.0.0.1'],
+        ignoreDefaultArgs:['--disable-back-forward-cache']});
+      try{
+        await withNativeGateway((origin,party,opponent)=>checkBo3AcrossHistory(cacheCandidate,origin,party,opponent,390));
+      }finally{
+        await cacheCandidate.close();
+      }
+    }
+    if(bo3PartyOnly)return;
     const hpOnly=process.argv.includes('--hp-only');
     if(hpOnly||!process.argv.some(arg=>arg.endsWith('-only')))
       await withNativeGateway(origin=>checkOpponentHealth(browser,origin));
