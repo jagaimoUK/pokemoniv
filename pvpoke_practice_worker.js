@@ -3,7 +3,7 @@
 // Versioned Web 6-to-3 transport. No RL, Quick or saved sessions.
 const readline = require("node:readline");
 const {createPracticeSession, advance, review} = require("./pvpoke_practice_review.js");
-const {PRACTICE_CPU_VERSION} = require("./pvpoke_practice_cpu.js");
+const {PRACTICE_CPU_VERSION, LEGACY_CPU_VERSION} = require("./pvpoke_practice_cpu.js");
 const MAX_INPUT = 128 * 1024;
 const MAX_OUTPUT = 1024 * 1024;
 let team = null;
@@ -27,7 +27,9 @@ async function main() {
       if (Buffer.byteLength(line) > MAX_INPUT) throw Error("Input budget exceeded");
       const input = JSON.parse(line);
       if (!input || typeof input.op !== "string") throw Error("Missing operation");
-      if (input.op !== "close" && input.cpu_version !== PRACTICE_CPU_VERSION) throw Error("Invalid CPU version");
+      const cpuVersion = input.cpu_version;
+      if (input.op !== "close" && (![PRACTICE_CPU_VERSION, LEGACY_CPU_VERSION].includes(cpuVersion) ||
+          (team && team.cpuVersion !== cpuVersion))) throw Error("Invalid CPU version");
       delete input.cpu_version;
       if (["team_reset", "team_review"].includes(input.op) &&
           (!Array.isArray(input.public_species) || input.public_species.length !== 6))
@@ -36,7 +38,7 @@ async function main() {
         if (!exact(input, ["op", "handoff", "gamemaster_path", "seed", "horizon", "web_ui", "public_species"]) ||
             input.web_ui !== true ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid team reset");
-        team = createPracticeSession(input.handoff, {
+        team = createPracticeSession(input.handoff, {cpuVersion,
           gamemasterPath: input.gamemaster_path, seed: input.seed, horizon: input.horizon,
           practiceCramorant: true, practiceSwipe: true, publicSpecies: input.public_species,
         });
@@ -51,13 +53,13 @@ async function main() {
             (input.allow_loaded_cramorant_switches !== undefined && typeof input.allow_loaded_cramorant_switches !== "boolean") ||
             input.web_ui !== true ||
             typeof input.gamemaster_path !== "string") throw Error("Invalid review request");
-        respond({ok: true, review: review({handoff: input.handoff, gamemasterPath: input.gamemaster_path,
+        respond({ok: true, review: review({cpuVersion, handoff: input.handoff, gamemasterPath: input.gamemaster_path,
           seed: input.seed, publicSpecies: input.public_species, actions: input.actions, expected: input.expected,
           practiceCramorant: input.web_ui === true, practiceSwipe: input.web_ui === true,
           allowLoadedCramorantSwitches: input.allow_loaded_cramorant_switches === true})});
       } else if (input.op === "team_replay") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid team replay");
-        respond({ok: true, replay: {...team.privateReplay(), public_species: team.preview, cpu_version: PRACTICE_CPU_VERSION}});
+        respond({ok: true, replay: {...team.privateReplay(), public_species: team.preview, cpu_version: team.cpuVersion}});
       } else if (input.op === "stats") {
         if (!team || !exact(input, ["op"])) throw Error("Invalid stats request");
         respond({ok: true, rss_bytes: process.memoryUsage().rss,

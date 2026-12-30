@@ -66,9 +66,8 @@ function analyzePracticeScenarios({handoff, gamemasterPath, seed, ownActions, ex
     check();
     const team = createTeamSession(handoff, {gamemasterPath, seed, practiceCramorant: practiceCramorant === true});
     if (cpuVersion === null) return {...team, current: chooseTeamCpu};
-    const {PRACTICE_CPU_VERSION, createPracticeCpu} = require("./pvpoke_practice_cpu.js");
-    if (cpuVersion !== PRACTICE_CPU_VERSION) throw Error("Unsupported practice CPU");
-    return {...team, current: createPracticeCpu(publicSpecies)};
+    const {createPracticeCpu} = require("./pvpoke_practice_cpu.js");
+    return {...team, current: createPracticeCpu(publicSpecies, cpuVersion)};
   }
   function advance(team, action, decide) {
     function step(input) {
