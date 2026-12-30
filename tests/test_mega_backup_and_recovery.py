@@ -516,18 +516,30 @@ vm.runInContext(script, ctx);
   assert.equal($('analyze').disabled, false);
   assert.ok($('status').textContent.includes('結果の取得を中断しました'));
 
-  // 4. Mid-run input mutation rejects stale result rather than showing outdated recommendations.
+  // 4. Missing or foreign status IDs must fail closed, even for a completed result.
+  for (const reply of [{{}}, {{job_id: 'j1'}}]) {{
+    fetchHandler = async url => {{
+      if (url.endsWith('/app-api/party/start')) return {{ ok: true, json: async () => ({{ job_id: 'j2' }}) }};
+      if (url.endsWith('/app-api/party/status')) return {{ ok: true, json: async () => ({{ ...reply, status: 'done', result: {{ kind: 'analyze' }} }}) }};
+      return {{ ok: true, json: async () => ({{}}) }};
+    }};
+    await ctx.wrap('analyze');
+    assert.ok($('status').textContent.includes('受付番号が一致しません'), $('status').textContent);
+    assert.equal(vm.runInContext('activeJob', ctx), null);
+  }}
+
+  // 5. Mid-run input mutation rejects stale result rather than showing outdated recommendations.
   let mutated = false;
   fetchHandler = async (url) => {{
     if (url.endsWith('/app-api/party/start')) return {{ ok: true, json: async () => ({{ job_id: 'j2' }}) }};
     if (url.endsWith('/app-api/party/status')) {{
       if (!mutated) {{ mutated = true; $('maxMegasInThree').value = '2'; }}
-      return {{ ok: true, json: async () => ({{ status: 'done', result: {{ kind: 'analyze', selection: {{ status: '計算済み', recommendations: [] }} }} }}) }};
+      return {{ ok: true, json: async () => ({{ job_id: 'j2', status: 'done', result: {{ kind: 'analyze', selection: {{ status: '計算済み', recommendations: [] }} }} }}) }};
     }}
     return {{ ok: true, json: async () => ({{}}) }};
   }};
   await ctx.wrap('analyze');
-  assert.ok($('status').textContent.includes('計算中に入力が変更されました'));
+  assert.ok($('status').textContent.includes('計算中に入力が変更されました'), $('status').textContent);
   console.log('PARTY_UI_OFFLINE_CONFLICT_OK');
 }})().catch(e => {{ console.error(e); process.exitCode = 1; }});
 """

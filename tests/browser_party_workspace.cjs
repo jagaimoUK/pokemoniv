@@ -207,7 +207,7 @@ const readline=require('node:readline');
   await loc('#ownedOnly').check();
   await fixed.uncheck();
   // The blind entry uses only the previously captured synthetic response.
-  await p.route('**/app-api/party/status',r=>r.fulfill({json:{status:'done',result:analysis}}));
+  await p.route('**/app-api/party/status',r=>r.fulfill({json:{job_id:'blind-fixture',status:'done',result:analysis}}));
   await p.route('**/app-api/party/start',r=>r.fulfill({json:{job_id:'blind-fixture'}}));
   await click('#analyze');await loc('#partyOverview .party-report').waitFor();
   await click('[data-tab=selection]');await loc('#partyLineup').getByText('相手の選出を隠して練習').click();
