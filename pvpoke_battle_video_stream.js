@@ -1,15 +1,30 @@
 // Local-only stream routing. Used in both the phone UI and the offline CLI.
 // Timestamps below are actual presentation times (microseconds); ranges are
 // half-open. These are candidate boundaries, never recognized wins or owners.
-function videoStreamUrl(value) {
+// Only the canonical ID and an explicit viewing position survive a paste.
+// Missing time leaves the current scene usable. Ambiguous time needs editing.
+function videoStreamBookmark(value) {
   try {
-    const x=new URL(value.trim());
+    const raw=value.trim();
+    if(raw.length>2048||/[\s\\]/.test(raw))return null;
+    const x=new URL(raw.replace(/&amp;/gi,'&'));
     if(x.protocol!=='https:'||x.port||x.username||x.password)return null;
     const id=x.hostname==='youtu.be'?x.pathname.slice(1):
       ['youtube.com','www.youtube.com','m.youtube.com'].includes(x.hostname)?
         (x.pathname==='/watch'?x.searchParams.get('v'):x.pathname.match(/^\/(?:live|embed)\/([\w-]{11})\/?$/)?.[1]):null;
-    return id&&/^[\w-]{11}$/.test(id)?'https://www.youtube.com/watch?v='+id:null;
+    if(!id||!/^[-_a-zA-Z0-9]{11}$/.test(id)||x.searchParams.getAll('v').length!==(x.pathname==='/watch'?1:0))return null;
+    const url='https://www.youtube.com/watch?v='+id;
+    const stamps=[...x.searchParams.getAll('t'),...x.searchParams.getAll('start'),
+      ...new URLSearchParams(x.hash.slice(1)).getAll('t')];
+    if(!stamps.length)return {url,seconds:null};
+    const m=stamps.length===1&&/^(?:(\d{1,2})h)?(?:(\d{1,4})m)?(?:(\d{1,5})s)?$/.exec(stamps[0]);
+    const n=stamps.length===1&&/^\d{1,5}$/.test(stamps[0])?Number(stamps[0]):
+      m&&m[0]?Number(m[1]||0)*3600+Number(m[2]||0)*60+Number(m[3]||0):NaN;
+    return {url,seconds:n<86400?n:NaN};
   } catch{return null;}
+}
+function videoStreamUrl(value) {
+  return videoStreamBookmark(value)?.url||null;
 }
 
 function videoSourceUs(doc,i) {
@@ -114,7 +129,7 @@ function detectVideoSegments(samples,startUs,endUs) {
 }
 
 if(typeof module!=='undefined'&&module.exports){
-  module.exports={detectVideoSegments,videoSourceUs,videoStreamUrl,videoValidateStream,videoSwitchCandidates};
+  module.exports={detectVideoSegments,videoSourceUs,videoStreamBookmark,videoStreamUrl,videoValidateStream,videoSwitchCandidates};
   if(require.main===module){
     const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
     process.stdout.write(JSON.stringify(detectVideoSegments(input.samples,input.start,input.end)));

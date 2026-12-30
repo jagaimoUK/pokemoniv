@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict');
 const path=require('node:path'),fs=require('node:fs'),vm=require('node:vm');
 const {readVideoSamples}=require('../pvpoke_battle_video_mp4.js');
-const {videoStreamUrl,videoSourceUs,detectVideoSegments}=require('../pvpoke_battle_video_stream.js');
+const {videoStreamBookmark,videoStreamUrl,videoSourceUs,detectVideoSegments}=require('../pvpoke_battle_video_stream.js');
 const src=fs.readFileSync(process.argv[2]);
 const report=JSON.parse(fs.readFileSync(process.argv[3]));
 const scripts=['stream','stream_ui','team_ui','review_ui'].map(
@@ -33,6 +33,20 @@ for(const v of ['https://www.youtube.com.example.org/watch?v=synthetic00','http:
                 'https://a@youtu.be/synthetic00','file:///test','javascript:alert(0)','https://youtu.be/synthetic000']){
   assert.equal(videoStreamUrl(v),null);
 }
+for(const [link,time] of [
+  ['https://youtu.be/synthetic00?t=1h10m34s',4234],
+  ['https://www.youtube.com/watch?v=synthetic00&amp;t=4234s',4234],
+  ['https://m.youtube.com/watch?t=70m34s&v=synthetic00',4234],
+  ['https://www.youtube.com/embed/synthetic00?start=4234',4234],
+  ['https://www.youtube.com/live/synthetic00#t=4234',4234],
+  ['https://youtu.be/synthetic00?t=0s',0],
+  ['https://youtu.be/synthetic00?si=discard',null],
+]){
+  assert.deepEqual(videoStreamBookmark(link),{url:'https://www.youtube.com/watch?v=synthetic00',seconds:time});
+}
+for(const q of ['t=','t=-1','start=1&t=2','t=1#t=2','t=24h','t=86400','t=3s2m','t=1e3'])
+  assert.ok(Number.isNaN(videoStreamBookmark('https://youtu.be/synthetic00?'+q).seconds));
+assert.equal(videoStreamUrl('https://www.youtube.com/watch?v=synthetic00&v=synthetic01'),null);
 const micros=structuredClone(report);
 micros.schema='battle_video_playlist_us_v1';
 assert.throws(()=>validateVideoPlaylist(micros));

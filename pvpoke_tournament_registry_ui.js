@@ -972,6 +972,9 @@ function setupTournamentRegistry(){
    return;
   }
   if(e?.status===429){recordStatus.textContent=rateNotice;return;}
+  if(e?.code==='source_review_required'){
+   dropPrepared();recordStatus.textContent='出典の再確認が必要です。試合を再読込し、録画の有無・紐づけ・時刻・登場順・勝敗を確認してください。';return;
+  }
   if([404,409].includes(e?.status)){
    dropPrepared();recordStatus.textContent='選んだ試合または大会に変更があります。「保存した相手・試合を再読込」で現在の状態を確認してください。';return;
   }

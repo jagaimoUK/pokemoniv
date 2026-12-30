@@ -821,6 +821,12 @@ async function scenario(width,checkBo3=false){
    await captureP1('bo3-report');await layout();
    const open=async()=>{await tap(examples+' > summary');await tap(examples+' > .bo3-set > summary');};
    await open();await has(item,'控え（順不同）');
+   const first=examples+' > .bo3-set > article:first-of-type';
+   await has(first,'動画の有無が未確認');
+   await tap(first+' .bo3-edit > summary');await tap(first+' .bo3-no-video');
+   await tap(first+' .bo3-save');await has(root,'保存しました');await open();
+   await has(first+' .bo3-absent','動画なし');await has(root+' .bo3-absent-count','動画なし 1試合');
+   await has(item,'動画の有無が未確認');
    await tap(form+' > summary');
    const url=form+' input[type=url]',seconds=form+' input[type=number]';
    const set=async(s,value)=>js(find(s)+'.value='+JSON.stringify(value));
@@ -833,6 +839,7 @@ async function scenario(width,checkBo3=false){
    await tap(form+' .bo3-save');await has(root,'保存しました');
    await tap('#tourReadRecords');await wait('!'+find('#tourReadRecords')+'.disabled');
    await tap('#tourBo3');await has(root,'1勝後のG2');await open();
+   await has(first+' .bo3-absent','動画なし');
    const link=await js(find(item+' a')+'.href');
    assert.equal(link,'https://www.youtube.com/watch?v=abcdefghijk&t=37s');
    await has(examples,'海外');await has(item,'仮説　ABB');await has(item,'非該当　強い後続');

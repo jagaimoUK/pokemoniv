@@ -29,10 +29,18 @@ function tournamentConsultation({report,timeline,groups},games,chosen,comparison
   }));
   out.registeredOwn=rows.map(({m,source})=>({id:m.id,slots:source?.slots.map(member)??null}));
  }
+ const appearances=(m,item)=>{
+  const video=item.roles?.video;
+  if(video===undefined)return [];
+  const team=groups?.find(g=>g.id===m.roster)?.slots.map(x=>x.species)??m.selected;
+  if(!Array.isArray(video)||video.length>12||video.some((e,i)=>!Array.isArray(e)||e.length!==2||
+     (e[0]!==null&&!team.includes(e[0]))||(i===0?e[1]!=='lead':!['forced','switch','unknown'].includes(e[1]))))return null;
+  return video;
+ };
  const observations={};
  if(chosen.has('games'))observations.matches=rows.map(({m,item,source})=>({
   id:m.id,series:m.series,game:m.game,roster:m.roster,outcome:m.outcome,
-  enemy:m.selected,enemyLead:m.lead,enemyAppearances:item.roles?.video??[],
+  enemy:m.selected,enemyLead:m.lead,enemyAppearances:appearances(m,item),
   own:item.own?.map(x=>x.species).sort()??
    (source?.picks.length?source.picks.map(i=>source.slots[i].species).sort():null),
   ownLead:item.own?.[0]?.species??null,

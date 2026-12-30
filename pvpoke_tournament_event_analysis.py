@@ -519,16 +519,60 @@ def verify_role_records(registry, actor, payload):
             raise Denied("stale_input", 409)
 
 
-def link_records(db, owner, refs, event, *, material=None):
+def _role_issues(note, enemy):
+    """Omitted fields predate capture. Present values must match the save contract."""
+    video = note.get("video", [])
+    reported = note.get("reported", [None]*3)
+    bad = {}
+    if (type(video) is not list or len(video)>12 or
+            any(type(e) is not list or len(e)!=2 or (e[0] is not None and e[0] not in enemy) or
+                (e[1]!="lead" if i==0 else e[1] not in ("forced","switch","unknown"))
+                for i,e in enumerate(video))):
+        bad["video"] = video
+    if type(reported) is not list or len(reported)!=3 or not all(s is None or s in enemy for s in reported):
+        bad["reported"] = reported
+    return bad
+
+
+def _role_view(note, enemy):
+    # Never expose arbitrary legacy strings or objects in a report or repair prompt.
+    note = {k:note[k] for k in ("own","side","plan","notes","video","reported") if k in note}
+    bad = _role_issues(note, enemy)
+    if not bad:
+        return note
+    preview = {k: v if v is None or v in enemy else "…" for k,v in bad.items()}
+    return dict(note, **dict.fromkeys(bad), repair_preview=preview)
+
+
+def _video_roles(db, owner, key):
+    if not key:
+        return False
+    item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?",
+                      (owner, key)).fetchone()
+    if not item:
+        raise Denied("source_review_required", 409)
+    roles = json.loads(item[0])
+    # Older role notes may omit the video field entirely.
+    if type(roles) is not dict or type(roles.get("video", [])) is not list:
+        raise Denied("source_review_required", 409)
+    return bool(roles.get("video"))
+
+
+def link_records(db, owner, refs, event, *, material=None, requested_material=None):
     # A single revision serializes both event and supporting-material changes.
     # Bind a replay to the whole operation so it cannot become a new mixed batch.
-    target = digest([sorted(refs), event, material]) if type(refs) is list and all(type(r) is str for r in refs) else None
+    # A retry sends the same request, without the private history
+    # the server carried forward when storing the first copy.
+    target = digest([sorted(refs), event, requested_material or material]) if type(refs) is list and all(type(r) is str for r in refs) else None
     rows = _selected(db, owner, refs, target=target, writing=True)
     changes, updated = [], {}
     for row in rows:
         current = row.ref(owner)
         if material is not None:
             kind, key = material
+            if key and (kind == "video" or (kind == "roles" and _video_roles(db, owner, key))):
+                from pvpoke_tournament_bo3 import require_video_allowed
+                require_video_allowed(db, owner, row)
             previous = json.loads(row.materials).get(kind)
             changed = previous != key
             if changed:
@@ -555,11 +599,32 @@ def link_records(db, owner, refs, event, *, material=None):
     return dict(changed=len(changes), refs=[updated[r[:40]] for r in refs])
 
 
-def _materials(db, owner):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='tournament_materials_v1'").fetchone():
+def _materials(db, owner, *, timeline=False):
+    """An editable role belongs to a roster. The unscoped picker is read-only."""
+    tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tournament_materials_v1" not in tables:
         return []
-    return [dict(id=key,kind=kind,**json.loads(summary)) for key,kind,summary in db.execute(
-        "SELECT id,kind,summary FROM tournament_materials_v1 WHERE owner=? ORDER BY rowid", (owner,))]
+    opponents = {}
+    if {"tournament_record_materials_v1","tournament_rosters_v1"} <= tables:
+        for key,rid,raw in db.execute("""SELECT m.material_id,r.id,r.slots FROM tournament_record_materials_v1 m
+                                        JOIN tournament_rosters_v1 r ON r.owner=m.owner AND r.id=m.roster
+                                        WHERE m.owner=? AND m.kind='roles' AND m.material_id IS NOT NULL""", (owner,)):
+            opponents.setdefault(key, {})[rid] = {s["species"] for s in _list_slots(raw)}
+    result = []
+    for key,kind,raw in db.execute("""SELECT id,kind,CASE WHEN kind='roles' THEN content ELSE summary END
+                                     FROM tournament_materials_v1 WHERE owner=? ORDER BY rowid""", (owner,)):
+        data = json.loads(raw)
+        if kind == "roles":
+            teams = opponents.get(key, {})
+            if timeline:
+                for rid, ids in teams.items():
+                    result.append((rid, dict(id=key,kind=kind,**_role_view(data, list(ids)))))
+                continue
+            common = set.intersection(*teams.values()) if teams else set()
+            data = _role_view(data, list(common))
+        item = dict(id=key,kind=kind,**data)
+        result.append((None, item) if timeline else item)
+    return result
 
 
 def read_saved_analysis(registry, owner, key):
@@ -633,7 +698,7 @@ def link_material(registry, owner, refs, kind, value):
     """
     if kind not in ("video","party","analysis","practice","roles","bo3") or (value is not None and type(value) is not dict):
         raise Denied("invalid_input",400)
-    summary = content = key = None
+    summary = content = key = requested_material = None
     if kind in ("roles", "bo3") and (type(refs) is not list or len(refs) != 1):
         raise Denied("invalid_input",400)
     if kind == "bo3" and value is not None:
@@ -644,7 +709,8 @@ def link_material(registry, owner, refs, kind, value):
         summary = {}  # The video ID and annotations stay out of general projections.
     elif kind == "roles" and value is not None:
         if (not value or
-                set(value)!={"video","reported","plan","side","own","notes"} or
+                set(value)-{"repair"}!={"video","reported","plan","side","own","notes"} or
+                ("repair" in value and value["repair"] is not True) or
                 value["side"] not in ("own","enemy")):
             raise Denied("invalid_input",400)
         with _snapshot(registry) as db:
@@ -657,17 +723,13 @@ def link_material(registry, owner, refs, kind, value):
                 any(len({str(catalog[s].get("dex") or s.replace("_shadow", "")) for s in team}) != 6
                     for team in (own, enemy))):
             raise Denied("invalid_input",400)
-        plan, video, reported = value["plan"], value["video"], value["reported"]
+        plan = value["plan"]
         if (type(plan) is not list or len(plan)!=3 or
                 not all(type(s) is str and s in (own if value["side"]=="own" else enemy) for s in plan)
-                or len(set(plan))!=3 or type(video) is not list or len(video)>12 or
-                any(type(e) is not list or len(e)!=2 or (e[0] is not None and e[0] not in enemy) or
-                    (e[1]!="lead" if i==0 else e[1] not in ("forced","switch","unknown"))
-                    for i,e in enumerate(video)) or type(reported) is not list or len(reported)!=3 or
-                not all(s is None or s in enemy for s in reported) or
+                or len(set(plan))!=3 or _role_issues(value, enemy) or
                 type(value["notes"]) is not str or len(value["notes"])>240):
             raise Denied("invalid_input",400)
-        summary = content = value
+        summary = content = {k:v for k,v in value.items() if k != "repair"}
     elif kind == "practice" and value is not None:
         if type(refs) is not list or len(refs) != 1 or set(value) != {"battle_id"}:
             raise Denied("invalid_input", 400)
@@ -707,24 +769,80 @@ def link_material(registry, owner, refs, kind, value):
         raise Denied("invalid_input",400)
     with closing(registry._db()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if kind == "roles" and content is not None:
+            row, = _selected(db, owner, refs, writing=True)
+            prior_key = json.loads(row.materials).get("roles")
+            prior = {}
+            if prior_key:
+                item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?",
+                                  (owner, prior_key)).fetchone()
+                if not item:
+                    raise Denied("source_review_required", 409)
+                prior = json.loads(item[0])
+            bad = _role_issues(prior, enemy)
+            if bool(bad) != value.get("repair", False):
+                raise Denied("source_review_required", 409)
+            # Keep the replaced fields in private content only, including on later edits.
+            original = prior.get("_original", {})
+            history = prior.get("_original_history", [])
+            if type(original) is not dict or type(history) is not list:
+                raise Denied("source_review_required", 409)
+            repeated = {k:v for k,v in bad.items() if k in original}
+            if original or bad:
+                content = dict(content, _original={**bad, **original})
+            if history or repeated:
+                content["_original_history"] = history + ([repeated] if repeated else [])
         if kind == "bo3" and content is not None:
-            from pvpoke_tournament_bo3 import basis
+            from pvpoke_tournament_bo3 import basis, validate_appearance, video_sources
             key = digest([owner, kind, content])[:32]
-            target = digest([sorted(refs), None, (kind, key)]) if all(type(x) is str for x in refs) else None
+            requested_material = (kind, key)
+            target = digest([sorted(refs), None, requested_material]) if all(type(x) is str for x in refs) else None
             row, = _selected(db, owner, refs, target=target, writing=True)
             if row.series is None:
                 raise Denied("match_not_in_series", 422)
+            links = json.loads(row.materials)
+            if content["note"].get("no_video") and (
+                    links.get("video") or _video_roles(db, owner, links.get("roles")) or db.execute(
+                    "SELECT 1 FROM tournament_video_reviews_v1 WHERE owner=? AND roster=? AND source_key=? LIMIT 1",
+                    (owner, row.roster, row.source)).fetchone()):
+                raise Denied("source_review_required", 409)
+            previous = links.get("bo3")
+            if previous:
+                item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='bo3' AND id=?",
+                                  (owner, previous)).fetchone()
+                if not item:
+                    raise Denied("registry_not_found", 404)
+                prior = json.loads(item[0])
+                # An older form did not know about these optional controls.
+                # Removing recorded evidence must be an explicit empty value.
+                if any(prior["note"].get(k) and k not in content["note"] for k in ("sources","appearance","no_video")):
+                    raise Denied("stale_input", 409)
+                earlier = video_sources(prior["note"])
+                if earlier and content["note"].get("no_video"):
+                    raise Denied("source_review_required", 409)
+                history = prior.get("source_history", [])
+                if earlier and earlier != video_sources(content["note"]):
+                    history.append(earlier)
+                if history:
+                    content["source_history"] = history
+                key = digest([owner, kind, content])[:32]
             siblings = _records(db, owner, rosters=[row.roster], series=row.series, limit=3)
             if basis(siblings, row.game) != content["basis"]:
                 raise Denied("stale_input", 409)
+            validate_appearance(row, content["note"])
         if content is not None:
             key = key or digest([owner,kind,content])[:32]
-            db.execute("INSERT OR IGNORE INTO tournament_materials_v1 VALUES (?,?,?,?,?)",
-                       (owner,key,kind,_json(summary),_json(content)))
+            inserted = db.execute("INSERT OR IGNORE INTO tournament_materials_v1 VALUES (?,?,?,?,?)",
+                                  (owner,key,kind,_json(summary),_json(content)))
+            if kind == "roles" and not inserted.rowcount:
+                stored = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='roles' AND id=?",
+                                    (owner, key)).fetchone()
+                if not stored or _json(json.loads(stored[0])) != _json(content):
+                    raise Denied("source_review_required", 409)
         materials = _materials(db, owner)
         if key is not None and not any(m["id"]==key and m["kind"]==kind for m in materials):
             raise Denied("registry_not_found",404)
-        result = link_records(db, owner, refs, None, material=(kind,key))
+        result = link_records(db, owner, refs, None, material=(kind,key), requested_material=requested_material)
         if kind in ("roles", "bo3") and result["changed"]:
             materials = _materials(db, owner)
         return dict(**result, materials=materials, material_id=key)
@@ -764,7 +882,7 @@ def prioritized_reviews(packet, analysis):
 def prepare_records(registry, owner, refs, own):
     with _snapshot(registry) as db:
         rows = _selected(db, owner, refs)
-        materials = _materials(db,owner)
+        materials = _materials(db,owner,timeline=True)
     return _project(registry, owner, rows, own, materials=materials)
 
 
@@ -782,7 +900,7 @@ def prepare_event(registry, db, owner, *, event_id, own, opponent_id=None):
     if db is None:
         raise Denied("tournament_event_not_found",404)
     rows = list(_records(db, owner, event=event_id, opponent=opponent_id))
-    materials = _materials(db,owner)
+    materials = _materials(db,owner,timeline=True)
     tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tournament_workflow_events_v1" in tables:
         event_meta=db.execute("SELECT name,happened_on FROM tournament_workflow_events_v1 WHERE owner=? AND event_id=?",
@@ -832,7 +950,8 @@ def _project(registry, owner, rows, own, event_id=None, opponent_id=None, event_
         exact_resume=assess_exact_resume(owner,{"battle_id":f"reg:{match['id']}","source":"manual"})
         timeline.append(dict(match_id=match["id"], set_number=row.set_number, ref=row.ref(owner),
                              display_order=[species(i) for i in record.get("display_order", ())],
-                             materials=[m for m in materials if m["kind"] != "bo3" and m["id"] in links.values()],
+                             materials=[m for scope,m in materials if scope in (None,rid) and
+                                        m["kind"] != "bo3" and links.get(m["kind"]) == m["id"]],
                              round_label=row.round_label, played_on=row.played_on,
                              exact_resume=exact_resume))
     if len({r[2] for r in extra_rosters}|set(groups))>MAX_GAMES:
