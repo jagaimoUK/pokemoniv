@@ -54,7 +54,8 @@ function defend(own, here, reserves, time, foe, forecast) {
   return value > cost ? "shield_yes" : "shield_no";
 }
 
-function createPracticeCpu(preview = []) {
+function createPracticeCpu(preview = [], clockMs = BATTLE_MS) {
+  if (![BATTLE_MS, 270000].includes(clockMs)) throw Error("Invalid practice clock");
   const evaluator = createPublicEvaluator();
   const {matchup, reserve, estimateOwn} = evaluator;
   const {observe, outlook} = createForecast(preview, evaluator);
@@ -63,7 +64,7 @@ function createPracticeCpu(preview = []) {
     const foe = observe(view);
     if (legal.length === 1) return legal[0];
     const forecast = outlook(view);
-    const time = BATTLE_MS - view.elapsed_ms;
+    const time = clockMs - view.elapsed_ms;
     const shielding = legal.includes("shield_yes");
     // A charge can unlock a future entry even if no switch is legal now.
     const after = time - CHARGE_MS;

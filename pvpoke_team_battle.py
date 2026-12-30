@@ -274,7 +274,7 @@ def _validate_single_charge(row, sid, catalog, species):
                                  diagnostic=f"single_charged:{sid}")
 
 
-def prepare_roster(rows, *, catalog, species, cpms, engine):
+def prepare_roster(rows, *, catalog, species, cpms, engine, level_policy="optimize"):
     """Convert Party Builder cards in their original slot order."""
     if type(rows) is not list or len(rows) != 6 or any(type(row) is not dict for row in rows):
         raise ValueError("Exactly six saved members are required")
@@ -292,7 +292,8 @@ def prepare_roster(rows, *, catalog, species, cpms, engine):
             raise BattleRequestError(422, "保存パーティのメガ段階・追加ゲージ技はこの対戦で使えません")
         if is_mega_form(sid) or "mega" in ((species.get(sid) or {}).get("tags") or ()):
             raise BattleRequestError(422, "保存パーティのメガ・ゲンシ形態はこの対戦で使えません")
-    normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ")
+    normalized = PartyBuilder._normalize(rows, catalog, species, cpms, engine, "対戦パーティ",
+                                         level_policy=level_policy)
     roster = six([prepared_card(row) for row in normalized], prepared, with_ids=True)
     _require_battle_members(roster, species, engine, "保存パーティ")
     return roster
