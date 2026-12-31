@@ -4,7 +4,10 @@ function tournamentBo3(options){
  const tags={ABB:'ABB',XAB:'XAB',ACC:'ACC',stable:'安定先発',back:'強い後続',lure:'誘導',counter_lure:'逆誘導',counter_lead:'先発対策',adapt:'前戦への対応'};
  const regions={unknown:'地域不明',domestic:'国内',overseas:'海外'};
  const reasons={partial:'一部だけ選択',mixed_event:'大会が不一致',draw:'G1引分',g1_missing:'G1の勝敗不明',
-  after_sweep:'2連勝後にG3あり',unresolved_g2:'G2未決でG3あり',invalid:'記録の不整合',duplicate_time:'同一動画・同一時刻',region:'地域の対象外',date:'期間外',undated:'日付不明'};
+  after_sweep:'2連勝後にG3あり',unresolved_g2:'G2未決でG3あり',invalid:'記録の不整合',duplicate_time:'同一動画・同一時刻',
+  source_time:'配信の場面が未照合、または時刻が逆順',source_outcome:'配信と記録の勝敗が不一致（配信同士を含む）',
+  source_order:'映像の登場順と記録の先発が不一致',region:'地域の対象外',date:'期間外',undated:'日付不明'};
+ const outcomes={win:'自分の勝ち',loss:'相手の勝ち',draw:'引分'};
  const button=(text,action,cls)=>{
   const b=node('button',text,cls);b.type='button';b.onclick=()=>action(b);return b;
  };
@@ -44,16 +47,58 @@ function tournamentBo3(options){
  scope.append(dates,run);
  const clear=()=>{panel.replaceChildren();panel.hidden=true;};
  region.onchange=start.oninput=end.oninput=clear;clear();
+ function sourceLink(source,label,showTime=true){
+  const a=node('a',showTime?label+'（'+source.seconds+'秒から）':label);
+  a.href='https://www.youtube.com/watch?v='+encodeURIComponent(source.video_id)+'&t='+source.seconds+'s';
+  a.target='_blank';a.rel='noopener noreferrer';
+  return a;
+ }
+ const orderText=order=>order.map(id=>id?options.display(id):'不明').join(' → ');
+ function bookmark(host,source,error,changed,optional=false){
+  const url=field(host,optional?'YouTube URL（任意）':'別配信のYouTube URL',node('input'));
+  url.type='url';url.autocomplete='off';
+  url.value=source.video_id?'https://www.youtube.com/watch?v='+source.video_id:'';
+  const time=field(host,'開始秒',node('input'));
+  time.type='number';time.min='0';time.max='86399';time.value=source.seconds??'';
+  let previous=videoStreamUrl(url.value);
+  time.oninput=()=>{error.textContent='';changed();};
+  url.oninput=()=>{
+   const mark=videoStreamBookmark(url.value);
+   error.textContent='';changed();
+   if(Number.isNaN(mark?.seconds)){
+    time.value='';error.textContent='URLの時刻を読み取れません。開始秒を入力してください。';
+   }else if(mark?.seconds!=null)time.value=String(mark.seconds);
+   else if(previous&&previous!==mark?.url)time.value='';
+   previous=mark?.url;
+  };
+  return ()=>{
+   if(optional&&!url.value.trim()&&time.value===''&&!time.validity.badInput)return {video_id:null,seconds:null};
+   const canonical=videoStreamUrl(url.value),seconds=time.valueAsNumber;
+   if(!canonical||!Number.isInteger(seconds)||seconds<0||seconds>=86400){
+    error.textContent='YouTubeの動画URLと開始秒（0〜86399）を両方入力してください。';
+    (canonical?time:url).focus();return null;
+   }
+   return {video_id:new URL(canonical).searchParams.get('v'),seconds};
+  };
+ }
  function edit(host,g){
   const note=g.note||{};
-  const form=details('YouTubeの時刻・地域・戦術を記録','bo3-edit');
+  const form=details('動画の有無・時刻・地域・戦術を記録','bo3-edit');
   host.append(form);
   form.ontoggle=()=>{
    if(!form.open||form.children.length>1)return;
-   form.append(node('p','URLから動画IDだけを保存します。開始秒は別に指定してください。動画は取得しません。'));
-   const url=field(form,'YouTube URL（任意）',node('input'));
-   url.type='url';url.autocomplete='off';url.value=note.video_id?'https://www.youtube.com/watch?v='+note.video_id:'';
-   const time=field(form,'開始秒',node('input'));time.type='number';time.min='0';time.max='86399';time.value=note.seconds??'';
+   form.append(node('p','時刻付きURLを貼ると開始秒が入ります。動画は取得しません。'));
+   const error=node('p'),extras=new Map(),orders=new Map();
+   error.setAttribute('role','status');
+   const primary=bookmark(form,note,error,()=>{
+    for(const x of extras.values())x.matched.checked=false;
+    for(const inputs of orders.values())for(const input of inputs)input.value='';
+   },true);
+   const absent=field(form,'この試合は動画なし（確認済み）',node('input'));
+   absent.type='checkbox';absent.checked=note.no_video===true;absent.className='bo3-no-video';
+   form.append(node('p','未確認ならチェックせず、URLと開始秒は空欄で保存できます。','note'));
+   const correction='出典を訂正する場合は、先に「動画なし」を選ばずにURL・開始秒・別配信・登場順を外して保存してください。保存後にこの試合を開き直し、未録画を確認した場合だけ「動画なし」を選んで保存します。';
+   if(note.video_id)form.append(node('p',correction,'note'));
    const place=choice(form,'大会の地域（セット共通）',regions);place.value=note.region||'unknown';
    form.append(node('p','戦術は振り返りの仮説です。複数選べます。'));
    const read={};
@@ -72,18 +117,65 @@ function tournamentBo3(options){
      return checked.length?Object.fromEntries(checked.map(x=>[x.dataset.tag,x.value==='yes'])):null;
     };
    }
-   const error=node('p');error.setAttribute('role','status');
-   url.oninput=time.oninput=()=>{error.textContent='';};
+   const order=details('映像で確認した登場順（任意）','bo3-order');
+   order.append(node('p','試合開始から各ポケモンが初めて出た順です。見えた位置だけ入力します。PGTMの表示順は使いません。','note'));
+   for(const [key,label] of [['own','自分'],['enemy','相手']]){
+    const team=g[key];
+    if(!team.picks.length)continue;
+    const items={'':'不明'};
+    for(const id of team.picks)items[id]=options.display(id)+(id===team.lead&&!team.lead_source?'（記録の先発）':'');
+    orders.set(key,['先発','2体目','3体目'].map((place,i)=>{
+     const input=choice(order,label+'の'+place,items);
+     input.dataset.order=key+i;input.value=note.appearance?.[key]?.[i]||'';
+     input.onchange=()=>{error.textContent='';};
+     return input;
+    }));
+   }
+   if(orders.size)form.append(order);
+   const feeds=node('div');
+   function addSource(source={}){
+    const row=node('fieldset',null,'bo3-source');
+    row.style.minWidth='0';
+    row.append(node('legend','同じ試合の別配信'),
+     node('p','同じ場面を映像で照合してください。未照合や勝敗の食い違いがあるセットは集計から外します。','note'));
+    const read=bookmark(row,source,error,()=>{matched.checked=false;outcome.value='';});
+    const outcome=choice(row,'別配信で確認した勝敗',{'':'不明',...outcomes});
+    outcome.value=source.outcome||'';
+    const matched=field(row,'同じ場面を照合済み',node('input'));
+    matched.type='checkbox';matched.checked=source.matched===true;
+    extras.set(row,{read,outcome,matched});
+    row.append(button('この別配信を外す',()=>{extras.delete(row);row.remove();error.textContent='';},'bo3-remove-source'));
+    feeds.append(row);
+    if(!source.video_id)row.querySelector('input').focus();
+   }
+   form.append(feeds,button('同じ試合の別配信を追加',()=>addSource(),'bo3-add-source'));
+   for(const s of note.sources||[])addSource(s);
    form.append(error,button('この試合に保存',()=>{
-    const canonical=videoStreamUrl(url.value),seconds=time.valueAsNumber;
-    if((url.value.trim()&&!canonical)||(canonical&&(!Number.isInteger(seconds)||seconds<0||seconds>=86400))||
-       (!canonical&&time.value!=='')){
-     error.textContent='YouTubeの動画URLと開始秒（0〜86399）を両方入力してください。';return;
+    const main=primary();if(!main)return;
+    const appearance={};
+    for(const [key,inputs] of orders){
+     const positions=inputs.map(x=>x.value||null),seen=positions.filter(Boolean);
+     if(!seen.length)continue;
+     if(new Set(seen).size!==seen.length){error.textContent='同じ側の登場順に同じポケモンが重複しています。';return;}
+     appearance[key]=positions;
     }
-    options.run({ref:g.ref,material:{basis:g.basis,note:{video_id:canonical?new URL(canonical).searchParams.get('v'):null,
-     seconds:canonical?seconds:null,region:place.value,own:read.own(),enemy:read.enemy()}}});
+    const recorded=Object.keys(appearance).length;
+    if(absent.checked&&(main.video_id||extras.size||recorded)){
+     error.textContent='動画なしと映像の出典・登場順は同時に保存できません。';return;
+    }
+    if(absent.checked&&note.video_id){error.textContent=correction;return;}
+    if(!main.video_id&&(extras.size||recorded)){error.textContent='先に基準となる動画URLと開始秒を入力してください。';return;}
+    const ids=new Set([main.video_id]),sources=[];
+    for(const {read,outcome,matched} of extras.values()){
+     const ref=read();if(!ref)return;
+     if(ids.has(ref.video_id)){error.textContent='同じ動画が重複しています。別の配信を指定してください。';return;}
+     ids.add(ref.video_id);sources.push({...ref,outcome:outcome.value||null,matched:matched.checked});
+    }
+    options.run({ref:g.ref,material:{basis:g.basis,note:{...main,...(absent.checked||note.no_video?{no_video:absent.checked}:{}),...(sources.length||note.sources?{sources}:{}),
+     ...(recorded||note.appearance||g.stale?{appearance}:{}),
+     region:place.value,own:read.own(),enemy:read.enemy()}}});
    },'bo3-save'));
-   if(g.note)form.append(button('この試合の時刻・地域・戦術を解除',()=>options.run({ref:g.ref,material:null})));
+   if(g.note)form.append(button('この試合の動画情報・地域・戦術を解除',()=>options.run({ref:g.ref,material:null})));
   };
  }
  function card(s){
@@ -95,7 +187,7 @@ function tournamentBo3(options){
    if(!d.open||d.children.length>1)return;
    for(const g of s.games){
     const box=node('article');
-    box.append(node('strong','G'+g.game+' ｜ '+({win:'自分の勝ち',loss:'相手の勝ち',draw:'引分'}[g.outcome]||'勝敗不明')),
+    box.append(node('strong','G'+g.game+' ｜ '+(outcomes[g.outcome]||'勝敗不明')),
      node('p',(g.source==='pgtm'?'PGTM・表示順は不使用':'大会記録')+(g.corrected?'・訂正あり':''),'note'));
     for(const key of ['own','enemy']){
      const team=g[key],rest=team.picks.filter(x=>x!==team.lead).map(options.display);
@@ -103,6 +195,18 @@ function tournamentBo3(options){
      const t=s['g'+g.game]?.[view];
      box.append(node('strong',label+(t?' ｜ '+changes[t.change]+(t.restored?'・復帰':''):'')),
       node('p','先発 '+(team.lead?options.display(team.lead):'不明')+' ／ '+(team.lead?'控え':'確認した選出')+'（順不同） '+(rest.join('・')||'不明')+(team.picks.length<3?'（情報不足）':'')));
+     const prior=s.games.find(x=>x.game===g.game-1)?.[key];
+     if(t?.lead==='changed'&&prior&&(!team.lead||!prior.lead)){
+      const excludes=(picks,id)=>picks.length===3&&!picks.includes(id);
+      let why;
+      if(team.lead&&excludes(prior.picks,team.lead))why=options.display(team.lead)+'は前の試合の選出外';
+      else if(prior.lead&&excludes(team.picks,prior.lead))why=options.display(prior.lead)+'は今回の選出外';
+      else if(!team.lead&&!prior.lead&&team.picks.length===3&&team.picks.every(id=>excludes(prior.picks,id)))
+       why='前後の選出に共通のポケモンなし';
+      if(why)box.append(node('p','先発変更（'+why+'）','bo3-inferred'));
+     }
+     if(g.note?.appearance?.[key])box.append(node('p','映像で確認した'+label+'の登場順　'+
+      orderText(g.note.appearance[key])+(team.lead_source?'（先発を振り返りに反映）':''),'bo3-seen'));
      if(g.note?.[key]){
       for(const state of [true,false]){
        const names=Object.keys(tags).filter(k=>g.note[key][k]===state).map(k=>tags[k]);
@@ -110,17 +214,36 @@ function tournamentBo3(options){
       }
      }
     }
+    if(g.note?.no_video)box.append(node('p','動画なし ｜ 映像上の技・シールド・HP・ゲージ・交代・時刻は未確認。','bo3-absent'));
+    else if(!g.note?.video_id)box.append(node('p','BO3メモでは動画の有無が未確認です。','note'));
     if(g.note?.video_id){
-     const a=node('a','YouTubeで見る（'+g.note.seconds+'秒から）');
-     a.href='https://www.youtube.com/watch?v='+g.note.video_id+'&t='+g.note.seconds+'s';
-     a.target='_blank';a.rel='noopener noreferrer';box.append(a);
+     box.append(sourceLink(g.note,'YouTubeで見る'));
+     for(const [i,source] of (g.note.sources||[]).entries()){
+      const p=node('p',null,'bo3-alt');
+      p.append(sourceLink(source,'別配信 '+(i+1)),' ｜ '+(source.matched?'照合済み':'未照合')+'・'+(outcomes[source.outcome]||'勝敗不明'));
+      box.append(p);
+     }
     }
-    if(g.stale)box.append(node('p','試合の訂正後は戦術を再確認してください。訂正前の仮説は集計から外しました。'));
+    if(g.source_history?.length){
+     const history=details('出典の訂正履歴（'+g.source_history.length+'件）','bo3-history');
+     g.source_history.forEach((sources,i)=>{
+      const line=node('p','訂正前 '+(i+1)+'　');
+      for(const [j,source] of sources.entries()){
+       line.append(sourceLink(source,j?'別配信 '+j:'基準の配信'),' ');
+       if(j)line.append((source.matched?'照合済み':'未照合')+'・'+(outcomes[source.outcome]||'勝敗不明')+' ');
+       for(const [key,picks] of Object.entries(source.appearance||{}))line.append(
+        (key==='own'?'自分':'相手')+'の登場順 '+orderText(picks)+' ');
+      }
+      history.append(line);
+     });
+     box.append(history);
+    }
+    if(g.stale)box.append(node('p','試合の訂正後は登場順と戦術を再確認してください。訂正前の内容は集計から外しました。'));
     edit(box,g);
     const controls=node('div',null,'tour-controls');
     controls.append(button('記録を確認・訂正',b=>options.review(g.ref,b),'bo3-review'),
      button('先発と控えの役割を試算',b=>options.review(g.ref,b,true),'bo3-roles'),
-     button('録画を確認',()=>options.video(g.ref,g.note),'bo3-video'),
+     ...(g.note?.no_video?[]:[button('録画を確認',()=>options.video(g.ref,g.note),'bo3-video')]),
      button('選出を練習',b=>options.practice(g.ref,b),'bo3-practice'));
     box.append(controls);d.append(box);
    }
@@ -131,13 +254,16 @@ function tournamentBo3(options){
   clear();panel.hidden=false;
   panel.append(node('h4',(saved?'保存しました。':'')+'BO3の選出変化 ｜ '+data.sets.length+'セット'),
    node('p',region.selectedOptions[0].text+(start.value||end.value?' ｜ '+start.value+'〜'+end.value:'')+'・相手 '+data.opponents+'人・大会 '+data.events+'件（未設定 '+data.no_event+'セット）'));
-  if(data.sets.some(s=>s.games.some(g=>g.stale)))panel.append(node('p','訂正後に戦術の再確認が必要な試合があります。戦術別の集計から外しました。'));
+  const absentCount=data.sets.reduce((n,s)=>n+s.games.filter(g=>g.note?.no_video).length,0);
+  if(absentCount)panel.append(node('p','動画なし '+absentCount+'試合も大会記録の選出・勝敗集計に含めています。','bo3-absent-count'));
+  if(data.sets.some(s=>s.games.some(g=>g.stale)))panel.append(node('p','訂正後に登場順と戦術の再確認が必要な試合があります。訂正前の内容は集計から外しました。'));
   const skip=Object.entries(data.excluded).map(([k,n])=>reasons[k]+' '+n+'セット');
   if(data.unassigned)skip.push('セット未確定 '+data.unassigned+'試合');
   if(skip.length)panel.append(node('p','集計から除外　'+skip.join(' ／ ')));
   if(data.conflicts.length){
-   const fix=details('同じ動画時刻の記録を確認・訂正');
-   for(const s of data.conflicts)fix.append(card(s));panel.append(fix);
+   const fix=details('出典と試合記録を確認・訂正','bo3-conflicts');
+   fix.append(node('p','同じ対戦を複数の配信で見た場合は、1つの試合に別配信を追加し、そのセットだけを選びます。'));
+   for(const s of data.conflicts)fix.append(node('p',reasons[s.conflict]),card(s));panel.append(fix);
   }
   if(!data.sets.length){panel.append(node('p','G1の勝敗が分かるセットを、試合を省かずに選んでください。'));return;}
   const caveats=details('集計方法と読み方');

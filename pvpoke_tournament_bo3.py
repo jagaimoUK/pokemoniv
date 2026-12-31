@@ -14,16 +14,42 @@ TAGS = ("ABB", "XAB", "ACC", "stable", "back", "lure", "counter_lure", "counter_
 VIEWS = ("winner", "loser")
 
 
+def _marker(video, seconds):
+    return (type(video) is str and re.fullmatch(r"[A-Za-z0-9_-]{11}", video)
+            and type(seconds) is int and 0 <= seconds < 86400)
+
+
 def validate_note(value):
-    """Only the canonical video ID, integer position and explicit human annotations."""
-    if (type(value) is not dict or set(value) != {"video_id", "seconds", "region", "own", "enemy"}
+    """A game owns all its references. Extra feeds never create a new observation."""
+    fields = {"video_id", "seconds", "region", "own", "enemy"}
+    if (type(value) is not dict or not fields <= value.keys() <= fields | {"sources", "appearance", "no_video"}
+            or type(value.get("no_video", False)) is not bool
+            or (value.get("no_video") and value["video_id"] is not None)
             or value["region"] not in ("domestic", "overseas", "unknown")
             or (value["video_id"] is None) != (value["seconds"] is None)):
         raise Denied("invalid_input", 400)
-    if value["video_id"] is not None and (
-            type(value["video_id"]) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{11}", value["video_id"])
-            or type(value["seconds"]) is not int or not 0 <= value["seconds"] < 86400):
+    if value["video_id"] is not None and not _marker(value["video_id"], value["seconds"]):
         raise Denied("invalid_input", 400)
+    seen = {value["video_id"]}
+    sources = value.get("sources", [])
+    if type(sources) is not list or (sources and value["video_id"] is None):
+        raise Denied("invalid_input", 400)
+    for s in sources:
+        if (type(s) is not dict or set(s) != {"video_id", "seconds", "outcome", "matched"}
+                or not _marker(s["video_id"], s["seconds"]) or s["video_id"] in seen
+                or s["outcome"] not in (None, "win", "loss", "draw") or type(s["matched"]) is not bool):
+            raise Denied("invalid_input", 400)
+        seen.add(s["video_id"])
+    appearance = value.get("appearance", {})
+    if (type(appearance) is not dict or not appearance.keys() <= {"own","enemy"}
+            or (appearance and value["video_id"] is None)):
+        raise Denied("invalid_input", 400)
+    for order in appearance.values():
+        if type(order) is not list or len(order) != 3:
+            raise Denied("invalid_input", 400)
+        known = [pick for pick in order if pick is not None]
+        if not known or any(type(pick) is not str or not pick for pick in known) or len(set(known)) != len(known):
+            raise Denied("invalid_input", 400)
     for key in ("own", "enemy"):
         tags = value[key]
         if type(tags) is dict:
@@ -34,6 +60,37 @@ def validate_note(value):
                                  or not all(tag in TAGS for tag in tags) or len(set(tags)) != len(tags)):
             raise Denied("invalid_input", 400)
     return value
+
+
+def video_sources(note):
+    if not note or not note["video_id"]:
+        return []
+    main = dict(video_id=note["video_id"], seconds=note["seconds"])
+    if note.get("appearance"):
+        main["appearance"] = note["appearance"]
+    return [main, *note.get("sources", [])]
+
+
+def _source_conflict(games):
+    # Two broadcasts can start at different times. Confirm the same play by
+    # hand, then check chronological order within each feed independently.
+    previous = {}
+    for game in games:
+        outcome = game["outcome"]
+        for side, order in (game["note"] or {}).get("appearance", {}).items():
+            lead = game[side]["lead"]
+            if lead and (order[0] not in (None,lead) or lead in order[1:]):
+                return "source_order"
+        for source in video_sources(game["note"]):
+            video, second = source["video_id"], source["seconds"]
+            if not source.get("matched", True) or second <= previous.get(video, -1):
+                return "source_time"
+            previous[video] = second
+            result = source.get("outcome")
+            if result and outcome and result != outcome:
+                return "source_outcome"
+            outcome = outcome or result  # Compare feeds only. Never overwrite the recorded result.
+    return None
 
 
 def _rate(k, n, r):
@@ -62,7 +119,7 @@ def basis(rows, number):
     return digest([[r.game, r.slots, r.raw, r.own] for r in rows if r.game <= number])
 
 
-def _game(db, owner, row, rows):
+def _teams(row):
     raw = _read_game(row)
     slots = _list_slots(row.slots)
     if not slots:
@@ -71,8 +128,32 @@ def _game(db, owner, row, rows):
     pgtm = raw.get("own_pgtm", {})
     own = (_team(json.loads(row.own), range(3), 0) if row.own else
            _team(pgtm.get("slots"), pgtm.get("picks", [])))
+    return raw, own, enemy
+
+
+def validate_appearance(row, note):
+    if note.get("appearance"):
+        _, own, enemy = _teams(row)
+        for side, order in note["appearance"].items():
+            team = own if side == "own" else enemy
+            if any(pick is not None and pick not in team["picks"] for pick in order):
+                raise Denied("invalid_input", 400)
+
+
+def require_video_allowed(db, owner, row):
+    """A missing bookmark is not a declaration that the game was not recorded."""
     key = json.loads(row.materials).get("bo3")
-    note, stale = None, False
+    if key:
+        item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='bo3' AND id=?",
+                          (owner, key)).fetchone()
+        if not item or json.loads(item[0])["note"].get("no_video"):
+            raise Denied("source_review_required", 409)
+
+
+def _game(db, owner, row, rows):
+    raw, own, enemy = _teams(row)
+    key = json.loads(row.materials).get("bo3")
+    note, stale, history = None, False, []
     context = basis(rows, row.game)
     if key:
         item = db.execute("SELECT content FROM tournament_materials_v1 WHERE owner=? AND kind='bo3' AND id=?",
@@ -81,17 +162,26 @@ def _game(db, owner, row, rows):
             raise ValueError()
         stored = json.loads(item[0])
         note = validate_note(stored["note"])
+        history = stored.get("source_history", [])
         for side in ("own", "enemy"):
             # Legacy checked boxes prove positives, not review of other boxes.
             # An empty confirmed list was the explicit "none" option.
             tags = note[side]
             if type(tags) is list:
                 note[side] = {tag: True for tag in tags} if tags else dict.fromkeys(TAGS, False)
-        if stored["basis"] != context and (note["own"] is not None or note["enemy"] is not None):
-            stale = True
+        if stored["basis"] != context:
+            stale = note["own"] is not None or note["enemy"] is not None or bool(note.get("appearance"))
             note.update(own=None, enemy=None)
+            note.pop("appearance", None)
+        else:
+            # Explicit first appearances affect only this retrospective view.
+            # Neither PGTM display order nor two visible reserves imply a lead.
+            for side, order in note.get("appearance", {}).items():
+                team = own if side == "own" else enemy
+                if not team["lead"] and order[0]:
+                    team.update(lead=order[0], lead_source="video_review")
     return dict(ref=row.ref(owner), game=row.game, own=own, enemy=enemy, outcome=raw["outcome"],
-                note=note, stale=stale, basis=context, source="pgtm" if "source_match" in raw else "registry",
+                note=note, source_history=history, stale=stale, basis=context, source="pgtm" if "source_match" in raw else "registry",
                 corrected=row.edit_ref is not None)
 
 
@@ -127,7 +217,11 @@ def _transition(first, previous, current, side):
             restored = True
     # Conservative upper bounds on categories compatible with partial observations.
     possible = [change]
-    if change == "unknown":
+    if change == "same_set":
+        # The trio is known, but either lead choice is still possible. Keep
+        # the observation separate without counting it against either choice.
+        possible.extend(("same", "lead"))
+    elif change == "unknown":
         left, right = set(a["picks"]), set(b["picks"] if b else [])
         minimum, maximum = max(0, len(left | right)-3), 3-len(left & right)
         possible = ["swap"+str(i) for i in range(max(1, minimum), maximum+1)]
@@ -305,16 +399,17 @@ def report(registry, owner, refs, region=None, start=None, end=None):
             if reason:
                 excluded[reason] += 1
                 continue
-            keys = [(g["note"]["video_id"], g["note"]["seconds"]) for g in games
-                    if g["note"] and g["note"]["video_id"]]
+            keys = [(s["video_id"], s["seconds"]) for g in games for s in video_sources(g["note"])]
             markers.update(keys)
             candidates[series] = (item, keys)
         for series, (item, keys) in candidates.items():
             regions = {g["note"]["region"] for g in item["games"] if g["note"]} - {"unknown"}
             item["region"] = next(iter(regions)) if len(regions) == 1 else "unknown"
-            if any(markers[k] > 1 for k in keys):
+            conflict = "duplicate_time" if any(markers[k] > 1 for k in keys) else _source_conflict(item["games"])
+            if conflict:
+                item["conflict"] = conflict
                 conflicts.append(item)
-                excluded["duplicate_time"] += 1
+                excluded[conflict] += 1
                 continue
             if region and region != item["region"]:
                 excluded["region"] += 1

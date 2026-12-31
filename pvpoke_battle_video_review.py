@@ -322,6 +322,8 @@ def request_review(registry, owner, args):
             return output
         if not save:
             return response(version, current)
+        from pvpoke_tournament_bo3 import require_video_allowed
+        require_video_allowed(db, owner, record)
         try:
             review, topic = args["review"], args["topic"]
             result = validate(review)

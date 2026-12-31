@@ -6,7 +6,7 @@ import re
 
 from pvpoke_tournament_ai import digest
 from pvpoke_tournament_budget import Denied
-from pvpoke_tournament_event_analysis import _ids, _list_slots, _read_game, _records, _selected
+from pvpoke_tournament_event_analysis import _ids, _list_slots, _read_game, _records, _role_view, _selected
 from pvpoke_tournament_registry import RosterCatalog, _game, _json, _keys
 
 
@@ -36,10 +36,13 @@ def _review(db, owner, row):
             if kind not in links:
                 return None
             value = db.execute(
-                "SELECT summary FROM tournament_materials_v1 WHERE owner=? AND kind=? AND id=?",
+                "SELECT CASE WHEN kind='roles' THEN content ELSE summary END FROM tournament_materials_v1 WHERE owner=? AND kind=? AND id=?",
                 (owner, kind, links[kind]),
             ).fetchone()
-            return json.loads(value[0]) if value else None
+            data = json.loads(value[0]) if value else None
+            if kind == "roles" and value is not None:
+                return _role_view(data, [slot["species"] for slot in slots])
+            return data
 
         return dict(ref=ref, review_slot=digest(["role-copy", ref]), game=item.game, set_number=item.set_number, round_label=item.round_label,
                     played_on=item.played_on, event_name=event[0] if event else None,

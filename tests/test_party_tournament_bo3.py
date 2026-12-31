@@ -216,7 +216,7 @@ class TournamentBo3Tests(TestCase):
             self.assertEqual([game["enemy"]["lead"] for game in games], [lead, lead])
         self.assert_counts(result["g2"]["winner"]["overall"]["final"], 3, 3, 3)
 
-    def test_pgtm_display_order_is_unconfirmed_even_when_it_reorders(self):
+    def pgtm_pair(self):
         header = ["opponent", "roster_id", "event", "series", "game", "lead", "bench1", "bench2", "outcome",
                   "observed1", "observed2", "observed3", "source_match", "PGTM表示順",
                   *[f"自分枠{i}" for i in range(1, 7)], *[f"自分表示{i}" for i in range(1, 4)]]
@@ -231,7 +231,10 @@ class TournamentBo3Tests(TestCase):
                              1, game, "?", "?", "?", outcome, *[SPECIES[i] for i in enemy],
                              "bb000000-0000-4000-8000-000000000002", 1, *SPECIES, *[i + 1 for i in own]])
         self.call("import-games", csv=content.getvalue(), preview=False)
-        refs = [row["ref"] for row in self.call("list-records")["records"]]
+        return [row["ref"] for row in self.call("list-records")["records"]]
+
+    def test_pgtm_display_order_is_unconfirmed_even_when_it_reorders(self):
+        refs = self.pgtm_pair()
         report = self.report(refs)
         g1, g2 = report["sets"][0]["games"]
         for game, own in ((g1, {0, 3, 5}), (g2, {1, 3, 5})):
@@ -244,6 +247,75 @@ class TournamentBo3Tests(TestCase):
         self.assertEqual(report["g2"]["loser"]["rows"]["same_set"]["count"], 1)
         self.assert_counts(report["g2"]["loser"]["rows"]["same_set"]["frequency"], 1, 1, 1)
 
+    def test_confirmed_video_order_only_updates_the_retroactive_bo3_view(self):
+        refs = self.pgtm_pair()
+        baseline = self.report(refs)
+        games = baseline["sets"][0]["games"]
+        refs = [game["ref"] for game in games]
+        for i, (own, enemy) in enumerate([([3,5,None], [1,0,2]), ([3,None,1], [2,1,None])]):
+            def ids(indices):
+                return [SPECIES[n] if n is not None else None for n in indices]
+            note = dict(video_id="synthetic01", seconds=60+i*90, region="unknown", own=None, enemy=None,
+                        appearance={"own":ids(own), "enemy":ids(enemy)})
+            refs[i], = self.call("link-record-material", refs=refs[i:i+1], kind="bo3",
+                                  material=dict(basis=games[i]["basis"], note=note))["refs"]
+        report = self.report(refs)
+        first, second = report["sets"][0]["games"]
+        self.assertEqual(first["own"]["lead"], SPECIES[3])
+        self.assertEqual(second["enemy"]["lead"], SPECIES[2])
+        self.assertEqual(second["note"]["appearance"]["own"], [SPECIES[3],None,SPECIES[1]])
+        self.assert_counts(report["g2"]["winner"]["leads"]["kept"]["frequency"], 1,1,1)
+        self.assert_counts(report["g2"]["loser"]["rows"]["lead"]["frequency"], 1,1,1)
+        self.assertEqual(report["g2"]["winner"]["overall"], baseline["g2"]["winner"]["overall"])
+        for obj in (self.call("list-records"), self.call("prepare-record-analysis", refs=refs, own=[None]*6)):
+            self.assertNotIn("appearance", str(obj))
+            self.assertNotIn("synthetic01", str(obj))
+        # Removing the note restores both unknown leads and leaves PGTM intact.
+        for i in range(2):
+            refs[i], = self.call("link-record-material", refs=refs[i:i+1], kind="bo3",material=None)["refs"]
+        self.assertEqual(self.report(refs)["g2"], baseline["g2"])
+
+    def test_seen_back_line_does_not_impute_an_unobserved_opening(self):
+        refs = self.pgtm_pair()
+        refs[1] = self.annotate(refs, appearance={"enemy":[None,SPECIES[1],SPECIES[2]]})
+        report = self.report(refs)
+        self.assertIsNone(report["sets"][0]["games"][1]["enemy"]["lead"])
+        self.assert_counts(report["g2"]["loser"]["rows"]["lead"]["frequency"],0,0,1)
+        self.assert_counts(report["g2"]["loser"]["rows"]["same_set"]["frequency"],1,1,1)
+
+    def test_conflicting_order_is_quarantined_and_earlier_edits_expire_it(self):
+        refs = self.add_set(("win","win"))
+        disputed = {"enemy":[SPECIES[1],None,SPECIES[0]]}
+        refs[1] = self.annotate(refs, appearance=disputed, own=None, enemy=None)
+        report = self.report(refs)
+        self.assertEqual(report["excluded"], {"source_order":1})
+        self.assertEqual(report["sets"], [])
+        game = report["conflicts"][0]["games"][1]
+        observed = {"enemy":[SPECIES[0],SPECIES[2],SPECIES[1]]}
+        refs[1], = self.call("link-record-material", refs=refs[1:], kind="bo3", material=dict(
+            note=dict(game["note"], appearance=observed), basis=game["basis"]))["refs"]
+        game = self.report(refs)["sets"][0]["games"][1]
+        self.assertEqual(game["source_history"][0][0]["appearance"], disputed)
+        self.assertEqual(game["note"]["appearance"], observed)
+        refs[0] = self.call("correct-match-review", ref=refs[0], lead=2, bench=[0,1],
+                            outcome="win", own=SLOTS[:3])["ref"]
+        game = self.report(refs)["sets"][0]["games"][1]
+        self.assertTrue(game["stale"])
+        self.assertNotIn("appearance", game["note"])
+        self.assertEqual(game["note"]["seconds"], 37)
+
+    def test_appearance_must_be_partial_unique_and_from_recorded_picks(self):
+        refs = self.add_set(("win","win"))
+        confirmed = [SPECIES[0], None, None]
+        for invalid in (None, [], {"other":confirmed}, {"own":[None]*3}, {"own":[SPECIES[0]]},
+                        {"enemy":[SPECIES[0],SPECIES[0],None]}, {"own":[SPECIES[5],None,None]},
+                        {"enemy":[False,None,None]}, {"enemy":[{},None,None]}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Denied,"invalid_input"):
+                self.annotate(refs, appearance=invalid)
+        with self.assertRaisesRegex(Denied,"invalid_input"):
+            self.annotate(refs, video_id=None, seconds=None, appearance={"own":confirmed})
+        self.assertEqual(self.call("list-records")["materials"], [])
+
     def test_unordered_csv_without_source_match_retains_registry_provenance(self):
         header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
         row = f"合成相手,{self.roster['roster_id']},{self.event},1,1,?,?,?,win,azumarill,registeel,lanturn"
@@ -253,6 +325,33 @@ class TournamentBo3Tests(TestCase):
         self.assertEqual(game["source"], "registry")
         self.assertIsNone(game["enemy"]["lead"])
         self.assertEqual(set(game["enemy"]["picks"]), set(SPECIES[:3]))
+
+    def test_unordered_same_trio_is_unresolved_for_both_lead_choices(self):
+        header = "opponent,roster_id,event,series,game,lead,bench1,bench2,outcome,observed1,observed2,observed3"
+        rows = [f"合成相手,{self.roster['roster_id']},{self.event},1,{i},?,?,?,{result},{picks}"
+                for i, result, picks in ((1, "win", "azumarill,registeel,lanturn"),
+                                         (2, "loss", "lanturn,azumarill,registeel"),
+                                         (3, "win", "registeel,lanturn,azumarill"))]
+        self.call("import-games", csv="\n".join([header, *rows]), preview=False)
+        refs = [r["ref"] for r in self.call("list-records")["records"]]
+        unordered = self.report(refs)
+        for stage in ("g2", "g3"):
+            view = unordered[stage]["loser"]
+            with self.subTest(stage=stage):
+                self.assert_counts(view["rows"]["same_set"]["frequency"], 1, 1, 1)
+                self.assert_counts(view["rows"]["swap1"]["frequency"], 0, 1, 1)
+                self.assert_counts(view["leads"]["kept"]["frequency"], 0, 0, 1)
+                for key in ("same", "lead"):
+                    self.assert_counts(view["rows"][key]["frequency"], 0, 0, 1)
+
+        # One confirmed pair and one possible pair, with opposite G2 outcomes.
+        mixed = self.report(refs + self.add_set(("win", "win")))["g2"]
+        self.assert_counts(mixed["loser"]["rows"]["same"]["frequency"], 1, 1, 2)
+        self.assert_counts(mixed["loser"]["rows"]["lead"]["frequency"], 0, 1, 2)
+        pair = next(p for p in mixed["pairs"] if tuple(p["changes"]) == ("same", "same"))
+        for side in ("winner", "loser"):
+            self.assert_counts(pair[side]["frequency"], 1, 1, 2)
+            self.assert_counts(mixed[side]["overall"]["win"], 1, 2, 2)
 
     def test_owner_boundary_duplicate_and_stale_refs(self):
         own_ref, second_ref = self.add_set(("win", "win"))
@@ -350,6 +449,122 @@ class TournamentBo3Tests(TestCase):
         self.assertEqual(report["sets"], [])
         right[1] = self.annotate(right, seconds=271)
         self.assertEqual(len(self.report(left+right)["sets"]), 2)
+
+    def test_two_verified_feeds_one_game_one_denominator_and_correction_history(self):
+        refs = self.add_set(("win", "loss", "win"))
+        before = self.report(refs)
+        second = dict(video_id="synthetic02", seconds=4234, outcome="loss", matched=True)
+        refs[1] = self.annotate(refs, seconds=4234, sources=[second], own=None, enemy=None)
+        report = self.report(refs)
+        self.assertEqual(len(report["sets"]), 1)
+        for stage in ("g2", "g3"):
+            self.assertEqual(report[stage], before[stage])
+            for perspective in ("winner", "loser"):
+                self.assertEqual(report[stage][perspective]["overall"]["win"]["n"], 1)
+        g = report["sets"][0]["games"][1]
+        self.assertEqual(g["note"]["sources"], [second])
+        different_start = dict(second, seconds=4200)
+        changed = dict(note=dict(g["note"], sources=[different_start]), basis=g["basis"])
+        def save():
+            return self.call("link-record-material", refs=[g["ref"]], kind="bo3", material=changed)
+        result = save()
+        self.assertEqual(save()["changed"], 0)  # harmless replay of the same edit
+        refs[1], = result["refs"]
+        after = self.report(refs)["sets"][0]["games"][1]
+        self.assertEqual(after["note"]["sources"], [different_start])
+        self.assertEqual(after["source_history"], [[dict(video_id="abcde_123-4", seconds=4234), second]])
+        refs[1] = self.annotate(refs, seconds=4234, sources=[different_start], region="domestic")
+        self.assertEqual(self.report(refs)["sets"][0]["games"][1]["source_history"], after["source_history"])
+        for obj in (self.call("list-records"), self.call("prepare-record-analysis", refs=refs, own=[None]*6)):
+            self.assertNotIn("synthetic02", str(obj))
+            self.assertNotIn("source_history", str(obj))
+        with self.assertRaises(Denied):
+            self.report(refs, actor=self.other)
+
+    def test_secondary_source_quarantined_until_reconciled_without_assigning_a_win(self):
+        refs = self.add_set(("loss", "win", "loss"))
+        marker = dict(video_id="synthetic02", seconds=37, outcome="loss", matched=True)
+        refs[1] = self.annotate(refs, sources=[marker])
+        for expected, fix in (("source_outcome", dict(marker, outcome=None, matched=False)),
+                              ("source_time", dict(marker, outcome=None))):
+            data = self.report(refs)
+            self.assertEqual(data["excluded"], {expected:1})
+            self.assertEqual(data["sets"], [])
+            for stage in ("g2", "g3"):
+                self.assert_counts(data[stage]["winner"]["overall"]["win"], 0, 0, 0)
+            game = data["conflicts"][0]["games"][1]
+            refs[1], = self.call("link-record-material", refs=refs[1:2], kind="bo3",
+                material=dict(basis=game["basis"], note=dict(game["note"], sources=[fix])))["refs"]
+        data = self.report(refs)
+        self.assertEqual(len(data["sets"]), 1)
+        self.assert_counts(data["g2"]["winner"]["overall"]["win"], 0, 1, 1)
+        self.assert_counts(data["g3"]["winner"]["overall"]["win"], 1, 1, 1)
+        self.assertEqual(len(data["sets"][0]["games"][1]["source_history"]), 2)
+
+    def test_secondary_marker_cannot_also_count_as_a_different_set(self):
+        first = self.add_set(("win", "loss", "win"))
+        repeat = self.add_set(("win", "loss", "win"))
+        other = self.add_set(("win", "win"))
+        marker = dict(video_id="synthetic02", seconds=42, outcome="loss", matched=True)
+        first[1] = self.annotate(first, sources=[marker])
+        repeat[1] = self.annotate(repeat, video_id="synthetic02", seconds=42)
+        both = self.report(first+repeat+other)
+        self.assertEqual(both["excluded"], {"duplicate_time":2})
+        self.assertEqual(len(both["conflicts"]),2)
+        self.assertEqual(len(both["sets"]),1)
+        self.assertEqual(len(self.report(first+other)["sets"]),2)
+        # Independently timed rematches stay distinct even with the same players and choices.
+        repeat[1] = self.annotate(repeat, video_id="synthetic02", seconds=240)
+        self.assertEqual(len(self.report(first+repeat+other)["sets"]),3)
+
+    def test_two_feeds_disagree_even_when_registry_has_no_result(self):
+        refs = self.add_set(("win",None))
+        feeds = [dict(video_id="synthetic01", seconds=30, outcome="win", matched=True),
+                 dict(video_id="synthetic02", seconds=32, outcome="loss", matched=True)]
+        refs[1] = self.annotate(refs, sources=feeds)
+        report = self.report(refs)
+        self.assertEqual(report["excluded"], {"source_outcome":1})
+        self.assert_counts(report["g2"]["winner"]["overall"]["win"], 0,0,0)
+        self.assertIsNone(report["conflicts"][0]["games"][1]["outcome"])
+
+    def test_outdated_client_cannot_silently_discard_multiple_sources(self):
+        refs = self.add_set(("win","win"))
+        feed = dict(video_id="synthetic02", seconds=32, outcome="win", matched=True)
+        refs[1] = self.annotate(refs, sources=[feed])
+        with self.assertRaisesRegex(Denied,"stale_input"):
+            self.annotate(refs, region="domestic")
+        refs[1] = self.annotate(refs, sources=[])
+        game = self.report(refs)["sets"][0]["games"][1]
+        self.assertEqual(game["source_history"][0][1], feed)
+        self.assertFalse(game["note"].get("sources"))
+
+    def test_reverse_time_on_secondary_feed_excludes_entire_set(self):
+        refs = self.add_set(("win","win"))
+        for i, second in enumerate((90,60)):
+            game = self.report(refs)["sets"][0]["games"][i]
+            alt = dict(video_id="synthetic02", seconds=second, outcome="win", matched=True)
+            note = dict(video_id="synthetic01", seconds=30+i*30, region="unknown",
+                        own=None, enemy=None, sources=[alt])
+            refs[i], = self.call("link-record-material", refs=[refs[i]], kind="bo3",
+                material=dict(note=note, basis=game["basis"]))["refs"]
+        self.assertEqual(self.report(refs)["excluded"], {"source_time":1})
+
+    def test_source_input_rejects_untrusted_fields_and_does_not_override_outcomes(self):
+        refs = self.add_set(("win","win"))
+        source = dict(video_id="synthetic02", seconds=40, outcome=None, matched=True)
+        for bad in ([dict(source,seconds=True)], [dict(source,video_id="abcde_123-4")],
+                    [dict(source,video_id="https://example.org")], [dict(source,matched=1)],
+                    [dict(source,outcome="victory")], [source,source], [dict(source,owner="other")],
+                    [None], {}, None):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Denied, "invalid_input"):
+                self.annotate(refs, sources=bad)
+        self.assertEqual(self.call("list-records")["materials"], [])
+        refs[1] = self.annotate(refs, sources=[source])
+        refs[1] = self.call("correct-match-review", ref=refs[1], lead=0, bench=[1,2],
+                            outcome="loss", own=None)["ref"]
+        data = self.report(refs)
+        self.assert_counts(data["g2"]["winner"]["overall"]["win"],0,1,1)
+        self.assert_counts(data["g2"]["winner"]["overall"]["final"],0,0,1)
 
     def test_reject_untrusted_metadata_without_changing_any_record(self):
         refs = self.add_set(("win", "win"))

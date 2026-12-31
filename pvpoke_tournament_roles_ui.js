@@ -93,6 +93,10 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
  host.replaceChildren(node('summary','選出理由 ｜ 6体からの3体と役割を比較'));
  host.ontoggle=()=>{
   if(!host.open||host.children.length>1||!current())return;
+  if(note?.unreadable){
+   host.append(node('p','この試合の役割メモを読み取れません。元のメモを保護するため、編集を停止しました。'));
+   return;
+  }
   const own=getMon(), mine=own.map(m=>roleSpecies(m?.species)), theirs=Array.from(enemy,m=>roleSpecies(m?.species));
   const snapshot=partyBattleState();
   const unchanged=JSON.stringify(mine)===JSON.stringify(note?.own)&&
@@ -111,15 +115,21 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
    if(!first)select(row,'交代の種類',[['unknown','不明'],['switch','任意交代'],['forced','強制交代']],type);
    if(!first){
     const remove=button('この登場を削除');
-    remove.onclick=()=>{row.remove();add.disabled=false;describe();};
+    remove.onclick=()=>{clearRepair();row.remove();add.disabled=false;describe();};
     row.append(remove);
    }
    events.append(row);add.disabled=events.children.length>=12;
   };
-  (note?.video.length?note.video:[[]]).forEach(addEntry);
-  add.onclick=()=>{addEntry();describe();};
+  const known=id=>id===null||theirs.includes(id);
+  const malformedVideo=note?.video!==undefined&&(!Array.isArray(note.video)||note.video.length>12||
+   note.video.some((e,i)=>!Array.isArray(e)||e.length!==2||!known(e[0])||
+    (i===0?e[1]!=='lead':!['forced','switch','unknown'].includes(e[1]))));
+  const malformedReport=note?.reported!==undefined&&(!Array.isArray(note.reported)||
+   note.reported.length!==3||!note.reported.every(known));
+  (!malformedVideo&&note?.video?.length?note.video:[[]]).forEach(addEntry);
+  add.onclick=()=>{clearRepair();addEntry();describe();};
   obs.append(node('p','相手本人の申告（兼務可）。動画と異なる場合も両方を残します。'));
-  const reported=roles.map((role,i)=>select(obs,role,choices,note?.reported[i]));
+  const reported=roles.map((role,i)=>select(obs,role,choices,malformedReport?null:note?.reported?.[i]));
   const readVideo=()=>[...events.children].map(row=>[...row.querySelectorAll('select')].map(s=>s.value))
     .map(([s,t='lead'])=>[s,t]);
   const readReported=()=>reported.map(s=>s.value||null);
@@ -164,11 +174,37 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
    edit.append(node('p','この環境では対戦計算と練習を利用できません。仮説と振り返りは保存できます。'));
   }
   const review=section('仮説と振り返りを残す',host);review.className='role-review';
-  review.append(node('p','動画・申告・役割案とメモを保存します。技・個体は再表示時の編成で再計算します。'),memo,persist);
+  review.append(node('p','動画・申告・役割案とメモを保存します。技・個体は再表示時の編成で再計算します。'),memo);
+  let repair;
+  function clearRepair(){
+   if(repair){repair.checked=false;persist.disabled=true;}
+  }
+  if(malformedVideo||malformedReport){
+   const preview=(key,title)=>{
+    const value=note.repair_preview?.[key]??note[key];
+    const safe=value===null?'null':theirs.includes(value)?value:'非表示（登録外の値）';
+    review.append(node('p',title+'の元の値　'+safe,'role-original'));
+   };
+   if(malformedVideo)preview('video','登場順');
+   if(malformedReport)preview('reported','申告');
+   repair=node('input',null,'role-repair');
+   const label=node('label','上記の欄を今回の入力で置き換える（空欄なら未確認）。元の値は非公開で保持します。');
+   repair.type='checkbox';clearRepair();
+   repair.onchange=()=>{persist.disabled=!repair.checked;};
+   // These sections are replaced when the same host switches matches.
+   const invalidate=e=>{if(e.target!==repair)clearRepair();};
+   for(const section of [facts,edit,review]){
+    section.addEventListener('input',invalidate);
+    section.addEventListener('change',invalidate);
+   }
+   label.prepend(repair);review.append(label);
+  }
+  review.append(persist);
   if(note&&!unchanged)msg.textContent='保存時と自分の6体が異なるため役割案は仮置きです。';
   const roster=()=>side.value==='own'?mine:theirs;
   let inputs,version=0;
   function reset(){
+   clearRepair();
    onResult?.(null);
    version++;out.replaceChildren();msg.textContent='';
   }
@@ -205,8 +241,9 @@ function mountTournamentRoles(host,{match,group,line,current,cpRule,proof,save,o
    if(new Set(base()).size!==3){
     msg.textContent='比較する3体を重複なく指定してください。';return;
    }
-   if(!rosterCurrent())return;
-   await save({side:side.value,plan:base().map(i=>roster()[i]),own:mine,
+   if(!rosterCurrent()||(repair&&!repair.checked))return;
+   clearRepair();
+   await save({...(repair?{repair:true}:{}),side:side.value,plan:base().map(i=>roster()[i]),own:mine,
     video:video.some(([s])=>s)?video.map(([s,t])=>[s||null,t]):[],reported:readReported(),notes:memo.value});
   };
   run.onclick=async()=>{
