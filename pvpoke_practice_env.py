@@ -6,7 +6,7 @@ from pvpoke_child_env import child_environment
 from pvpoke_rl_team_env import SixToThreeEnvironment, ThreeVThreeEnvironment
 from pvpoke_team_battle_scenario_plan import analyze_practice_scenarios
 
-CPU_VERSION = "practice-public-v2"
+CPU_VERSION = "practice-public-v3"
 
 
 class PracticeBattle(ThreeVThreeEnvironment):

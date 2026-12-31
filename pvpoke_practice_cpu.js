@@ -2,7 +2,8 @@
 // One observer per battle. No access to the simulator, opponent input, or private rows.
 const {createPublicEvaluator} = require("./pvpoke_party_cpu.js");
 const {createForecast} = require("./pvpoke_practice_forecast.js");
-const PRACTICE_CPU_VERSION = "practice-public-v2";
+const LEGACY_CPU_VERSION = "practice-public-v2";
+const PRACTICE_CPU_VERSION = "practice-public-v3";
 // Native 3v3 clock (construction has a different battle limit).
 const TURN_MS = 500, CHARGE_MS = 10000, BATTLE_MS = 240000;
 const cheap = (a, b) => a.cost - b.cost || b.damage - a.damage || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -19,7 +20,97 @@ function incoming(h, turns) {
   return Math.ceil(turns * h.pressure / h.fastHit - 1e-9) * h.fastHit;
 }
 
-function defend(own, here, reserves, time, foe, forecast) {
+// Public energy is pre-spend. Keep time and damage paired per move:
+// the cheapest possible follow-up need not be the hardest hit.
+function nextCharges(foe, incomingCharges, plausible) {
+  const available = plausible.length ? foe.energy : 100;
+  const spends = plausible.length ? plausible : incomingCharges;
+  const remaining = Math.max(0, available - Math.min(...spends.map(c => c.cost)));
+  return incomingCharges.map(move => {
+    const need = move.cost - remaining;
+    const turns = need <= 0 ? 0 : Math.min(...foe.fast.map(fast => fast.energyGain > 0
+      ? (Math.ceil(need / fast.energyGain) - 1) * fast.turns + 1 : Infinity));
+    return {turns, damage: move.damage_upper};
+  });
+}
+
+// Fraction of public race scenarios in which our fresh fast line wins.
+// Give each distinct (spend, cheapest equipped reply, fast move)
+// scenario one vote. This is scenario coverage, not a probability.
+// A revealed charge and the one being spent must both fit in two slots.
+function farmCoverage(foe, charges, threats, farmTurns, seen, margin = 0) {
+  if (!foe.fast.length) return 0;
+  const costs = new Set(charges.map(c => c.cost));
+  const spends = new Set((threats.length ? threats : charges).map(c => c.cost));
+  const known = (foe.charges || []).filter(m => seen.includes(m.moveId)).map(m => m.energy);
+  let total = 0, wins = 0;
+  for (const spend of spends) {
+    const replies = known.length >= 2 || (known.length && !known.includes(spend))
+      ? [Math.min(spend, ...known)] : [...costs].filter(cost => cost <= spend);
+    // With an uncounted initial charge, bracket the remaining energy.
+    const balances = threats.length ? [foe.energy - spend] : [0, 100 - spend];
+    for (const balance of balances) for (const cost of replies) for (const fast of foe.fast) {
+      // From the first free turn, n fresh moves occupy n full intervals.
+      // Native resolves a same-turn charge before the queued fast hit.
+      const need = cost - balance;
+      const reply = need <= 0 ? 1 : fast.energyGain > 0
+        ? Math.ceil(need / fast.energyGain) * fast.turns + 1 : Infinity;
+      total++;
+      if (farmTurns < reply) {
+        wins++;
+      } else {
+        // A reply need not stop the KO. Overestimate charge damage
+        // through the hit, including mixed casts, at current stages.
+        const budget = balance + Math.floor((farmTurns - 1) / fast.turns) * fast.energyGain;
+        const rate = Math.max(0, ...charges.filter(c => c.cost <= budget)
+          .map(c => c.damage_upper / c.cost));
+        if (budget * rate < margin) wins++;
+      }
+    }
+  }
+  return total ? wins / total : 0;
+}
+
+// Value one shield in units of opposing HP. Apply the same public attack
+// budget to every team member. No assumption about the selected move.
+function shieldDamage(h, foe, after, shields) {
+  const {member, fast, charges, incomingCharges, threats} = h;
+  if (member.hp <= 1 || member.disguise === "intact") return 0;
+  const possible = threats.length ? threats : incomingCharges;
+  const hit = Math.max(0, ...possible.map(c => c.damage_upper));
+  const saved = Math.max(0, Math.min(member.hp, hit) - 1);
+  const pressure = h.pressure +
+    Math.max(0, ...incomingCharges.map(c => c.damage_upper / c.cost)) *
+    Math.max(0, ...foe.fast.map(m => m.energyGain / m.turns));
+  if (!pressure) return 0;
+  // Extra fast-move time cannot exceed the clock. Price the energy
+  // earned only when a charge fits. The opponent can block up to its
+  // remaining shield budget; banked energy is not scored a second time.
+  const extra = Math.min(saved / pressure, after / TURN_MS);
+  const count = Math.max(0, Math.floor(extra / fast.turns));
+  // Keep the all-fast line as an option. Each burst alternative must
+  // pay its own energy and time costs, including blocked casts.
+  let damage = count * h.fastDamage;
+  if (!foe.protected) for (const c of charges) {
+    for (let casts = 1; casts * CHARGE_MS <= after; casts++) {
+      const n = Math.min(count, Math.floor((after - casts * CHARGE_MS) / (fast.turns * TURN_MS)));
+      const earned = n * fast.energyGain;
+      if (casts * c.cost > member.energy_points + earned) break;
+      // Count only newly affordable, unblocked whole casts.
+      const banked = Math.floor(member.energy_points / c.cost);
+      const burst = Math.max(0, casts - Math.max(shields, banked)) * c.damage;
+      damage = Math.max(damage, n * h.fastDamage + burst);
+    }
+  }
+  return Math.min(foe.hp, damage);
+}
+
+function shieldReturn(h, foe, forecast, after, shields) {
+  return shieldDamage(h, foe, after, shields) / foe.maxHp *
+    (1 + .28 * hp(h.member) * forecast.value(h.member));
+}
+
+function defend(own, here, reserves, time, foe, forecast, legacy, shields, seen = []) {
   const {member, charges, fast, fastDamage, farmTurns, incomingCharges, threats} = here;
   if (member.hp <= 1 || member.disguise === "intact") return "shield_no";
   const hits = (threats.length ? threats : incomingCharges).map(c => c.damage_upper);
@@ -40,21 +131,69 @@ function defend(own, here, reserves, time, foe, forecast) {
   const depth = reserves.reduce((sum, r) => sum + clamp(.5 + r.score * 20 + .25 * r.band) *
     hp(r.member), 0) / reserves.length;
   const successor = Math.max(...reserves.map(r => forecast.value(r.member)));
-  // Count only actions the shield adds. A protected target can still spend
-  // a shield but we cannot assume the charged move will land.
-  const gain = Math.max(farm && member.hp-loss <= incoming(here,farmTurns) ? 1 : 0,
-    ...usable.map(c => {
-      const needed = member.hp-loss <= incoming(here,c.turns);
-      const damage = Math.min(foe.hp, c.damage + fastDamage * c.turns / fast.turns);
-      return (needed ? 1 : .25) * (foe.blocked ? .65 : 1) * damage / foe.hp /
-        (1 + c.turns / (fast.turns * 5));
-    }));
-  const value = (loss-1) / member.max_hp + .72 * gain + .16 * bank + .28 * role;
+  const left = member.hp - loss;
+  const farmFlip = farm && left <= incoming(here, farmTurns);
+  const chargeGain = Math.max(0, ...usable.map(c => {
+    const needed = left <= incoming(here, c.turns);
+    const damage = Math.min(foe.hp, c.damage + fastDamage * c.turns / fast.turns);
+    return (needed ? 1 : .25) * (foe.blocked ? .65 : 1) * damage / foe.hp /
+      (1 + c.turns / (fast.turns * 5));
+  }));
+  const value = gain => (loss-1) / member.max_hp + .72 * gain + .16 * bank + .28 * role;
   const cost = .35 + (.38 * depth + .25 * successor) / own.shields - .08 * (own.shields-1);
-  return value > cost ? "shield_yes" : "shield_no";
+  // v2 is also an upper bound on spending: v3 only reallocates a
+  // previously proposed shield, never creates one from a worst-case hit.
+  if (!(value(farmFlip ? 1 : chargeGain) > cost)) return "shield_no";
+  if (legacy) return "shield_yes";
+
+  // Discount speculative farm beyond the next possible interruption,
+  // even when we cannot charge first. Protect a second exchange only
+  // if the shield can actually preserve a charged option through it.
+  let coverage = farmFlip ? farmCoverage(foe, incomingCharges, threats, farmTurns,
+    seen, member.hp - 1 - incoming(here, farmTurns)) : 0;
+  if (coverage && own.shields === 1) {
+    // A counted double can deny even the first fast hit. Include mixed
+    // costs, respecting already revealed slots. Cap the speculative KO
+    // credit by how much HP the extra shield time can actually buy.
+    const known = incomingCharges.filter((_, i) => seen.length && seen.includes(foe.charges[i].moveId));
+    const double = threats.some(c => c.damage_upper >= member.hp - 1 && threats.some(first =>
+      first.cost + c.cost <= foe.energy && new Set([...known, first, c]).size <= 2));
+    if (double) {
+      coverage = Math.min(coverage, shieldDamage(here, foe, after, shields) / foe.hp);
+    }
+  }
+  if (coverage === 1) return "shield_yes";
+  const replies = nextCharges(foe, incomingCharges, threats);
+  const reply = Math.min(...replies.map(r => r.turns));
+  const follow = Math.max(0, ...replies.map(r => r.damage));
+  if (usable.some(c => replies.some(r => {
+    const turns = Math.max(r.turns, c.turns);
+    if (after < 2 * CHARGE_MS + TURN_MS * turns || turns >= farmTurns) return false;
+    const danger = r.damage + incoming(here, turns);
+    return left <= danger && member.hp - 1 > danger;
+  }))) return "shield_yes";
+  // On contested lines credit the usable charge instead of a guaranteed KO.
+  const gain = coverage + (1 - coverage) * chargeGain;
+  if (!(value(gain) > cost)) return "shield_no";
+  if (coverage > 0 && value(coverage) > cost) return "shield_yes";
+  if (!usable.length || usable.some(c => left - follow <= incoming(here,c.turns))) return "shield_yes";
+  const support = reserves.reduce((sum,r) => sum + hp(r.member) * forecast.value(r.member), 0);
+  if (hp(member) * role > support) return "shield_yes";
+  if ((loss-1) / member.hp * (1 + .28 * role) > cost) return "shield_yes";
+  // With only one shield and a common action before the reply, retain
+  // the option to protect a reserve after seeing the resolved move.
+  if (own.shields === 1 && usable.some(c => c.turns < reply)) return "shield_no";
+  // Price the marginal shield. If two remain, using one now still
+  // leaves a shield for the best protected reserve. One use per reserve
+  // is a proxy, not an assumption about the opponent's hidden backline.
+  const now = shieldReturn(here, foe, forecast, after, shields);
+  const later = reserves.map(r => shieldReturn(r.h, foe, forecast, after, shields)).sort((a,b) => b-a);
+  return now > (later[own.shields-1] ?? 0) ? "shield_yes" : "shield_no";
 }
 
-function createPracticeCpu(preview = []) {
+function createPracticeCpu(preview = [], version = PRACTICE_CPU_VERSION) {
+  const legacy = version === LEGACY_CPU_VERSION;
+  if (!legacy && version !== PRACTICE_CPU_VERSION) throw Error("Invalid CPU version");
   const evaluator = createPublicEvaluator();
   const {matchup, reserve, estimateOwn} = evaluator;
   const {observe, outlook} = createForecast(preview, evaluator);
@@ -85,7 +224,10 @@ function createPracticeCpu(preview = []) {
     bench.sort((a,b) => utility(b)-utility(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     if (view.phase === "replace") return bench[0].action;
     const here = matchup(estimateOwn(own.team[own.active_slot]),foe);
-    if (shielding) return defend(own,here,bench,time,foe,forecast);
+    if (shielding) {
+      const seen = view.opponent.revealed.find(r => r.species === view.opponent.active_species).seen_moves;
+      return defend(own,here,bench,time,foe,forecast,legacy,view.opponent.shields,seen);
+    }
 
     const {member, fast, fastDamage, charges, fastHit, possibleKo, turnsToThreat, farmTurns} = here;
     const ready = charges.filter(c => legal.includes(c.action) && time >= CHARGE_MS);
@@ -312,4 +454,4 @@ function createPracticeCpu(preview = []) {
   };
 }
 
-module.exports = {createPracticeCpu, PRACTICE_CPU_VERSION};
+module.exports = {createPracticeCpu, PRACTICE_CPU_VERSION, LEGACY_CPU_VERSION};

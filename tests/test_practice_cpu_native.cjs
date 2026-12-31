@@ -89,7 +89,7 @@ test("both native sides obey lock, cooldown, replacement, simultaneous charges a
 });
 
 function runWorker(commands, cpu_version = PRACTICE_CPU_VERSION) {
-  const input = commands.map(c => JSON.stringify({...c, cpu_version})).join("\n") + "\n";
+  const input = commands.map(c => JSON.stringify({cpu_version, ...c})).join("\n") + "\n";
   const proc = spawnSync(process.execPath, [path.resolve(__dirname, "../pvpoke_practice_worker.js")],
     {input, encoding:"utf8", maxBuffer:8*1024*1024, timeout:15000});
   assert.ifError(proc.error);
@@ -282,4 +282,141 @@ test("public counters deduplicate events, reset on switch and ignore chance-only
   const counted = tracker.observe(v).energy;
   assert.ok(counted > 0);
   assert.equal(tracker.observe(v).energy,counted);
+});
+
+test("energy count stays pre-spend until the native charge resolves, then pays once", () => {
+  const {createForecast} = require("../pvpoke_practice_forecast.js");
+  const {createPublicEvaluator} = require("../pvpoke_party_cpu.js");
+  const t = game({},[2,1,4],[0,3,5]);
+  const tracker = createForecast([],createPublicEvaluator());
+  const read = () => tracker.observe(t.observe()).energy;
+  assert.equal(read(),0);
+  for (let i=0; i<20 && !t.observe(1).legal_actions.includes("charge_0"); i++) {
+    t.step(["wait", t.observe(1).legal_actions.includes("fast") ? "fast" : "wait"]);
+    read();
+  }
+  const before = read();
+  const cost = t.observe(1).own.team[0].charged_moves[0].energy_cost;
+  assert.ok(before >= cost);
+  t.step(["wait","charge_0"]);
+  assert.equal(t.observe().phase,"shield");
+  assert.equal(read(),before);
+  t.step(["shield_yes","wait"]);
+  assert.equal(read(),before-cost);
+  assert.equal(read(),before-cost);
+});
+
+test("v2 remains replayable, and an active worker cannot relabel a v2 episode", () => {
+  const old = "practice-public-v2";
+  assert.equal(PRACTICE_CPU_VERSION, "practice-public-v3");
+  const reset = {op:"team_reset",gamemaster_path:master,handoff:handoff(),seed:31,
+    public_species:rows.map(r=>r.species),web_ui:true};
+  const {status,replies} = runWorker([reset,{op:"team_step",action:"fast"},{op:"team_replay"}],old);
+  assert.equal(status,0);
+  assert.equal(replies[2].replay.cpu_version,old);
+  const mixed = runWorker([reset, {op:"team_replay",cpu_version:PRACTICE_CPU_VERSION}],old);
+  assert.equal(mixed.status,1);
+  assert.deepEqual(mixed.replies.map(r=>r.ok),[true,false]);
+  assert.throws(()=>createPracticeCpu([], "unknown"),/Invalid CPU version/);
+});
+
+test("same public race, preserving the last shield differs from spending a spare", () => {
+  for (const count of [1,2]) {
+    const t = game({shields:[count,1], initial:[[{energy_points:50}],[]]}, [2,1,5], [3,0,1]);
+    const preview = rows.map(r=>r.species);
+    const old = createPracticeCpu(preview,"practice-public-v2");
+    const current = createPracticeCpu(preview);
+    for (let turn=1; turn<=10; turn++) {
+      const v = t.observe();
+      old(v);
+      current(v);
+      t.step(["wait",t.observe(1).legal_actions.includes("fast") ? "fast" : "wait"]);
+    }
+    const v = t.observe();
+    old(v);
+    current(v);
+    const prompt = t.step(["wait","charge_0"]).observation;
+    assert.deepEqual([prompt.turn,prompt.phase,prompt.own.team[0].hp],[11,"shield",171]);
+    assert.equal(old(prompt),"shield_yes");
+    assert.equal(current(prompt),count===1 ? "shield_no" : "shield_yes");
+  }
+});
+
+test("a later plausible reply keeps a shield-dependent fast KO in play", () => {
+  const t = game({shields:[1,1],initial:[[{hp_points:24}],[{hp_points:10}]]},
+    [0,3,4],[1,2,5]);
+  const cpu = createPracticeCpu(rows.map(r=>r.species));
+  // A controlled prefix with no hidden starting energy. Clodsire's seven
+  // resolved Poison Stings are visible; the incoming move is not.
+  for (let i=0; i<14; i++) {
+    cpu(t.observe());
+    t.step(["wait",t.observe(1).legal_actions.includes("fast") ? "fast" : "wait"]);
+  }
+  cpu(t.observe());
+  const v = t.step(["wait","charge_0"]).observation;
+  assert.deepEqual([v.phase,v.turn,v.own.team[0].hp],["shield",15,10]);
+  assert.deepEqual(v.opponent.revealed[0].seen_moves,["POISON_STING"]);
+  assert.equal(cpu(v),"shield_yes");
+});
+
+test("a charged KO cancels a simultaneous lethal fast hit in either seat", () => {
+  for (const side of [0,1]) for (const offset of [-1,0,1]) for (const hp of [12,130]) {
+    const pair = (a,b) => side ? [b,a] : [a,b];
+    const t = game({shields:pair(1,0), initial:pair([{hp_points:hp}],
+      [{hp_points:1,energy_points:61}])}, ...pair([2,1,4],[0,3,5]));
+    const step = (a,b) => {
+      assert.ok(t.observe(side).legal_actions.includes(a));
+      assert.ok(t.observe(1-side).legal_actions.includes(b));
+      t.step(pair(a,b));
+    };
+    step("wait","charge_0");
+    step("shield_yes","wait");
+    assert.ok(!t.observe(side).legal_actions.includes("fast"));
+    step("wait","wait");
+    // 61 - 35 + 9. A fresh two-turn Mud Shot allows Aqua Tail on
+    // the third free turn. Offset is relative to Bubble's hit.
+    for (let turn=3; turn<=7 && t.observe(side).phase==="turn"; turn++) {
+      const ready = t.observe(1-side).legal_actions.includes("charge_0");
+      step(turn===3+Math.max(0,-offset) ? "fast" : "wait",
+        turn===3+Math.max(0,offset) ? "fast" : ready ? "charge_0" : "wait");
+    }
+    const {events,state} = t.privateReplay();
+    const hits = events.filter(e => e.turn>1 && ["AQUA_TAIL","BUBBLE"].includes(e.move_id)
+      && ["fast","charged"].includes(e.kind)).map(e => [e.turn,e.move_id]);
+    const expected = offset>0 ? [] : [[5,"AQUA_TAIL"]];
+    if (hp===130 || offset>0) expected.push([offset<0 ? 6 : 5,"BUBBLE"]);
+    assert.deepEqual(hits,expected);
+    assert.equal(state.sides[side].team[0].hp===0,hp===12 && offset<=0);
+    assert.equal(state.sides[1-side].team[0].hp,Number(hp===12 && offset<=0));
+  }
+});
+
+test("last shield accounts for a possible immediate double without seeing the incoming move", () => {
+  for (const [own,enemy,steps,hp,remaining,expected] of [
+    [[3,1,2],[0,4,5],16,18,17,"shield_no"],
+    [[4,1,2],[0,3,5],14,18,6,"shield_yes"],
+    // Nine visible Mud Shots allow a double. The shield can still
+    // buy a fast KO, depending on our HP and the public target bucket.
+    [[4,1,2],[0,3,5],18,36,6,"shield_yes"],
+    [[4,1,2],[0,3,5],18,18,6,"shield_no"],
+    [[4,1,2],[0,3,5],18,36,26,"shield_no"],
+    [[2,0,3],[1,4,5],24,60,2,"shield_no"]
+  ]) {
+    let first;
+    for (const attack of ["charge_0","charge_1"]) {
+      const t = game({shields:[1,1],initial:[[{hp_points:hp}],[{hp_points:remaining}]]},own,enemy);
+      const cpu = createPracticeCpu(rows.map(r=>r.species));
+      for (let i=0; i<steps; i++) {
+        act(t.observe(),cpu);
+        t.step(["wait",t.observe(1).legal_actions.includes("fast") ? "fast" : "wait"]);
+      }
+      act(t.observe(),cpu);
+      assert.ok(t.observe(1).legal_actions.includes(attack));
+      const prompt = t.step(["wait",attack]).observation;
+      assert.equal(prompt.phase,"shield");
+      if (first) assert.deepEqual(prompt,first);
+      first = prompt;
+      assert.equal(act(prompt,cpu),expected);
+    }
+  }
 });
