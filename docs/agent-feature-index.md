@@ -21,9 +21,9 @@
 
 ## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
 
-- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
+- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、この機能別索引の該当行にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
 - リンク記載時は、参照可能な正本 URL（`main` 反映前は作業ブランチ URL と `main` 予定 URL）および関連作業ブランチ／対象範囲を明記する。
-- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
+- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえでこの機能別索引から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
 
 ### 進行中の開発指示書
 - **大会分析のChatGPT往復（P0-B）**：[技術仕様と合成受入](./tournament-chatgpt-roundtrip.md)。対象 `release/ce-tournament-chatgpt-roundtrip`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-tournament-chatgpt-roundtrip/docs/tournament-chatgpt-roundtrip.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/tournament-chatgpt-roundtrip.md)。
