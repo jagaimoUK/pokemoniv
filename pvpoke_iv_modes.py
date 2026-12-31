@@ -78,6 +78,17 @@ def select_opponent_ivs(pokemon, cpms, mode, moves=(), cp_cap=1500, level_cap=50
                               (mode,), cp_cap)[mode]
 
 
+def resolved_ivs(selected, *, level_policy, explicit_level=None):
+    """Preserve the input intent. Missing IVs in old parties implied cap growth."""
+    if level_policy not in ("preset", "optimize"):
+        raise ValueError("Unknown level policy")
+    atk, defense, hp, preset_level = selected
+    level = explicit_level if explicit_level is not None else (
+        preset_level if level_policy == "preset" else None)
+    # Clear a prior automatic choice even when no preset level is available.
+    return {"atk": atk, "def": defense, "hp": hp, "level_override": level}
+
+
 def select_ranked_opponent_ivs(pokemon, cpms, modes, *, floor, cp_cap=1500, level_cap=50):
     """Reuse the same exact CP/level search across the requested ranking modes."""
     modes = tuple(dict.fromkeys(modes))

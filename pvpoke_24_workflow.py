@@ -139,7 +139,7 @@ def generate_rows(meta: list[dict], species: dict, cpms: list, *, full_modes=MOD
                             pokemon, cpms, ranked_modes, floor=floor,
                             cp_cap=cp_cap, level_cap=level_cap)
                     ivs = ranked_by_species_floor[key][mode]
-                iv_row = {**opponent, **dict(zip(IV_FIELDS, ivs[:3])), 'level_override': ivs[3]}
+                iv_row = {**opponent, **iv_modes.resolved_ivs(ivs, level_policy="preset")}
                 prepared = engine.optimize([iv_row], species, cpms, f'{sid}/{mode}', cp_cap=cp_cap)[0]
                 rows.append(iv_row)
                 report.append({'mode': mode, 'meta_index': idx + 1, **opponent,

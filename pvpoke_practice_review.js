@@ -5,6 +5,13 @@ const {createTeamSession, chooseTeamCpu} = require("./pvpoke_rl_team_native.js")
 // pvpoke_team_practice_review.js. Each branch must count events from turn 1.
 const {createPracticeCpu} = require("./pvpoke_practice_cpu.js");
 function createPracticeSession(handoff, options) {
+  // Internal comparison only. Web transport never sets this flag.
+  if (options.compareRules === true) {
+    const profiles = require("./pvpoke_rules_shadow.js");
+    const preview = options.publicSpecies ?? [];
+    return {...profiles.start(handoff, {...options,policy:"practice"}), preview,
+      decide:createPracticeCpu(preview, profiles.rules(handoff.ruleset_id).clock)};
+  }
   const team = createTeamSession(handoff, options);
   const preview = options.publicSpecies ?? [];
   return {...team, preview, decide: createPracticeCpu(preview)};

@@ -426,7 +426,9 @@ class PartyBuilder:
                 db.executemany("DELETE FROM party_run_owners WHERE job_id=?", stale)
 
     @staticmethod
-    def _normalize(rows, catalog, species, cpms, engine, label):
+    def _normalize(rows, catalog, species, cpms, engine, label, *, level_policy="optimize"):
+        if level_policy not in ("optimize", "preset"):
+            raise ValueError("Unknown level policy")
         if not isinstance(rows, list) or not rows:
             raise ValueError(label + "を登録してください")
         prepared = []
@@ -472,10 +474,13 @@ class PartyBuilder:
                 ivs = [best.attack, best.defense, best.stamina]
                 level_override = best.level
             elif all(x is None for x in ivs):
-                atk, defense, hp, _ = iv_modes.select_opponent_ivs(
+                default_ivs = iv_modes.select_opponent_ivs(
                     species[sid], cpms, "default", moves=moves,
                     cp_cap=engine.CP_CAP, level_cap=engine.MAX_LEVEL)
-                ivs = [atk, defense, hp]
+                resolved = iv_modes.resolved_ivs(default_ivs, level_policy=level_policy,
+                                                 explicit_level=level_override)
+                ivs = [resolved[k] for k in ("atk", "def", "hp")]
+                level_override = resolved.get("level_override")
             if any(type(v) is not int or not 0 <= v <= 15 for v in ivs):
                 raise ValueError(label + ": 個体値は0〜15の整数を3つ指定してください")
             source = dict(zip(engine.HEADER, [sid, *moves, *ivs]))
