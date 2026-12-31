@@ -6,7 +6,7 @@ function validateLocalBattleReview(d){
  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
  const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
  const v2=d.schema==='battle_video_review_v2';
- const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k)&&!(v2&&k==='reconstruction'));
+ const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k)&&!(v2&&['reconstruction','caption_candidates'].includes(k)));
  check(keys.length===9&&keys.sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
  check((v2||d.schema==='battle_video_review_v1')&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
  check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
@@ -52,6 +52,18 @@ function validateLocalBattleReview(d){
    if(counts.length)check(hits.length<=counts[counts.length-1]);
   }
  }
+ if(Object.hasOwn(d,'caption_candidates')){
+  check(v2&&Array.isArray(d.caption_candidates)&&d.caption_candidates.length<=160);
+  let prev=0;const seen=new Set();
+  for(const row of d.caption_candidates){
+   check(tuple(row,4)&&int(row[0],d.points.length-1,prev)&&['entry_candidate','charged_caption_candidate'].includes(row[1]));
+   const [i,kind,pokemon,move]=row;prev=i;const key=i+':'+kind;
+   check(!seen.has(key));seen.add(key);
+   check((pokemon===null||(typeof pokemon==='string'&&/^[a-z0-9_]{1,60}$/.test(pokemon)))&&
+     (move===null||(typeof move==='string'&&/^[A-Z0-9_]{1,60}$/.test(move)))&&!(pokemon===null&&move===null));
+   if(kind==='entry_candidate')check(pokemon!==null&&move===null);
+  }
+ }
  if(Object.hasOwn(d,'reconstruction'))validateVideoReconstruction(d,{check,int,pair,tuple});
  if(Object.hasOwn(d,'stream'))videoValidateStream(d,{check,int});
  if(Object.hasOwn(d,'team'))validateVideoTeam(d,{check,int,tuple,hash});
@@ -78,6 +90,13 @@ function validateLocalBattleReview(d){
  }
 }
 
+function videoCaptionCandidateLines(doc,i){
+ return (doc.caption_candidates||[]).filter(row=>row[0]===i).map(([,kind,pokemon,move])=>{
+  const name=pokemon?(typeof partyDisplay==='function'?partyDisplay(pokemon):pokemon):'不明';
+  const tech=move?move.replaceAll('_',' '):'不明';
+  return '映像文字の候補　'+name+(kind==='charged_caption_candidate'?' ／ 技2 '+tech:'')+'（側・実行は未確定）';
+ });
+}
 // Local preview. Only a deliberate save sends a compact note to this owner's registry.
 function battleVideoReview({host,call,valid,caption,fail}){
  const section=node('section');section.id='tourVideoReview';section.hidden=true;
@@ -518,7 +537,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  function pointLabel(i){
   const mark=hpDrop(i)>=10?'HP低下 ':'';
-  const info=events(i)||(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':'');
+  const info=events(i)||(videoCaptionCandidateLines(doc,i).length?'文字候補':(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':''));
   return seconds(doc.points[i][2])+'　'+mark+info;
  }
  function paint(){
@@ -532,6 +551,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    doc.events.some(([idx,who,kind])=>(who==='result'&&idx<=i)||(idx>=w[0]&&idx<=w[1]&&['switch','shield'].includes(kind))));
   const lines=['観測　自分HP '+val(p[3])+' ／ 相手HP '+val(p[4]),'ゲージの見た目　左 '+val(p[5])+' ／ 右 '+val(p[6])+'。相手の表示は不明。'];
   if(events(i))lines.push('映像の注記　'+events(i));
+  lines.push(...videoCaptionCandidateLines(doc,i));
   if(p[7]!=='ok')lines.push({gap:'フレームの欠落あり',partial:'一部を読み取れません',excluded:'演出などの除外区間'}[p[7]]);
   if(revised)lines.push('復元結果と修正状況は上の時系列で確認してください。');
   else if(blocked)lines.push('矛盾あり。時刻・技・前提を見直してください。');

@@ -38,7 +38,7 @@ def validate(doc):
     v2 = type(doc) is dict and doc.get("schema") == archive.V2
     optional = {"practice","team","stream"}
     if v2:
-        optional.add("reconstruction")
+        optional.update(("reconstruction","caption_candidates"))
     check(type(doc) is dict and set(doc) - optional == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
     check(doc["schema"] in (SCHEMA, archive.V2) and doc["method"] in ("portrait", "profile"))
@@ -150,6 +150,9 @@ def validate(doc):
     if "team" in doc:
         from pvpoke_battle_video_team import validate_team
         validate_team(doc)
+    if "caption_candidates" in doc:
+        from pvpoke_battle_video_caption import validate_caption_candidates
+        validate_caption_candidates(doc)
     if "reconstruction" in doc:
         archive.validate_reconstruction(doc)
     check(len(json.dumps(doc, separators=(",", ":"))) <= (archive.MAX_DOCUMENT if v2 else 22000))
@@ -335,6 +338,13 @@ def request_review(registry, owner, args):
                 archive.validate_viewer(review, viewer)
             if current:
                 prior = current["review"]
+                if same_clip and prior.get("caption_candidates"):
+                    from pvpoke_battle_video_caption import preserve_same_clip
+                    try:
+                        review = preserve_same_clip(prior, review)
+                        validate(review)
+                    except ValueError:
+                        raise Denied("stale_input", 409) from None
                 if prior["schema"] == archive.V2 and review["schema"] == SCHEMA:
                     raise Denied("stale_input", 409)
                 if _visual_interval(prior) == _visual_interval(review) and "viewer" in current:

@@ -185,6 +185,9 @@ const doc = {schema:"battle_video_review_v2",engine:["b".repeat(64),"c".repeat(6
   reconstruction:{anchors:[[0,0],[1,3],[2,153],[3,156]],
     spans:[{a:0,b:1,result:gap,actions:[]},{a:2,b:3,result:gap,actions:[]}]}};
 ui.validateLocalBattleReview(doc);
+const captionRow=[0, "charged_caption_candidate", "dewgong", "DRILL_RUN"];
+ui.validateLocalBattleReview({...doc,caption_candidates:[captionRow]});
+assert.throws(()=>ui.validateLocalBattleReview({...doc,caption_candidates:[[-1,...captionRow.slice(1)]]}));
 const rows = ui.battleReviewRows(doc,[],view);
 assert.deepEqual(Array.from(rows.turns,x=>x.turn),[0,1,2,3,153,154,155,156]);
 assert.equal(rows.matchups.length,2);

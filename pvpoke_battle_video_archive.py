@@ -115,9 +115,10 @@ def validate_viewer(review, viewer):
 def history_scope(identity, record, review):
     # A bookmark upgrades storage without changing the observed game or
     # practice assumptions. Keep the original consultation/exercise keys.
-    calculation = review
+    # Caption candidates are visible notes only; not calculation/history inputs.
+    calculation = {k:v for k,v in review.items() if k != "caption_candidates"}
     if review["schema"] == V2 and "reconstruction" not in review and len(review["points"]) <= 260:
-        calculation = dict(review, schema="battle_video_review_v1")
+        calculation = dict(calculation, schema="battle_video_review_v1")
     return digest([*identity, record.raw, record.slots, calculation])
 
 
