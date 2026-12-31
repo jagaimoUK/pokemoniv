@@ -1298,6 +1298,36 @@ def _public_enemy_has_disguise(observation):
             any(row.get("species") == "mimikyu" for row in enemy.get("revealed", [])))
 
 
+def count_table_for_practice(master):
+    """Shared public move version for the catalogue and staged quick-session bytes."""
+    table = {}
+    for row in master.get("moves", []):
+        mid = row.get("moveId")
+        if mid:
+            # Match buildGM's Map and the Web catalogue: later definitions override.
+            table[mid] = (row.get("energyGain"), row.get("cooldown"), row.get("energy"))
+    # Version only the public rules, never the private replay or party.
+    version = sha256(json.dumps(table, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return version, table
+
+
+def _count_window(pin, view, revision):
+    """Out-of-band Web evidence. Never enumerate possible moves of an opponent."""
+    version, table = pin
+    events = view["recent_events"]
+    resolved = []
+    for event in events:
+        if (event["actor"] != "opponent" or event.get("species") not in ("cramorant", "mimikyu")
+                or event["kind"] not in ("fast", "charged")):
+            continue
+        mid = event.get("move_id")
+        row = table.get(mid)
+        units = (row[:2] if event["kind"] == "fast" else row[2:]) if row else None
+        resolved.append([event["seq"], event["species"], mid, units])
+    return {"version": version, "revision": revision, "tail": events[-1]["seq"] if events else 0,
+            "resolved": resolved}
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1311,6 +1341,8 @@ class BattleSession:
     quick: bool = False
     fixed_replay: object | None = field(default=None, repr=False)
     master_files: ExitStack | None = field(default=None, repr=False)
+    opening_revision: int = 0
+    count_table: tuple | None = field(default=None, repr=False)
     exercise_opening: dict | None = field(default=None, repr=False)
     exercise_result: dict | None = None
     selection: str | None = None
@@ -1359,6 +1391,9 @@ class BattleSession:
             # inspect its private terminal state to recover the label.
             disguise_model = DISGUISE_MODEL
         return {"schema": SESSION_SCHEMA, "battle_id": battle_id, "revision": self.revision,
+                **({"opening_revision": self.opening_revision} if self.quick and not self.fixed_replay else {}),
+                **({"count_window": _count_window(self.count_table, self.observation, self.revision)}
+                   if self.count_table and self.observation else {}),
                 **({"disguise_model": disguise_model} if disguise_model else {}),
                 **({"roster_notice": self.roster_notice} if self.roster_notice else {}),
                 **({"mode": self.fixed_replay.mode, "tactical_source": self.fixed_replay.source}
@@ -1420,11 +1455,13 @@ class BattleSessions:
                 for item, row in zip(preview, opponent):
                     item["known_moves"] = [row[key] for key in MOVE_FIELDS if row[key]]
             active_master = gamemaster
+            count_table = None
             if fixed_replay:
                 active_master = files.enter_context(stage_fixed_gamemaster(fixed_replay.gamemaster))
             elif quick:
-                active_master = files.enter_context(stage_fixed_gamemaster(
-                    quick_gamemaster_bytes(quick_game_master), prefix="pokemoniv-quick-three-"))
+                content = quick_gamemaster_bytes(quick_game_master)
+                count_table = count_table_for_practice(json.loads(content))
+                active_master = files.enter_context(stage_fixed_gamemaster(content, prefix="pokemoniv-quick-three-"))
             def make_environment():
                 if quick:
                     environment_type = getattr(fixed_replay, "environment_type", QuickPracticeEnvironment)
@@ -1452,7 +1489,7 @@ class BattleSessions:
             disguise_model = DISGUISE_MODEL if any(row["species"] == "mimikyu" for row in known_roster) else None
             session = BattleSession(scope, environment, observation,
                                     monotonic() + self._idle_seconds, disguise_model,
-                                    make_environment=make_environment,
+                                    make_environment=make_environment, count_table=count_table,
                                     roster_notice=roster_notice, seed=seed, quick=quick, fixed_replay=fixed_replay,
                                     status="battle" if quick else "select_three",
                                     selection="quick" if quick else None,
@@ -1597,6 +1634,7 @@ class BattleSessions:
                                 raise BattleRequestError(503, "Could not restore the previous selection")
                     session.observation = public_observation(view, session.environment.ui_fast_timing(), session.environment.ui_hit_effects())
                     session.revision += 1
+                    session.opening_revision = session.revision
                     session.status = "battle" if session.quick or same_selection else "select_three"
                     session.result = None
                     session.terminal_public_disguise = False
@@ -1642,6 +1680,7 @@ class BattleSessions:
         session.environment = fresh
         session.observation = observation
         session.revision += 1
+        session.opening_revision = session.revision
         session.result = None
         session.terminal_public_disguise = False
         session.review_actions.clear()

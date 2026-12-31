@@ -207,7 +207,8 @@ def static_bounds(ours, theirs, matrix):
 
 
 def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids=None,
-                 max_megas=None, enemy_clause=None, enemy_mega_ids=None, enemy_max_megas=None):
+                 max_megas=None, enemy_clause=None, enemy_mega_ids=None, enemy_max_megas=None,
+                 comparison_rows=None):
     e_mega_ids = mega_ids if enemy_mega_ids is None else enemy_mega_ids
     e_max_megas = max_megas if enemy_max_megas is None else enemy_max_megas
     own_orders = list(role_orders(ours, clause=clause, mega_ids=mega_ids, max_megas=max_megas))
@@ -244,6 +245,10 @@ def choose_three(ours, enemies, matrix, *, max_enemies=60, clause=None, mega_ids
     if others:
         chosen.append(max(others, key=lambda r: r["worst"]))
     for row in chosen:
+        if comparison_rows is not None:
+            comparison_rows.append({"selection": row["selection"], "cells": [
+                {"selection": list(order), "floor": row["comparisons"]["/".join(order)]}
+                for order in enemy_orders]})
         row.pop("comparisons")
     return {"status": "計算済み", "model": EVALUATION_VERSION,
             "own_variants": len(own_orders), "opponent_variants": len(enemy_orders),

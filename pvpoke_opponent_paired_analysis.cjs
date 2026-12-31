@@ -4,6 +4,7 @@
 // vetted fixed example or one pair of existing normalized Quick GL trios.
 const {isDeepStrictEqual:eq}=require("node:util");
 const crypto=require("node:crypto"),fs=require("node:fs");
+const TACTICS="opponent-tactics-once-v1";
 const MODE="second-opponent-charge-once-v1", RULES="cp1500-lv50-v1", SEED=31;
 const ENGINE="232ec3678a7a56ef8115dfaf589b2caca4c98942";
 const MASTER="51e2fdfa03995046f45c33211d418d24e37f9f971514cf01ce229c5592b1a776";
@@ -41,10 +42,59 @@ const own=(view)=>{const r=view.own.team[view.own.active_slot];return {
  turn:view.turn,elapsed_ms:view.elapsed_ms,species:r.species,hp:r.hp,energy:r.energy_points,
  shields:view.own.shields,switch_clock_ms:view.own.switch_timer_ms,
 };};
+function proposal(v,normal,kind){
+ if(kind!=="charge")return require("./pvpoke_party_continuity.js").intentAction(v,kind,false,normal);
+ const legal=v.legal_actions.filter(a=>a.startsWith("charge_"));
+ const costs=v.own.team[v.own.active_slot].charged_moves.map(m=>m.energy_cost);
+ if(legal.length!==2||!legal.includes(normal)||costs[0]===costs[1])return normal;
+ return legal.find(a=>a!==normal);
+}
+
+// Restore the first legal fork in the existing unsaved #86 lesson worker.
+// Never accept a client action, editable HP, seed or private replay.
+function openPattern(team,{kind,turn,decisions_before}){
+ const {chooseTeamCpu}=require("./pvpoke_rl_team_native.js");
+ const end=performance.now()+MAX_MS;
+ if(!["save_shield","charge","catch","farm"].includes(kind))unknown("illegal_action");
+ for(let i=0;i<LIMIT&&i<=decisions_before;i++){
+  if(performance.now()>=end)unknown("time_budget");
+  const v=team.observe(1),self=team.observe(0);
+  if(!self||!v)unknown("incomplete_match");
+  const normal=chooseTeamCpu(v),other=proposal(v,normal,kind),ours=chooseTeamCpu(self);
+  if(!self.legal_actions.includes(ours)||!v.legal_actions.includes(other))unknown("illegal_action");
+  if(other===normal){team.step([ours,normal]);continue}
+  if(i!==decisions_before||v.turn!==turn)unknown("divergent_prefix");
+  const previous=team.privateReplay().events.length;
+  let result=team.step([ours,other]);
+  // Resolve the charge (including simultaneous charges) with the same
+  // per-side CPU decisions as the comparison. Never skip a playable turn.
+  for(let j=i+1;result.observation?.phase==="shield";j++){
+   if(j>=LIMIT||performance.now()>=end)unknown("decision_budget");
+   result=team.step([chooseTeamCpu(team.observe(0)),chooseTeamCpu(team.observe(1))]);
+  }
+  if(!result.observation||result.terminated||result.truncated)unknown("incomplete_match");
+  const replay=team.privateReplay();
+  if(replay.seed!==SEED||replay.game_data_sha256!==MASTER||
+     !eq(replay.decisions[i]?.actions,[ours,other]))unknown("divergent_choice");
+  const events=replay.events.slice(previous).filter(e=>e.turn===turn);
+  const row=v.own.team[v.own.active_slot];
+  if(kind==="save_shield"&&!events.some(e=>e.actor===0&&e.kind==="charged"&&e.shielded===false))
+   unknown("no_resolved_public_move");
+  if(kind==="charge"&&!events.some(e=>e.actor===1&&e.kind==="charged"&&
+       e.move_id===row.charged_moves[Number(other.at(-1))].move_id))unknown("no_resolved_public_move");
+  if(kind==="catch"&&!events.some(e=>e.actor===1&&e.kind==="switch"&&!e.forced&&
+       e.species===v.own.team[Number(other.at(-1))].species))unknown("no_resolved_public_move");
+  if(kind==="farm"&&other!=="fast")unknown("illegal_action");
+  return result;
+ }
+ unknown("no_legal_alternate");
+}
+
 function compareOpponentSingleChoice(request,{makeNative,chooseNativeCpu,gamemasterPath,verifiedEngineRevision,prepared}={}){
- const base={source:request?.sample==="selected"?"selected_rehearsal":"fixed_synthetic_example",mode:MODE};
+ const mode=request?.mode===TACTICS?TACTICS:MODE;
+ const base={source:request?.sample==="selected"?"selected_rehearsal":"fixed_synthetic_example",mode};
  if(!request||Object.keys(request).length!==2||!Object.hasOwn(request,"sample")||!Object.hasOwn(request,"mode")||
-    !["fixed-A/Y","held-out-B/Y","selected"].includes(request.sample)||request.mode!==MODE)
+    !["fixed-A/Y","held-out-B/Y","selected"].includes(request.sample)||request.mode!==mode)
   return {...base,status:"not_requested"};
  base.sample=request.sample;
  try{
@@ -86,6 +136,79 @@ function compareOpponentSingleChoice(request,{makeNative,chooseNativeCpu,gamemas
     return {ourAction,theirAction,events,result};
    }
    return {engine,step,get view(){return view;}};
+  }
+  // One standard trajectory. Decisions use only this player's observation.
+  // The trusted auditor can verify prefixes, never direct either CPU.
+  if(mode===TACTICS){
+   const kinds=["save_shield","charge","catch","farm"], forks=new Map();
+   function verify(c,last){
+    const replay=c.engine.privateReplay(),outcome=last.result.info.outcome;
+    if(replay.game_data_sha256!==MASTER||replay.ruleset_id!==RULES||replay.seed!==SEED||
+       !eq(replay.handoff,spec)||!eq(replay.starting_shields,[2,2])||
+       !eq(replay.initial_conditions,[[],[]])||replay.result?.outcome!==outcome||
+       !last.result.terminated||last.result.truncated||!KO.has(outcome))unknown("terminal_unverified");
+    const [us,them]=replay.state.sides.map(s=>s.team.some(m=>m.hp>0));
+    if((us&&them?null:us?"self_ko_win":them?"opponent_ko_win":"simultaneous_ko")!==outcome)
+     unknown("terminal_unverified");
+    return {outcome,events:replay.events};
+   }
+   const ref=cell();
+   let last;
+   for(let i=0;ref.view;i++){
+    // Scan every decision of the verified control. step() still enforces
+    // LIMIT and the shared deadline. PREFIX belongs only to the legacy pair.
+    if(forks.size<kinds.length){
+     const v=ref.engine.observe(1),normal=chooseNativeCpu(v);
+     for(const kind of kinds){
+      if(forks.has(kind))continue;
+      const change=proposal(v,normal,kind);
+      if(change===normal||!v.legal_actions.includes(change))continue;
+      forks.set(kind,{i,normal,change,prefix:ref.engine.privateReplay(),view:v,ours:ref.view});
+     }
+    }
+    last=ref.step();
+   }
+   const baseline=verify(ref,last);
+   function probe(kind){
+    const f=forks.get(kind);
+    if(!f)unknown("no_legal_alternate");
+    const alt=cell();
+    for(let j=0;j<f.i;j++)alt.step();
+    const v=alt.engine.observe(1);
+    if(!eq(v,f.view)||!eq(alt.view,f.ours)||!eq(alt.engine.privateReplay(),f.prefix)||
+       chooseNativeCpu(v)!==f.normal||proposal(v,f.normal,kind)!==f.change)unknown("divergent_prefix");
+    let step=alt.step(f.change);
+    if(step.ourAction!==chooseNativeCpu(f.ours))unknown("divergent_choice");
+    while(alt.view)step=alt.step();
+    const other=verify(alt,step), row=v.own.team[v.own.active_slot];
+    const info={kind,status:"verified_comparison",turn:v.turn,decisions_before:f.i,
+     actor:v.own.team[v.own.active_slot].species,target:v.opponent.active_species,
+     original:baseline.outcome,variant:other.outcome};
+    const atFork=run=>run.events.slice(f.prefix.events.length).filter(e=>e.turn===v.turn);
+    if(kind==="charge"){
+     for(const [key,run,a] of [["normal_move",baseline,f.normal],["other_move",other,f.change]]){
+      const move=row.charged_moves[Number(a.at(-1))];
+      if(!atFork(run).some(e=>e.kind==="charged"&&e.actor===1&&e.move_id===move.move_id))
+       unknown("no_resolved_public_move");
+      info[key]=move.move_id;
+     }
+     info.cheaper=row.charged_moves[Number(f.change.at(-1))].energy_cost<
+       row.charged_moves[Number(f.normal.at(-1))].energy_cost;
+    }
+    if(kind==="catch"){
+     const entry=atFork(other).find(e=>e.actor===1&&e.kind==="switch"&&!e.forced);
+     if(!entry||entry.species!==v.own.team[Number(f.change.at(-1))].species)unknown("no_resolved_public_move");
+     info.entry=entry.species;
+    }
+    if(kind==="save_shield"&&![baseline,other].every((run,i)=>
+      atFork(run).some(e=>e.actor===0&&e.kind==="charged"&&e.shielded===(i===0))))unknown("no_resolved_public_move");
+    return info;
+   }
+   const rows=kinds.map(kind=>{
+    try{return probe(kind);}
+    catch(error){return {kind,status:"uncomputed",reason:error instanceof Unknown?error.message:"native_unavailable"};}
+   });
+   return {...base,status:"comparison_set",rows};
   }
   const standard=cell(),alternate=cell();
   let fork=null;
@@ -168,4 +291,4 @@ if(require.main===module){
       verifiedEngineRevision:revision,prepared})));
  }
 }
-module.exports={compareOpponentSingleChoice,MODE};
+module.exports={compareOpponentSingleChoice,MODE,TACTICS,openPattern};

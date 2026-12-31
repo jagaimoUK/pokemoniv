@@ -201,6 +201,7 @@ function partyReportView(state){
    const block=node('div',null,'party-work-item');compare.append(block);
    block.append(node('b','想定構築 '+(i+1)));
    for(const n of [0,1])block.append(node('div',partyChoiceLabels[n]+'　'+trio(m.plans[0].results[n].order)));
+   block.append(partyComplementComparisonButton(state,i));
    matchList(block,group(i),'想定構築 '+(i+1)+' の対戦結果');
   });
   matchList(section('戦術','立ち回りの改善'),byStep('tactic'),'交代・HP・ゲージ・盾の推移');
@@ -261,6 +262,7 @@ function partyReportView(state){
    }).filter(Boolean);
    if(drops.length)choices.append(node('div','相手先発別の勝数低下　'+drops.join('、'),'party-work-warn'));
   }
+  choices.append(partyComplementComparisonButton(state,state.match));
   const trials=partyPanel(root,'相手の想定選出と対戦結果');
   matchList(trials,rows,'選出・勝ち筋の詳細',state.choice);
   const practiceBox=partyPanel(root,'練習');

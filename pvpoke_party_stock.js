@@ -1,11 +1,11 @@
 /* S04 presents observed inventory and already-computed party results. */
 const partyStockReports = new Map();
-function rememberPartyStockResult(result, request, still) {
- if (result.kind === 'strategic_preview') partyStockReports.set('field', {result, still});
+function rememberPartyStockResult(result, request, still, job) {
+ if (result.kind === 'strategic_preview') partyStockReports.set('field', {result, still, job});
  else if (result.quality?.status === 'evaluated' && !result.quality.running)
-  partyStockReports.set('quality', {result, still});
+  partyStockReports.set('quality', {result, still, job});
  if (request.mode === 'build' && result.kind !== 'strategic_preview')
-  partyStockReports.set('build', {result, still});
+  partyStockReports.set('build', {result, still, job});
 }
 
 function partyStockIvs(record) {

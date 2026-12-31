@@ -129,7 +129,7 @@ async function verifyWidth(browser, conf, width) {
     });
     await page.route("**/app-api/party/status", async route => {
       assert.equal(route.request().postDataJSON().job_id, "acc-practice-fixture");
-      await route.fulfill({ json: { status: "done", result: fixture.result } });
+      await route.fulfill({ json: { job_id: "acc-practice-fixture", status: "done", result: fixture.result } });
     });
 
     await page.goto(conf.url + "/app/party");

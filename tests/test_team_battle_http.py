@@ -555,6 +555,7 @@ class TeamBattleHTTPTests(unittest.TestCase):
         before=self.store.path.read_bytes()
         code, opening=self._snapshot_start_quick(saved)
         self.assertEqual(code,200,opening)
+        self.assertEqual(opening["opening_revision"], 0)
         session=self.sessions._sessions[opening["battle_id"]]
         path=session.environment._gamemaster
         self.assertNotEqual(path,self.master)
@@ -575,7 +576,9 @@ class TeamBattleHTTPTests(unittest.TestCase):
         result, restarted=self.request("restart",self._snapshot_revision(
             self.request("state",self.reference(opening))[1]))
         self.assertEqual(result,200,restarted)
+        self.assertEqual(restarted["opening_revision"], restarted["revision"])
         terminal,actions=self._snapshot_native_rollout(restarted)
+        self.assertEqual(terminal["opening_revision"], restarted["revision"])
         status, reviewed=self.request("review",self._snapshot_revision(terminal))
         self.assertEqual(status,200,reviewed)
         self.assertEqual(reviewed["status"],"complete",reviewed)
@@ -583,10 +586,12 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self._snapshot_private_mask(opening,saved)
         result, rematched=self.request("rematch",self._snapshot_revision(terminal))
         self.assertEqual(result,200,rematched)
+        self.assertEqual(rematched["opening_revision"], terminal["revision"] + 1)
         self.assertEqual(rematched["observation"],opening["observation"])
         pin_digest = sha256(path.read_bytes()).hexdigest()
         self.assertEqual(session.environment.private_replay()["game_data_sha256"], pin_digest)
         repeated,again=self._snapshot_native_rollout(rematched)
+        self.assertEqual(repeated["opening_revision"], rematched["revision"])
         self.assertEqual(again,actions)
         self.assertEqual(repeated["result"],terminal["result"])
         review_code, replay_review = self.request("review", self._snapshot_revision(repeated))

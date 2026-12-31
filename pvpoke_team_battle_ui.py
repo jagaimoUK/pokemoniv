@@ -178,6 +178,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 .field-plane{height:clamp(430px,179cqw,650px);height:min(clamp(430px,179cqw,650px),max(345px,calc(100svh - 110px)));min-height:0}
 .arena-stage .battle-hud{grid-template-columns:39% 39%;justify-content:space-between}
 .battle-hud .enemy .arena-heading h3{text-align:right}
+#pattern-cpu:not([hidden]){display:block;text-align:right;color:#a3efd2;font-size:.8rem;margin-bottom:4px}
 .battle-hud .enemy .side-indicators{flex-direction:row-reverse}
 /* 720px-wide reference: visible border ~208×22px, colored core ~11px.
    Use a CSS paint rather than the browser's narrower native meter fill. */
@@ -258,6 +259,8 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 #battle .hint-steps{display:flex;flex-wrap:wrap;gap:4px;list-style:none;padding:0;margin:7px 0}
 .hint-steps li{border-radius:8px;background:#28484e;padding:5px 7px;font-size:.78rem;margin:0}
 .hint-steps .hint-step-index{font-weight:700;color:#cce8ab;margin-right:4px}
+#battle-hint:has(#hint-matchup:not([hidden])){max-height:calc(100dvh - 24px)}
+#hint-matchup{border-top:1px solid #577975;padding-top:7px;font-size:.86rem;line-height:1.42;color:#dcf6eb}
 #hint-reason{font-size:.85rem;line-height:1.42}
 #battle-hint .hint-limits{font-size:.75rem;color:#cce4e0;line-height:1.35}
 .scenario-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;margin:8px 0}
@@ -437,6 +440,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <span id="settings-in-battle"></span></div>
 <div class="arena enemy">
 <div class="arena-heading"><h3 id="active-enemy"></h3></div>
+<strong id="pattern-cpu" hidden>標準CPU</strong>
 <div class="side-indicators"><span id="enemy-remaining" class="pips" role="img"></span>
 <span id="enemy-shields" class="pips shields" role="img"></span></div>
 <div id="tempo-enemy" class="hud-tempo" role="img" hidden></div>
@@ -499,6 +503,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 <div class="hint-card"><span id="hint-icon" class="hint-icon" aria-hidden="true"></span><p id="hint-choice"></p></div>
 <ol id="hint-steps" class="hint-steps" aria-label="行動と確認の順序"></ol>
 <p id="hint-reason"></p>
+<p id="hint-matchup" hidden></p>
 <p class="hint-limits">今のゲージからの目安です。相手の行動は予測せず、最善手や勝敗は計算していません。</p>
 <button id="hint-close" type="button" autofocus>閉じて対戦を再開</button>
 </dialog>
@@ -577,6 +582,7 @@ const learningRoot=$('tactical-learning');
 const learning=learningRoot?createTacticalLearning(learningRoot,
   $('banked-charge-start')?()=>$('banked-charge-start').click():null):null;
 let key='', catalog={}, moves={}, speciesAliases={}, current=null, loaded=false, busy=false, stale=false;
+let practiceMoveVersion=null;
 let reconnectOpponentSave=false, practicePartyOwner=null, suspendedPartySelection=null;
 let recall;
 
@@ -700,7 +706,8 @@ function diagnosticPointer(event){
 }
 
 function resetRecall(){
-  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null};
+  recall={revision:null,seq:0,complete:true,opponents:new Map(),question:null,matchups:new Map()};
+  $('hint-matchup').textContent='';$('hint-matchup').hidden=true;
   $('recall-wrap').open=false;
   $('recall-form').reset();
   $('recall-feedback').textContent='';
@@ -708,31 +715,120 @@ function resetRecall(){
   $('recall-hp-bar').hidden=true;
 }
 
+// Validate the whole rolling window, including events already counted. A contiguous
+// prefix alone cannot prove the last hit arrived. Never consult a roster here.
+function publicEvents(events){
+  return Array.isArray(events)&&events.length<=24&&events.every(e=>
+    Number.isSafeInteger(e?.seq)&&e.seq>0&&['self','opponent'].includes(e.actor)&&
+    ['fast','charged','switch','charge_announced','passive','disguise_busted','faint'].includes(e.kind)&&
+    (e.kind==='disguise_busted'||(typeof e.species==='string'&&e.species.length>0))&&
+    (!['fast','charged','passive'].includes(e.kind)||(typeof e.move_id==='string'&&e.move_id.length>0)));
+}
+
+function validateCountWindow(state,catalogMoves,tracker){
+  const w=state.count_window, events=state.observation.recent_events;
+  if(!w||w.revision!==state.revision||!Number.isSafeInteger(w.tail)||w.tail<tracker.seq||
+     w.tail!==(events.at(-1)?.seq??0)||events.length!==Math.min(w.tail,24)||
+     typeof w.version!=='string'||!/^[a-f0-9]{64}$/.test(w.version)||
+     (tracker.version&&tracker.version!==w.version)||!Array.isArray(w.resolved)||
+     (state.revision===tracker.revision&&w.tail!==tracker.seq)) return false;
+  const window=new Map();
+  let n=0;
+  for(const e of events){
+    if(!Number.isSafeInteger(e.turn)||e.turn<1||e.turn>state.observation.turn||
+       e.seq!==w.tail-events.length+window.size+1) return false;
+    const signature=JSON.stringify([e.turn,e.kind,e.actor,e.species,e.move_id,e.shielded,
+      e.previous_species,e.forced,e.by_move,e.disguise]);
+    if(e.seq<=tracker.seq&&tracker.window?.get(e.seq)!==signature) return false;
+    window.set(e.seq,signature);
+    if(e.actor!=='opponent'||!['cramorant','mimikyu'].includes(e.species)||
+       !['fast','charged'].includes(e.kind)) continue;
+    const row=w.resolved[n++];
+    if(!Array.isArray(row)||row[0]!==e.seq||row[1]!==e.species||row[2]!==e.move_id||
+       !Array.isArray(row[3])) return false;
+    const m=catalogMoves[e.move_id], units=row[3];
+    if(!Number.isInteger(units[0])||units[0]<=0||units[0]>100) return false;
+    if(e.kind==='fast'){
+      if(units.length!==2||units[0]!==m?.energyGain||units[1]!==m?.cooldown||
+         !Number.isInteger(units[1]/TURN_MS)||units[1]<TURN_MS||units[1]>5*TURN_MS) return false;
+    }else if(units.length!==1||units[0]!==m?.energy) return false;
+  }
+  if(n!==w.resolved.length) return false;
+  tracker.version=w.version;
+  tracker.window=window;
+  return true;
+}
+
 // All inputs are from responses already visible during the battle. Never read
 // the review service, the CPU roster, or the engine's energy/HP state.
 function recordRecall(state, catalogMoves, tracker){
   const view=state?.observation;
-  if(state?.mode!=='quick_three'||state.status!=='battle'||!view||!Number.isInteger(state.revision)) return;
-  if(tracker.revision!==null&&state.revision<=tracker.revision) return;
+  if(state?.mode!=='quick_three'||!Number.isSafeInteger(state.revision)) return;
+  if(tracker.revision!==null&&state.revision<tracker.revision) return;
+  const generation=state.opening_revision;
+  const valid=!view?.eventsMissing&&publicEvents(view?.recent_events);
+  const opening=valid&&view.turn===1&&view.phase==='turn'&&!view.recent_events.length;
+  // A recovery may already be past the first turn or even past the new result.
+  if(tracker===recall&&tracker.revision!==null&&tracker.battle===state.battle_id&&
+     ((generation!=null&&generation!==tracker.generation)||
+      (generation==null&&state.revision>tracker.revision&&
+       (opening||view?.turn<tracker.turn||(valid&&(view.recent_events.at(-1)?.seq??0)<tracker.seq))))){
+    resetRecall();
+    tracker=recall;
+  }
+  if(state.status!=='battle'||!view) return;
+  if(tracker.revision===null){
+    tracker.battle=state.battle_id;
+    tracker.generation=generation;
+    tracker.start=opening&&(generation==null||generation===state.revision)?state.revision:null;
+  }else if(tracker.battle!==state.battle_id){
+    tracker.battle=null;
+    tracker.matchups.clear();
+  }
+  if(!valid||(tracker.battle&&!validateCountWindow(state,catalogMoves,tracker))){
+    tracker.unverified=true;
+    tracker.question=null;
+    for(const member of tracker.opponents.values()) member.known=false;
+    if(!valid||state.count_window) tracker.complete=false;
+  }
+  // A retry can contradict the public move list even with an identical event window.
+  // Invalidate only this decision, shared by the hint and review. Never replay a hit.
+  const prior=tracker.matchups.get(tracker.lastKey);
+  if(prior?.revision===state.revision&&prior.charges.length&&
+     (tracker.unverified||tracker.lastKey!==view.turn+'/'+view.phase||
+      !matchesResolvedMoves(publicTarget(view.opponent,prior.id),tracker.opponents.get(prior.id),catalogMoves))){
+    prior.charges=[];
+  }
+  if(tracker.revision===state.revision) return;
   const consecutive=tracker.revision!==null&&tracker.revision+1===state.revision;
   // A reconnect can skip the observation in which the bench HP was sampled.
   // Keep already proven historical questions, but do not build new ones from a discontinuity.
   if(tracker.revision!==null&&!consecutive) tracker.complete=false;
   tracker.revision=state.revision;
-  const events=view.recent_events.filter(event=>event.seq>tracker.seq);
+  tracker.turn=view.turn;
+  const events=valid?view.recent_events.filter(event=>event.seq>tracker.seq):[];
   const latestSwitch=events.findLast(event=>event.actor==='opponent'&&event.kind==='switch');
   for(const event of events){
     if(event.seq!==tracker.seq+1) tracker.complete=false;
     tracker.seq=event.seq;
     if(!tracker.complete||event.actor!=='opponent') continue;
-    if(event.kind==='fast'||event.kind==='charged'){
+    // An announcement is not a spend. Only its public resolution can clear it.
+    if(event.kind==='charge_announced'&&['cramorant','mimikyu'].includes(event.species)){
+      const member=tracker.opponents.get(event.species);
+      if(member){
+        if(member.pendingCharge) member.uncertainSpend=true;
+        member.pendingCharge={turn:event.turn};
+      }
+    }else if(event.kind==='fast'||event.kind==='charged'){
       const id=event.species;
       if(!tracker.opponents.has(id)){
         // Some forms use special energy rules. Omit them from this drill.
         tracker.opponents.set(id,{points:0,gain:0,fast:null,known:!id.startsWith('aegislash'),moves:[]});
       }
-      const member=tracker.opponents.get(id), move=catalogMoves[event.move_id];
+      const member=tracker.opponents.get(id);
+      if(tracker.unverified&&(id==='cramorant'||id==='mimikyu')) member.known=false;
       if(!member.known) continue;
+      const move=catalogMoves[event.move_id];
       if(event.kind==='fast'){
         const gain=move?.energyGain;
         member.known=Number.isInteger(gain)&&gain>0&&(!member.fast||member.fast===event.move_id);
@@ -745,19 +841,121 @@ function recordRecall(state, catalogMoves, tracker){
         member.known=Number.isInteger(cost)&&cost>0&&cost<=member.points;
         if(!member.known) continue;
         member.points-=cost;
+        if(id==='cramorant'||id==='mimikyu'){
+          const spent=member.usedCharges??=new Map();
+          if((member.pendingCharge&&member.pendingCharge.turn!==event.turn)||
+             (spent.has(event.move_id)&&spent.get(event.move_id)!==cost)) member.uncertainSpend=true;
+          member.pendingCharge=null;
+          spent.set(event.move_id,cost);
+        }
       }
       member.moves.push(event.move_id);
       if(member.moves.length>4) member.moves.shift();
     }else if(event===latestSwitch&&consecutive&&event.forced===false&&event.species===view.opponent.active_species){
       const id=event.previous_species;
       const member=tracker.opponents.get(id);
-      const visible=view.opponent.revealed.find(row=>row.species===id);
+      const visible=view.opponent.revealed?.find?.(row=>row?.species===id);
       const hp=visible?.hp_bucket_5pct;
-      if(member?.known&&member.fast&&visible?.seen_moves.includes(member.fast)&&!visible.fainted&&
+      if(member?.known&&member.fast&&visible?.seen_moves?.includes?.(member.fast)&&!visible.fainted&&
          Number.isInteger(hp)&&hp>=0&&hp<=20){
         tracker.question={species:id,turn:event.turn,energy:Math.floor(member.points/member.gain),hp,moves:[...member.moves]};
       }
     }
+  }
+  if(!fastCountExercise&&tracker.battle) recordMatchup(view,tracker);
+}
+
+const disguiseText=d=>d==='intact'?t(' · ばけのかわ未発動',' · Disguise intact'):d==='busted'?t(' · ばけのかわ発動済',' · Disguise busted'):'';
+const gulpText=f=>f==='cramorant_gulping'?t(' · サシカマスをくわえた',' · Gulping'):f==='cramorant_gorging'?t(' · ピカチュウをくわえた',' · Gorging'):'';
+function publicTarget(opponent,id){
+  if(opponent?.active_species!==id||!Array.isArray(opponent.revealed)) return;
+  const rows=opponent.revealed.filter(row=>row?.species===id);
+  if(rows.length===1&&rows[0].fainted===false) return rows[0];
+}
+
+function matchesResolvedMoves(visible,member,catalogMoves){
+  const seen=visible?.seen_moves, spent=member?.usedCharges;
+  // The native view lists each resolved move once, in no guaranteed order.
+  return !!spent&&Array.isArray(seen)&&seen.length===spent.size+1&&seen.includes(member.fast)&&
+    [...spent].every(([mid,cost])=>seen.includes(mid)&&catalogMoves[mid]?.energy===cost)&&
+    member.gain<=100&&member.gain===catalogMoves[member.fast]?.energyGain;
+}
+
+// The review identifies a public turn and phase, not a copy of the observation.
+// Keep the pre-action facts only. A later reveal must never fill an earlier gap.
+function recordMatchup(view,tracker){
+  const {turn,phase,opponent,own,legal_actions:legal}=view, id=opponent.active_species;
+  const key=turn+'/'+phase;
+  tracker.lastKey=key;
+  const duplicate=tracker.matchups.has(key);
+  tracker.matchups.set(key,null);
+  if(duplicate||(id!=='cramorant'&&id!=='mimikyu')) return;
+  const visible=publicTarget(opponent,id);
+  if(!visible) return;
+  const member=tracker.opponents.get(id), active=own.team[own.active_slot];
+  const disguise=id==='mimikyu'&&visible.disguise===opponent.active_disguise?visible.disguise:null;
+  const form=id==='cramorant'?opponent.active_gulp_form:null;
+  const charges=[];
+  const spent=member?.usedCharges;
+  // A catalogue refresh or an unmatched reveal invalidates the whole balance.
+  // Never resolve an unknown move by consulting an opponent loadout.
+  if(phase==='turn'&&tracker.start!==null&&tracker.complete&&member?.known&&member.fast&&
+     !tracker.unverified&&!member.pendingCharge&&!member.uncertainSpend&&matchesResolvedMoves(visible,member,moves)){
+    const turns=moves[member.fast]?.cooldown/TURN_MS;
+    for(const [mid,cost] of spent){
+      if(!Number.isInteger(cost)||cost<=0||cost>100||!Number.isInteger(turns)||turns<1||turns>5) continue;
+      const {hits}=chargeReadiness({fast_move:member.fast,energy_points:member.points},{energy_cost:cost});
+      if(Number.isInteger(hits)) charges.push({mid,fast:member.fast,turns,hits,cost});
+    }
+  }
+  const switches=own.team.filter((_,i)=>legal.includes('switch_'+i)).map(row=>row.species);
+  const ready=active.charged_moves.filter((_,i)=>legal.includes('charge_'+i)).map(row=>row.move_id);
+  tracker.matchups.set(key,{turn,id,form,disguise,charges,switches,ready,actor:active.species,
+    revision:tracker.revision,shields:opponent.shields,legal:[...legal]});
+}
+
+function matchupText(entry){
+  const {turn,id,form,disguise,charges,switches,ready,legal}=entry;
+  const state=disguiseText(disguise)||gulpText(form)||(id==='mimikyu'
+    ?t(' · ばけのかわ不明',' · Disguise unknown'):t(' · くわえた姿は未確認',' · Loaded form not observed'));
+  const parts=[t(turn+'ターン目','Turn '+turn)+' · '+name(id)+state+t('（練習用）',' (practice)')];
+  for(const {mid,fast,turns,hits,cost} of charges){
+    const label=move(mid)+t('（消費'+cost+'）',' ('+cost+' energy)');
+    parts.push(hits?t(label+'まで、'+move(fast)+'（'+turns+'ターン技）あと'+hits+'回が目安',
+      label+' needs about '+hits+' more hits with '+move(fast)+' ('+turns+' turns)')
+      :t(label+'は追加の命中なしで届く目安',label+' may already be ready'));
+  }
+  parts.push(charges.length?t('未使用の技は不明','Unseen moves are unknown')
+    :t('相手のゲージ技までの回数は不明','Hits until the opposing charge are unknown'));
+  const options=[];
+  if(ready.length) options.push(t('今撃つ','Charge now'));
+  if(legal.includes('fast')) options.push(t('技1','Fast attack'));
+  if(legal.includes('wait')) options.push(t('待つ','Wait'));
+  if(switches.length) options.push(t('交代','Switch'));
+  if(legal.includes('shield_yes')) options.push(t('盾を使う','Shield'));
+  if(legal.includes('shield_no')) options.push(t('盾を温存','Save shield'));
+  if(options.length) parts.push(t('選べる手　','Available actions · ')+options.join(' / '));
+  return parts.join(' · ');
+}
+
+function reviewedMatchup(turn,phase,index){
+  if(current?.mode!=='quick_three'||current.status!=='terminated'||current.battle_id!==recall.battle||
+     recall.start===null||current.revision!==recall.revision+1||!recall.complete||fastCountExercise) return;
+  const entry=recall.matchups.get(turn+'/'+phase);
+  if(entry&&entry.turn===turn&&(index===undefined||index===entry.revision-recall.start)) return entry;
+}
+
+function recommendationMatchup(result){
+  const at=reviewedMatchup(result.turn,result.type==='shield'?'shield':'turn',result.index);
+  if(!at||at.actor!==result.species) return;
+  if(result.type==='shield'){
+    if(typeof result.use_shield==='boolean'&&at.legal.includes(result.use_shield?'shield_yes':'shield_no')) return at;
+  }else if(result.type==='switch'){
+    if(result.opponent_gulp_form!==undefined&&(!gulpText(at.form)||at.form!==result.opponent_gulp_form)) return;
+    if(at.switches.includes(result.target)) return at;
+  }else if(at.ready.includes(result.move_id)){
+    if(result.type==='other_charge'&&at.ready.length>1) return at;
+    if(['charge_now','charge_later'].includes(result.type)&&at.legal.includes('fast')) return at;
   }
 }
 
@@ -1347,6 +1545,17 @@ async function api(path, payload={}, credential=key, signal=(current?.best_of_th
       ?unsupportedBattleMessage():data?.error || (response.status===401 ? '接続キーを入力してください。' : '通信に失敗しました。'));
     error.status=response.status;
     throw error;
+  }
+  // A damaged response must not crash the existing animation or manufacture an opening.
+  if(data.mode==='quick_three'&&data.observation){
+    const events=data.observation.recent_events,tail=data.count_window?.tail;
+    const ok=publicEvents(events)&&(tail===undefined||
+      (Number.isSafeInteger(tail)&&tail>=0&&events.length===Math.min(tail,24)&&events.every((e,i)=>e.seq===tail-events.length+i+1)));
+    if(!ok){
+      data.observation.eventsMissing=true;
+      data.observation.recent_events=[];
+    }
+    if(!ok||!practiceMoveVersion||data.count_window?.version!==practiceMoveVersion) delete data.count_window;
   }
   return data;
 }
@@ -2297,6 +2506,10 @@ function updateHint(view,active){
     reason=t('必要な技1の命中回数を技ごとに表示します。相手が交代・攻撃したら、打つか温存するかを見直してください。','Fast attacks needed for each charged attack. Recheck when the opponent attacks or switches.');
   }
   $('hint-choice').textContent=choice;$('hint-reason').textContent=reason;
+  const entry=recall.matchups.get(view.turn+'/'+view.phase), note=$('hint-matchup');
+  note.hidden=!entry||current.mode!=='quick_three'||current.battle_id!==recall.battle||
+    current.revision!==entry.revision||view.opponent.active_species!==entry.id||!!fastCountExercise;
+  note.textContent=note.hidden?'':matchupText(entry);
   $('hint-icon').textContent=icon;
   $('hint-steps').replaceChildren(...sequence.map(label=>{
     const item=document.createElement('li');item.textContent=label;return item;
@@ -2548,8 +2761,6 @@ function renderBattle(view){
   $('clock').textContent=t('ターン ','Turn ')+view.turn+' · '+(view.elapsed_ms/1000)+t('秒','s');
   $('own-heading').textContent=t('自分 · シールド ','You · Shields ')+own.shields;
   $('enemy-heading').textContent=t('CPU · シールド ','CPU · Shields ')+opponent.shields;
-  const disguiseText=d=>d==='intact'?t(' · ばけのかわ未発動',' · Disguise intact'):d==='busted'?t(' · ばけのかわ発動済',' · Disguise busted'):'';
-  const gulpText=f=>f==='cramorant_gulping'?t(' · サシカマスをくわえた',' · Gulping'):f==='cramorant_gorging'?t(' · ピカチュウをくわえた',' · Gorging'):'';
   $('active-own').textContent=name(active.species)+disguiseText(active.disguise)+gulpText(active.gulp_form);
   $('active-enemy').textContent=name(opponent.active_species)+disguiseText(opponent.active_disguise)+gulpText(opponent.active_gulp_form);
   $('own-hp').value=active.max_hp?100*active.hp/active.max_hp:0;
@@ -2572,8 +2783,8 @@ function renderBattle(view){
   drawPips('enemy-shields',opponent.shields,2,'相手の残りシールド');
   const presentedFastSeqs=updateFighters(view,active,seen);
   drawTempo(view);
-  $('own-count').textContent=t('直近の通常技：','Recent fast attacks: ')+view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+t('回','');
-  $('enemy-count').textContent=t('直近に見えた通常技：','Observed fast attacks: ')+view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+t('回','');
+  $('own-count').textContent=t('直近の通常技：','Recent fast attacks: ')+(view.eventsMissing?t('不明','Unknown'):view.recent_events.filter(e=>e.actor==='self'&&e.kind==='fast'&&e.species===active.species).length+t('回',''));
+  $('enemy-count').textContent=t('直近に見えた通常技：','Observed fast attacks: ')+(view.eventsMissing?t('不明','Unknown'):view.recent_events.filter(e=>e.actor==='opponent'&&e.kind==='fast'&&e.species===opponent.active_species).length+t('回',''));
   const fastQueued=queuedInput?.action==='fast'&&queuedInput.active===activeKey(view);
   $('battle-tap').dataset.queued=String(fastQueued);
   $('tap-caption').textContent=$('autotap').checked?t('自動で技1','Auto fast attacks'):fastQueued?t('技1を入力済み','Fast attack queued'):t('タップで技1','Tap to fast attack');
@@ -2707,6 +2918,7 @@ $('fast-count-skip').addEventListener('click',()=>{
   renderFastCount();
 });
 function renderFixedLesson(){
+  $('pattern-cpu').hidden=!isPattern(current);
   const panel=$('fixed-lesson-result');
   panel.hidden=!['fixed_tactical_lesson','generated_shield'].includes(current?.mode);
   if(panel.hidden) return;
@@ -2747,14 +2959,29 @@ function renderFixedLesson(){
       'Same attack ('+move(used.move_id)+'): use shield: HP −'+used.hp_lost+', shields −'+used.shields_used+
       '; save shield: HP −'+saved.hp_lost+', shields −'+saved.shields_used+'.');
   }
+  if(isPattern(current))message='相手の'+patternLabels[current.exercise_id]+'まで再現済み。以降は標準CPUとの練習です。';
   if(current.tactical_data){
     const date=current.tactical_data.source_updated_at.slice(0,10);
     message=t('合成局面 · 承認済み対戦データ '+date+'。','Generated position · approved battle data '+date+'. ')+message;
   }
   if(panel.textContent!==message) panel.textContent=message||'';
 }
+// Reports belong to exactly one terminal state. All recovery paths, including a
+// manual refresh after a failed rematch, converge here before displaying results.
+let reviewOwner=null;
+function syncReviewOwner(){
+  const next=!stale&&current?.status==='terminated'?current:null;
+  if(reviewOwner===next) return;
+  reviewOwner=next;
+  $('review-output').replaceChildren();
+  $('scenario-output').replaceChildren();
+}
+function isReviewOwner(owner){
+  return !!owner&&!stale&&owner===current&&owner===reviewOwner&&owner.status==='terminated';
+}
 function render(){
   if(seriesAway)return;
+  syncReviewOwner();
   learning?.practiceSnapshot(current);
   if(current?.status==='battle'&&!diagEpoch&&!isB05(current))beginDiagnostics(current);
   else if(diagEpoch&&current&&(isB05(current)||current.status!=='battle'))endDiagnostics();
@@ -2845,7 +3072,7 @@ function render(){
     }
   }
   scheduleBattle();
-  const b05=isB05(current);
+  const b05=isB05(current)||isPattern(current);
   const tactical=b05||['generated_shield','saved_tactical_replay'].includes(current?.mode);
   $('restart-battle').hidden=b05;
   $('restart-battle').disabled=busy||stale||tactical;
@@ -3153,7 +3380,9 @@ function currentSelectedSwitchRosters(){
   return {own_members:own.members,opponent_members:cpu.members,
     ...(selectedSwitchOpening.role_ref?{role_ref:selectedSwitchOpening.role_ref}:{})};
 }
-let roleOpening=null;
+let roleOpening=null,patternOpening=null;
+const patternLabels={save_shield:'盾温存',charge:'技の変更',catch:'交代',farm:'起点づくり'};
+function isPattern(state){return state?.mode==='fixed_tactical_lesson'&&state.tactical_source==='selection_pattern'}
 async function roleRequest(operation,payload){
   try{return await api(route+operation,payload);}
   catch(error){
@@ -3199,7 +3428,14 @@ async function acceptSelectionPracticeTransfer(packet){
     beginOpening();
     return;
   }
-  if(packet.intent!==undefined&&packet.intent!=='switch-opening')reject();
+  const pattern=packet.intent&&typeof packet.intent==='object'?packet.intent:null;
+  if(pattern){
+    if(!$('b05-selected-start')||payload.role_ref||!Object.hasOwn(patternLabels,pattern.kind)||
+       Object.keys(pattern).sort().join(',')!=='binding,condition_key,decisions_before,kind,turn'||
+       !Number.isSafeInteger(pattern.turn)||pattern.turn<1||pattern.turn>501||
+       !Number.isSafeInteger(pattern.decisions_before)||pattern.decisions_before<0||pattern.decisions_before>199||
+       ![pattern.binding,pattern.condition_key].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))reject();
+  }else if(packet.intent!==undefined&&packet.intent!=='switch-opening')reject();
   const exact=rows=>rows.every(row=>copiedStats.every(k=>Object.hasOwn(row,k)));
   const switchRequested=packet.intent==='switch-opening';
   if(switchRequested&&$('b05-selected-start')&&(roles||(exact(payload.own_members)&&exact(payload.opponent_members)))){
@@ -3209,7 +3445,7 @@ async function acceptSelectionPracticeTransfer(packet){
   applyRowsToEditor('quick-own-slots',quickOwnSlots,payload.own_members,false);
   applyRowsToEditor('quick-cpu-slots',quickCpuSlots,payload.opponent_members,false);
   updateSetupControls();
-  if(roles||selectedSwitchOpening){
+  if(roles||selectedSwitchOpening||pattern){
     const editor=$('quick-editor'),advanced=document.createElement('details');
     advanced.className='subbox';
     const title=document.createElement('summary');
@@ -3225,6 +3461,22 @@ async function acceptSelectionPracticeTransfer(packet){
     }else{
       $('three-setup').prepend($('quick-start'));
     }
+  }
+  if(pattern){
+    const text=patternLabels[packet.intent.kind]+'の直後から開始';
+    const start=$('quick-start'),cancel=document.createElement('button'),original=start.textContent;
+    const hint=document.createElement('p');
+    hint.textContent=packet.intent.turn+'ターン目の'+patternLabels[packet.intent.kind]+'まで再現。以降は標準CPUと対戦します。';
+    start.before(hint);
+    cancel.type='button';cancel.textContent='戦術を解除して通常練習へ';
+    const clear=()=>{
+      patternOpening=null;start.textContent=original;hint.remove();cancel.remove();
+    };
+    cancel.onclick=()=>{if(!busy){clear();message('同じ編成で初手から練習します。')}};
+    start.textContent=text;start.after(cancel);
+    message('仮の相手を設定しました。記録は保存しません。');
+    patternOpening={payload,intent:pattern,at:packet.at,clear};
+    return;
   }
   if(roles){
     roleOpening=payload;
@@ -3337,6 +3589,7 @@ async function loadParties(selectionPractice=null,credential=key){
   const gameData=await api('catalog').catch(()=>null);
   catalog=gameData?.species||{};
   moves=gameData?.moves||{};
+  practiceMoveVersion=gameData?.practice_move_version??null;
   buildSpeciesCatalogIndex();
   buildSlotEditor('own-custom-slots', ownSlots, {allowEmpty:false, labelPrefix:'自分',stats:['cp','atk','def','hp']});
   buildSlotEditor('cpu-custom-slots', cpuSlots, {allowEmpty:false, labelPrefix:'CPU',stats:['cp']});
@@ -3392,13 +3645,18 @@ $('restore-series').addEventListener('click',()=>perform(async()=>{
 async function syncState(battle_id,reason='manual'){
   if(!current||current.battle_id!==battle_id)return;
   stale=true;
+  syncReviewOwner();
   clearFastImpact();
+  const prior=current;
   const recorder=diag,token=diagEpoch;
   const receipt=diagnosticGuard(()=>recorder?.beginRecovery(token,reason));
   try{
     const priorRevision=current?.battle_id===battle_id&&Number.isSafeInteger(current.revision)?current.revision:-1;
     const recovered=await api(route+'state',{battle_id});
-    if(recovered?.battle_id!==battle_id||!Number.isSafeInteger(recovered.revision)||recovered.revision<priorRevision){
+    if(current!==prior)return;
+    if(recovered?.battle_id!==battle_id||!Number.isSafeInteger(recovered.revision)||recovered.revision<priorRevision||
+       (prior.mode==='quick_three'&&(recovered.mode!==prior.mode||
+        (recovered.revision===priorRevision&&recovered.status!==prior.status)))){
       throw Error('古い対戦状態を受信しました。');
     }
     current=recovered;
@@ -3406,6 +3664,7 @@ async function syncState(battle_id,reason='manual'){
     fastSyncBoundary={battle:current.battle_id,revision:current.revision};
     stale=false;
   }catch(error){
+    if(current!==prior)return;
     diagnosticGuard(()=>recorder?.finishRecovery(token,receipt,'failed'));
     if(error.status===404){
       clearBattle();
@@ -3782,6 +4041,17 @@ $('quick-start').addEventListener('click',()=>perform(async()=>{
   if(side&&moves[lead.fast]?.cooldown!==TURN_MS) throw Error(t(
     '練習対象の先発には1ターンの技1を指定してください。通常対戦は「練習なし」で始められます。',
     'Select a one-turn fast attack for the chosen lead, or turn counting off for a standard battle.'));
+  if(patternOpening){
+    const {intent,payload:source,at}=patternOpening;
+    const same=key=>payload[key]?.length===source[key].length&&payload[key].every((row,i)=>['species','fast','charged1','charged2',...rosterStats]
+      .every(k=>row[k]===source[key][i][k]));
+    if(side||!selectionPracticeFresh(at)||!same('own_members')||!same('opponent_members'))
+      throw Error('編成・技・練習条件が変わりました。選出から比較し直してください。');
+    const started=await api(route+'start',{...source,pattern_lesson:intent});
+    if(!isPattern(started)||started.exercise_id!==intent.kind)throw Error('戦術を確認できません。');
+    current=started;
+    patternOpening.clear();beginOpening();return;
+  }
   if(roleOpening){
     const same=key=>payload[key]?.every((r,i)=>Object.entries(roleOpening[key][i]).every(([k,v])=>r[k]===v)&&
       !copiedStats.some(k=>r[k]!=null));
@@ -3836,11 +4106,21 @@ $('start').addEventListener('click',()=>{
   });
 });
 $('select-three').addEventListener('click',()=>step(selectionAction()));
+async function replayOpening(operation,payload){
+  const prior=current;
+  const next=await api(route+operation,payload);
+  if(prior.mode==='quick_three'&&(current!==prior||next.battle_id!==prior.battle_id||next.mode!==prior.mode||
+      next.status!=='battle'||!Number.isSafeInteger(next.revision)||next.revision!==prior.revision+1||
+      next.observation?.turn!==1||next.observation.phase!=='turn')){
+    throw Object.assign(Error('再開した対戦を確認できません。'),{status:409});
+  }
+  return next;
+}
 $('restart-battle').addEventListener('click',()=>perform(async()=>{
   if(current?.status!=='battle'||stale) return;
   const {battle_id,revision}=current;
   const exercise=fastCountExercise;
-  try{current=await api(route+'restart',{battle_id,revision});}
+  try{current=await replayOpening('restart',{battle_id,revision});}
   catch(error){
     if(error.status===409||!error.status||error.status>=500) await syncState(battle_id);
     throw error;
@@ -3860,7 +4140,7 @@ async function rematch(sameSelection=false){
   await perform(async()=>{
     const {battle_id,revision}=current;
     try{
-      current=await api(route+'rematch',{battle_id,revision,...(sameSelection?{same_selection:true}:{})});
+      current=await replayOpening('rematch',{battle_id,revision,...(sameSelection?{same_selection:true}:{})});
       resetRecall();
     }
     catch(error){
@@ -3885,7 +4165,9 @@ $('next-series-game').addEventListener('click',()=>rematch());
 $('review').addEventListener('click',()=>perform(async()=>{
   if(current?.status!=='terminated')return;
   const {battle_id,revision}=current, output=$('review-output');
-  const sameReplay=()=>current?.status==='terminated'&&current.battle_id===battle_id&&current.revision===revision;
+  const owner=reviewOwner;
+  if(!isReviewOwner(owner))return;
+  const sameReplay=()=>isReviewOwner(owner)&&owner.battle_id===battle_id&&owner.revision===revision;
   output.textContent='対戦を再現して、別の行動を試しています…';
   let report;
   try{report=await api(route+'review',{battle_id,revision});}
@@ -3899,6 +4181,7 @@ $('review').addEventListener('click',()=>perform(async()=>{
     paragraph('同じ対戦を再現できなかったため、改善案は表示しません。');return;
   }
   const result=report.recommendation;
+  let shown;
   if(!result) paragraph('試した '+report.tested+' 通りでは、より良い結果を確認できませんでした。');
   else{
     const advice={
@@ -3913,10 +4196,15 @@ $('review').addEventListener('click',()=>perform(async()=>{
     const summary=row=>labels[row.outcome]+'・チーム残HP '+row.hp_percent+'%・残り盾 '+row.shields+'枚・'+row.turns+'ターン';
     paragraph('実際：'+summary(report.actual));
     paragraph('別の手を選ぶと：'+summary(result.result));
+    shown=recommendationMatchup(result);
+    if(shown) paragraph(matchupText(shown));
   }
   paragraph('同じCPUと乱数で、その一手だけを変えて試算しました。その後はどちらも同じ自動操作です。対人戦での最適解ではありません。');
   const disguise=current.mode==='quick_three'?report.disguise_advice:null;
   if(disguise){
+    const at=reviewedMatchup(disguise.turn,'turn');
+    if(at!==shown&&at?.id==='mimikyu'&&at.disguise==='intact'&&at.shields===0&&
+       at.ready.includes(disguise.used_move_id)&&at.ready.includes(disguise.alternative_move_id)) paragraph(matchupText(at));
     const used=move(disguise.used_move_id)+' ('+disguise.used_energy+')';
     const alternative=move(disguise.alternative_move_id)+' ('+disguise.alternative_energy+')';
     paragraph(t(disguise.turn+'ターン目：'+used+'でミミッキュの「ばけのかわ」を破りました。'+alternative+'も選べる状態でした。次は消費ゲージの違いを比べてみましょう。',
@@ -3937,6 +4225,9 @@ function renderScenarioReport(report,output){
     return;
   }
   add('p',t('比較した局面：','Compared from turn ')+report.decision.turn+t('ターン目',''));
+  const {turn,phase,index}=report.decision;
+  const at=reviewedMatchup(turn,phase,index);
+  if(at&&['sampled','budget_exhausted'].includes(report.status)) add('p',matchupText(at));
   const label={self_ko_win:t('勝利','Win'),opponent_ko_win:t('敗北','Loss'),simultaneous_ko:t('引き分け','Draw')};
   const summary=row=>[label[row.outcome],t('残HP ','HP ')+row.hp_percent+'%',t('盾 ','Shields ')+row.shields].join(' · ');
   if(report.actual)add('p',t('実際：','Actual: ')+summary(report.actual));
@@ -3966,9 +4257,15 @@ function renderScenarioReport(report,output){
 $('scenario-review').addEventListener('click',()=>perform(async()=>{
   if(current?.status!=='terminated') return;
   const {battle_id,revision}=current, output=$('scenario-output');
+  const owner=reviewOwner;
+  if(!isReviewOwner(owner))return;
   output.textContent=t('相手の方針ごとに試算しています…','Comparing opponent styles…');
-  try{renderScenarioReport(await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true}),output);}
-  catch(error){output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
+  const same=()=>isReviewOwner(owner)&&owner.battle_id===battle_id&&owner.revision===revision;
+  try{
+    const report=await api(route+'scenario-review',{battle_id,revision,include_hypothetical:true});
+    if(same()) renderScenarioReport(report,output);
+  }
+  catch(error){if(!same())return;output.textContent=t('比較できませんでした。','Comparison unavailable.');throw error;}
 }));
 $('practice-save-retry').addEventListener('click',()=>perform(async()=>{
   if(current?.mode!=='saved_tactical_replay'||current.practice_save!=='unavailable')return;

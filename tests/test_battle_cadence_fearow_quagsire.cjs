@@ -108,6 +108,7 @@ function createFrontendHarness(session, {autotap = false, rttMs = 20, failPlan =
     sliceBetween("function localPrompt(view)", "const SWIPE_TARGET_COUNT="),
     sliceBetween("let queuedInputSeq=0;", "document.addEventListener('visibilitychange'"),
     sliceBetween("function chargeRounds(", "function updateHint("),
+    sliceBetween("let reviewOwner=null;", "function isReviewOwner("),
     sliceBetween("async function syncState(", "$('login-form').addEventListener"),
   ].join("\n");
 
