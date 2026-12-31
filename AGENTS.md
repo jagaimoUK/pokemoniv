@@ -1,5 +1,28 @@
 # 開発エージェント共通指示（Codex / Antigravity）
 
+## 開始時の参照と利用量記録（すべてのAI・直接起動を含む）
+
+- この規則は Dot 経由だけでなく、本人が直接開いた Codex・Claude Code・Antigravity その他のAIにも適用する。チャット間で文脈が自動継承されるとは考えない。Codex・Antigravityはroot AGENTS.md、Claudeは同じrootのCLAUDE.md（AGENTS.mdをimport）を入口とする。実際の読込は各環境で確認し、読込不能なら明示的に正本だけ参照する。
+- 着手前に対象リポジトリ・ブランチ・タスクID・対象SHA・既存担当・最新承認・完了条件を照合する。現在の規則は標準ブランチ、コードの基準は対象SHA。既存監査の証跡を再利用し、作業単位で必要な資料だけ読む。問題は原因特定→修正→回帰検証→必要な独立レビューまで進める。計画・部分実装・CI開始を完了としない。
+- 認可済みNotionで既存「ポケモンアプリプロジェクト管理所」を名前で検索し、機能・PR・親子関係で担当タスクを一意に特定する。接続済みの非公開環境に正本のリンクがある場合は同じ対象であることを確認し利用してよい。親の最新状態→対象の子ページ/論点→必要な証跡の順で参照し、関係のない子ページや履歴を読み込まない。作業対象・工程・依頼内容が変わり、新たに該当する資料がある場合は、その資料だけ確認する。タスクを一意に特定できないときはNotion書込を保留する。非公開NotionのURLは公開GitHubに置かない。Notion未接続・検索不成功なら未確認を明記し、安全に独立して進められる作業を続ける。未承認のアクセス権追加、公開、別アカウントへの送信はしない。最新の承認・保留をPRや本人の最新指示など認可済みの別経路でも確認できない場合は、マージ・配布・本番反映などの副作用を保留し、読取・隔離合成試験等のみ進める。
+- 実行の開始・終了/中断時に、既存タスクの「使用量等メモ」へ JST時刻、タスクID・実行ID、作業種別・重さ、実行AI・実モデル・思考量・Fast/Standard・環境、実行時間、取得できた公式枠の前後値（枠名/残量/単位）、トークン（取得可能な場合）と費用・追加課金有無、結果を簡潔に記録する。長時間の作業は区切りでも記録する。開始時に実行IDを付け、終了・中断は同じ実行IDの1行を更新する。並行作業では既存担当別行または実行IDを使い、他の記録を上書きしない。競合を防げない場合は私用の再開記録に保留し、重複計上せず転記する。記録できない値は「不明」、指定だけのモデルは「指定・実効未確認」。公式値が取得できない場合も実行を止めず、後で確認できる証跡のみ残す。
+- 並行実行の公式残量差はアカウントの区間合計と明記し、単独実行と確認できる区間の差だけをタスクの参考値にする。丸め・反映遅延・他作業を区別し、リセットをまたぐ差は無効。個別消費の順位は同じ枠・条件で帰属が確認できた測定値のみ。Codex/Work、Dot、Claude、Gemini、API費用・クレジットは別勘定。使用量のために追加課金・認証変更・高頻度ポーリングしない。ログは非公開の既存管理所へ。接続不能時は既存の本人向け非公開引き継ぎに必要な最小メモを残し、公開PRには残高や非公開情報を書かない。
+- 公式の利用量を取得できない環境は、Notionの記録と再開地点にその旨を残す。記録だけのために本人/他AIからの引き継ぎを待たない。短い作業は既存の一行ログを再利用し、定型処理の重複記録を避ける。タスク・モデル・環境を勝手に変更せず、未確認事項のために安全な独立作業を停止させない。
+
+## 必要な資料だけ読むための索引
+
+下記はリポジトリルートからのリンク。作業開始時は対象に応じた見出しだけ確認し、関連する文書の最新正本と着手前の承認を照合する。すべての文書を毎回読む必要はないが、該当する必須手順は省略しない。古いブランチでは最新mainの該当資料を取得し、コードの対象SHAや固有制約は維持する。
+
+| 対象 | 参照する詳細（該当時は必ず読む） |
+|---|---|
+| モデル選定・工程報告・引き継ぎ・本人への操作案内 | [AI作業・報告の詳細](docs/agent-workflow.md) |
+| UI・モック・受入チェックリスト・Notion設計/レビュー | [UI・設計・レビュー受入](docs/agent-ui-review.md)、[DESIGN.md](DESIGN.md)、[UX-WRITING.md](UX-WRITING.md) |
+| メガ・厳選・編成・対戦・大会・録画・Android連携の個別仕様 | [機能別指示書の索引](docs/agent-feature-index.md) を最初に確認し、対象の節とリンク先だけ読む |
+| Termux/本番操作・デプロイ案内 | [Termux・本番操作の補足](docs/agent-deployment.md) と既存の [正本手順](deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md) |
+
+- 索引は個別仕様への入口であり、承認済み仕様や安全条件の代わりではない。ルールが追加された場合は共通必須事項だけをこのファイルに残し、個別詳細は適切な参照先に配置する。進行中の指示書の登録・削除は索引を更新し、ユーザー確認を維持する。
+- UTF-8で本ファイルを原則24,000バイト以下に保つ（32,768バイトの読み込み上限に余裕を残す）。増加時はまず重複と詳細の配置を見直し、適用条件・参照リンク・重要制約・作業開始時の記録を削らない。変更前後で規則の意味・リンク先・バイト数を照合する（文書変更時の実行例：`python -c "from pathlib import Path; n=len(Path('AGENTS.md').read_bytes()); print(n); assert n<=24000"`）。上限設定の変更を前提にしない。
+
 ## 1. 目的と優先順位（個人開発・速度重視）
 
 - 対象は Pokémon GO 個体値読み取り Android アプリ、PvPoke を利用する個体値厳選・対戦シミュレーター Web アプリ、および GitHub・Railway・Cloud Run・バックアップ・自動化機能。
@@ -36,56 +59,6 @@
 - CI、GitHubの必須レビュー、プラットフォームや実行環境の承認は維持し、迂回しない。権限・認証情報・署名鍵・公開範囲の変更、新規課金や想定外の費用、データ削除・不可逆変更、既存の承認済み配備先以外への配備は事前許可の対象外。必要なときだけ本人に、止まった工程と必要な操作を伝える。
 - Webの本番反映は、既存の厳選アプリのCompute Engineのみ。最終コミットのCI合格・稼働版と差分の把握・容量・検証済みバックアップ・切り戻し手順を確認してから切り替え、反映後にヘルスと変更箇所を確認する。失敗時は旧版へ戻す。Web変更だけならAndroid APKは作らない。
 
-## 本人が実装理由を説明できるようにする
-
-- 目標は、AIが書いたコードでも、本人が「何を守るコードか」「なぜこの方法を選んだか」「別案をなぜ選ばなかったか」「何をテストで確認し、何が未確認か」を自分の言葉で説明し、問題点を指摘できること。
-- 重要な変更の報告では、レビュー価値が最も高い1箇所を選び、差分のリンクまたはファイル名・関数名とともに、守る仕様・採用理由・比較した別案とそのトレードオフを簡潔に示す。問題が出そうな入力や状況を1つ挙げ、確認済みの結果と未検証の仮説を区別する。実際には比較していない案やテストを、比較・実施済みとして書かない。
-- 本人が練習を希望したときは、模範解答を先に示さず「なぜこの書き方にしたと思う？」など、該当差分に即した問いを1つ出す。本人の言葉を尊重し、コードと食い違う点、根拠が足りない点、必要なら最小の再現テストを返す。
-- 学習の回答を待って開発・検証・承認済みの配布を止めない。この補助はCI、必須レビュー、データ保護や配備の条件を置き換えない。文書だけの変更や定型修正に、追加の練習や説明を義務付けない。
-
-## 4. AI 実行環境・契約プランとモデル選定ルール
-
-- 契約プランと実在するモデル名・思考クラスのみを指定し、存在しないモデル名（`Gemini 3.8 Pro` 等）は指定しない。
-  - **OpenAI / Codex（GPT Plus）**：主力 `GPT-6.2 Sol`（`High` / `Medium`）、軽量 `Luna`（`Medium` / `Low`）
-  - **Google / Antigravity（Google One AI Premium / AI Pro）**：主力 `Gemini 4 Hydrogen` / `Gemini 4 Neon` / `Orchestrator (Neon)`（`High` / `Medium`）、軽量 `Gemini 3.8 Flash`（`Medium` / `Low`）
-- **次回指示のモデル・思考量の決定ルール（定型的なアバウト提案を禁止）**：
-  - 次回指示の作業内容を **①精度（論理・仕様の複雑さと手戻りリスク）**、**②速度（完了までの所要時間・レイテンシ）**、**③使用量節約（クォータ消費）** の 3 軸で毎回評価し、作業内容に見合うモデル・思考量・実行環境を具体的に 1 つ決めて選定理由を明記する（能力差が未実測なら暫定推奨と付記）。
-  - 選定の目安：
-    - **軽量枠（`Luna / Medium` または `Gemini 3.8 Flash (Medium)`）**：ログ集計、仕様確認、定型修正など複雑さが低く使用量節約・速度を優先できる作業。
-    - **バランス枠（`GPT-6.2 Sol / Medium` または `Gemini 4 Hydrogen (Medium)`）**：既存パターンの横展開、既知仕様に基づく機能追加・テスト作成など、精度と速度・使用量のバランスを取りたい実装。
-    - **高推論枠（`GPT-6.2 Sol / High` または `Gemini 4 Hydrogen (High)` / `Gemini 4 Neon (High)` / `Orchestrator (Neon)`）**：新規アルゴリズム、RL 状態設計、セキュリティ/CI 分岐設計、原因未確定の障害調査など、手戻りコストが大きく精度を最優先すべき作業。
-
-## 5. PR 引き継ぎ（`[AI-HANDOFF v1]`）と回答方針
-
-- 担当 PR（PR #123 は対戦シミュレーター、PR #124 は重要 IV 探索）の Conversation を引き継ぎの正本とし、作業完了時は `[AI-HANDOFF v1]` で対象 SHA・変更範囲・確認済み事実・実施テスト/CI・未検証事項・次工程・3 軸評価に基づく推奨モデル/思考量/環境・制約遵守を記録する。
-- 各開発工程の終了チャットでは、①完了内容と確認済みの成否（1〜3 文）、②PR コメントへのリンク、③実務上の学習ポイント（1 つ以上）、④**「次にCodexに送る指示：」**（目的・検証条件を含む具体的な 1〜3 文）、⑤上記 3 軸で決定した推奨モデル・思考量・実行環境と選定理由、**⑥今回やったこと・次にやること（初心者向け解説）**（⑤と Notion 転記案内等の間に配置し、専門用語を噛み砕いて「今回AIが何をしたか」「次は何をする工程か・実機操作が必要か」を初心者にもわかるように説明するコーナー）、⑦（Notion 未接続時）Notion 転記用の最小限情報を表示する。次工程がない場合のみ「開発工程は完了」と明示する。
-- 丁寧で自然な日本語を使い、難しい概念は具体例で説明する。ユーザー向け会話では軽い「みこち風」の柔らかさを許容するが、コード・テスト・PR の技術記録・英語の対外文書は用途に適した正式な文体にする。
-
-
-## 6. 共通の呼称・全体進捗管理（2026-11-22 追加）
-
-- ユーザー向けには、`jagaimoUK/pokemoniv` を **厳選アプリ**、`jagaimoUK/PokemonIVReader` を **読み取りアプリ** と呼ぶ。対戦シミュレーターとパーティ作成は厳選アプリの機能として扱う。
-- 既存の `[AI-HANDOFF v1]` を廃止・改変しない。各工程終了時、**同じPR Conversationコメントの末尾**に次の短い全体進捗欄を追加する。確認不能なら「未確認」とする。
-
-```text
-[PROJECT-STATUS v1]
-アプリ: 厳選アプリ / 読み取りアプリ
-機能・PR: <機能名・PR番号>
-HEAD: <SHA>
-今回の工程: <完了/継続/保留と成果>
-実装: <完了/未完了/未確認>
-テスト・CI: <PASS/FAIL/未実施・対象>
-実機: <PASS/FAIL/未実施>
-本番反映: <済/未実施/未確認・確認できた稼働SHA>
-ブロッカー: <なし/具体的障害>
-次工程: <具体的な1作業・依存関係>
-推奨モデル・思考量・環境: <選定理由>
-[/PROJECT-STATUS]
-```
-
-- 進捗率は根拠なく推定しない。**工程完了と機能全体の完成、CI成功と実機合格、マージと本番反映は別の状態**として記録する。
-- 全体管理チャットはPRの最新のサマリーを読み取って整理する。AI間の自動同期を保証しない。
-
 ## 7. 本番環境・旧Railway接続の誤反映防止（2026-11-22 追加）
 
 - 過去のREADMEや履歴から本番環境がRailwayと推測しない。**現在の本番ホスト、稼働SHA、GitHub連携先、デプロイ設定を操作前に確認**する。
@@ -102,42 +75,6 @@ HEAD: <SHA>
 - **同期のタイミング**：各PRの作業開始時と、標準ブランチの共通ルールが変更されたときの次回作業開始時に照合する。短間隔のポーリングや全開発ブランチへの機械的な一括更新は不要。
 - **取り込み前**：共通ルールが大きく変更されている場合はPRの差分でレビューし、必要な場合に限り軽量な自動検査を追加する。新ルールのマージに伴うRailwayなどの自動デプロイ経路を先に確認する。
 - **進捗記録**：差分照合と同期の結果（最新版、差分なし／未同期／意図した例外）をPRの`[AI-HANDOFF v1]`に短く残す。実際に同期していないものを「同期済み」と記載しない。
-
-## 9. 実機テスト・操作指示の具体化ルール（2026-11-23 追加）
-
-- ユーザーに実機テストや画面操作を案内する際は、**主語（どのアプリか：厳選アプリ Web / 読み取りアプリ Android / Pokémon GO）と目的語（どの画面・折りたたみ・入力欄・ボタンか）を省かずに具体的に書く**。
-- 結果の確認についても、「何が起きれば成功か」「エラーや競合表示が**どの画面のどの位置に、どんな文言・ボタン名で出るか**」を明記する。
-- ただし全項目を機械的に冗長化するのではなく、**実行時にユーザーが迷いやすい箇所・取り違えやすい箇所**（例：Web 側と Android 側の切り替え、折りたたみメニュー内のボタン、オフライン時の挙動と表示位置）を重点的に具体化する。
-
-## 10. 質問選択肢への推奨モデル・思考量明記ルール（2026-11-24 追加）
-
-- 開発方針や次工程の選択をユーザーに求める際（`ask_question` 等で選択肢を提示する場合）は、**各選択肢ごとにその作業に適した推奨モデル・思考量（および実行環境）を第4節の3軸評価（精度・速度・使用量節約）に基づいて明記する**。
-- 契約プランに実在しないモデル名は記載しない（Codex: `GPT-6.2 Sol (High/Medium)`, `Luna (Medium/Low)` / Antigravity: `Gemini 4 Hydrogen (High/Medium)`, `Gemini 4 Neon (High/Medium)`, `Orchestrator (Neon)`, `Gemini 3.8 Flash (Medium/Low)`）。
-
-## 個体値厳選・メガ進化・Android連携の設計書（文書PR提案：2026-11-25）
-
-- **設計書の単一正本（全15問の確定要求＋技術検証）**：`docs/mega-iv-selection-cross-app-design.md`（本リポジトリ内）
-- **Web `main` 反映後の正本URL**：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mega-iv-selection-cross-app-design.md
-- **Web `main` 未反映の場合のDraft参照URL**：https://github.com/jagaimoUK/pokemoniv/blob/docs/mega-iv-cross-app-spec-20261125/docs/mega-iv-selection-cross-app-design.md
-- 厳選アプリの重要個体保存・差分計算、メガCP/PL、パーティ機能、Android同期・オーバーレイへ着手する際は、**本書の第2章・第3章・第5章・第8章を実際に読み**、最新対象PRの[AI-HANDOFF v1]・コードと照合する。
-- Android現行開発正本は `jagaimoUK/PokemonIVReader-public-ci` の `main`。歴史的Private `PokemonIVReader` の作業ブランチを現行開発先と推定しない。
-- 設計書がWeb `main` に存在するか、取得してから参照URLを選ぶ。未反映の場合は上記DraftのURLを使う。**本指示を読めたことと本番反映は別**。当該案件の個別制限を優先し、通常のマージ・本番反映は「通常リリースの事前許可とAI間の引き継ぎ」に従う。
-
-## パーティ分析・保有個体・厳選履歴：確定設計（2026-12-15）
-
-- パーティ機能と保有/理想の個体最適化は [パーティ分析・個体最適化・最新厳選履歴連携](docs/party-analysis-owned-inventory-design.md) を参照する。正本URL（main 反映後）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-analysis-owned-inventory-design.md
-- main 未反映時は [設計の作業ブランチ](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-party-analysis-design-v1/docs/party-analysis-owned-inventory-design.md) を参照。全15問・開発順・検証条件を最新 main と作業対象PRの AI-HANDOFF に照合する。
-- 大会期限までの優先範囲は動的評価、実保有個体での構築改善、選出と練習。既存のメガ・厳選連携設計、保存・GO操作の分離、PR #123 Draft と既存の承認・配備ルールは維持する。
-
-## Termux から本番 VM（pokemoniv-web）への接続・本番反映ガイド（2026-11-30 追加）
-
-- **手順書の単一正本**：`deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md`（本リポジトリ内）
-- ユーザーから本番 VM（`pokemoniv-web` / `pokemoniv-production` / `asia-northeast1-a`）への Termux 接続や本番反映の案内を求められた場合は、**指示がなくても必ず本書を読み**、以下のルールに従って案内すること：
-  - **「1ステップ＝1行」で案内する**（複数行の一括コピペや、`proot-distro login` / `gcloud compute ssh` / `sudo -i` / `su -` のようなシェル切り替えコマンドと後続コマンドの混在をさせない）。
-  - **現在のプロンプト（Termux 素 / proot Ubuntu `root` / VM 内 `root` / VM 内一般ユーザー）を確認して分岐する**。
-  - Ubuntu 側が `root` の場合、`gcloud compute ssh pokemoniv-web` だけでは `root@<IP>` に接続しようとして `Permission denied (publickey)` になるため、必ず `<GCE_USER>@pokemoniv-web` を明示する（ユーザー名不明時は `metadata.items.ssh-keys` 確認コマンドを案内）。
-  - コード（`.git`）は `~/pokemoniv` にあり、`/srv/pokemoniv` はデータ領域（`.git` なし）である。また `/etc/pokemoniv/pokemoniv.env` 読み取りのため `docker compose` には **`sudo` が必須**。
-  - 個人情報（メールアドレス・ユーザー名・IP・鍵・env内容）をリポジトリや公開ログに記録しない。
 
 ## 操作性を阻害するチェックの事前合意ルール
 
@@ -158,57 +95,6 @@ HEAD: <SHA>
 - 秘密情報の漏洩、データ消失、不可逆操作を防ぐ必須対策は例外とし、必要性と影響を説明する。開発時の単体・回帰テスト、静的検査は承認対象外。
 - 共通ルールは各リポジトリの main:AGENTS.md、承認済みチェックの具体条件は機能別仕様書を正本とし、作業開始時に最新版を確認する。
 
-## 対話で仮設計するときの完了チェックリスト
-
-- 本人と画面案・モックアップ・動作案を対話で詰めるときは、仕様案と並行して **Dotが何を確認すれば完了と判断できるか** のチェックリスト案を作る。実装へ渡す前に、本人が達成したいこと・重要な条件・保留を短く照合する。仮案・確定・未決・対象外を分け、回答がない項目やモックアップの例を確定仕様とみなさない。
-- 各項目は `[ ] ID（必須／追加）｜利用者の入口・前提／入力 → 操作 → 期待する画面・データ・結果｜検証方法・残す証拠｜担当` の形を目安にする。境界値・件数が重要なら具体例を記載する。「便利になった」「テストした」だけでは合格にしない。代表的な通し操作を先に置き、変更に関係する未入力・誤操作・中断／復旧・既存機能の退行を必要な分だけ加える。
-- 仕様やモックを直したら同じ項目IDで受入条件も更新する。開発指示には正本・採用モック・チェックリストを一緒に参照できる形で渡し、Notionや共有可能な開発指示書とPRで実装・証跡を対応づける。独立レビューと本番確認が必要か、実機とブラウザのどちらで確認するか、本人にしかできない操作が何かを先に区別する。これは開発時の確認であり、利用者への操作・待機・確認画面を追加する理由ではない。
-- モックアップを使うUI開発では、着手前に担当AIが採用モックを実際に閲覧できるか確認し、閲覧できない場合は未確認として記録する。実装後は採用モックと実装画面の照合結果を受入チェックリストに記録する。非公開のURLや画像は、公開PR・公開リポジトリ・公開ログに掲載しない。
-- Dotは実装を受け取ったら、項目ごとに **合格／不合格／未検証／対象外** と、検証した版・入口・期待値・実測・証跡を確認する。必須に残りがあれば完了扱いにせず、修正・再検証を担当へ戻す。本人の操作が必須な場合だけ、その操作と確認点を伝える。追加案や未承認の本番作業を確定事項と混同せず、公開済み範囲と残りを区別して報告する。
-
-## Notionの設計正本・論点・レビュー履歴
-
-- 設計書・レビューは、親ページの冒頭に「目的・最新版の要約・状態・改訂日／版・次の判断」と論点DBへの導線を置く。共通の前提・制約は親ページを正本とし、各行に重複させない。
-- 論点DBは **1行＝独立して判断・検証できる1論点**。一緒に成立すべき仕様と受入条件は分割しない。各行に結論または問い、設計状態（提案・確定・旧版）と検証状態（未検証・一部確認・確認済み・対象外）、適用版、根拠／出典、受入条件か次の判断を記録する。既存の適切なDBを優先し、別の作業管理DBや重複タスクは作らない。
-- 過去のレビュー原文は日付・対象版付きの履歴として保存し、最新版からリンクする。末尾への全文追記を主な導線にせず、旧案は旧版と明示する。担当AIは「親ページの最新版 → 対象論点 → 原典／証跡」の順に照合し、過去の提案や未検証の結果を確定仕様とみなさない。
-- 公開リポジトリ・PR・ログは共有可能な文書や公開証跡だけを参照し、非公開NotionやチャットへのURL、実データ、認証情報を載せない。既存の作業管理DB・GitHubの引き継ぎと検証証跡の正本は変更しない。
-
-## 開発AIへの次回指示・引き継ぎ
-
-- チャットの最初の指示は自動タイトルの元になりやすいため、Codexなどに送る指示の1行目は、装飾や前置きのない `改善する機能名 | MMDD` とする。日付は指示を作る日の日本時間（例：12月8日は `1208`）。例：`大会相手分析の改善 | 1208`。本文は2行目以降に書き、コピー用の指示にはこの1行も含める。明示的にチャット名を設定できる場合も同じ形式を使う。
-- 「次にCodexへ送る指示」や他の開発AIへの指示は、原則として一つの文章をコピーするだけで開始できる形式とし、コピーする範囲を明示する。
-- AGENTS.mdへの追加、仕様書の作成、確定仕様、実装条件、検証条件はその文章に含めるか、取得可能な正本URLとGit参照を明記する。追加でコピーが必要なら、その旨と対象を明示する。
-- ユーザーの操作と開発AIの担当作業を区別する。別のAIや新規チャットに過去の会話が自動で渡ると仮定しない。
-
-Web/Android連携には上記の機能別設計書を参照し、Android固有の照合設定はWeb機能に適用しない。
-
-## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
-
-- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
-- リンク記載時は、参照可能な正本 URL（`main` 反映前は作業ブランチ URL と `main` 予定 URL）および関連作業ブランチ／対象範囲を明記する。
-- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として `docs/` に残す）。
-
-### 進行中の開発指示書
-- **大会分析のChatGPT往復（P0-B）**：[技術仕様と合成受入](docs/tournament-chatgpt-roundtrip.md)。対象 `release/ce-tournament-chatgpt-roundtrip`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-tournament-chatgpt-roundtrip/docs/tournament-chatgpt-roundtrip.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/tournament-chatgpt-roundtrip.md)。
-- **録画分析（#336・R01）**：[操作と受入](docs/battle-video-review.md)・[残HPと通常技の復元](docs/battle-video-reconstruction.md)。作業版 `feat/recording-336-1225`。実機・独立30試合の判定前は未受入。
-- **AI対AI観戦（タスク210）**：[最小仕様・受入](docs/party-ai-spectator.md)。対象 `release/ce-ai-spectator-1225`。既存6→3選出・Native対戦を使用し、通常練習の非公開情報を保護。
-- パーティ5画面と通し操作の受入（feat/party-workspace-1224）。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-workspace-1224/docs/party-workspace-1224.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-workspace-1224.md)。
-- 2026-12-24 パーティの補完構築・ABBへのACC・3環境の対戦比較と受入条件。対象 `feat/party-acc-1224`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-acc-1224/docs/party-counter-scenarios-1224.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-counter-scenarios-1224.md)。従来推薦の置換は検証待ち。
-- **パーティの構築・選出・計算精度**：[受入と再現手順](docs/party-reliability.md)。初回は `feat/party-reliability-1223`。[初回の作業版](https://github.com/jagaimoUK/pokemoniv/blob/feat/party-reliability-1223/docs/party-reliability.md)・選出と時計の回帰は `fix/party-selection-regressions-1224` の[作業版](https://github.com/jagaimoUK/pokemoniv/blob/fix/party-selection-regressions-1224/docs/party-reliability.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-reliability.md)。
-- **大会準備7割：対戦・分析の統合改善**：[共通接続仕様と通し受入](docs/tournament-readiness-practice-analysis.md)。対戦と分析の分離開発、記録から練習・振り返りまで。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/docs/tournament-readiness-practice-analysis-20261218/docs/tournament-readiness-practice-analysis.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/tournament-readiness-practice-analysis.md)。#123 は Draft を維持。
-- **通常GLパーティの構築・動的推薦・個体連携**：[実施手順と受入条件](docs/party-quality-evaluation.md)。対象は `release/ce-party-quality-20261217`。[作業版](https://github.com/jagaimoUK/pokemoniv/blob/release/ce-party-quality-20261217/docs/party-quality-evaluation.md)・[main反映後](https://github.com/jagaimoUK/pokemoniv/blob/main/docs/party-quality-evaluation.md)。確定15問と #123 Draft を維持。
-- **読み取り個体の区分連携**：[観測区分の引き継ぎと配布順](docs/reader-observed-status.md)。対象ブランチは `fix/observed-pokemon-status-20261211` とAndroidの `fix/box-status-history-20261211`。
-
-- **練習対戦（操作→振り返り・再戦→強化学習→練習メニュー）**：[開発順と受け入れ条件](docs/team-practice-training-roadmap.md)。現段階は `release/ce-practice-live-rematch-20261206`。本番配備は通常リリースの規則に従い、Draft #123 の保護を維持する。
-
-- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
-  - 指示書正本：`docs/mimikyu-disguise-integration-spec.md`（https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md）
-  - 関連ブランチ（いずれも `main` 未統合）：
-    - Phase 1：`docs/mimikyu-disguise-phase1-20261202`（`docs/mimikyu-disguise-phase1.md`, `tools/test_mimikyu_disguise_phase1.cjs`）
-    - Phase 2：`feature/mimikyu-disguise-phase2-20261202`
-    - Phase 3：`feature/mimikyu-disguise-phase3-20261202`
-  - 関連 PR：PR #126（未来メタ・仮仕様）、PR #123（Draft 維持・3対3 / 6→3）、PR #124（マージ済み・最新仕様は `main` を確認）。Phase 4〜6 は未着手。
-
 ## AI間の作業場所・再開地点の共有（2026-12-02）
 
 厳選アプリと読み取りアプリ、ChatGPT・Codex・Antigravityに共通して適用する。Notionの既存「ポケモンアプリプロジェクト管理所」内のタスクデータベースを作業場所の正本とし、別の作業管理DBを新設しない。
@@ -225,9 +111,3 @@ Web/Android連携には上記の機能別設計書を参照し、Android固有�
 
 - ユーザーは旧RailwayのGitHub連携を解除済みと報告し、今後の再確認は不要と明示した。旧Railwayに関する定例確認・プラグイン接続要求・解除確認待ちを省略する（上記の旧Railway再確認に関するルールに優先）。ただし、新たな連携再開を示す具体的な情報が出た場合は報告する。本番デプロイは通常リリースの規則に従い、現行環境の安全確認・データ保護は維持する。
 
-## 大会相手分析のAPI不要版
-
-- 現行の配布範囲は [大会相手分析：API不要の出力](docs/tournament-opponent-export-manual.md)。Geminiへの実送信、キー、課金、公開時の権限変更は別の承認が必要。保護対象のPR #123はDraftのまま。
-
-## 大会相手の登録・BO3記録と分析
-- [大会対戦相手の登録・分析](docs/tournament-opponent-intake.md)：登録・CSV/タップ記録・匿名文書取り込み・スマホ検証。対象は `release/ce-tournament-intake-20261216` から通常リリース手順で統合する範囲。保護対象PR #123はDraftを維持。
