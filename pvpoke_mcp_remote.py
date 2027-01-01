@@ -60,6 +60,10 @@ import pvpoke_tournament_gateway as tournament_gateway
 import pvpoke_tournament_doc_intake as tournament_documents
 from pvpoke_tournament_history import TournamentHistory, validate_alias
 from pvpoke_tournament_registry import OPERATIONS as TOURNAMENT_REGISTRY_OPS, TournamentRegistry
+from pvpoke_battle_video_formal_runtime import FormalReviewRuntime
+
+# No public installer, request flag or environment auto-activation.
+_FORMAL_VIDEO_RUNTIME = None
 from pvpoke_tournament_ai import (REPORT_SCHEMA_EVENT, MAX_REPORT_BYTES, _body as tournament_report_bytes,
                                   digest as tournament_digest, _owner as tournament_owner,
                                   server_actor as tournament_actor)
@@ -1573,7 +1577,11 @@ class Handler(BaseHTTPRequestHandler):
                 result=history.list(actor,args["page"],private_alias=args.get("private_alias"),opponent_id=args.get("opponent_id"),event_id=args.get("event_id")) if operation=="list-history" else history.read(actor,args["id"])
                 return self.respond(200,result)
             if type(operation) is str and operation in TOURNAMENT_REGISTRY_OPS:
-                registry=TournamentRegistry(storage,lambda:backend._request("/api/catalog",timeout=8))
+                catalog=lambda:backend._request("/api/catalog",timeout=8)
+                if operation=="save-formal-video-review" and type(_FORMAL_VIDEO_RUNTIME) is FormalReviewRuntime:
+                    registry=_FORMAL_VIDEO_RUNTIME.registry_for_request(storage,catalog,actor)
+                else:
+                    registry=TournamentRegistry(storage,catalog)
                 return self.respond(200,registry.request(actor,args))
             if os.environ.get("PVP_TOURNAMENT_AI_ENABLED") != "1":
                 return self.respond(503, {"error":"disabled","manual_available":True})
