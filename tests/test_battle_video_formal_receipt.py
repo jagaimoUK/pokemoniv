@@ -159,9 +159,9 @@ class FormalReceiptTests(SavedGame, TestCase):
                 (BINDINGS,"source_bytes",42,100000),
                 (BINDINGS,"source_proof_stage","range_only","verified_original_complete"),
                 (BINDINGS,"whole_hash_verified",0,1),(BINDINGS,"asset_verified",0,1),
-                (BINDINGS,"grant_active",0,1),(BINDINGS,"grant_expires_at",0,int(time.time())+3600),
+                (BINDINGS,"grant_active",0,1),(BINDINGS,"grant_expires_at",0,self.verified.binding.grant_expires_at),
                 (RECEIPTS,"native_pts_verified",0,1),(RECEIPTS,"active",0,1),
-                (RECEIPTS,"expires_at",0,int(time.time())+3600),
+                (RECEIPTS,"expires_at",0,self.verified.expires_at),
                 (RECEIPTS,"grant_ref","other","synthetic-grant"),
                 (RECEIPTS,"acquisition_ref","","synthetic-acquisition"),
                 (RECEIPTS,"authority","self_reported","authorized_adoption_registry")):
