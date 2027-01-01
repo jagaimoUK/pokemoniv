@@ -19,6 +19,7 @@ on:
       - 'pvpoke_app_catalog.py'
       - 'pvpoke_data_snapshot.py'
       - 'data/pvpoke_recommended_moves.json'
+      - 'data/pvpoke_gl_overall_79782032.json'
       - '.github/workflows/pvpoke-event-sync.yml'
 
 permissions:
@@ -94,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          git add -- pvpoke_data_snapshot.py
+          git add -- pvpoke_data_snapshot.py data/pvpoke_gl_overall_79782032.json
           if [ -f data/pvpoke_recommended_moves.json ]; then
             git add -- data/pvpoke_recommended_moves.json
           fi
