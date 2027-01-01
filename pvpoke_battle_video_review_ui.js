@@ -1,3 +1,18 @@
+// Keep formal wrapper separate from raw v1/v2 notes, never silently downgrade.
+// The wrapper guards accidental selection of a different record; the server remains
+// the authority for owner/record access. Formal source evidence goes only to explicit formal save.
+function readLocalBattleReviewImport(value,recordRef){
+ if(value?.schema!=='battle_video_batch_import_v1')return value;
+ const check=ok=>{if(!ok)throw Error('batch import record mismatch');};
+ const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ check(Object.keys(value).sort().join()==='artifact_class,candidate_sha256,formal_receipt_sha256,record_ref,review,schema,source_sha256'&&
+   value.artifact_class==='approved_formal_observations'&&hash(value.formal_receipt_sha256)&&
+   typeof recordRef==='string'&&recordRef.length>0&&typeof value.record_ref==='string'&&
+   value.record_ref.length<=512&&value.record_ref===recordRef&&hash(value.source_sha256)&&hash(value.candidate_sha256)&&
+   value.review?.schema==='battle_video_review_v2');
+ validateLocalBattleReview(value.review);
+ return value.review;
+}
 // Reject unexpected fields before any preview content can become a request body.
 function validateLocalBattleReview(d){
  const check=value=>{if(!value)throw Error('invalid review');};
@@ -6,7 +21,7 @@ function validateLocalBattleReview(d){
  const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
  const pair=(a,n)=>tuple(a,2)&&int(a[0],n)&&int(a[1],n,a[0]);
  const v2=d.schema==='battle_video_review_v2';
- const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k)&&!(v2&&k==='reconstruction'));
+ const keys=Object.keys(d).filter(k=>!['practice','team','stream'].includes(k)&&!(v2&&['reconstruction','caption_candidates'].includes(k)));
  check(keys.length===9&&keys.sort().join()==='asset,clock,engine,events,method,points,sampled,schema,windows');
  check((v2||d.schema==='battle_video_review_v1')&&hash(d.asset)&&['portrait','profile'].includes(d.method)&&typeof d.sampled==='boolean');
  check(tuple(d.clock,4)&&d.clock.slice(0,2).every(v=>int(v,1e9,1))&&int(d.clock[2],Number.MAX_SAFE_INTEGER,-1e14)&&int(d.clock[3],864e8));
@@ -52,6 +67,18 @@ function validateLocalBattleReview(d){
    if(counts.length)check(hits.length<=counts[counts.length-1]);
   }
  }
+ if(Object.hasOwn(d,'caption_candidates')){
+  check(v2&&Array.isArray(d.caption_candidates)&&d.caption_candidates.length<=160);
+  let prev=0;const seen=new Set();
+  for(const row of d.caption_candidates){
+   check(tuple(row,4)&&int(row[0],d.points.length-1,prev)&&['entry_candidate','charged_caption_candidate'].includes(row[1]));
+   const [i,kind,pokemon,move]=row;prev=i;const key=i+':'+kind;
+   check(!seen.has(key));seen.add(key);
+   check((pokemon===null||(typeof pokemon==='string'&&/^[a-z0-9_]{1,60}$/.test(pokemon)))&&
+     (move===null||(typeof move==='string'&&/^[A-Z0-9_]{1,60}$/.test(move)))&&!(pokemon===null&&move===null));
+   if(kind==='entry_candidate')check(pokemon!==null&&move===null);
+  }
+ }
  if(Object.hasOwn(d,'reconstruction'))validateVideoReconstruction(d,{check,int,pair,tuple});
  if(Object.hasOwn(d,'stream'))videoValidateStream(d,{check,int});
  if(Object.hasOwn(d,'team'))validateVideoTeam(d,{check,int,tuple,hash});
@@ -78,6 +105,13 @@ function validateLocalBattleReview(d){
  }
 }
 
+function videoCaptionCandidateLines(doc,i){
+ return (doc.caption_candidates||[]).filter(row=>row[0]===i).map(([,kind,pokemon,move])=>{
+  const name=pokemon?(typeof partyDisplay==='function'?partyDisplay(pokemon):pokemon):'不明';
+  const tech=move?move.replaceAll('_',' '):'不明';
+  return '映像文字の候補　'+name+(kind==='charged_caption_candidate'?' ／ 技2 '+tech:'')+'（側・実行は未確定）';
+ });
+}
 // Local preview. Only a deliberate save sends a compact note to this owner's registry.
 function battleVideoReview({host,call,valid,caption,fail}){
  const section=node('section');section.id='tourVideoReview';section.hidden=true;
@@ -358,7 +392,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   if(!doc?.stream||doc.asset!==asset)return;
   forgetMedia();
   if(!preview){stream.mark(doc,timeline.selectedIndex,visualPosition);return;}
-  ++epoch;resetVisual();doc=null;ribbon?.update({doc:null,rows:null});showSwitchHints();details.hidden=true;timeline.replaceChildren();
+  ++epoch;resetVisual();doc=null;formalImport=null;ribbon?.update({doc:null,rows:null});showSwitchHints();details.hidden=true;timeline.replaceChildren();
   summary.textContent=source.textContent=advice.textContent=stream.selected.textContent='';
   teamPanel.show(null,-1,false);
   consult.show(null,-1,false);
@@ -397,7 +431,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    stream.box,label,message,details);
  const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset}):null;
  section.append(open,body);host.append(section);
- let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
+ let record=null,epoch=0,version=null,doc=null,busy=false,preview=false,formalImport=null;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
  const hasSavedVisualNote=us=>savedTimes.has(us);
  const relatedRequest=async(op,args)=>{
@@ -518,7 +552,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  }
  function pointLabel(i){
   const mark=hpDrop(i)>=10?'HP低下 ':'';
-  const info=events(i)||(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':'');
+  const info=events(i)||(videoCaptionCandidateLines(doc,i).length?'文字候補':(doc.windows.some(w=>w[1]===i)?'計算区間の末尾':''));
   return seconds(doc.points[i][2])+'　'+mark+info;
  }
  function paint(){
@@ -532,6 +566,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    doc.events.some(([idx,who,kind])=>(who==='result'&&idx<=i)||(idx>=w[0]&&idx<=w[1]&&['switch','shield'].includes(kind))));
   const lines=['観測　自分HP '+val(p[3])+' ／ 相手HP '+val(p[4]),'ゲージの見た目　左 '+val(p[5])+' ／ 右 '+val(p[6])+'。相手の表示は不明。'];
   if(events(i))lines.push('映像の注記　'+events(i));
+  lines.push(...videoCaptionCandidateLines(doc,i));
   if(p[7]!=='ok')lines.push({gap:'フレームの欠落あり',partial:'一部を読み取れません',excluded:'演出などの除外区間'}[p[7]]);
   if(revised)lines.push('復元結果と修正状況は上の時系列で確認してください。');
   else if(blocked)lines.push('矛盾あり。時刻・技・前提を見直してください。');
@@ -579,7 +614,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   const marks=state.visual??(persisted?[]:rowsFor(state.review));
   if(doc?.asset!==state.review.asset)forgetMedia();
   resetVisual();
-  doc=state.review;timeline.replaceChildren();
+  doc=state.review;formalImport=persisted?null:(state.formalImport??null);timeline.replaceChildren();
   const key=interval(doc);
   viewer=JSON.parse(JSON.stringify(state.viewer??(persisted?null:viewDrafts.get(key))??
    (!persisted&&savedReview&&interval(savedReview.review)===key?savedReview.viewer:null)??{marks:[],edits:[],position:null}));
@@ -644,7 +679,11 @@ function battleVideoReview({host,call,valid,caption,fail}){
     args.review={...doc,schema:'battle_video_review_v2'};
     args.viewer=structuredClone({...viewer,position:position()});
    }
-   const data=await call(write?'save-video-review':'read-video-review',args);
+   const isFormal=write&&formalImport!==null;
+   if(isFormal){
+    args.import={...formalImport,review:args.review};delete args.review;
+   }
+   const data=await call(write?(isFormal?'save-formal-video-review':'save-video-review'):'read-video-review',args);
    if(token!==epoch||!valid())return;
    if(data.errors?.length){message.textContent=data.errors[0].message;return;}
    loaded=true;version=data.version;
@@ -655,10 +694,12 @@ function battleVideoReview({host,call,valid,caption,fail}){
     if(button)button.textContent=data.saved?'保存済みの録画分析を開く':'録画を分析する';
    }
    if(data.saved)show(data.saved,data,write?visualPosition:null);
-   message.textContent=write?'振り返りを保存しました。':data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
+   message.textContent=write?(isFormal?'正式な録画資料を保存しました。':'振り返りを保存しました。'):data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
   }catch(e){
    if(token!==epoch)return;
-   if([401,403].includes(e.status))fail(e);
+   if(write&&formalImport!==null&&e.status===403&&e.code==='formal_receipt_invalid')message.textContent='正式な録画資料の証明を確認できません。再確認してください。通常のメモとしては自動保存しません。';
+   else if([401,403].includes(e.status))fail(e);
+   else if(write&&formalImport!==null&&e.status===503)message.textContent='正式な録画資料を保存できません。通常のメモとしては自動保存しません。';
    else message.textContent=e.status===409?'記録が更新されました。選び直してください。':
      e.status===429?'操作が集中しています。少し待ってから再度お試しください。自動再送はしません。':
      '接続できません。開き直すか、再度保存してください。';
@@ -680,16 +721,18 @@ function battleVideoReview({host,call,valid,caption,fail}){
    // JSON exported with indented observation arrays is larger on disk.
    // The compact document and the save request keep their own limits.
    if(selected.size>2*1024*1024)throw Error();
-   const data=JSON.parse(await selected.text());
+   const raw=JSON.parse(await selected.text());
    if(token!==epoch||!valid())return;
+   const data=readLocalBattleReviewImport(raw,record?.ref);
    validateLocalBattleReview(data);
-   const old=doc,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
+   const old=doc,oldFormal=formalImport,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
+   const nextFormal=raw?.schema==='battle_video_batch_import_v1'?structuredClone(raw):null;
    const nextRows=rowsFor(data);
    // reset releases an unsaved playlist preview, including its mounted editor.
    stream.reset();
-   try{show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing',visual:nextRows});}
-   catch(e){doc=old;if(old)show({review:old,focus,topic:choice,visual:marks});throw e;}
-   message.textContent='未保存です。試合と時刻を確認してください。';
+   try{show({review:data,formalImport:nextFormal,focus:data.windows[0]?.[1]??0,topic:'timing',visual:nextRows});}
+   catch(e){doc=old;formalImport=oldFormal;if(old)show({review:old,formalImport:oldFormal,focus,topic:choice,visual:marks});throw e;}
+   message.textContent=nextFormal?'未保存の正式取込候補です。試合と時刻を確認して保存してください。':'未保存です。試合と時刻を確認してください。';
   }catch{if(token===epoch)message.textContent='形式を確認してください。時刻・注記・技候補の矛盾や、区間の長さも確認してください。';}
  };
  const selectRecord=row=>{
@@ -697,7 +740,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
   drafts.clear();viewDrafts.clear();loaded=false;reading=null;savedReview=null;
   ribbon?.update({doc:null,rows:null});
-  epoch++;forgetMedia();resetVisual();record=row;doc=null;version=null;lock(false);
+  epoch++;forgetMedia();resetVisual();record=row;doc=null;formalImport=null;version=null;lock(false);
   showSwitchHints();
   teamPanel.show(null,-1,false);
   consult.show(null,-1,false);

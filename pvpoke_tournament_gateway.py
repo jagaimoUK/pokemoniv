@@ -108,9 +108,11 @@ def decode(raw, *, video=False):
         raise Denied("invalid_input",400) from None
     if type(args) is not dict:
         raise Denied("invalid_input",400)
-    if len(raw) > BODY_LIMIT and not (
-            args.get("operation") == "save-video-review" and type(args.get("review")) is dict and
-            args["review"].get("schema") == "battle_video_review_v2"):
+    # The formal wrapper uses the same bounded v2 body limit, never a general API enlargement.
+    review = args.get("review") if args.get("operation") == "save-video-review" else None
+    if args.get("operation") == "save-formal-video-review" and type(args.get("import")) is dict:
+        review = args["import"].get("review")
+    if len(raw) > BODY_LIMIT and not (type(review) is dict and review.get("schema") == "battle_video_review_v2"):
         raise Denied("invalid_input", 413)
     return args
 

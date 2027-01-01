@@ -38,7 +38,7 @@ def validate(doc):
     v2 = type(doc) is dict and doc.get("schema") == archive.V2
     optional = {"practice","team","stream"}
     if v2:
-        optional.add("reconstruction")
+        optional.update(("reconstruction","caption_candidates"))
     check(type(doc) is dict and set(doc) - optional == {"schema", "asset", "clock", "points", "events",
                                            "method", "engine", "windows", "sampled"})
     check(doc["schema"] in (SCHEMA, archive.V2) and doc["method"] in ("portrait", "profile"))
@@ -150,6 +150,9 @@ def validate(doc):
     if "team" in doc:
         from pvpoke_battle_video_team import validate_team
         validate_team(doc)
+    if "caption_candidates" in doc:
+        from pvpoke_battle_video_caption import validate_caption_candidates
+        validate_caption_candidates(doc)
     if "reconstruction" in doc:
         archive.validate_reconstruction(doc)
     check(len(json.dumps(doc, separators=(",", ":"))) <= (archive.MAX_DOCUMENT if v2 else 22000))
@@ -300,7 +303,20 @@ def request_scene(registry, owner, args):
         return dict(id=scene_id, expires=expires)
 
 
-def request_review(registry, owner, args):
+def request_formal_review(registry, owner, args):
+    """Internal opt-in entry for an authenticated owner, not exposed by any HTTP route yet."""
+    from pvpoke_battle_video_formal_receipt import require_wrapper
+    from pvpoke_tournament_registry import _keys
+    _keys(args, ("ref", "previous", "import", "focus", "topic"), ("visual", "viewer"))
+    if args["operation"] != "save-formal-video-review":
+        raise Denied("formal_receipt_invalid", 403)
+    wrapper = require_wrapper(args["import"], args["ref"])
+    regular = {k: v for k, v in args.items() if k != "import"}
+    regular.update(operation="save-video-review", review=wrapper["review"])
+    return request_review(registry, owner, regular, _formal=wrapper)
+
+
+def request_review(registry, owner, args, *, _formal=None):
     from pvpoke_battle_video_team import history, match_record
     from pvpoke_tournament_event_analysis import _selected, _read_game
     from pvpoke_tournament_registry import _keys, Invalid
@@ -321,7 +337,10 @@ def request_review(registry, owner, args):
                 output["consultations"] = history(db,owner,scope,"consult")
             return output
         if not save:
+            if _formal is not None:
+                raise Denied("formal_receipt_invalid", 403)
             return response(version, current)
+        verified = None
         try:
             review, topic = args["review"], args["topic"]
             result = validate(review)
@@ -335,6 +354,13 @@ def request_review(registry, owner, args):
                 archive.validate_viewer(review, viewer)
             if current:
                 prior = current["review"]
+                if same_clip and prior.get("caption_candidates"):
+                    from pvpoke_battle_video_caption import preserve_same_clip
+                    try:
+                        review = preserve_same_clip(prior, review)
+                        validate(review)
+                    except ValueError:
+                        raise Denied("stale_input", 409) from None
                 if prior["schema"] == archive.V2 and review["schema"] == SCHEMA:
                     raise Denied("stale_input", 409)
                 if _visual_interval(prior) == _visual_interval(review) and "viewer" in current:
@@ -342,6 +368,9 @@ def request_review(registry, owner, args):
                         viewer = current["viewer"]
                     elif viewer["edits"][:len(current["viewer"]["edits"])] != current["viewer"]["edits"]:
                         raise Denied("stale_input", 409)
+            if _formal is not None:
+                from pvpoke_battle_video_formal_receipt import require_issued
+                verified = require_issued(db, owner, record, args["ref"], review, _formal)
             focus = number(args["focus"], len(review["points"])-1)
             check(topic in ("selection", "timing", "fast", "wait") or
                   (topic in ("shield", "hold") and "practice" in review and review["practice"][0] == focus))
@@ -360,10 +389,16 @@ def request_review(registry, owner, args):
         if viewer is not None:
             snapshot["viewer"] = viewer
         if current == snapshot:
+            if verified is not None:
+                from pvpoke_battle_video_formal_receipt import link_verified
+                link_verified(db, identity, version, verified)
             return response(version, current)
         if args["previous"] != version:
             raise Denied("stale_input", 409)
         value = digest([*identity, version, snapshot])
         db.execute("INSERT INTO tournament_video_reviews_v1 VALUES(?,?,?,?,?)",
                    (*identity, value, json.dumps(archive.packed(db, identity, value, snapshot), separators=(",", ":"))))
+        if verified is not None:
+            from pvpoke_battle_video_formal_receipt import link_verified
+            link_verified(db, identity, value, verified)
         return response(value, snapshot)

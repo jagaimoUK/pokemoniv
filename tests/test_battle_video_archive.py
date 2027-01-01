@@ -59,6 +59,27 @@ class ArchiveTests(SavedGame, TestCase):
             with self.assertRaises(ValueError):
                 validate(doc)
 
+    def test_caption_candidates_v2_round_trip_and_legacy_preservation(self):
+        catalog = {"pokemon": [{"speciesId": "dewgong"}],
+                   "moves": [{"moveId": "DRILL_RUN", "energy": 40},
+                             {"moveId": "ICE_SHARD", "energy": 0}]}
+        doc = review(300)
+        doc["caption_candidates"] = [[0, "charged_caption_candidate", "dewgong", "DRILL_RUN"]]
+        legacy = {k: v for k, v in doc.items() if k != "caption_candidates"}
+        with patch("pvpoke_battle_video_team.game_data", return_value=json.dumps(catalog).encode()):
+            first = self.save(doc)
+            self.assertEqual(self.read()["saved"]["review"], doc)
+            preserved = self.save(legacy, previous=first["version"])
+            self.assertEqual(preserved["version"], first["version"])
+            self.assertEqual(self.read()["saved"]["review"], doc)
+            for bad in ([-1, "charged_caption_candidate", "dewgong", "DRILL_RUN"],
+                        [0, "charged_caption_candidate", "private_person", "DRILL_RUN"],
+                        [0, "charged_caption_candidate", "dewgong", "ICE_SHARD"]):
+                with self.assertRaises(ValueError):
+                    validate(dict(doc, caption_candidates=[bad]))
+            with self.assertRaises(Denied):
+                self.call("read-video-review", self.other, ref=self.refs[0])
+
     def test_large_save_only(self):
         data = dict(operation="save-video-review", review=review(900))
         raw = json.dumps(data).encode()
