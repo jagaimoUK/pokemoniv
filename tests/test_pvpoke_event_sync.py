@@ -314,6 +314,124 @@ FILES = {
             req = mock_urlopen.call_args[0][0]
             self.assertIsNone(req.headers.get("Authorization"))
 
+    @staticmethod
+    def _staging_result(commit, *, duplicates=()):
+        snapshot = f"COMMIT = '{commit}'\n"
+        moves = {"vigoroth": ["SCRATCH", "BRICK_BREAK", "ROCK_SLIDE"]}
+        recommendations = json.dumps({"schema": 1, "league": "great", "moves": moves,
+                                      "source_commit": commit}) + "\n"
+        return {
+            "changed": True, "game_changed": True, "recommendations_changed": True,
+            "source_repo": sync.PVP_REPO, "source_url": f"https://github.com/{sync.PVP_REPO}/commit/{commit}",
+            "commit": commit, "commit_date": "2027-01-01T00:00:00Z", "commit_message": "fixture",
+            "updated_at": "2027-01-01T00:00:00Z", "recommended_count": 1, "audit": {},
+            "diff_summary": {"gamemaster": {"available": True, "duplicate_additions": list(duplicates)},
+                             "recommendations": {}},
+            "kingambit_has_kowtow_cleave": False, "kingambit_recommended": None,
+            "clefable_has_mystical_fire": False, "clefable_recommended": None,
+            "snapshot_content": snapshot, "recommendations_content": recommendations,
+        }
+
+    def _run_staging(self, snap, rec, result):
+        with patch.object(sync, "SNAPSHOT", snap), patch.object(sync, "RECOMMENDATIONS", rec), \
+             patch.object(sync, "candidate", return_value=result), patch("builtins.print") as printed:
+            code = sync.main(["--force", "--apply"])
+        return code, json.loads(printed.call_args[0][0])
+
+    def test_duplicate_block_before_any_write_then_valid_candidate_recovers(self):
+        with tempfile.TemporaryDirectory() as d:
+            snap, rec, preset = (Path(d)/name for name in ("snapshot.py", "moves.json", "manual.csv"))
+            old = (b"COMMIT = '1111111111111111111111111111111111111111'\n", b'{"moves":{}}\n')
+            snap.write_bytes(old[0]); rec.write_bytes(old[1])
+            manual = b"vigoroth,SCRATCH,BODY_SLAM,BULLDOZE\n"; preset.write_bytes(manual)
+            blocked = self._staging_result("a"*40, duplicates=["swalotm"])
+            code, report = self._run_staging(snap, rec, blocked)
+            self.assertEqual(code, 1)
+            self.assertEqual(report["failure_stage"], "candidate_policy")
+            self.assertTrue(report["previous_preserved"])
+            self.assertIn("swalotm", report["error"])
+            self.assertEqual((snap.read_bytes(), rec.read_bytes(), preset.read_bytes()), (*old, manual))
+            self.assertIn("旧版維持: `yes`", sync.format_markdown_summary(report))
+            valid = self._staging_result("b"*40)
+            code, report = self._run_staging(snap, rec, valid)
+            self.assertEqual(code, 0)
+            sync.verify_staged_report(report, snap.read_bytes(), rec.read_bytes())
+            self.assertEqual(snap.read_bytes(), valid["snapshot_content"].encode())
+            self.assertEqual(rec.read_bytes(), valid["recommendations_content"].encode())
+            self.assertEqual(preset.read_bytes(), manual)
+
+    def test_second_write_failure_restores_previous_bytes_and_next_run_recovers(self):
+        with tempfile.TemporaryDirectory() as d:
+            snap, rec = Path(d)/"snapshot.py", Path(d)/"moves.json"
+            old = (b"COMMIT = '1111111111111111111111111111111111111111'\n", b'{"moves":{}}\r\n')
+            snap.write_bytes(old[0]); rec.write_bytes(old[1])
+            result = self._staging_result("b"*40)
+            actual = sync._atomic_write_bytes
+            def fail_second(path, content):
+                if path == rec and content == result["recommendations_content"].encode():
+                    raise OSError("injected second write")
+                actual(path, content)
+            with patch.object(sync, "_atomic_write_bytes", side_effect=fail_second):
+                code, report = self._run_staging(snap, rec, result)
+            self.assertEqual(code, 1)
+            self.assertEqual(report["failure_stage"], "apply_stage")
+            self.assertTrue(report["previous_preserved"])
+            self.assertEqual([hashlib.sha256(x.read_bytes()).hexdigest() for x in (snap, rec)],
+                             [hashlib.sha256(x).hexdigest() for x in old])
+            code, report = self._run_staging(snap, rec, result)
+            self.assertEqual(code, 0)
+            sync.verify_staged_report(report, snap.read_bytes(), rec.read_bytes())
+
+    def test_failure_after_replace_restores_both_and_restoration_error_is_not_success(self):
+        for refuse_restore in (False, True):
+            with self.subTest(refuse_restore=refuse_restore), tempfile.TemporaryDirectory() as d:
+                snap, rec = Path(d)/"snapshot.py", Path(d)/"moves.json"
+                old = (b"COMMIT = '1111111111111111111111111111111111111111'\n", b'{"moves":{}}\n')
+                snap.write_bytes(old[0]); rec.write_bytes(old[1])
+                result = self._staging_result("b"*40)
+                actual = sync._atomic_write_bytes
+                def fail_after_replace(path, content):
+                    if refuse_restore and path == snap and content == old[0]:
+                        raise OSError("injected restoration failure")
+                    actual(path, content)
+                    if path == rec and content == result["recommendations_content"].encode():
+                        raise OSError("injected failure after replacement")
+                with patch.object(sync, "_atomic_write_bytes", side_effect=fail_after_replace):
+                    code, report = self._run_staging(snap, rec, result)
+                self.assertEqual(code, 1)
+                self.assertEqual(report["previous_preserved"], not refuse_restore)
+                self.assertEqual(rec.read_bytes(), old[1])
+                if refuse_restore:
+                    self.assertNotEqual(snap.read_bytes(), old[0])
+                    self.assertIn("restoration failed", report["error"])
+                    self.assertIn("旧版維持: `no`", sync.format_markdown_summary(report))
+                else:
+                    self.assertEqual(snap.read_bytes(), old[0])
+
+    def test_vigoroth_current_default_distinct_from_fixed_and_manual_rows(self):
+        from pvpoke_app_catalog import enrich_catalog
+        species = {
+            "vigoroth": {"speciesId":"vigoroth", "dex":288, "speciesName":"Vigoroth",
+                "fastMoves":["COUNTER","SCRATCH"], "chargedMoves":["BODY_SLAM","BRICK_BREAK","BULLDOZE","ROCK_SLIDE"]},
+            "clefable": {"speciesId":"clefable", "dex":36, "speciesName":"Clefable",
+                "fastMoves":["FAIRY_WIND","CHARM"], "chargedMoves":["MYSTICAL_FIRE","MOONBLAST","METEOR_MASH"]},
+            "kingambit": {"speciesId":"kingambit", "dex":983, "speciesName":"Kingambit",
+                "fastMoves":["LOW_KICK","METAL_SOUND"], "chargedMoves":["KOWTOW_CLEAVE","IRON_HEAD","X_SCISSOR"]},
+        }
+        catalog = {sid: {"name":p["speciesName"], "fastMoves":p["fastMoves"], "chargedMoves":p["chargedMoves"]}
+                   for sid,p in species.items()}
+        original = (ROOT / "pvpoke_meta_opponents.csv").read_bytes()
+        saved = {"species":"vigoroth", "fast":"SCRATCH", "charged1":"BODY_SLAM", "charged2":"BULLDOZE"}
+        expected_saved = dict(saved)
+        enrich_catalog(catalog, species)
+        self.assertEqual(catalog["vigoroth"]["default_moves"],
+                         {"fast":"SCRATCH", "charged1":"BRICK_BREAK", "charged2":"ROCK_SLIDE"})
+        self.assertEqual(catalog["clefable"]["default_moves"]["charged1"], "MYSTICAL_FIRE")
+        self.assertEqual(catalog["kingambit"]["default_moves"]["charged1"], "KOWTOW_CLEAVE")
+        self.assertEqual(saved, expected_saved)
+        self.assertIn(b"vigoroth,SCRATCH,BODY_SLAM,BULLDOZE", original)
+        self.assertEqual((ROOT / "pvpoke_meta_opponents.csv").read_bytes(), original)
+
 
 if __name__ == "__main__":
     unittest.main()

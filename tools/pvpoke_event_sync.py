@@ -334,10 +334,10 @@ def updated_snapshot(source: str, commit: str, sha: dict[str, str], *, updated_a
     return changed
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".tmp",
-                                     mode="w", encoding="utf-8", delete=False) as tmp:
+                                     mode="wb", delete=False) as tmp:
         temp = Path(tmp.name)
         try:
             tmp.write(content)
@@ -349,6 +349,35 @@ def _atomic_write_text(path: Path, content: str) -> None:
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _apply_candidate_files(changes):
+    """Restore exact previous bytes on ordinary write errors. Not crash-atomic."""
+    originals = {path: path.read_bytes() if path.exists() else None for path, _ in changes}
+    try:
+        for path, content in changes:
+            _atomic_write_bytes(path, content)
+            if path.read_bytes() != content:
+                raise OSError("Candidate write verification failed: " + path.name)
+    except Exception as exc:
+        failures = []
+        for path, old in reversed(tuple(originals.items())):
+            try:
+                current = path.read_bytes() if path.exists() else None
+                if current != old:
+                    if old is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        _atomic_write_bytes(path, old)
+                restored = path.read_bytes() if path.exists() else None
+                if restored != old:
+                    failures.append(path.name)
+            except Exception:
+                failures.append(path.name)
+        if failures:
+            return OSError(f"{type(exc).__name__}: {exc}; restoration failed: {', '.join(failures)}"), False
+        return exc, True
+    return None, False
 
 
 def candidate(now: datetime, *, fetch=download, target_commit: str | None = None) -> dict:
@@ -461,7 +490,11 @@ def format_markdown_summary(report: dict) -> str:
     if status == "failed":
         lines.append(f"- 失敗段階: `{report.get('failure_stage', 'unknown')}`")
         lines.append(f"- エラー: `{report.get('error', '')}`")
-        lines.append(f"- 旧版維持: `{'yes' if report.get('previous_preserved', True) else 'no'}`（既存の固定データ・保存済みプリセットは変更なし）")
+        lines.append(f"- 旧版維持: `{'yes' if report.get('previous_preserved') is True else 'no'}`（保存済みプリセットは変更対象外）")
+        if report.get("commit"):
+            lines.append(f"- 確認した更新元: `{report['commit']}`")
+        if report.get("failure_stage") == "candidate_policy":
+            lines.append("- 採否条件を満たした次の上流版を既存イベント・週次処理で再検証。重複等の保護ルールは維持。")
         return "\n".join(lines) + "\n"
     if not report.get("due"):
         lines.append("- 判定: イベント期間外・月次フォールバック対象外のため取得をスキップ")
@@ -607,17 +640,35 @@ def main(argv=None) -> int:
         for name, field in (("snapshot", "snapshot_content"), ("recommendations", "recommendations_content"))
     }
     if args.apply and result["changed"]:
+        # The exact same policy used by the post-stage workflow must pass
+        # before either generated source file is changed.
         try:
-            if result["game_changed"]:
-                _atomic_write_text(SNAPSHOT, result["snapshot_content"])
-            if result["recommendations_changed"]:
-                _atomic_write_text(RECOMMENDATIONS, result["recommendations_content"])
+            verify_staged_report(report, result["snapshot_content"].encode("utf-8"),
+                                 result["recommendations_content"].encode("utf-8"))
         except Exception as exc:
             report.update({
                 "status": "failed",
-                "failure_stage": "apply_stage",
+                "failure_stage": "candidate_policy",
                 "error": f"{type(exc).__name__}: {str(exc)[:300]}",
                 "previous_preserved": True,
+            })
+            return emit(report, 1)
+        try:
+            changes = [(path, result[field].encode("utf-8")) for changed, path, field in (
+                ("game_changed", SNAPSHOT, "snapshot_content"),
+                ("recommendations_changed", RECOMMENDATIONS, "recommendations_content"),
+            ) if result[changed]]
+            write_error, previous_preserved = _apply_candidate_files(changes)
+        except Exception as exc:
+            # No mutation can start until original bytes are read. An
+            # unexpected read failure does not establish byte preservation.
+            write_error, previous_preserved = exc, False
+        if write_error is not None:
+            report.update({
+                "status": "failed",
+                "failure_stage": "apply_stage",
+                "error": f"{type(write_error).__name__}: {str(write_error)[:300]}",
+                "previous_preserved": previous_preserved,
             })
             return emit(report, 1)
     return emit(report, 0)
