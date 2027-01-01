@@ -1,3 +1,18 @@
+// Optional batch import wrapper is local-only. Existing raw v1/v2 files continue unchanged.
+// The wrapper guards accidental selection of a different record; the server remains
+// the authority for owner/record access. Neither manifest nor source hash is persisted.
+function readLocalBattleReviewImport(value,recordRef){
+ if(value?.schema!=='battle_video_batch_import_v1')return value;
+ const check=ok=>{if(!ok)throw Error('batch import record mismatch');};
+ const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ check(Object.keys(value).sort().join()==='artifact_class,candidate_sha256,formal_receipt_sha256,record_ref,review,schema,source_sha256'&&
+   value.artifact_class==='approved_formal_observations'&&hash(value.formal_receipt_sha256)&&
+   typeof recordRef==='string'&&recordRef.length>0&&typeof value.record_ref==='string'&&
+   value.record_ref.length<=512&&value.record_ref===recordRef&&hash(value.source_sha256)&&hash(value.candidate_sha256)&&
+   value.review?.schema==='battle_video_review_v2');
+ validateLocalBattleReview(value.review);
+ return value.review;
+}
 // Reject unexpected fields before any preview content can become a request body.
 function validateLocalBattleReview(d){
  const check=value=>{if(!value)throw Error('invalid review');};
@@ -700,8 +715,9 @@ function battleVideoReview({host,call,valid,caption,fail}){
    // JSON exported with indented observation arrays is larger on disk.
    // The compact document and the save request keep their own limits.
    if(selected.size>2*1024*1024)throw Error();
-   const data=JSON.parse(await selected.text());
+   const raw=JSON.parse(await selected.text());
    if(token!==epoch||!valid())return;
+   const data=readLocalBattleReviewImport(raw,record?.ref);
    validateLocalBattleReview(data);
    const old=doc,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
    const nextRows=rowsFor(data);
