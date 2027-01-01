@@ -1,6 +1,6 @@
-// Optional batch import wrapper is local-only. Existing raw v1/v2 files continue unchanged.
+// Keep formal wrapper separate from raw v1/v2 notes, never silently downgrade.
 // The wrapper guards accidental selection of a different record; the server remains
-// the authority for owner/record access. Neither manifest nor source hash is persisted.
+// the authority for owner/record access. Formal source evidence goes only to explicit formal save.
 function readLocalBattleReviewImport(value,recordRef){
  if(value?.schema!=='battle_video_batch_import_v1')return value;
  const check=ok=>{if(!ok)throw Error('batch import record mismatch');};
@@ -392,7 +392,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   if(!doc?.stream||doc.asset!==asset)return;
   forgetMedia();
   if(!preview){stream.mark(doc,timeline.selectedIndex,visualPosition);return;}
-  ++epoch;resetVisual();doc=null;ribbon?.update({doc:null,rows:null});showSwitchHints();details.hidden=true;timeline.replaceChildren();
+  ++epoch;resetVisual();doc=null;formalImport=null;ribbon?.update({doc:null,rows:null});showSwitchHints();details.hidden=true;timeline.replaceChildren();
   summary.textContent=source.textContent=advice.textContent=stream.selected.textContent='';
   teamPanel.show(null,-1,false);
   consult.show(null,-1,false);
@@ -431,7 +431,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
    stream.box,label,message,details);
  const importer=typeof localBattleVideo==='function'?localBattleVideo({host,make,valid,accept:acceptReview,recordRef:()=>record?.ref,knownAsset:()=>savedReview?.review.asset}):null;
  section.append(open,body);host.append(section);
- let record=null,epoch=0,version=null,doc=null,busy=false,preview=false;
+ let record=null,epoch=0,version=null,doc=null,busy=false,preview=false,formalImport=null;
  const jump=i=>{timeline.selectedIndex=i;timeline.onchange();};
  const hasSavedVisualNote=us=>savedTimes.has(us);
  const relatedRequest=async(op,args)=>{
@@ -614,7 +614,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   const marks=state.visual??(persisted?[]:rowsFor(state.review));
   if(doc?.asset!==state.review.asset)forgetMedia();
   resetVisual();
-  doc=state.review;timeline.replaceChildren();
+  doc=state.review;formalImport=persisted?null:(state.formalImport??null);timeline.replaceChildren();
   const key=interval(doc);
   viewer=JSON.parse(JSON.stringify(state.viewer??(persisted?null:viewDrafts.get(key))??
    (!persisted&&savedReview&&interval(savedReview.review)===key?savedReview.viewer:null)??{marks:[],edits:[],position:null}));
@@ -679,7 +679,11 @@ function battleVideoReview({host,call,valid,caption,fail}){
     args.review={...doc,schema:'battle_video_review_v2'};
     args.viewer=structuredClone({...viewer,position:position()});
    }
-   const data=await call(write?'save-video-review':'read-video-review',args);
+   const isFormal=write&&formalImport!==null;
+   if(isFormal){
+    args.import={...formalImport,review:args.review};delete args.review;
+   }
+   const data=await call(write?(isFormal?'save-formal-video-review':'save-video-review'):'read-video-review',args);
    if(token!==epoch||!valid())return;
    if(data.errors?.length){message.textContent=data.errors[0].message;return;}
    loaded=true;version=data.version;
@@ -690,10 +694,12 @@ function battleVideoReview({host,call,valid,caption,fail}){
     if(button)button.textContent=data.saved?'保存済みの録画分析を開く':'録画を分析する';
    }
    if(data.saved)show(data.saved,data,write?visualPosition:null);
-   message.textContent=write?'振り返りを保存しました。':data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
+   message.textContent=write?(isFormal?'正式な録画資料を保存しました。':'振り返りを保存しました。'):data.saved?'保存した振り返りを開きました。':'まだ振り返りはありません。';
   }catch(e){
    if(token!==epoch)return;
-   if([401,403].includes(e.status))fail(e);
+   if(write&&formalImport!==null&&e.status===403&&e.code==='formal_receipt_invalid')message.textContent='正式な録画資料の証明を確認できません。再確認してください。通常のメモとしては自動保存しません。';
+   else if([401,403].includes(e.status))fail(e);
+   else if(write&&formalImport!==null&&e.status===503)message.textContent='正式な録画資料を保存できません。通常のメモとしては自動保存しません。';
    else message.textContent=e.status===409?'記録が更新されました。選び直してください。':
      e.status===429?'操作が集中しています。少し待ってから再度お試しください。自動再送はしません。':
      '接続できません。開き直すか、再度保存してください。';
@@ -719,13 +725,14 @@ function battleVideoReview({host,call,valid,caption,fail}){
    if(token!==epoch||!valid())return;
    const data=readLocalBattleReviewImport(raw,record?.ref);
    validateLocalBattleReview(data);
-   const old=doc,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
+   const old=doc,oldFormal=formalImport,focus=timeline.selectedIndex,choice=topic.value,marks=visual?.snapshot();
+   const nextFormal=raw?.schema==='battle_video_batch_import_v1'?structuredClone(raw):null;
    const nextRows=rowsFor(data);
    // reset releases an unsaved playlist preview, including its mounted editor.
    stream.reset();
-   try{show({review:data,focus:data.windows[0]?.[1]??0,topic:'timing',visual:nextRows});}
-   catch(e){doc=old;if(old)show({review:old,focus,topic:choice,visual:marks});throw e;}
-   message.textContent='未保存です。試合と時刻を確認してください。';
+   try{show({review:data,formalImport:nextFormal,focus:data.windows[0]?.[1]??0,topic:'timing',visual:nextRows});}
+   catch(e){doc=old;formalImport=oldFormal;if(old)show({review:old,formalImport:oldFormal,focus,topic:choice,visual:marks});throw e;}
+   message.textContent=nextFormal?'未保存の正式取込候補です。試合と時刻を確認して保存してください。':'未保存です。試合と時刻を確認してください。';
   }catch{if(token===epoch)message.textContent='形式を確認してください。時刻・注記・技候補の矛盾や、区間の長さも確認してください。';}
  };
  const selectRecord=row=>{
@@ -733,7 +740,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
   if(row?.ref===record?.ref){if(row){record=row;title.textContent=caption(row);}return;}
   drafts.clear();viewDrafts.clear();loaded=false;reading=null;savedReview=null;
   ribbon?.update({doc:null,rows:null});
-  epoch++;forgetMedia();resetVisual();record=row;doc=null;version=null;lock(false);
+  epoch++;forgetMedia();resetVisual();record=row;doc=null;formalImport=null;version=null;lock(false);
   showSwitchHints();
   teamPanel.show(null,-1,false);
   consult.show(null,-1,false);

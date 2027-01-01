@@ -22,7 +22,7 @@ OPERATIONS = frozenset({"list-opponents", "save-roster", "list-series", "save-ga
                         "read-record-analysis", "list-practice-positions",
                         "read-match-review", "correct-match-review", "save-match-reflection",
                         "save-selection-reflection", "list-selection-reflections",
-                        "read-video-review", "save-video-review", "video-team", "video-consult",
+                        "read-video-review", "save-video-review", "save-formal-video-review", "video-team", "video-consult",
                         "issue-video-scene", "read-video-scene", "revoke-video-scene"})
 FIELDS = ("species", "fast", "charged1", "charged2")
 SLOT_FIELDS = (*FIELDS, "cp")
@@ -678,7 +678,9 @@ def _keys(args, required=(), optional=()):
 
 
 class TournamentRegistry:
-    def __init__(self, storage, catalog):
+    def __init__(self, storage, catalog, *, formal_review_enabled=False):
+        # No production HTTP constructor sets this capability. Client input cannot enable it.
+        self._formal_review_enabled = formal_review_enabled is True
         self.history = TournamentHistory(storage)
         self.load_catalog = catalog
 
@@ -939,6 +941,11 @@ class TournamentRegistry:
             if op == "video-team":
                 from pvpoke_battle_video_team import request_team
                 return request_team(self, owner, args)
+            if op == "save-formal-video-review":
+                if not self._formal_review_enabled:
+                    raise Denied("formal_receipt_unavailable", 503)
+                from pvpoke_battle_video_review import request_formal_review
+                return request_formal_review(self, owner, args)
             if op in ("read-video-review", "save-video-review"):
                 from pvpoke_battle_video_review import request_review
                 return request_review(self, owner, args)
