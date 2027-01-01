@@ -5,10 +5,14 @@ from copy import deepcopy
 import json
 import os
 import time
+from dataclasses import replace
+from types import SimpleNamespace
+import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
 from pvpoke_tournament_ai import _owner, digest
+from pvpoke_battle_video_formal_store import install_schema, PrivateFormalWriter, VerifiedBinding, VerifiedIssue
 from pvpoke_tournament_budget import Denied
 from pvpoke_tournament_event_analysis import _selected
 from pvpoke_tournament_gateway import decode
@@ -17,25 +21,7 @@ from test_battle_video_team import SavedGame
 import test_battle_video_archive as archive_tests
 import test_tournament_gateway as gateway_tests
 
-# Fixture tables are not product migrations or an actual issuer.
-SCHEMA = """
-CREATE TABLE tournament_video_formal_bindings_v1(
- owner TEXT NOT NULL,binding_ref TEXT NOT NULL,source_revision TEXT NOT NULL,current_revision TEXT NOT NULL,
- source_sha256 TEXT NOT NULL,asset TEXT NOT NULL,whole_hash_verified INTEGER NOT NULL,asset_verified INTEGER NOT NULL,
- grant_active INTEGER NOT NULL,grant_expires_at INTEGER NOT NULL,active INTEGER NOT NULL,asset_algorithm TEXT NOT NULL,
- source_id TEXT NOT NULL,source_bytes INTEGER NOT NULL,grant_ref TEXT NOT NULL,source_proof_stage TEXT NOT NULL,
- PRIMARY KEY(owner,binding_ref));
-CREATE TABLE tournament_video_formal_receipts_v1(
- owner TEXT NOT NULL,receipt_sha256 TEXT NOT NULL,record_ref TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,
- binding_ref TEXT NOT NULL,source_revision TEXT NOT NULL,source_sha256 TEXT NOT NULL,asset TEXT NOT NULL,
- candidate_sha256 TEXT NOT NULL,review_sha256 TEXT NOT NULL,ledger_sha256 TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,
- execution TEXT NOT NULL,adoption_ref TEXT NOT NULL,authority TEXT NOT NULL,stage TEXT NOT NULL,active INTEGER NOT NULL,
- expires_at INTEGER NOT NULL,native_pts_verified INTEGER NOT NULL,source_id TEXT NOT NULL,source_bytes INTEGER NOT NULL,
- grant_ref TEXT NOT NULL,acquisition_ref TEXT NOT NULL,observation_ref TEXT NOT NULL,PRIMARY KEY(owner,receipt_sha256), UNIQUE(owner,execution));
-CREATE TABLE tournament_video_formal_review_links_v1(
- owner TEXT NOT NULL,roster TEXT NOT NULL,source_key TEXT NOT NULL,version TEXT NOT NULL,
- receipt_sha256 TEXT NOT NULL,review_sha256 TEXT NOT NULL,PRIMARY KEY(owner,roster,source_key,version));
-"""
+# Real additive migration is invoked on temporary test databases only.
 BINDINGS = "tournament_video_formal_bindings_v1"
 RECEIPTS = "tournament_video_formal_receipts_v1"
 LINKS = "tournament_video_formal_review_links_v1"
@@ -62,21 +48,23 @@ class FormalReceiptTests(SavedGame, TestCase):
     def permit_fixture(self):
         self.store = TournamentRegistry(self.storage, self.catalog, formal_review_enabled=True)
 
+    def setup_writer(self):
+        with closing(self.store._db()) as db:
+            install_schema(db)
+        now=int(time.time())
+        b=VerifiedBinding(self.oid,"synthetic-binding","synthetic-recording","revision-1",100000,
+            self.wrapper["source_sha256"],self.doc["asset"],"whole_sha256","synthetic-grant",
+            now+3600,now-1,now+240,True,True,True,True,"verified_original_complete")
+        self.verified=VerifiedIssue(b,"synthetic-proof","synthetic-issuer","synthetic-run",self.refs[0],"synthetic-match",
+            "synthetic-acquisition","synthetic-observation","synthetic-adoption","b"*64,"e"*64,
+            now+3600,True,True,deepcopy(self.wrapper))
+        self.proofs={self.verified.proof_ref:self.verified}
+        self.writer=PrivateFormalWriter(self.store,SimpleNamespace(resolve_verified_issue=lambda owner,ref:self.proofs.get(ref)))
+        return self.writer
+
     def issue_fixture(self):
-        t = int(time.time())+3600
-        w = self.wrapper
-        with closing(self.store._db()) as db, db:
-            db.executescript(SCHEMA)
-            db.execute("INSERT INTO "+BINDINGS+" VALUES("+",".join("?" for _ in range(16))+")",
-                (self.oid,"synthetic-binding","revision-1","revision-1",w["source_sha256"],
-                 self.doc["asset"],1,1,1,t,1,"whole_sha256","synthetic-recording",100000,
-                 "synthetic-grant","verified_original_complete"))
-            db.execute("INSERT INTO "+RECEIPTS+" VALUES("+",".join("?" for _ in range(25))+")",
-                (self.oid,w["formal_receipt_sha256"],w["record_ref"],self.roster,self.source,
-                 "synthetic-binding","revision-1",w["source_sha256"],self.doc["asset"],
-                 w["candidate_sha256"],digest(self.doc),"b"*64,"e"*64,"synthetic-run",
-                 "synthetic-adoption","authorized_adoption_registry",w["artifact_class"],1,t,1,
-                 "synthetic-recording",100000,"synthetic-grant","synthetic-acquisition","synthetic-observation"))
+        self.setup_writer()
+        self.assertEqual(self.writer.issue(self.actor,self.verified.proof_ref),self.wrapper)
 
     def payload(self, previous=None, wrapper=None, **extra):
         return dict(operation="save-formal-video-review",ref=self.refs[0],
@@ -212,14 +200,10 @@ class FormalReceiptTests(SavedGame, TestCase):
     def test_different_receipt_cannot_replace_verified_version(self):
         self.issue_fixture();self.permit_fixture()
         first=self.formal()
-        with closing(self.store._db()) as db,db:
-            cursor=db.execute("SELECT * FROM "+RECEIPTS)
-            columns=[column[0] for column in cursor.description]
-            row=dict(zip(columns,cursor.fetchone()))
-            row.update(receipt_sha256="e"*64,execution="synthetic-run-2")
-            db.execute("INSERT INTO "+RECEIPTS+" ("+",".join(columns)+") VALUES("+
-                       ",".join("?" for _ in columns)+")",[row[column] for column in columns])
         w=deepcopy(self.wrapper);w["formal_receipt_sha256"]="e"*64
+        other=replace(self.verified,execution="synthetic-run-2",proof_ref="synthetic-proof-2",wrapper=w)
+        self.proofs[other.proof_ref]=other
+        self.assertEqual(self.writer.issue(self.actor,other.proof_ref),w)
         self.denied(lambda:self.formal(previous=first["version"],wrapper=w),409,"formal_receipt_conflict")
         self.assertEqual(self.count(LINKS),1)
 
@@ -273,3 +257,96 @@ class FormalReceiptTests(SavedGame, TestCase):
             self.assertEqual(h._post(dict(operation="read-video-review",ref=self.refs[0])),(200,result))
             self.assertEqual(h.fixture.factory,0)
         self.assert_games_unchanged()
+
+    def test_writer_rejects_untrusted_reference_and_missing_or_wrong_source(self):
+        self.setup_writer()
+        for bad in (replace(self.verified,binding=replace(self.verified.binding,owner=_owner(self.other))),
+                    replace(self.verified,binding=replace(self.verified.binding,asset_verified=False)),
+                    replace(self.verified,binding=replace(self.verified.binding,owner_acl_verified=False)),
+                    replace(self.verified,binding=replace(self.verified.binding,source_proof_stage="range_only")),
+                    replace(self.verified,binding=replace(self.verified.binding,valid_until=int(time.time())+301)),
+                    replace(self.verified,adopted=False),replace(self.verified,native_pts_verified=False),
+                    replace(self.verified,record_ref=self.refs[1]),replace(self.verified,match_id="")):
+            self.proofs[self.verified.proof_ref]=bad
+            self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),403)
+        self.denied(lambda:self.writer.issue(self.actor,"unknown-proof"),403)
+        self.proofs[self.verified.proof_ref]=self.verified
+        self.denied(lambda:self.writer.issue(self.other,self.verified.proof_ref),403)
+        self.assertEqual(self.count(BINDINGS),0)
+        self.assertEqual(self.count(RECEIPTS),0)
+
+    def test_additive_migration_failure_rolls_back_and_raw_remains_usable(self):
+        with closing(self.store._db()) as db:
+            before=set(x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+            db.set_authorizer(lambda op,a,b,c,d:sqlite3.SQLITE_DENY if op==sqlite3.SQLITE_CREATE_TABLE and a=="tournament_video_formal_leases_v1" else sqlite3.SQLITE_OK)
+            with self.assertRaises(Denied):install_schema(db)
+            db.set_authorizer(None)
+            self.assertEqual(before,set(x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")))
+            self.assertTrue(install_schema(db))
+            self.assertFalse(install_schema(db))
+        self.save(self.doc)
+        self.assert_games_unchanged()
+
+    def test_writer_registration_failure_rolls_back_binding_and_receipt(self):
+        self.setup_writer()
+        with closing(self.store._db()) as db,db:
+            db.execute("CREATE TRIGGER writer_fault BEFORE INSERT ON tournament_video_formal_registrations_v1 BEGIN SELECT RAISE(ABORT,'synthetic fault'); END")
+        self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),503)
+        self.assertEqual(self.count(BINDINGS),0)
+        self.assertEqual(self.count(RECEIPTS),0)
+        with closing(self.store._db()) as db,db:db.execute("DROP TRIGGER writer_fault")
+        self.assertEqual(self.writer.issue(self.actor,self.verified.proof_ref),self.wrapper)
+        self.assertEqual(self.count(BINDINGS),1)
+        self.assertEqual(self.count(RECEIPTS),1)
+        self.assertEqual(self.writer.issue(self.actor,self.verified.proof_ref),self.wrapper)
+
+    def test_lease_expires_formal_replay_refuses_then_fresh_snapshot_allows_exact_retry(self):
+        self.issue_fixture();self.permit_fixture()
+        first=self.formal()
+        with closing(self.store._db()) as db,db:
+            db.execute("UPDATE tournament_video_formal_leases_v1 SET valid_until=0")
+        self.denied(lambda:self.formal(previous=first["version"]),403)
+        now=int(time.time())
+        latest=replace(self.verified,binding=replace(self.verified.binding,checked_at=now,valid_until=now+240))
+        self.proofs[self.verified.proof_ref]=latest
+        self.assertEqual(self.writer.issue(self.actor,self.verified.proof_ref),self.wrapper)
+        self.assertEqual(first,self.formal(previous=first["version"]))
+        self.assertEqual(self.count(LINKS),1)
+
+    def test_revocation_is_owner_scoped_durable_and_does_not_delete_notes(self):
+        self.issue_fixture();self.permit_fixture()
+        first=self.formal()
+        self.denied(lambda:self.writer.revoke(self.other,self.verified.binding.binding_ref,"grant_revoked"),403)
+        self.assertEqual(self.writer.revoke(self.actor,self.verified.binding.binding_ref,"grant_revoked"),2)
+        self.assertEqual(self.writer.revoke(self.actor,self.verified.binding.binding_ref,"grant_revoked"),2)
+        self.denied(lambda:self.formal(previous=first["version"]),403)
+        self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),403)
+        self.assertEqual(first,self.read())
+        self.assertEqual(self.count(LINKS),1)
+        self.assert_games_unchanged()
+
+    def test_durable_registration_digest_rejects_ledger_mutation(self):
+        self.issue_fixture();self.permit_fixture()
+        self.update(RECEIPTS,"ledger_sha256","9"*64)
+        self.denied(self.formal,403)
+        self.assertEqual(self.count(LINKS),0)
+
+    def test_returned_wrapper_copy_and_same_execution_changes_conflict(self):
+        self.setup_writer()
+        returned=self.writer.issue(self.actor,self.verified.proof_ref)
+        returned["review"]["method"]="profile"
+        self.assertEqual(self.writer.issue(self.actor,self.verified.proof_ref),self.wrapper)
+        self.assertEqual(self.verified.wrapper,self.wrapper)
+        changed=deepcopy(self.wrapper);changed["review"]["method"]="profile"
+        self.proofs[self.verified.proof_ref]=replace(self.verified,wrapper=changed)
+        self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),409,"formal_receipt_conflict")
+        self.proofs[self.verified.proof_ref]=replace(self.verified,match_id="different-match")
+        self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),409,"formal_receipt_conflict")
+        self.assertEqual(self.count(RECEIPTS),1)
+
+    def test_same_provider_snapshot_cannot_extend_lease(self):
+        self.issue_fixture();b=self.verified.binding
+        # Same observation time, differing deadline; within ceiling but not exact replay.
+        self.proofs[self.verified.proof_ref]=replace(self.verified,binding=replace(b,valid_until=b.valid_until+1))
+        self.denied(lambda:self.writer.issue(self.actor,self.verified.proof_ref),403)
+        self.assertEqual(self.count(RECEIPTS),1)

@@ -85,6 +85,8 @@ def require_issued(db, owner, record, ref, review, wrapper):
             and type(expiry) is int and type(grant_expiry) is int and now < expiry and now < grant_expiry
             and algorithm in ("whole_sha256", "mp4_block_sha256_v1")):
         _deny()
+    from pvpoke_battle_video_formal_store import require_registered_fresh
+    require_registered_fresh(db,owner,binding_ref,wrapper["formal_receipt_sha256"],execution,now)
     return wrapper["formal_receipt_sha256"], requested_digest
 
 
