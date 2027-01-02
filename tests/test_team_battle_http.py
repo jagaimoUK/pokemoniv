@@ -1375,8 +1375,31 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(report["actual"]["outcome"], state["result"]["outcome"])
         self.assertGreater(report["tested"], 0)
         self.assertLessEqual(report["proposed"], 10)
-        self.assertEqual(set(report), {"status", "actual", "tested", "proposed", "recommendation"})
+        self.assertEqual(set(report), {"status", "actual", "tested", "proposed", "recommendation", "model_timeline"})
         self.assertNotIn("handoff", json.dumps(report))
+        # The new optional public projection is present for this deterministic
+        # completed battle. Keep exact allowlists and reject private fields.
+        timeline = report["model_timeline"]
+        self.assertEqual(set(timeline), {"schema", "turns", "matchups", "actions", "terminalBoundary"})
+        self.assertEqual(timeline["schema"], "battle-model-public-timeline-v1")
+        turns = state["result"]["turns"]
+        self.assertEqual([row["turn"] for row in timeline["turns"]], list(range(1, turns + 1)))
+        self.assertTrue(all(set(row) == {"turn", "sourceUs", "modelUs", "matchupId"} and row["sourceUs"] is None
+                            for row in timeline["turns"]))
+        self.assertTrue(all(set(row) == {"id", "self", "opponent"} for row in timeline["matchups"]))
+        self.assertTrue(timeline["actions"])
+        self.assertTrue(all(set(row) == {"id", "eventId", "side", "kind", "moveId", "startTurn", "endTurn", "note", "points"}
+                            and 1 <= row["startTurn"] <= row["endTurn"] <= turns
+                            and (row["side"] != "opponent" or not row["points"]) for row in timeline["actions"]))
+        self.assertTrue(all(set(point) <= {"turn", "hpPercent", "energy", "energyStatus"}
+                            for row in timeline["actions"] for point in row["points"]))
+        self.assertTrue(all(set(row) == {"eventId", "rawTurn", "side", "kind"} and row["kind"] == "faint"
+                            and row["rawTurn"] == turns + 1 for row in timeline["terminalBoundary"]))
+        for private_key in ("handoff", "seed", "opponent_team", "own_team", "energy_points", "combatant_id", "randomness"):
+            self.assertNotIn(f'"{private_key}":', json.dumps(timeline))
+        cookie_name = self.browser_login.COOKIE_NAME
+        other_cookie = SimpleCookie(self.browser_login.issue(secure=False))[cookie_name].value
+        self.assertEqual(self.request("review", payload, {"Cookie": f"{cookie_name}={other_cookie}"})[0], 404)
         with patch.object(battle.SixToThreeEnvironment, "practice_review", side_effect=AssertionError):
             self.assertEqual(self.request("review", payload), (200, report))
         consent = {**payload, "include_hypothetical": True}
@@ -1477,6 +1500,22 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("review", ref), (200, report))
         self.assertNotIn("seed", report)
         self.assertNotIn("opponent_team", report)
+        timeline = report["model_timeline"]
+        self.assertEqual(set(timeline), {"schema", "turns", "matchups", "actions", "terminalBoundary"})
+        self.assertEqual(timeline["schema"], "battle-model-public-timeline-v1")
+        self.assertEqual([row["turn"] for row in timeline["turns"]], list(range(1, report["actual"]["turns"] + 1)))
+        self.assertTrue(all(set(row) == {"turn", "sourceUs", "modelUs", "matchupId"} and row["sourceUs"] is None for row in timeline["turns"]))
+        self.assertTrue(all(set(row) == {"id", "self", "opponent"} for row in timeline["matchups"]))
+        self.assertTrue(all(set(row) == {"id", "eventId", "side", "kind", "moveId", "startTurn", "endTurn", "note", "points"}
+                            and (row["side"] != "opponent" or not row["points"]) for row in timeline["actions"]))
+        self.assertTrue(all(set(point) <= {"turn", "hpPercent", "energy", "energyStatus"}
+                            for row in timeline["actions"] for point in row["points"]))
+        self.assertTrue(all(set(row) == {"eventId", "rawTurn", "side", "kind"} and row["kind"] == "faint"
+                            and row["rawTurn"] == report["actual"]["turns"] + 1 for row in timeline["terminalBoundary"]))
+        # A different authenticated browser session cannot read the new projection.
+        cookie_name = self.browser_login.COOKIE_NAME
+        other_cookie = SimpleCookie(self.browser_login.issue(secure=False))[cookie_name].value
+        self.assertEqual(self.request("review", ref, {"Cookie": f"{cookie_name}={other_cookie}"})[0], 404)
         ordinary = {key: value for key, value in report.items() if key != "disguise_advice"}
         # The same cached worker response must not leak the new note to a 6-to-3
         # review or to a quick-scope review without a retained match snapshot.
@@ -1500,6 +1539,8 @@ class TeamBattleHTTPTests(unittest.TestCase):
         self.assertEqual(code, 200, other)
         self.assertEqual(other["status"], "complete")
         self.assertNotIn("disguise_advice", other)
+        self.assertEqual(len(other["model_timeline"]["turns"]), other["actual"]["turns"])
+        self.assertNotEqual(other["model_timeline"], timeline)
 
     def test_completed_mimikyu_review_accepts_recorded_swipe_extremes(self):
         next_run = self._open_mimikyu_cost_match()

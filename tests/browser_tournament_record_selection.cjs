@@ -1537,9 +1537,17 @@ async function scenario(width,checkBo3=false){
     fs.writeFileSync(file,JSON.stringify(doc));await attach('#tourVideoImport',file);
     await has('#tourVideoMessage','未保存');
     const turns='#tourVideoR01 .vr-time-button';
-    const readTurns=()=>js('[...document.querySelectorAll('+JSON.stringify(turns)+')].map(b=>b.innerText)');
+    // H3 displays the turn alone, without discarding the original timestamp.
+    // Check every anchor, including the visible label, exact accessible/title
+    // timestamp, and the original timestamp node retained out of the layout.
+    const readTurns=()=>js('[...document.querySelectorAll('+JSON.stringify(turns)+')].map(b=>({text:b.innerText,title:b.title,aria:b.getAttribute("aria-label"),source:b.querySelector("span")?.textContent,sourceDisplay:getComputedStyle(b.querySelector("span")).display}))');
+    const stamp=us=>{const t=Math.floor(us/100000),pad=n=>String(n).padStart(2,'0');return pad(Math.floor(t/600))+':'+pad(Math.floor(t/10)%60)+'.'+t%10};
+    const expectedTurns=doc.reconstruction.anchors.map(([point,turn])=>{
+     const us=doc.clock[3]+doc.points[point][2],title='元時刻 '+(us/1000000).toFixed(6)+'秒';
+     return {text:'T'+turn,title,aria:'T'+turn+' '+title,source:stamp(us),sourceDisplay:'none'};
+    });
     const rows=await readTurns();
-    assert.equal(rows.length,153);assert.match(rows[0],/T1.*00:32.0/s);assert.match(rows.at(-1),/T153.*01:48.0/s);
+    assert.equal(rows.length,153);assert.deepEqual(rows,expectedTurns);
     assert.equal(await js('document.querySelectorAll("#tourVideoR01 .vr-match").length'),3);
     await has('#tourVideoR01','70〜80');
     assert.ok(await js('['+['button','.vr-action','.vr-metric','.vr-move'].map(s=>find('#tourVideoR01 '+s)).join(',')+
@@ -1556,10 +1564,26 @@ async function scenario(width,checkBo3=false){
      'rgb(238, 236, 227)','rgb(249, 248, 242)','rgb(240, 241, 238)','rgb(240, 241, 238)']);
     assert.ok(palette.slice(4).every(pair=>pair[1]==='rgb(57, 70, 58)'));
     assert.ok(await js(find('#tourVideoR01 .vr-footer')+'.getClientRects().length>0'));
+    // This imported review has no attached MP4. Verify the real tap handler
+    // and exact selected source position, including persisted restore; actual
+    // media seek is covered separately by the R01/VFR and H3 browser scenarios.
+    for(const index of [0,152]){
+     await js('[...document.querySelectorAll('+JSON.stringify(turns)+')]['+index+'].id="embedded-turn-target"');
+     await tap('#embedded-turn-target');
+     const [point]=doc.reconstruction.anchors[index],us=doc.clock[3]+doc.points[point][2];
+     await has('#tourVideoR01 dialog[open]','元時刻 '+stamp(us));
+     assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),point);
+     assert.equal(await js(find('#tourVideoR01 input[type=range]')+'.value'),String(us));
+     await tap('#tourVideoR01 dialog[open] button');
+     await js('document.querySelector("#embedded-turn-target")?.removeAttribute("id")');
+    }
     await tap('#tourVideoSave');await has('#tourVideoMessage','保存しました');
     assert.deepEqual(videoRequests.at(-1).review,doc);
+    assert.equal(videoRequests.at(-1).viewer.position,108000000);
     await tap(first+' label input');await tap(first+' label input');await tap('#tourVideoOpen');
     await has('#tourVideoMessage','保存した振り返り');assert.deepEqual(await readTurns(),rows);
+    assert.equal(await js(find('#tourVideoTimeline')+'.selectedIndex'),760);
+    assert.equal(await js(find('#tourVideoR01 input[type=range]')+'.value'),'108000000');
     await checkAppearance({js,find,layout,width});assert.deepEqual(errors,[]);
     console.log(width,'PASS embedded 153 turns, three matchups, original timestamps, E range and 761 observations');return;
    }

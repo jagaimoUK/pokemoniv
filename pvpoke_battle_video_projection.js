@@ -54,9 +54,9 @@ function battleReviewRows(doc,manual,viewer){
  const sideName={self:'自分',opponent:'相手'};
  const sides=Object.keys(sideName);
  const moveName=id=>{
-  if(typeof partyMoveLabel==='function')return partyMoveLabel(id);
-  const value=typeof partyMoveNames==='undefined'?null:partyMoveNames[id];
-  return value?.name_ja||value?.ja||value?.japanese||value?.name||id;
+  const catalog=typeof partyMoveNames==='undefined'?null:partyMoveNames;
+  const value=catalog&&Object.hasOwn(catalog,id)?catalog[id]:null;
+  return typeof value?.name_ja==='string'&&value.name_ja.trim()?value.name_ja:'技名不明';
  };
  const events=doc.events.map(([i,side,kind])=>[times[i],side,kind]).concat(manual);
  const addMoment=(t,title,detail='')=>{
