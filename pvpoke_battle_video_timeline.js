@@ -103,6 +103,11 @@ ${surface} .vr-match-state{padding:3px 2px;font-size:11px;color:var(--muted);ove
 .video-review-timeline .vr-observation.vr-opponent{background:#e5e0d2}
 .video-review-timeline .vr-footer{margin:0;background:#f5f4eb;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-radius:0 0 9px 9px}
 .video-review-timeline dialog{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:12px;width:calc(100% - 28px);max-width:520px;padding:17px;margin:auto;min-width:0}
+.video-review-timeline dialog.vr-model-inspector{overflow-wrap:anywhere}
+.video-review-timeline .vr-model-inspector .vr-decision-section{margin:10px 0;border-top:1px solid var(--line);padding-top:8px}
+.video-review-timeline .vr-model-inspector h4{font-size:13px;font-weight:650;margin:0 0 4px}
+.video-review-timeline .vr-model-inspector .vr-decision-section p{margin:2px 0}
+.video-review-timeline .vr-model-inspector>button{margin-top:8px}
 .video-review-timeline dialog::backdrop{background:#29312999}
 .video-review-timeline .vr-setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
 .video-review-timeline dialog input{width:78px;min-height:42px;background:var(--white);border:1px solid var(--line);border-radius:6px;padding:4px 8px;text-align:right;font-size:16px}
@@ -395,11 +400,10 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
  const legalLabels={selected:'選択',legal:'選択可能',energy_short:'E不足',illegal:'行動不可',not_equipped:'未装備',unknown:'合法性不明'};
  function decisionSummary(detail) {
   if(detail.mode==='recording')return ['映像の観測・条件付き復元です。実CPUの判断理由・別行動の勝敗は未確認です。'];
-  const selected=detail.decisions.map(d=>sides[d.side]+'：'+d.action);
   const reasons=detail.decisions.filter(d=>d.reason!==null).map(d=>sides[d.side]+'：'+d.reason);
-  return [(selected.length?'記録した入力 '+[...new Set(selected)].join(' ／ '):'実入力は未確認'),
+  return [...(detail.decisions.length?[]:['実入力は未確認']),
    ...(reasons.length?['記録された理由 '+reasons.join(' ／ '),...(reasons.length<detail.decisions.length?['他の判断理由は未記録。']:[])]:['CPUの内部判断理由は未記録。']),
-   detail.decisions.some(d=>d.candidates.some(c=>c.outcome!==null))?'候補の勝敗は同条件試算。実戦の最善手とは限りません。':'候補の威力は条件付き無盾計算。別行動の勝敗は未検証。'];
+   ...(detail.decisions.some(d=>d.candidates.length)?[detail.decisions.some(d=>d.candidates.some(c=>c.outcome!==null))?'候補の勝敗は同条件試算。実戦の最善手とは限りません。':'候補の威力は条件付き無盾計算。別行動の勝敗は未検証。']:[])];
  }
  function decisionDialog(root) {
   const box=element('dialog');box.setAttribute('aria-label','行動理由・比較');
@@ -407,14 +411,16 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   const close=button('閉じる',()=>box.close());box.append(title,body,close);root.append(box);
   const open=(row,value,mode)=>{
    const d=normalizeDecisionDetails(value,row,mode);title.textContent='T'+(d.turn??'不明')+' 行動理由・比較';
+   box.className=d.mode==='model'?'vr-model-inspector':'';
    body.replaceChildren(...decisionSummary(d).map(x=>element('p','',x)));
    if(d.mode==='recording')body.append(element('p','vr-sub',d.sourceUs===null?'元時刻は不明です。':'元時刻 '+stamp(d.sourceUs)+'（再生位置は通常のT選択と同じ）'));
-   else {
-    const extra=element('details');extra.append(element('summary','','入力・候補の合法性と被害'));
+   else if(d.decisions.length||d.hits.length||d.notes.length) {
+    const extra=element('section','vr-decision-section');
     for(const decision of d.decisions){
      extra.append(element('h4','', '決定 '+decision.decisionId+(decision.originalTurn!==null&&decision.originalTurn!==d.turn?'（元記録T'+decision.originalTurn+'）':'')+' '+sides[decision.side]+' '+decision.action+(decision.startEnergy===null?'':'（開始E '+decision.startEnergy+'）')));
      for(const c of decision.candidates)extra.append(element('p','',c.action+'：'+legalLabels[c.legality]+(c.energyCost===null?'':'／必要E '+c.energyCost)+'／無盾 '+(c.noShield??'不明')+(c.outcome===null?'':'／同条件試算 '+({win:'勝利',loss:'敗北',draw:'引分',unknown:'不明'})[c.outcome])));
     }
+    if(d.hits.length)extra.append(element('h4','','命中・被害'));
     for(const h of d.hits)extra.append(element('p','', 'イベント '+(h.eventId??'不明')+(h.originalTurn!==null&&h.originalTurn!==d.turn?'（元記録T'+h.originalTurn+'）':'')+' '+h.move+'：'+(h.loss===null?'命中別の被害不明':h.target+' HP '+h.pre+'→'+h.post+'（実減'+h.loss+'） 無盾 '+(h.noShield??'不明')+(h.shielded?'・盾':''))));
     for(const note of d.notes)extra.append(element('p','vr-sub',note));
     body.append(extra);

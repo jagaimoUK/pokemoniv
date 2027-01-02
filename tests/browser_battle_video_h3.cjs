@@ -19,7 +19,7 @@ const rows={turns:Array.from({length:13},(_,i)=>({turn:i+1,sourceUs:i===9?null:s
  {id:'swap',side:'opponent',startTurn:9,endTurn:9,label:'交代',kind:'switch'},
  {id:'change',side:'self',startTurn:12,endTurn:12,label:'能力変化',kind:'unknown',note:'攻撃↓'}],
  moments:[{id:'scene',sourceUs:source(8),title:'確認したシールド'}],checks:[{sourceUs:source(8),side:'opponent',energy:null,detail:'相手のゲージ残量を確認してください。'}]};
-const details={turn:8,decisions:[{side:'self',decisionId:9001,originalTurn:9,action:'合成入力',startEnergy:40,candidates:[{action:'別の合成入力',legality:'legal'}]}],hits:[{status:'verified_event',decisionId:9001,eventId:9002,originalTurn:9,move:'合成技',target:'相手',pre:50,post:40,loss:10}]};
+const details={turn:8,decisions:[{side:'self',decisionId:9001,originalTurn:9,action:'マジカルシャイン',startEnergy:40,recordedReason:{status:'verified_recorded',decisionId:9001,side:'self',evidenceRef:'synthetic-reason',text:'合成確認理由'},candidates:[{action:'ワイルドボルト',legality:'legal',energyCost:35,noShield:20},{action:'技名不明',legality:'unknown'}]}],hits:[{status:'verified_event',decisionId:9001,eventId:9002,originalTurn:9,move:'合成技',target:'相手',pre:50,post:40,loss:10}]};
 const received={times:[],edits:[]}, media=document.querySelector('video');
 const modelRows={...rows,turns:rows.turns.map(r=>({...r,sourceUs:null}))};
 const model=battleVideoTimeline.mountModelTimeline(document.querySelector('#model'),modelRows,r=>r.turn===8?details:null);
@@ -48,6 +48,9 @@ if(process.argv.includes('--static')){
  const buttons=host.querySelectorAll('.vr-time-button');a.equal(buttons.length,13);
  const moves=host.querySelectorAll('.vr-action').filter(e=>e.dataset.action==='a5');a.equal(moves.length,5);a.equal(moves.filter(e=>e.querySelector('.vr-move')).length,1);
  buttons[7].onclick();a(host.querySelector('dialog').open);a(host.querySelector('dialog').textContent.includes('9002'));a(host.querySelector('dialog').textContent.includes('元記録T9'));
+ a.equal(host.querySelector('dialog').querySelectorAll('details').length,0);
+ for(const value of ['合成確認理由','マジカルシャイン','ワイルドボルト','必要E 35','無盾 20','技名不明','合法性不明','HP 50→40','実減10'])a(host.querySelector('dialog').textContent.includes(value),value);
+ buttons[6].onclick();a(host.querySelector('dialog').textContent.includes('実入力は未確認'));a.equal(host.querySelector('dialog').querySelectorAll('.vr-decision-section').length,0);a(!host.querySelector('dialog').textContent.includes('候補の威力'));
  controller.destroy();a.equal(host.children.length,0);
  a(code.includes('font-weight:350'));a(code.includes('color:#19241a'));a(code.includes('color:#4b584c'));
  console.log('PASS synthetic data / H3 CSS declarations / actual model mount (DOM-shape only; not browser)');process.exit(0);
@@ -90,12 +93,19 @@ async function run(width){
   a.equal(await js('document.querySelectorAll("#model [data-action=a5]").length'),5);
   const layout=async s=>a.deepEqual(await js('(()=>{const root='+find(s)+',out=root.getBoundingClientRect(),bad=[];for(const e of root.querySelectorAll(".vr-action,.vr-move,.vr-metric,.vr-time-button")){const b=e.getBoundingClientRect();if(b.width&&(b.left<out.left-1||b.right>out.right+1||e.scrollWidth>e.clientWidth+1))bad.push(e.className)}for(const match of root.querySelectorAll(".vr-match")){const a=[...match.querySelectorAll(".vr-time-button")].map(e=>e.getBoundingClientRect());a.forEach((e,i)=>{if(e.height<24||i&&e.top<a[i-1].bottom-.1)bad.push("tap-overlap")})}return bad})()'),[]);
   await layout('#model .video-review-timeline');
-  await tap('#model [data-model-turn="8"]');a(await js('document.querySelector("#model dialog").open'));await js('document.querySelector("#model dialog details").open=true');
-  a(await js('document.querySelector("#model dialog").textContent.includes("9002")'));a(await js('document.querySelector("#model dialog").textContent.includes("元記録T9")'));await tap('#model dialog button');
-  await tap('#model [data-model-turn="7"]');await tap('#model dialog button');a.equal(await js('document.activeElement.dataset.modelTurn'),'7');
+  await tap('#model [data-model-turn="8"]');a(await js('document.querySelector("#model dialog").open'));
+  a.equal(await js('document.querySelectorAll("#model dialog details,#model dialog summary").length'),0);
+  const inspect=await js('(()=>{const d=document.querySelector("#model dialog"),b=d.getBoundingClientRect(),rows=[...d.querySelectorAll("h4,p")];return {text:d.innerText,visible:rows.every(e=>e.getClientRects().length>0&&getComputedStyle(e).visibility==="visible"),noOverflow:b.left>=0&&b.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1&&rows.every(e=>e.scrollWidth<=e.clientWidth+1)}})()');
+  a(inspect.visible&&inspect.noOverflow,'model details hidden or horizontally clipped');
+  for(const value of ['9002','元記録T9','合成確認理由','マジカルシャイン','ワイルドボルト','必要E 35','無盾 20','技名不明','合法性不明','HP 50→40','実減10'])a(inspect.text.includes(value),value);
+  await tap('#model dialog button');a.equal(await js('document.activeElement.dataset.modelTurn'),'8');
+  await tap('#model [data-model-turn="7"]');a(await js('document.querySelector("#model dialog").innerText.includes("実入力は未確認")'));a.equal(await js('document.querySelectorAll("#model dialog .vr-decision-section").length'),0);
+  await tap('#model dialog button');a.equal(await js('document.activeElement.dataset.modelTurn'),'7');
   await layout('#host .video-review-timeline');a(await js('document.querySelector("#host .vr-source-unknown>span").getClientRects().length>0'));
   const media=JSON.stringify('data:video/mp4;base64,'+mp4.toString('base64'));await js('new Promise((ok,no)=>{const m=synthetic.media;m.onloadedmetadata=()=>{synthetic.r01.update({mediaReady:true});ok(true)};m.onerror=()=>no(Error("synthetic media unavailable"));m.src='+media+'})');
   await js('document.querySelectorAll("#host .vr-time-button")[7].setAttribute("id","h3-tap")');await tap('#h3-tap');a.equal(await js('synthetic.received.times.at(-1)'),73800000);await wait('Math.abs(synthetic.media.currentTime-13.8)<0.001');
+  a(await js('document.querySelector("#host dialog[open]").innerText.includes("元時刻")'));
+  a.equal(await js('document.querySelectorAll("#host dialog[open].vr-model-inspector,#host dialog[open] .vr-decision-section").length'),0);
   await tap('#host dialog[open] button');const n=await js('synthetic.received.times.length');await js('document.querySelectorAll("#host .vr-time-button")[9].id="h3-unknown"');await tap('#h3-unknown');a.equal(await js('synthetic.received.times.length'),n);
   if(await js('!!document.querySelector("#host dialog[open]")'))await tap('#host dialog[open] button');
   await js('Array.from(document.querySelectorAll("#host button")).find(e=>e.textContent==="確認・修正").id="h3-edit"');
