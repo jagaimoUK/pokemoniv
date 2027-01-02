@@ -1298,6 +1298,9 @@ def _public_enemy_has_disguise(observation):
             any(row.get("species") == "mimikyu" for row in enemy.get("revealed", [])))
 
 
+from pvpoke_model_timeline_projection import ModelTimelineCapture
+
+
 @dataclass
 class BattleSession:
     scope: str
@@ -1315,6 +1318,9 @@ class BattleSession:
     exercise_result: dict | None = None
     selection: str | None = None
     review_actions: list = field(default_factory=list)
+    model_capture: object | None = field(default=None, repr=False)
+    model_timeline: dict | None = field(default=None, repr=False)
+    model_timeline_revision: int | None = field(default=None, repr=False)
     review_result: dict | None = None
     scenario_result: dict | None = None
     revision: int = 0
@@ -1326,6 +1332,38 @@ class BattleSession:
     closed: bool = False
     terminal_public_disguise: bool = False
     set_games: list | None = None
+
+    def reset_model_capture(self):
+        self.model_capture = ModelTimelineCapture() if not self.fixed_replay else None
+        self.model_timeline = None
+        self.model_timeline_revision = None
+        self.observe_model()
+
+    def observe_model(self):
+        if self.model_capture is not None and self.observation and self.observation.get("schema") == SCHEMA:
+            self.model_capture.observe(self.observation)
+
+    def finish_model_capture(self):
+        capture = self.model_capture
+        self.model_capture = None
+        if capture is None or not capture.valid or self.status != "terminated":
+            return
+        # This is the same accepted worker, still alive before close. Only the
+        # emitted event array crosses into the projector. Never publish raw
+        # privateReplay (seed, unrevealed information or exact hidden state).
+        try:
+            replay = self.environment.private_replay()
+            replay = replay.get("battle", replay)
+            outcome = replay.get("result", {})
+            if (outcome.get("terminated") is not True or outcome.get("outcome") != self.result["outcome"] or
+                    replay.get("state", {}).get("turn") != self.result["turns"] + 1):
+                return
+            self.model_timeline = capture.finish(self.result, replay.get("events"))
+            if self.model_timeline is not None:
+                self.model_timeline_revision = self.revision
+        except Exception:
+            self.model_timeline = None
+            self.model_timeline_revision = None
 
     def set_summary(self):
         if self.set_games is None:
@@ -1458,6 +1496,7 @@ class BattleSessions:
                                     selection="quick" if quick else None,
                                     set_games=[] if best_of_three else None)
             session.reset_exercise()
+            session.reset_model_capture()
             try:
                 self._schedule_expiry(battle_id, session, self._idle_seconds)
             except RuntimeError:
@@ -1556,6 +1595,12 @@ class BattleSessions:
                     # snapshot as the accepted match, not the shared 6-to-3 data path.
                     if not session.quick or session.master_files is None:
                         report.pop("disguise_advice", None)
+                    # Only the same authenticated, current, verified terminal
+                    # session can return its sanitized model projection.
+                    report.pop("model_timeline", None)
+                    if (report.get("status") == "complete" and session.model_timeline_revision == session.revision and
+                            session.model_timeline is not None):
+                        report["model_timeline"] = deepcopy(session.model_timeline)
                     return report
                 elif operation == "scenario-review":
                     if payload["include_hypothetical"] is not True or type(payload["revision"]) is not int:
@@ -1607,6 +1652,7 @@ class BattleSessions:
                     session.review_result = None
                     session.scenario_result = None
                     session.reset_exercise()
+                    session.reset_model_capture()
             finally:
                 session.expires_at = monotonic() + self._idle_seconds
             session.save_practice_result(battle_id)
@@ -1647,6 +1693,7 @@ class BattleSessions:
         session.review_actions.clear()
         session.review_result = None
         session.scenario_result = None
+        session.reset_model_capture()
         if fixed:
             session.fixed_replay = fixed
             session.reset_exercise()
@@ -1686,11 +1733,13 @@ class BattleSessions:
                 if session.set_games is not None and outcome in ("self_ko_win", "opponent_ko_win"):
                     session.set_games.append({**session.result, "own_species": [row["species"] for row in previous["own"]["team"]]})
                 session.terminal_public_disguise = session.quick and _public_enemy_has_disguise(previous)
+                session.finish_model_capture()
                 session.observation = None
                 session.environment.close()
             else:
                 session.observation = public_observation(view, session.environment.ui_fast_timing(), session.environment.ui_hit_effects())
                 session.status = "battle"
+                session.observe_model()
             if session.exercise_opening is not None:
                 session.exercise_result = session.fixed_replay.observe(session.exercise_opening, previous, session.observation)
                 if session.exercise_result is not None:
@@ -1701,6 +1750,9 @@ class BattleSessions:
             session.observation = None
             session.status = "unavailable"
             session.result = None
+            session.model_capture = None
+            session.model_timeline = None
+            session.model_timeline_revision = None
             session.environment.close()
             logging.warning("Team battle step failed: %s", type(error).__name__)
             raise BattleRequestError(503, "Battle worker unavailable") from error

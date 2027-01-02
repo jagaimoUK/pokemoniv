@@ -550,6 +550,7 @@ ul{padding-inline-start:20px}li{margin:4px 0}
 
 </main><script>
 /*BATTLE_DIAGNOSTICS_ADAPTER*/
+/*BATTLE_MODEL_TIMELINE_ADAPTER*/
 </script><script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -850,6 +851,15 @@ const cpuDescriptions={
 function message(text){$('status').textContent=text;}
 function name(id){return (language==='ja'&&catalog[id]?.name_ja) || catalog[id]?.name || id;}
 function move(id){return (language==='ja'&&moves[id]?.name_ja) || moves[id]?.name || id;}
+function modelTimelineDisplay(packet,species,moves){
+  if(packet?.schema!=='battle-model-public-timeline-v1'||!Array.isArray(packet.turns)||!Array.isArray(packet.matchups)||!Array.isArray(packet.actions)||packet.turns.length>1800||packet.actions.length>7200)return null;
+  const ja=(table,id,fallback)=>{const x=table&&id&&Object.hasOwn(table,id)?table[id]?.name_ja:null;return typeof x==='string'&&x.trim()?x:fallback;};
+  const labels={charge_announced:'ゲージ技の入力',shield:'シールド',switch:'交代',faint:'ひんし',disguise_busted:'ばけのかわ',unknown:'行動不明',observation:''};
+  return {turns:packet.turns,matchups:packet.matchups.map(x=>({id:x.id,self:ja(species,x.self,'ポケモン不明'),opponent:ja(species,x.opponent,'ポケモン不明')})),
+    terminalBoundary:Array.isArray(packet.terminalBoundary)?packet.terminalBoundary.filter(e=>e?.kind==='faint'&&Number.isSafeInteger(e.eventId)&&Number.isSafeInteger(e.rawTurn)&&['self','opponent'].includes(e.side)):[],
+    actions:packet.actions.map(x=>({id:x.id,eventId:x.eventId,side:x.side,kind:['fast','charge','shield','switch'].includes(x.kind)?x.kind:'unknown',
+    startTurn:x.startTurn,endTurn:x.endTurn,label:['fast','charge','passive'].includes(x.kind)?ja(moves,x.moveId,'技名不明'):labels[x.kind]??'行動不明',note:x.note,points:x.points}))};
+}
 function isLegalSpecies(sid, entry){
   if(!entry||!Object.hasOwn(catalog,sid)) return false;
   if((entry.tags||[]).includes('mega')) return false;
@@ -3898,6 +3908,20 @@ $('review').addEventListener('click',()=>perform(async()=>{
   if(report.status!=='complete'){
     paragraph('同じ対戦を再現できなかったため、改善案は表示しません。');return;
   }
+  if(language==='ja'&&report.model_timeline&&typeof battleVideoTimeline!=='undefined'&&typeof modelTimelineDisplay==='function'){
+    try{
+      const graph=modelTimelineDisplay(report.model_timeline,catalog,moves);
+      if(graph){
+        const slot=document.createElement('div');output.append(slot);
+        try{
+          battleVideoTimeline.mountModelTimeline(slot,graph,r=>({turn:r.turn,notes:
+            (r.turn===graph.turns.at(-1).turn?graph.terminalBoundary.map(e=>'終局境界の記録イベント '+e.eventId+'（元記録T'+e.rawTurn+'、'+(e.side==='self'?'自分':'相手')+'ひんし）'):[])
+            .concat(graph.actions.filter(a=>a.startTurn<=r.turn&&a.endTurn>=r.turn)
+            .map(a=>'記録イベント '+a.eventId+' '+a.label)).slice(0,8)}));
+        }catch(error){slot.remove();}
+      }
+    }catch(error){/* normal review remains available when projection is incomplete */}
+  }
   const result=report.recommendation;
   if(!result) paragraph('試した '+report.tested+' 通りでは、より良い結果を確認できませんでした。');
   else{
@@ -4202,6 +4226,10 @@ except (OSError, UnicodeError):
     _DIAG_JS = ""
 HTML = HTML.replace("/*BATTLE_DIAGNOSTICS_ADAPTER*/", _DIAG_JS)
 
+
+_TIMELINE_BASE = Path(__file__).resolve().parent
+HTML = HTML.replace("/*BATTLE_MODEL_TIMELINE_ADAPTER*/",
+                    (_TIMELINE_BASE / "pvpoke_battle_video_timeline.js").read_text(encoding="utf-8"))
 
 from pvpoke_tactical_learning import PANEL as _LEARNING_PANEL, SCRIPT as _LEARNING_VIEW
 HTML = HTML.replace("<!--TACTICAL_LEARNING_PANEL-->", _LEARNING_PANEL).replace(
