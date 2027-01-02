@@ -418,7 +418,7 @@ function battleVideoReview({host,call,valid,caption,fail}){
  let ribbon=null;
  if(typeof battleVideoTimeline!=='undefined'&&typeof battleReviewRows==='function'){
   const slot=make('div','R01');details.prepend(slot);
-  ribbon=battleVideoTimeline.mount(slot,{media:local,onSeek:goVisual,
+  ribbon=battleVideoTimeline.mount(slot,{media:local,onSeek:goVisual,inspectRecordingTurns:true,
    onBack:()=>{local.pause();body.hidden=true;open.focus();},
    onEdit:({sourceUs,side,energy})=>{
     if(busy||viewer.edits.length>=512){message.textContent='修正履歴をこれ以上追加できません。';return false;}

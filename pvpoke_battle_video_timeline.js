@@ -108,6 +108,25 @@ ${surface} .vr-match-state{padding:3px 2px;font-size:11px;color:var(--muted);ove
 .video-review-timeline dialog input{width:78px;min-height:42px;background:var(--white);border:1px solid var(--line);border-radius:6px;padding:4px 8px;text-align:right;font-size:16px}
 ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
 .video-review-timeline .vr-form-error:empty{display:none}
+
+/* H3 adopted static mock: local variable font candidate, verified actual platform font still required. */
+.video-review-timeline :is(.vr-match-head,.vr-side-labels,.vr-axis-labels,.vr-action,.vr-time-button){font-family:"R01 Review JP","Noto Sans JP",system-ui,-apple-system,sans-serif;font-synthesis:none}
+.video-review-timeline :is(.vr-match-head,.vr-side-labels,.vr-axis-labels){font-weight:400}
+.video-review-timeline .vr-known-turn{min-height:34px;padding:3px 1px;gap:0;font-weight:400}
+.video-review-timeline .vr-known-turn strong{font-weight:400}
+.video-review-timeline .vr-known-turn:not(.vr-source-unknown)>span{display:none}
+.video-review-timeline .vr-turn-grid{grid-auto-rows:minmax(34px,auto)}
+.video-review-timeline .vr-move{font-weight:350}
+.video-review-timeline .vr-metric{font-weight:400}
+.video-review-timeline .vr-metrics.vr-e .vr-metric{color:#19241a;font-weight:400}
+.video-review-timeline .vr-move small.vr-state-change{color:#4b584c;font-weight:400}
+.video-review-timeline .vr-action{position:relative}
+.video-review-timeline .vr-action::before,.video-review-timeline .vr-action::after{content:"";position:absolute;top:4px;bottom:4px;width:1px;background:var(--line);pointer-events:none;opacity:.65}
+.video-review-timeline .vr-action::before{left:var(--hp)}
+.video-review-timeline .vr-action::after{left:calc(var(--hp) + var(--energy) + 1px)}
+.video-review-timeline .vr-action.vr-opponent::before{left:auto;right:var(--hp)}
+.video-review-timeline .vr-action.vr-opponent::after{left:auto;right:calc(var(--hp) + var(--energy) + 1px)}
+
 @container (min-width:520px){.video-review-timeline .vr-table{--clock:58px;--hp:45px;--energy:42px}.video-review-timeline .vr-move{font-size:13px}.video-review-timeline .vr-metric{font-size:12px}}
 @container (max-width:350px){${surface} .vr-table{--clock:45px;--hp:33px;--energy:25px}${surface} .vr-box{padding:10px}${surface} .vr-box.vr-table{padding:5px}${surface} .vr-match{padding:2px}.video-review-timeline .vr-move{font-size:11px}.video-review-timeline .vr-table .vr-header h3{font-size:14px}}
 @container (max-width:250px){
@@ -250,7 +269,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   const points = (action.points ?? []).filter(point => point.turn === turn);
   if (turn === labelTurn) {
    const label = element('div', 'vr-move', action.label);
-   if (action.note) label.append(element('small', '', action.note));
+   if (action.note) label.append(element('small', /^(?:攻撃|防御)[↑↓]$/.test(action.note) ? 'vr-state-change' : '', action.note));
    node.append(label);
   }
   pointMetrics(node, points);
@@ -263,16 +282,167 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   return node;
  }
 
- function timeButton(row, jump) {
+ function timeButton(row, jump, mode='recording') {
   const item = button('', () => jump(row), 'vr-time-button');
-  if (row.turn != null) item.append(element('strong', '', 'T' + row.turn));
-  item.append(element('span', '', row.sourceUs == null ? '—' : stamp(row.sourceUs)));
-  if (row.sourceUs == null) item.setAttribute('aria-label', 'T' + row.turn + ' 元時刻不明');
-  else item.title = '元時刻 ' + (row.sourceUs / 1000000).toFixed(6) + '秒';
+  if (row.turn != null) { item.classList.add('vr-known-turn'); item.append(element('strong', '', 'T' + row.turn)); }
+  item.append(element('span', '', mode==='model'?stamp(row.modelUs):row.sourceUs == null ? '—' : stamp(row.sourceUs)));
+  if(mode==='model'){item.setAttribute('aria-label','T'+row.turn+' 計算経過 '+stamp(row.modelUs));return item;}
+  if (row.sourceUs == null) { if(row.turn!=null)item.classList.add('vr-source-unknown'); item.setAttribute('aria-label', 'T' + row.turn + ' 元時刻不明'); }
+  else { item.title = '元時刻 ' + (row.sourceUs / 1000000).toFixed(6) + '秒'; if(row.turn!=null) item.setAttribute('aria-label','T'+row.turn+' '+item.title); }
   return item;
  }
 
- function mount(host, {media, onBack, onSeek, onEdit, onPractice, onBookmark} = {}) {
+  function newAxisLabels(axisTitle = '元時刻') {
+   const labels = element('div', 'vr-axis-labels');
+   const left = element('div', 'vr-cells');
+   const right = element('div', 'vr-cells vr-opponent');
+   for (const label of ['HP','E','技']) left.append(element('span', '', label));
+   for (const label of ['技','E','HP']) right.append(element('span', '', label));
+   labels.append(left, element('span', '', axisTitle), right);
+   return labels;
+  }
+
+  function matchupGroups(view) {
+   const groups = [];
+   for (const row of view.turns ?? []) {
+    const previous = groups.at(-1);
+    if (previous && previous.id === row.matchupId) previous.turns.push(row);
+    else groups.push({id:row.matchupId, details:view.matchups?.find(item => item.id === row.matchupId), turns:[row]});
+   }
+   return groups;
+  }
+
+  // Choose the final actually displayed turn without moving input/impact data.
+  // A single-matchup filter preserves a label at its visible tail if an action
+  // continues into another matchup. Full view renders the name only once at
+  // the final visible turn; note/metrics remain tied to original action data.
+  function labelTurnFor(action, allTurns, groupTurns, filtered = false) {
+   const scope=filtered?groupTurns:allTurns;
+   const last=scope.filter(row=>row.turn>=action.startTurn&&row.turn<=action.endTurn).at(-1)?.turn??null;
+   return groupTurns.some(row=>row.turn===last)?last:null;
+  }
+  function renderMatchup(view, group, number, displayLabels, rememberTime, axisTitle = '元時刻', filtered = false) {
+   const details = group.details;
+   const fragment = element('section', 'vr-match');
+   const sticky = element('div', 'vr-match-pin');
+   const names = element('div', 'vr-match-head');
+   const own = element('span', '', details?.self ?? '自分');
+   const opponent = element('span', '', details?.opponent ?? '相手');
+   names.append(own, element('span', 'vr-match-name', '対面' + number), opponent);
+   sticky.append(names, newAxisLabels(axisTitle==='元時刻'?'ターン':'経過'));
+   fragment.append(sticky);
+   if (details?.startText) fragment.append(element('p', 'vr-match-state', '開始　' + details.startText));
+   const grid = element('div', 'vr-grid vr-turn-grid');
+   const actions = view.actions ?? [];
+   const first = group.turns[0].turn;
+   const last = group.turns.at(-1).turn;
+   const localActions = actions.filter(action => action.endTurn >= first && action.startTurn <= last).map(action => {
+    const head = Math.max(action.startTurn, first);
+    const tail = Math.min(action.endTurn, last);
+    const label = displayLabels.has(action.id) ? null : labelTurnFor(action, view.turns, group.turns, filtered);
+    if(label!==null) displayLabels.add(action.id);
+    return {action, head, tail, label};
+   });
+   group.turns.forEach((row, index) => {
+    rememberTime(grid, row, index);
+    Object.keys(sides).forEach((side, sideIndex) => {
+     const lane = element('div', 'vr-lane');
+     for (const {action, head, tail, label} of localActions) {
+      if (action.side !== side || row.turn < head || row.turn > tail) continue;
+      lane.append(actionSlice(action, row.turn, head, tail, label));
+     }
+     if (lane.childElementCount) grid.append(place(lane, index + 1, sideIndex ? 3 : 1));
+    });
+   });
+   fragment.append(grid);
+   if (details?.endText) fragment.append(element('p', 'vr-match-state', '終了　' + details.endText));
+   return fragment;
+  }
+
+
+ // Presentation-only decision details. The provider must be the existing trusted
+ // model/run evidence adapter; raw recording JSON is never a CPU-reason source.
+ function normalizeDecisionDetails(value, row, mode) {
+  const text = (x, cap=180) => typeof x==='string' ? x.slice(0,cap) : null;
+  const int = x => Number.isSafeInteger(x) && x>=0 ? x : null;
+  const result={turn:int(row?.turn),sourceUs:mode==='recording'?int(row?.sourceUs):null,
+   modelUs:mode==='model'?int(row?.modelUs):null,mode,decisions:[],hits:[],notes:[]};
+  if (mode!=='model' || !value || value.turn!==result.turn) return result;
+  for(const d of (Array.isArray(value.decisions)?value.decisions:[]).slice(0,24)) {
+   if(!d || !['self','opponent'].includes(d.side) || int(d.decisionId)===null || !text(d.action)) continue;
+   // An actual reason must be explicitly bound to this decision and side by the
+   // trusted producer. This UI check is not authentication or approval.
+   const r=d.recordedReason;
+   const reason=r?.status==='verified_recorded'&&r.decisionId===d.decisionId&&r.side===d.side&&text(r.evidenceRef)&&text(r.text)?text(r.text):null;
+   const candidates=(Array.isArray(d.candidates)?d.candidates:[]).slice(0,12).flatMap(c=>{
+    if(!c||!text(c.action)||!['selected','legal','energy_short','illegal','not_equipped','unknown'].includes(c.legality))return [];
+    const v=c.counterfactual;
+    const outcome=['selected','legal'].includes(c.legality)&&v?.status==='verified_same_conditions'&&v.decisionId===d.decisionId&&v.action===c.action&&text(v.evidenceRef)&&['win','loss','draw','unknown'].includes(v.outcome)?v.outcome:null;
+    return [{action:text(c.action),legality:c.legality,energyCost:int(c.energyCost),noShield:int(c.noShield),outcome}];
+   });
+   result.decisions.push({decisionId:d.decisionId,originalTurn:int(d.originalTurn),side:d.side,action:text(d.action),startEnergy:int(d.startEnergy),reason,candidates});
+  }
+  for(const h of (Array.isArray(value.hits)?value.hits:[]).slice(0,32)){
+   if(!h||int(h.decisionId)===null||!text(h.move)||(int(h.eventId)===null&&h.status!=='unknown'))continue;
+   const pre=int(h.pre),post=int(h.post),loss=int(h.loss);
+   const verified=h.status==='verified_event'&&int(h.eventId)!==null&&pre!==null&&post!==null&&loss!==null&&pre-post===loss&&text(h.target);
+   result.hits.push({eventId:int(h.eventId),decisionId:h.decisionId,originalTurn:int(h.originalTurn),move:text(h.move),target:verified?text(h.target):null,
+    pre:verified?pre:null,post:verified?post:null,loss:verified?loss:null,noShield:verified?int(h.noShield):null,shielded:verified&&typeof h.shielded==='boolean'?h.shielded:null});
+  }
+  result.notes=(Array.isArray(value.notes)?value.notes:[]).slice(0,8).map(x=>text(x)).filter(Boolean);
+  return result;
+ }
+ const legalLabels={selected:'選択',legal:'選択可能',energy_short:'E不足',illegal:'行動不可',not_equipped:'未装備',unknown:'合法性不明'};
+ function decisionSummary(detail) {
+  if(detail.mode==='recording')return ['映像の観測・条件付き復元です。実CPUの判断理由・別行動の勝敗は未確認です。'];
+  const selected=detail.decisions.map(d=>sides[d.side]+'：'+d.action);
+  const reasons=detail.decisions.filter(d=>d.reason!==null).map(d=>sides[d.side]+'：'+d.reason);
+  return [(selected.length?'記録した入力 '+[...new Set(selected)].join(' ／ '):'実入力は未確認'),
+   ...(reasons.length?['記録された理由 '+reasons.join(' ／ '),...(reasons.length<detail.decisions.length?['他の判断理由は未記録。']:[])]:['CPUの内部判断理由は未記録。']),
+   detail.decisions.some(d=>d.candidates.some(c=>c.outcome!==null))?'候補の勝敗は同条件試算。実戦の最善手とは限りません。':'候補の威力は条件付き無盾計算。別行動の勝敗は未検証。'];
+ }
+ function decisionDialog(root) {
+  const box=element('dialog');box.setAttribute('aria-label','行動理由・比較');
+  const title=element('h3'), body=element('div');
+  const close=button('閉じる',()=>box.close());box.append(title,body,close);root.append(box);
+  const open=(row,value,mode)=>{
+   const d=normalizeDecisionDetails(value,row,mode);title.textContent='T'+(d.turn??'不明')+' 行動理由・比較';
+   body.replaceChildren(...decisionSummary(d).map(x=>element('p','',x)));
+   if(d.mode==='recording')body.append(element('p','vr-sub',d.sourceUs===null?'元時刻は不明です。':'元時刻 '+stamp(d.sourceUs)+'（再生位置は通常のT選択と同じ）'));
+   else {
+    const extra=element('details');extra.append(element('summary','','入力・候補の合法性と被害'));
+    for(const decision of d.decisions){
+     extra.append(element('h4','', '決定 '+decision.decisionId+(decision.originalTurn!==null&&decision.originalTurn!==d.turn?'（元記録T'+decision.originalTurn+'）':'')+' '+sides[decision.side]+' '+decision.action+(decision.startEnergy===null?'':'（開始E '+decision.startEnergy+'）')));
+     for(const c of decision.candidates)extra.append(element('p','',c.action+'：'+legalLabels[c.legality]+(c.energyCost===null?'':'／必要E '+c.energyCost)+'／無盾 '+(c.noShield??'不明')+(c.outcome===null?'':'／同条件試算 '+({win:'勝利',loss:'敗北',draw:'引分',unknown:'不明'})[c.outcome])));
+    }
+    for(const h of d.hits)extra.append(element('p','', 'イベント '+(h.eventId??'不明')+(h.originalTurn!==null&&h.originalTurn!==d.turn?'（元記録T'+h.originalTurn+'）':'')+' '+h.move+'：'+(h.loss===null?'命中別の被害不明':h.target+' HP '+h.pre+'→'+h.post+'（実減'+h.loss+'） 無盾 '+(h.noShield??'不明')+(h.shielded?'・盾':''))));
+    for(const note of d.notes)extra.append(element('p','vr-sub',note));
+    body.append(extra);
+   }
+   if(box.open)box.close();box.showModal();
+  };
+  return {open,close:()=>{if(box.open)box.close();}};
+ }
+ // For a validated complete model turn grid only. It has no media API, source PTS,
+ // recorder or game save entry; reuse the actual adopted R01 grid/CSS.
+ function mountModelTimeline(host, view, getDetails) {
+  if(!view||!Array.isArray(view.turns)||!view.turns.length||view.turns.some((r,i)=>!Number.isSafeInteger(r.turn)||r.turn<1||i&&r.turn!==view.turns[i-1].turn+1||r.sourceUs!=null||!Number.isSafeInteger(r.modelUs)))throw Error('model turn ledger');
+  const root=element('section',prefix);root.setAttribute('aria-label','計算対戦のタイムテーブル');
+  const body=element('div','vr-body'),table=section('試合のタイムテーブル','vr-table');
+  const heading=element('p','vr-sub','計算結果・元録画なし');
+  const tabs=element('div','vr-tabs'),all=button('試合全体',()=>{only=null;draw()}),match=button('対面別',()=>{only=selected.matchupId;draw()});tabs.append(all,match);
+  const choices=element('div','vr-choices'),list=element('div');table.append(heading,tabs,choices,list);body.append(table);root.append(element('style','',css),body);host.append(root);
+  const inspector=decisionDialog(root),groups=matchupGroups(view);let selected=view.turns[0],only=null;
+  function choose(row){selected=row;for(const b of list.querySelectorAll('.vr-time-button'))b.toggleAttribute('aria-current',false);list.querySelector('[data-model-turn="'+row.turn+'"]')?.setAttribute('aria-current','true');inspector.open(row,getDetails?.(row),'model');}
+  function draw(){all.setAttribute('aria-pressed',String(only===null));match.setAttribute('aria-pressed',String(only!==null));choices.hidden=only===null;
+   choices.replaceChildren(...groups.map((group,i)=>button((i+1)+' '+(group.details?.self??'自分')+' × '+(group.details?.opponent??'相手'),()=>{only=group.id;draw()})));
+   const labels=new Set();list.replaceChildren(...groups.flatMap((group,i)=>only===null||only===group.id?[renderMatchup(view,group,i+1,labels,(grid,row,index)=>{
+    const t=timeButton(row,choose,'model');t.dataset.modelTurn=String(row.turn);if(row.turn===selected.turn)t.setAttribute('aria-current','true');grid.append(place(t,index+1,2));
+   },'計算経過',only!==null)]:[]));
+  }
+  draw();return {destroy(){inspector.close();root.remove();}};
+ }
+ function mount(host, {media, onBack, onSeek, onEdit, onPractice, onBookmark, inspectRecordingTurns=false} = {}) {
   const root = element('section', prefix);
   root.setAttribute('aria-label', '録画分析');
   root.hidden = true;
@@ -391,6 +561,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   body.append(nav, title, metadata, summary, player, moments, table, training);
   root.append(style, body, footer, playerSettings, editor);
   host.append(root);
+  const reasonInspector=inspectRecordingTurns?decisionDialog(root):null;
   let state = {}, view = null, range = null, selected = null, currentUs = null;
   let mediaUs = null, byMatch = false, matchupId = null, marks = [], editing = false, editTarget = null;
   let playingControl = null, timedRows = [];
@@ -678,7 +849,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   }
 
   function rememberTime(grid, row, index) {
-   const control = timeButton(row, seek);
+   const control = timeButton(row, picked=>{if(state.busy)return;seek(picked);if(picked.turn!=null)reasonInspector?.open(picked,null,'recording');});
    timeButtons.push([control, row]);
    if (Number.isSafeInteger(row.sourceUs)) timedRows.push([control, row]);
    grid.append(place(control, index + 1, 2));
@@ -706,67 +877,8 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    list.replaceChildren(group);
   }
 
-  function newAxisLabels() {
-   const labels = element('div', 'vr-axis-labels');
-   const left = element('div', 'vr-cells');
-   const right = element('div', 'vr-cells vr-opponent');
-   for (const label of ['HP','E','技']) left.append(element('span', '', label));
-   for (const label of ['技','E','HP']) right.append(element('span', '', label));
-   labels.append(left, element('span', '', '元時刻'), right);
-   return labels;
-  }
-
-  function matchupGroups() {
-   const groups = [];
-   for (const row of view.turns ?? []) {
-    const previous = groups.at(-1);
-    if (previous && previous.id === row.matchupId) previous.turns.push(row);
-    else groups.push({id:row.matchupId, details:view.matchups?.find(item => item.id === row.matchupId), turns:[row]});
-   }
-   return groups;
-  }
-
-  function renderMatchup(group, number, displayLabels) {
-   const details = group.details;
-   const fragment = element('section', 'vr-match');
-   const sticky = element('div', 'vr-match-pin');
-   const names = element('div', 'vr-match-head');
-   const own = element('span', '', details?.self ?? '自分');
-   const opponent = element('span', '', details?.opponent ?? '相手');
-   names.append(own, element('span', 'vr-match-name', '対面' + number), opponent);
-   sticky.append(names, newAxisLabels());
-   fragment.append(sticky);
-   if (details?.startText) fragment.append(element('p', 'vr-match-state', '開始　' + details.startText));
-   const grid = element('div', 'vr-grid');
-   const actions = view.actions ?? [];
-   const first = group.turns[0].turn;
-   const last = group.turns.at(-1).turn;
-   const localActions = actions.filter(action => action.endTurn >= first && action.startTurn <= last).map(action => {
-    const head = Math.max(action.startTurn, first);
-    const tail = Math.min(action.endTurn, last);
-    const label = displayLabels.has(action.id) ? null : group.turns.find(row =>
-     row.turn >= Math.floor((head + tail) / 2))?.turn;
-    displayLabels.add(action.id);
-    return {action, head, tail, label};
-   });
-   group.turns.forEach((row, index) => {
-    rememberTime(grid, row, index);
-    Object.keys(sides).forEach((side, sideIndex) => {
-     const lane = element('div', 'vr-lane');
-     for (const {action, head, tail, label} of localActions) {
-      if (action.side !== side || row.turn < head || row.turn > tail) continue;
-      lane.append(actionSlice(action, row.turn, head, tail, label));
-     }
-     if (lane.childElementCount) grid.append(place(lane, index + 1, sideIndex ? 3 : 1));
-    });
-   });
-   fragment.append(grid);
-   if (details?.endText) fragment.append(element('p', 'vr-match-state', '終了　' + details.endText));
-   return fragment;
-  }
-
   function renderTable() {
-   const groups = matchupGroups();
+   const groups = matchupGroups(view);
    const hasTurns = groups.length > 0;
    axisCaption.textContent = hasTurns ? '元動画時刻 ↔ ターン' : '観測時刻';
    tabs.hidden = !hasTurns;
@@ -802,7 +914,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
    }
    const labeledActions = new Set();
    list.replaceChildren(...groups.flatMap((group, index) => !byMatch || group.id === matchupId ?
-    [renderMatchup(group, index + 1, labeledActions)] : []));
+    [renderMatchup(view, group, index + 1, labeledActions, rememberTime,'元時刻',byMatch)] : []));
   }
 
   function changeFilter(next) {
@@ -822,6 +934,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
     if (!range) {
      clearTimeout(playbackTimer);
      if (editor.open) editor.close();
+     reasonInspector?.close();
      if (playerSettings.open) playerSettings.close();
      view = selected = null;
      list.replaceChildren();
@@ -846,6 +959,7 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
     currentUs = range.start;
     playbackMessage.textContent = trainingMessage.textContent = '';
     if (editor.open) editor.close();
+    reasonInspector?.close();
    }
    if (state.marks) marks = [...new Set(state.marks)].filter(us => Number.isSafeInteger(us) && us >= range.start && us < range.end);
    if (Number.isSafeInteger(next.sourceUs) && next.sourceUs >= range.start && next.sourceUs < range.end) {
@@ -896,5 +1010,5 @@ ${surface} .vr-form-error{font-size:12px;color:#875327;margin:8px 0 0}
   }};
  }
 
- return {mount};
+ return {mount, mountModelTimeline, normalizeDecisionDetails, decisionSummary, labelTurnFor};
 })();

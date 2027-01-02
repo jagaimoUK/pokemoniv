@@ -79,3 +79,11 @@ jobs:
             --landscape "$RUNNER_TEMP/battle-video-vfr.mp4"
           node tests/battle_video_file_index.cjs "$fixture_dir/large.mp4"
           TEST_VIDEO_LARGE="$fixture_dir" node tests/browser_tournament_record_selection.cjs
+
+      - name: H3 synthetic timeline CDP smoke (installed browser only)
+        run: |
+          export STRATEGY_CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          test -x "$STRATEGY_CHROMIUM_PATH"
+          "$STRATEGY_CHROMIUM_PATH" --version
+          node tests/browser_battle_video_h3.cjs --static
+          node tests/browser_battle_video_h3.cjs
